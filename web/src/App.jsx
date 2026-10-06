@@ -3,7 +3,10 @@ import { logout, resolveSession } from './account.js'
 import Link from './Link.jsx'
 import AccountForm from './pages/AccountForm.jsx'
 import Authorize from './pages/Authorize.jsx'
+import ForgotPassword from './pages/ForgotPassword.jsx'
 import Placeholder from './pages/Placeholder.jsx'
+import Reactivate from './pages/Reactivate.jsx'
+import ResetPassword from './pages/ResetPassword.jsx'
 import { Loading, NotFound, SessionError, VerificationRequired } from './pages/States.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
 import Workspace from './pages/Workspace.jsx'
@@ -20,6 +23,9 @@ const pages = {
   '/login': props => <AccountForm {...props} />,
   '/register': props => <AccountForm {...props} register />,
   '/verify-email': VerifyEmail,
+  '/forgot-password': ForgotPassword,
+  '/reset-password': ResetPassword,
+  '/reactivate': Reactivate,
 }
 
 // Protected renders a page only after GET /api/me has resolved a signed-in

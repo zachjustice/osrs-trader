@@ -610,6 +610,11 @@ func (s *Server) routes() {
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
 	s.register("GET /register", PolicyPublic, s.handlePageShell)
 	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	// Issue #193's recovery pages. /reset-password is where the emailed link
+	// lands; /reactivate is static and nothing links to it.
+	s.register("GET /forgot-password", PolicyPublic, s.handlePageShell)
+	s.register("GET /reset-password", PolicyPublic, s.handlePageShell)
+	s.register("GET /reactivate", PolicyPublic, s.handlePageShell)
 	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
@@ -687,8 +692,9 @@ func (s *Server) routes() {
 // An unsafe return_to is stripped before the login shell is served so client
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/login" || r.URL.Path == "/register" ||
-		r.URL.Path == "/verify-email" || r.URL.Path == "/authorize" {
+	switch r.URL.Path {
+	case "/login", "/register", "/verify-email", "/authorize",
+		"/forgot-password", "/reset-password", "/reactivate":
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
 	if r.URL.Path == "/login" {

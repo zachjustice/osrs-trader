@@ -365,7 +365,7 @@ device produces the same `none` hint. Browser navigation to the entry URL
 redirects to the explicitly registered `/authorize` shell with only the
 opaque request handle; API clients still receive the JSON entry response.
 The React page reads the preview API and carries the handle through the
-public `/login`, `/register`, and `/verify-email` shells. A pending Account
+public `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, and `/reactivate` shells. A pending Account
 can reach `/authorize` to see verification guidance, while the preview API
 continues to require a verified Account. Issue #91 adds CSRF-protected
 `POST /api/auth/authorize/approve` and `/deny`, both restricted to a

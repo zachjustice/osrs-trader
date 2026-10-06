@@ -1,5 +1,6 @@
 import Link from '../Link.jsx'
 import Notice from './Notice.jsx'
+import ResendVerification from './ResendVerification.jsx'
 
 // The app's own views for a page it cannot show yet, or at all.
 
@@ -12,7 +13,7 @@ export function SessionError({ error, retry }) {
 }
 
 export function VerificationRequired({ user }) {
-  return <><p className="eyebrow">Verification required</p><h1 id="page-title">Verify your email</h1><p className="detail">Your Account must be verified before this page can open.</p><Notice>Open the verification link sent to <strong>{user.email}</strong>, then sign in again.</Notice><Link className="text-link" to="/verify-email">Enter a verification link</Link></>
+  return <><p className="eyebrow">Verification required</p><h1 id="page-title">Verify your email</h1><p className="detail">Your Account must be verified before this page can open.</p><Notice>Open the verification link sent to <strong>{user.email}</strong>, then sign in again.</Notice><Link className="text-link" to="/verify-email">Enter a verification link</Link><ResendVerification email={user.email} /></>
 }
 
 export function NotFound() {

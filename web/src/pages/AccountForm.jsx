@@ -5,7 +5,8 @@ import { previewPath, rememberRequest, requestHandle, requestLoginPath } from '.
 import Link from '../Link.jsx'
 import { safeReturnPath } from '../returnTo.js'
 import { go } from '../router.js'
-import Notice from './Notice.jsx'
+import { useErrorFocus } from '../useErrorFocus.js'
+import Notice, { ErrorNotice } from './Notice.jsx'
 
 // AccountForm is the sign-in and registration page. Sign-in returns to the
 // pending Plugin request, or to a validated relative return_to, or to the
@@ -13,6 +14,7 @@ import Notice from './Notice.jsx'
 export default function AccountForm({ here, register }) {
   const handle = requestHandle(here)
   const [state, setState] = useState({ kind: 'idle' })
+  const errorRef = useErrorFocus(state)
   useEffect(() => { if (handle) rememberRequest(handle) }, [handle])
   async function submit(event) {
     event.preventDefault()
@@ -35,9 +37,10 @@ export default function AccountForm({ here, register }) {
       {register && <label>Display name<input name="display_name" autoComplete="name" required /></label>}
       <label>Email address<input name="email" type="email" autoComplete="email" required /></label>
       <label>Password<input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} required minLength={register ? 15 : undefined} /></label>
-      {state.kind === 'error' && <Notice tone="error">{state.error.message}</Notice>}
+      {state.kind === 'error' && <ErrorNotice innerRef={errorRef}>{state.error.message}</ErrorNotice>}
       <button type="submit" disabled={state.kind === 'working'}>{state.kind === 'working' ? 'Please wait…' : register ? 'Create Account' : 'Sign in'}</button>
     </form>}
+    {!register && state.kind !== 'sent' && <p className="switch-link"><Link to="/forgot-password">Forgot password?</Link></p>}
     <p className="switch-link">{register ? 'Already have an Account?' : 'New to Flip?'} <Link to={register ? requestLoginPath(handle) : `/register${handle ? `?request_id=${encodeURIComponent(handle)}` : ''}`}>{register ? 'Sign in' : 'Create an Account'}</Link></p>
   </>
 }

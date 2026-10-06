@@ -58,11 +58,14 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/login", "/register", "/verify-email", "/assets/shell.js"} {
+	for _, path := range []string{"/login", "/register", "/verify-email", "/forgot-password", "/reset-password", "/reactivate", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200: %s", path, rr.Code, rr.Body.String())
+		}
+		if path != "/assets/shell.js" && rr.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("GET %s Referrer-Policy = %q, want no-referrer", path, rr.Header().Get("Referrer-Policy"))
 		}
 	}
 
@@ -352,6 +355,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /login":                            PolicyPublic,
 		"GET /register":                         PolicyPublic,
 		"GET /verify-email":                     PolicyPublic,
+		"GET /forgot-password":                  PolicyPublic,
+		"GET /reset-password":                   PolicyPublic,
+		"GET /reactivate":                       PolicyPublic,
 		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
