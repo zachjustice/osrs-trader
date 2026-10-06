@@ -618,6 +618,7 @@ func (s *Server) routes() {
 	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
 
 	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each

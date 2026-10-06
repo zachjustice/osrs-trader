@@ -100,6 +100,8 @@ export const shapes = {
   preferences: value => isObject(value) && Number.isSafeInteger(value.default_horizon_minutes) &&
     Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
     value.available_horizons.every(isPositiveInteger),
+  sessions: value => isObject(value) && Array.isArray(value.sessions) && value.sessions.every(isAccessSession),
+  devices: value => isObject(value) && Array.isArray(value.devices) && value.devices.every(isLinkedDevice),
   decision: value => isObject(value) && typeof value.recorded === 'boolean',
   quote: value => isObject(value) && isString(value.name) && isPositiveInteger(value.item_id) &&
     ['score_generated_at_ms', 'remaining_gold', 'remaining_slots', 'open_offers', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
@@ -115,6 +117,12 @@ export const shapes = {
 const isPositiveInteger = value => Number.isSafeInteger(value) && value > 0
 const isNumber = value => typeof value === 'number' && Number.isFinite(value)
 const isNullableInteger = value => value === null || Number.isSafeInteger(value)
+const isAccessSession = value => isObject(value) && isString(value.id) && value.id !== '' &&
+  (value.kind === 'browser' || value.kind === 'plugin') && isString(value.label) && typeof value.current === 'boolean' &&
+  (value.device_id === null || isString(value.device_id)) &&
+  Number.isSafeInteger(value.created_at_ms) && isNullableInteger(value.last_seen_at_ms) && Number.isSafeInteger(value.expires_at_ms)
+const isLinkedDevice = value => isObject(value) && isString(value.id) && value.id !== '' && isString(value.name) &&
+  Number.isSafeInteger(value.created_at_ms) && isNullableInteger(value.last_seen_at_ms) && isNullableInteger(value.revoked_at_ms)
 const isSuggestion = value => isObject(value) && isPositiveInteger(value.item_id) && isString(value.name) &&
   ['buy', 'sell', 'qty', 'full_qty', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
   ['net_unit', 'e_profit', 'score'].every(key => isNumber(value[key])) &&

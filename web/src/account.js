@@ -42,16 +42,30 @@ export async function login(credentials) {
   return user
 }
 
-// logout clears the Account and shows sign-in -- with no return path, since
+// clearLocally is the sign-out both logout and a revoked current session take:
+// the Account is cleared and sign-in shown -- with no return path, since
 // nothing private should be reopened by the next person to sign in -- before
-// the server is even asked; the CSRF-protected request that ends the session
-// is best effort. A later login waits for it, so its expired cookie cannot
-// land on top of the new session's.
-export function logout() {
+// the server is even asked.
+function clearLocally() {
   flushSync(() => {
     newGeneration('anonymous')
     navigate('/login')
   })
+}
+
+// logout clears the Account locally; the CSRF-protected request that ends the
+// session is best effort. A later login waits for it, so its expired cookie
+// cannot land on top of the new session's.
+export function logout() {
+  clearLocally()
   loggingOut = api.post('/api/auth/logout', undefined, shapes.noContent, { scope: 'detached' }).catch(() => {})
+  return loggingOut
+}
+
+// endCurrentSession is revoking this browser's own session from the session
+// list: the same local clearing as logout, then a best-effort DELETE.
+export function endCurrentSession(id) {
+  clearLocally()
+  loggingOut = api.delete(`/api/sessions/${encodeURIComponent(id)}`, shapes.noContent, { scope: 'detached' }).catch(() => {})
   return loggingOut
 }

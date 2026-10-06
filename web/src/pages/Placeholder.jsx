@@ -2,7 +2,6 @@
 // resolved; none reads personal data yet.
 const placeholders = {
   '/account': ['Browser account', 'Account settings', 'Profile and account controls will open here.'],
-  '/account/sessions': ['Browser account', 'Session security', 'Active browser session controls will open here.'],
 }
 
 export default function Placeholder({ here }) {

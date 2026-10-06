@@ -41,6 +41,8 @@ type pluginBearerRequest struct {
 	// deviceID is the same-Account reauthorization hint; "" links a brand
 	// new device instead of reusing an existing installation identity.
 	deviceID string
+	// deviceName is the untrusted installation label; "" keeps the fixed one.
+	deviceName string
 }
 
 // pluginBearerAuthorizeQuery is tokenAuthorizeQuery (cli_web_token_test.go)
@@ -57,6 +59,9 @@ func pluginBearerAuthorizeQuery(redirectURI string, req pluginBearerRequest) str
 	}
 	if req.deviceID != "" {
 		v.Set("requested_device_id", req.deviceID)
+	}
+	if req.deviceName != "" {
+		v.Set("device_name", req.deviceName)
 	}
 	return v.Encode()
 }

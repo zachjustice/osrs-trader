@@ -9,6 +9,7 @@ export const routes = {
   '/': { access: 'verified', wide: true },
   '/account': { access: 'account' },
   '/account/sessions': { access: 'account' },
+  '/account/devices': { access: 'account' },
   '/authorize': { access: 'account', wide: true },
   '/login': { access: 'public' },
   '/register': { access: 'public' },

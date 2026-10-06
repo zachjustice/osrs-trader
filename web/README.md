@@ -5,7 +5,8 @@ registered routes. `/login` and `/register` submit to the Account API;
 `/verify-email` redeems the emailed token. `/authorize` shows a read-only
 preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
-workspace; `/account` and `/account/sessions` are still placeholders.
+workspace. `/account/sessions` and `/account/devices` list and revoke Browser
+sessions and Linked devices; `/account` is still a placeholder.
 
 ## Checks
 
