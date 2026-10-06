@@ -13,7 +13,8 @@ package e2e
 // name; revoking another session leaves the rest; a repeated revocation is a
 // non-disclosing 404; revoking the Linked device ends its Plugin session but
 // keeps the device listed as revoked, and revoking it again is the same 404;
-// revoking the current Browser session ends it. No body carries a token, digest or family internal.
+// revoking the current Browser session ends it. No body carries a token,
+// digest or family internal.
 //
 // Session and device ids and every timestamp differ on each run, so they are
 // recorded as fixed stand-ins (stabilizeAccountBody).
@@ -29,8 +30,9 @@ import (
 const accountSessionsDeviceName = `Laptop <img src=x onerror=alert(1)>`
 
 // stabilizeAccountBody replaces each real id in body with its stand-in and
-// each *_ms member with a value fixed by its position in the response (lists\n// are ordered by stand-in id), so
-// the recorded fixture is the same on every run.
+// each *_ms member with a value fixed by its position in the response (lists
+// are ordered by stand-in id), so the recorded fixture is the same on every
+// run.
 func stabilizeAccountBody(t *testing.T, body string, ids map[string]string) string {
 	t.Helper()
 	if strings.TrimSpace(body) == "" {

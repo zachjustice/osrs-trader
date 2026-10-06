@@ -619,6 +619,15 @@ func (s *Server) routes() {
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
+	// Issue #188's Offer ledger page admits a pending Account for the same
+	// reason the workspace does: the client renders its verification
+	// guidance, while GET /api/offers and the override write stay
+	// verified-only.
+	s.register("GET /history", PolicyBrowserPage, s.handlePageShell)
+	// The Personal preferences page (issue #190). Like the workspace, its
+	// shell admits a pending Account, which the client shows verification
+	// guidance; GET and PUT /api/preferences stay verified-only.
+	s.register("GET /settings", PolicyBrowserPage, s.handlePageShell)
 
 	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each

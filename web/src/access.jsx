@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import Notice from './pages/Notice.jsx'
+import AccountTime from './Time.jsx'
 
 // access.jsx is what the session and Linked-device pages render in common
 // (issue #192): timestamps, the list states, and the confirmed revoke
-// control (accessList.js has their data side). Nothing here reads a token, digest or family -- the API sends
-// none, and the pages render only the fields api.js's shapes admit.
+// control (accessList.js has their data side). Nothing here reads a token,
+// digest or family -- the API sends none, and the pages render only the
+// fields api.js's shapes admit.
 
-const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-
-// Time renders a millisecond timestamp, or the words for its absence.
+// Time renders a millisecond timestamp in the Account's timezone (Time.jsx),
+// or the words for its absence.
 export function Time({ ms, none }) {
   if (ms === null || ms === undefined) return <>{none}</>
-  return <time dateTime={new Date(ms).toISOString()}>{formatter.format(ms)}</time>
+  return <AccountTime ms={ms} timeStyle="short" />
 }
 
 export function ListState({ state, retry, noun, children }) {
