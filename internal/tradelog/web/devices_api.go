@@ -67,7 +67,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary      Revoke one Linked device
-// @Description  Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Soft-revokes an owned device and every Plugin session/access credential minted for it in one transaction; the device row and its provenance are retained. Missing and foreign identifiers return the same 404.
+// @Description  Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Soft-revokes an owned device and every Plugin session/access credential minted for it in one transaction; the device row and its provenance are retained. Missing, foreign, and already-revoked identifiers return the same 404.
 // @Tags         devices
 // @Param        id  path  string  true  "linked device id"
 // @Param        X-CSRF-Token  header  string  true  "token issued by GET /api/auth/csrf"

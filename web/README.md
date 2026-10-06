@@ -2,7 +2,9 @@
 
 This Vite app builds the pages served by `flip web` at its explicitly
 registered routes. `/login` and `/register` submit to the Account API;
-`/verify-email` redeems the emailed token. `/authorize` shows a read-only
+`/verify-email` redeems the emailed token and can resend it;
+`/forgot-password` and `/reset-password` recover a password; `/reactivate` is a
+static notice that nothing links to. `/authorize` shows a read-only
 preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
 workspace. `/history` is the Account's history: the daily profit and
@@ -11,7 +13,12 @@ cashflow graph, Top Earners and the Flip Log under range and item filters
 Account in sessionStorage), and the Offer ledger with per-Offer overrides. One
 Refresh re-reads only the Account's own history APIs, all four together,
 through the shared refresh round in `src/refresh.js`.
-`/account` and `/account/sessions` are still placeholders.
+`/settings` edits Personal preferences and applies the Account's theme and
+timezone app-wide. `/account` is the Account overview with `/account/profile`,
+`/account/password` and `/account/email` forms behind it, and
+`/change-email/confirm` redeems the emailed email-change link (it strips the
+fragment token before its first request). `/account/sessions` and
+`/account/devices` list and revoke Browser sessions and Linked devices.
 
 ## Checks
 
@@ -29,10 +36,13 @@ Playwright in desktop and mobile Chromium with mocked API responses. The
 mocks are not hand-written: each file under `tests/fixtures/` holds live
 server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_authorize_cold_start_test.go`, `session-responses.json` by
-`e2e/cli_web_session_shell_test.go`, `workspace-responses.json` by
+`e2e/cli_web_session_shell_test.go`, `recovery-responses.json` and
+`resend-responses.json` by `e2e/cli_web_recovery_pages_test.go`, `workspace-responses.json` by
 `e2e/cli_web_workspace_recommendations_test.go`, `ledger-responses.json` by
 `e2e/cli_web_ledger_test.go`, `history-responses.json` by
-`e2e/cli_web_history_views_test.go` -- which also fails when the
+`e2e/cli_web_history_views_test.go`, `preferences-responses.json` by
+`e2e/cli_web_settings_preferences_test.go`, `account-responses.json` by
+`e2e/cli_web_account_management_test.go` -- which also fails when the
 server stops answering exactly those bodies. After a deliberate server change,
 regenerate the file with that journey's `-update` (for example
 `cd e2e && go test . -run TestWebAuthorizeColdStart -update`) rather than

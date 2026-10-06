@@ -1220,7 +1220,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Soft-revokes an owned device and every Plugin session/access credential minted for it in one transaction; the device row and its provenance are retained. Missing and foreign identifiers return the same 404.",
+                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Soft-revokes an owned device and every Plugin session/access credential minted for it in one transaction; the device row and its provenance are retained. Missing, foreign, and already-revoked identifiers return the same 404.",
                 "tags": [
                     "devices"
                 ],

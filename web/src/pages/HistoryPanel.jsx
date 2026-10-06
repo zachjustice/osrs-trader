@@ -1,3 +1,4 @@
+import { useDisplay } from '../display.js'
 import { gp } from '../format.js'
 import Notice from './Notice.jsx'
 
@@ -8,15 +9,23 @@ import Notice from './Notice.jsx'
 // has received data shows when the browser received it and, when the latest
 // round's read of it failed, says it is stale -- that panel only.
 //
-// Times are shown in the browser's local time zone.
+// Times are shown in the Account's selected timezone (display.js), keeping
+// their milliseconds, as Time.jsx does for the rest of the app.
 
-const timeFormat = new Intl.DateTimeFormat(undefined, {
+const timeOptions = {
   year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
-})
+}
 
 export function Time({ ms }) {
+  const { timezone } = useDisplay()
   const date = new Date(ms)
-  return <time dateTime={date.toISOString()}>{timeFormat.format(date)}</time>
+  let text
+  try {
+    text = date.toLocaleString(undefined, { ...timeOptions, timeZone: timezone })
+  } catch {
+    text = date.toLocaleString(undefined, timeOptions)
+  }
+  return <time dateTime={date.toISOString()}>{text}</time>
 }
 
 export function Missing({ children = 'Not recorded' }) {

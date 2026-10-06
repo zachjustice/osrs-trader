@@ -296,7 +296,11 @@ token, not a session, names the Account. Issue #78's forgotten-password
 recovery is `PolicyPublic` for the same reason on both routes: a caller who
 forgot their password is not signed in, and the token redeemed by
 `POST /api/auth/password/reset`, not a session, names the Account it acts
-on. Issue #77's registration and email-verification routes are
+on. Issue #193 registers the `PolicyPublic` page shells `/forgot-password`,
+`/reset-password` (the emailed link's landing page, whose fragment token is
+removed before any request) and the static, unlinked `/reactivate`, all served
+with `Referrer-Policy: no-referrer` like the other credential shells. Issue
+#77's registration and email-verification routes are
 `PolicyPublic` on the same logic: `POST /api/auth/register` creates the
 pending Account no session could yet name, `POST /api/auth/email/verification`
 only re-sends the link to an address a pending Account already holds, and
@@ -340,9 +344,14 @@ Issue #33 (T6) adds the page-specific policies and makes `Admin` real. Missing
 authentication redirects only protected HTML navigation to `/login` with a
 validated same-origin relative `return_to`; APIs and Swagger's document keep
 JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
-`/account` and `/account/sessions`, while `/` and issue #188's `/history`
+`/account`, `/account/profile`, `/account/password`, `/account/email`,
+`/account/sessions` and `/account/devices`, while `/` and issue #188's `/history`
 ledger require verification (their shells load for a pending Account, which
-the client shows verification guidance instead of personal data). Swagger's
+the client shows verification guidance instead of personal data; issue #190's
+`/settings` does the same). The public
+`/change-email/confirm` shell (issue #191) is served with
+`Referrer-Policy: no-referrer`; its page strips the fragment token from the
+history entry before sending the confirmation. Swagger's
 UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.

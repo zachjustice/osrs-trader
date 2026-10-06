@@ -58,15 +58,18 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/login", "/register", "/verify-email", "/assets/shell.js"} {
+	for _, path := range []string{"/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200: %s", path, rr.Code, rr.Body.String())
 		}
+		if path != "/assets/shell.js" && rr.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("GET %s Referrer-Policy = %q, want no-referrer", path, rr.Header().Get("Referrer-Policy"))
+		}
 	}
 
-	for _, path := range []string{"/", "/history", "/account", "/account/sessions", "/authorize"} {
+	for _, path := range []string{"/", "/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -195,7 +198,7 @@ func TestPagePoliciesReloadCurrentAccountEligibility(t *testing.T) {
 		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	for _, page := range []string{"/history", "/account", "/account/sessions"} {
+	for _, page := range []string{"/history", "/account", "/account/sessions", "/settings"} {
 		if rr := c.do(http.MethodGet, page, nil, nil); rr.Code != http.StatusOK {
 			t.Errorf("pending GET %s = %d, want 200: %s", page, rr.Code, rr.Body.String())
 		}
@@ -352,13 +355,22 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /login":                            PolicyPublic,
 		"GET /register":                         PolicyPublic,
 		"GET /verify-email":                     PolicyPublic,
+		"GET /change-email/confirm":             PolicyPublic,
+		"GET /forgot-password":                  PolicyPublic,
+		"GET /reset-password":                   PolicyPublic,
+		"GET /reactivate":                       PolicyPublic,
 		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
 		"GET /{$}":                              PolicyBrowserPage,
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
+		"GET /account/devices":                  PolicyBrowserPage,
+		"GET /account/profile":                  PolicyBrowserPage,
+		"GET /account/password":                 PolicyBrowserPage,
+		"GET /account/email":                    PolicyBrowserPage,
 		"GET /history":                          PolicyBrowserPage,
+		"GET /settings":                         PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":           PolicyVerifiedBrowser,
 		"GET /api/offers":                       PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,

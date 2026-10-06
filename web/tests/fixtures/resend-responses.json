@@ -1,0 +1,28 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "verification_resend": {
+    "status": 202,
+    "body": {
+      "message": "If that address can be used, a verification link has been sent to it. The link expires in 24 hours. Sign in after verifying your address."
+    }
+  },
+  "verification_resend_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "email must be a valid email address."
+    }
+  },
+  "verification_resend_limited": {
+    "status": 429,
+    "body": {
+      "code": "rate_limited",
+      "detail": "Too many attempts. Try again later."
+    }
+  }
+}
