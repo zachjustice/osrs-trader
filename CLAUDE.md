@@ -10,7 +10,9 @@ an operator choose manual passive offers; it does not automates play.
   [`docs/adr/`](docs/adr/).
 - Packages, storage, configuration, web routes and policies, test seams:
   [`docs/architecture.md`](docs/architecture.md)
-- route shapes are in the Swagger spec under `internal/tradelog/web/docs/`.
+- One package's invariants: its package doc comment
+- One route's request and response: Swagger under `internal/tradelog/web/docs/`, then the handler file
+- e2e harness and manual QA: [`e2e/README.md`](e2e/README.md)
 
 ## Commands
 

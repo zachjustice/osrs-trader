@@ -1,69 +1,28 @@
-// Package web serves the flip trade-log JSON API over journal.db.
+// Package web serves the flip JSON API and page shells over journal.db.
 //
-// Most routes here are one Account's Portfolio, and this build's route
-// registry (policy.go) authenticates the caller of only some of them.
-// SecureHandler(), the entry point cmd/flip/web.go binds to a real
-// listener, serves the PolicyPublic routes (GET /api/tax-config,
-// GET /api/auth/csrf, POST /api/auth/login), the Browser identity/session
-// routes issues #29 and #30 added, the Browser password-change route issue
-// #76 adds, and -- since issue #31 (T4) -- the owned
-// Offer ledger in offers_api.go (GET /api/offers,
-// GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
-// Browser caller. Issue #75 adds the Account's own email-address change in
-// email_change_api.go: POST /api/me/email to a Browser caller (pending
-// Accounts included, since an unverified address is exactly what needs
-// replacing) and the public POST /api/auth/email/change-confirm, which
-// proves possession of the new address with a single-use action token
-// instead of a session. Issue #77 adds the public POST /api/auth/register
-// (registration_api.go), which creates a pending Account and mails it the
-// single-use verification action that will activate it -- no session, and the
-// same generic 202 whether or not the submitted address is already
-// registered -- together with the public POST /api/auth/email/verification
-// (verification_api.go), the standalone resend of that same action, which
-// creates nothing and answers with the same generic 202 for every address,
-// and the public POST /api/auth/email/verify in the same file, which redeems
-// one of those actions to activate the pending Account it belongs to --
-// again with no session created, and with every unusable token collapsed
-// into one 422. Issue #33 also exposes only the explicit, data-free page
-// shells and administrator-only Swagger routes registered in routes. Issue
-// #32 (T5) adds the derived history in flips.go -- GET /api/flips,
-// GET /api/timeseries and GET /api/top-items -- to a verified Browser
-// caller, matched from that caller's Portfolio alone. Every handler is also
-// directly tested through the raw s.Handler() (no policy layer) that this
-// package's own test suite has always used. See policy.go's package doc
-// comment for the full argument,
-// and docs/architecture.md for how this replaced the previous blanket
-// startup refusal (internal/tradelog/web.ErrAuthenticationRequired, removed
-// by issue #28).
+// Two entry points wrap one mux. SecureHandler(), which cmd/flip/web.go binds
+// to a real listener, applies the route policy registry (policy.go), the
+// canonical-origin and forwarded-header guard, and the shared response
+// headers. Handler() is the raw mux with no policy layer: this package's tests
+// use it to pin handler correctness, a separate concern from who may reach a
+// handler.
 //
-// journal.db is the irreplaceable operator record (see internal/journal's
-// doc comment), never market.db -- so a Server owns one journal connection
-// pool for its whole lifetime. There are three ways a handler reaches it,
-// and the difference is the ownership boundary: journalForPrincipal scopes
-// to the AUTHENTICATED CALLER (every personal route SecureHandler serves);
-// journalHandle scopes to the server's own Config.UserID and backs only the
-// local compatibility adapter -- a production server sets no
-// Config.UserID at all, so this fails closed there; and rawJournal is
-// unscoped to any Account, which is what the identity/session repositories
-// issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
-// session listing/revocation -- Accounts and Sessions have no single owner
-// to bind, unlike a personal row. There is deliberately no production
-// startup import of the RuneLite plugin's local Offer History File or
-// background scheduler tick. The scheduler scores ownerless Market Snapshots.
-// The temporary localhost-only adapter in insecure_local.go uses one owner
-// selected by process configuration while issues #6, #9, and #11 remain.
+// A handler reaches journal.db in one of three ways, and the choice is the
+// ownership boundary. journalForPrincipal scopes to the authenticated caller
+// and backs every personal route SecureHandler serves. journalHandle scopes to
+// Config.UserID and backs only the loopback compatibility adapter
+// (insecure_local.go); a production server sets no Config.UserID, so it fails
+// closed there. rawJournal is unscoped, for the identity and credential
+// repositories that resolve an Account rather than belong to one.
 //
-// This package also serves the caller's personal Quote for one item
-// (GET /api/quote/{item_id}, quote_api.go), read from the shared Market
-// Snapshots or, for an item outside them, evaluated on demand. Running the
-// fetch/evaluate pipeline behind either means talking to the live wiki API,
-// which belongs to cmd/flip, not this package -- importing it here would
-// create an import cycle. Server instead takes a Market (and, for the
-// loopback adapter, Hooks) value, closing over that pipeline, so this
-// package depends on cmd/flip in neither direction. A Server built with no
-// Market (a bare offer-ledger viewer, used by tests that have no need to
-// talk to the wiki) serves every ledger-derived endpoint normally and
-// answers /api/quote with 503.
+// The server reads no local Offer History File. Its scheduler scores only
+// ownerless Market Snapshots.
+//
+// Fetching and scoring market data means calling the wiki API, which belongs to
+// cmd/flip; importing it here would create a cycle. Server instead takes a
+// Market (and, for the loopback adapter, Hooks) that closes over that
+// pipeline. A Server built with no Market still serves every ledger-derived
+// route and answers /api/quote with 503.
 package web
 
 import (
