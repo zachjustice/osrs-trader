@@ -16,6 +16,7 @@
   --danger: #cb7963;
   --danger-bg: #291d1a;
   --danger-ink: #e59c86;
+  --gain-ink: #9cc79a;
   --capped-bg: #22201a;
   --grid: rgba(255, 255, 255, 0.018);
   font-synthesis: none;
@@ -43,6 +44,7 @@
     --danger: #b2553e;
     --danger-bg: #f8e3dc;
     --danger-ink: #9c3d27;
+    --gain-ink: #356b2e;
     --capped-bg: #f3ead6;
     --grid: rgba(0, 0, 0, 0.025);
   }
@@ -62,6 +64,7 @@
   --danger: #b2553e;
   --danger-bg: #f8e3dc;
   --danger-ink: #9c3d27;
+  --gain-ink: #356b2e;
   --capped-bg: #f3ead6;
   --grid: rgba(0, 0, 0, 0.025);
 }
