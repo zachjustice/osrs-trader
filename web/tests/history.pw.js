@@ -301,6 +301,21 @@ test('a failed read labels only its own panel stale', async ({ page }) => {
   await expectAgreement(page, fixtures.flips_after_override.body.totals.profit)
 })
 
+test('a failed read after a filter change shows its own failure, not data from another range', async ({ page }) => {
+  await page.clock.setFixedTime(now)
+  const answers = api(page)
+  await open(page)
+  answers['/api/timeseries'] = fixtures.timeseries_too_large
+  await page.getByRole('button', { name: '7 days' }).click()
+  await expect(status(page)).toHaveText('Refresh partly failed. Stale: Daily profit and cashflow.')
+  await expect(page.getByRole('button', { name: '7 days' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(graph(page).getByRole('heading', { name: 'Daily profit and cashflow could not be loaded' })).toBeVisible()
+  await expect(graph(page).getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect(graphTotal(page)).toHaveCount(0)
+  await expect(page.locator('.stale-badge')).toHaveCount(0)
+  for (const name of ['flips', 'topItems', 'offers']) await expect(panel(page, name)).toBeVisible()
+})
+
 test('a view that never loaded offers its own retry while the others render', async ({ page }) => {
   const answers = api(page, { '/api/top-items': route => route.abort('internetdisconnected') })
   await page.goto('/history')

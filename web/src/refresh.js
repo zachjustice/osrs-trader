@@ -22,7 +22,12 @@ import { api } from './api.js'
 //                 response arrived), not any server time;
 //   error      -- the ApiError of the latest round's read, or null. A view
 //                 with both data and an error is stale: it shows what it last
-//                 received, and must say so.
+//                 received, and must say so;
+//   sources    -- the sources value that data was read under. A failed read
+//                 keeps the old data as stale only when it came from the
+//                 current sources (a plain Refresh, a re-resolved preset);
+//                 after a filter change it is dropped, so stale data is always
+//                 from the current sources and never a different range.
 // and for the round:
 //   running    -- a round is in flight;
 //   settled    -- at least one round has committed;
@@ -38,7 +43,7 @@ const resolve = sources => typeof sources === 'function' ? sources() : sources
 
 function initial(sources) {
   const panels = {}
-  for (const name of Object.keys(resolve(sources))) panels[name] = { data: null, receivedAt: null, error: null }
+  for (const name of Object.keys(resolve(sources))) panels[name] = { data: null, receivedAt: null, error: null, sources }
   return { panels, running: true, settled: false, failed: [] }
 }
 
@@ -64,9 +69,11 @@ export function useRefreshRound(sources) {
           const failed = []
           results.forEach((result, index) => {
             const name = names[index]
-            if (result.status === 'fulfilled') panels[name] = { ...result.value, error: null }
+            if (result.status === 'fulfilled') panels[name] = { ...result.value, error: null, sources }
             else {
-              panels[name] = { ...panels[name], error: result.reason }
+              panels[name] = panels[name].sources === sources
+                ? { ...panels[name], error: result.reason }
+                : { data: null, receivedAt: null, error: result.reason, sources }
               failed.push(name)
             }
           })
