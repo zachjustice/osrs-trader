@@ -1,51 +1,48 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, shapes } from '../api.js'
-import { useDisplay } from '../display.js'
+import { historyPath, interval, useHistoryFilters } from '../historyFilters.js'
 import { useRefreshRound } from '../refresh.js'
+import FilterBar from './FilterBar.jsx'
+import FlipLog from './FlipLog.jsx'
+import Graph from './Graph.jsx'
+import { counts, gp } from '../format.js'
+import { Missing, Panel, Time } from './HistoryPanel.jsx'
 import Notice from './Notice.jsx'
+import TopEarners from './TopEarners.jsx'
 
 // Ledger is the verified history page (issue #188): the signed-in Account's
 // Offer ledger from GET /api/offers, rendered as received -- every timestamp
 // with its milliseconds, every null shown as such rather than as zero or a
-// guess -- with a per-Offer override and a Refresh.
+// guess -- with a per-Offer override and a Refresh. Issue #189 adds the
+// derived views beside it: the daily profit and cashflow graph, Top Earners
+// and the Flip Log, read from GET /api/timeseries, /api/top-items and
+// /api/flips under the page's filters (historyFilters.js). The filters never
+// narrow the ledger itself.
 //
-// The page reads through one shared refresh round (refresh.js). Refresh, and
-// the reload after an override is saved, re-read only the Account's own
-// history GETs listed in sources; the history views of issue #189 join the
-// round by adding theirs. "Last received" is when the browser received the
-// data. A failed refresh keeps what was shown, labelled stale; a page that
-// has received nothing yet offers a retry instead.
+// The page reads through one shared refresh round (refresh.js). Refresh, a
+// changed filter, and the reload after an override is saved each re-read all
+// four of the Account's own history GETs together, with one interval, so the
+// views on screen always come from the same round and agree. "Last
+// received" is when the browser received the data. A failed read keeps what
+// that view showed, labelled stale -- that view only; a view that has
+// received nothing yet offers a retry instead.
 //
 // Setting or clearing an override is one CSRF-protected PUT
 // /api/overrides/{uuid}; on success the whole round reloads, so every view
 // reflects the server's classification rather than a local guess.
-//
-// Times are shown in the Account's selected timezone (display.js), keeping
-// their milliseconds, as Time.jsx does for the rest of the app.
 
-const sources = { offers: { path: '/api/offers', expect: shapes.offers } }
-const views = { offers: 'Offers' }
+const views = { offers: 'Offers', timeseries: 'Daily profit and cashflow', topItems: 'Top Earners', flips: 'Flip Log' }
 
-const counts = new Intl.NumberFormat()
-const gp = value => `${counts.format(value)} gp`
-const timeOptions = {
-  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
-}
-
-function Time({ ms }) {
-  const { timezone } = useDisplay()
-  const date = new Date(ms)
-  let text
-  try {
-    text = date.toLocaleString(undefined, { ...timeOptions, timeZone: timezone })
-  } catch {
-    text = date.toLocaleString(undefined, timeOptions)
+function sourcesFor(filters) {
+  return () => {
+    const bounds = interval(filters, Date.now())
+    return {
+      offers: { path: '/api/offers', expect: shapes.offers },
+      timeseries: { path: historyPath('/api/timeseries', bounds), expect: shapes.timeseries },
+      topItems: { path: historyPath('/api/top-items', bounds), expect: shapes.topItems },
+      flips: { path: historyPath('/api/flips', bounds, filters.item), expect: shapes.flips },
+    }
   }
-  return <time dateTime={date.toISOString()}>{text}</time>
-}
-
-function Missing({ children = 'Not recorded' }) {
-  return <span className="ledger-null">{children}</span>
 }
 
 const overrideLabels = { not_flip: 'Not a flip', force_flip: 'Force flip' }
@@ -134,36 +131,6 @@ function OfferTable({ offers, refreshing, refresh }) {
   </div>
 }
 
-function loadFailure(error) {
-  if (error.kind === 'network') return ['Connection lost', 'Flip could not be reached, so your Offers could not be loaded.']
-  return ['Offers could not be loaded', error.message]
-}
-
-function OffersPanel({ round }) {
-  const panel = round.panels.offers
-  if (panel.data === null) {
-    if (!panel.error) return <Notice>Loading your Offers…</Notice>
-    const [title, text] = loadFailure(panel.error)
-    return <section className="run-outcome run-failure" role="alert" aria-labelledby="offers-title">
-      <h2 id="offers-title">{title}</h2>
-      <p>{text}</p>
-      <button className="text-button" type="button" onClick={round.refresh} disabled={round.running}>{round.running ? 'Retrying…' : 'Retry'}</button>
-    </section>
-  }
-  const stale = panel.error !== null
-  return <section className={`ledger-panel ${stale ? 'is-stale' : ''}`} aria-labelledby="offers-title">
-    <header className="ledger-panel-head">
-      <h2 id="offers-title">Offers</h2>
-      {stale && <span className="stale-badge">Stale</span>}
-      <p className="received">Last received <Time ms={panel.receivedAt} /></p>
-    </header>
-    {stale && <p className="stale-note" role="alert">
-      The latest refresh of this view failed ({panel.error.message}). It still shows the Offers received at <Time ms={panel.receivedAt} />, which may be out of date.
-    </p>}
-    <OfferTable offers={panel.data} refreshing={round.running} refresh={round.refresh} />
-  </section>
-}
-
 function roundStatus(round) {
   if (round.running) return round.settled ? 'Refreshing…' : 'Loading your history…'
   if (round.failed.length === 0) return 'All views refreshed.'
@@ -172,17 +139,25 @@ function roundStatus(round) {
   return `Refresh partly failed. Stale: ${round.failed.map(name => views[name]).join(', ')}.`
 }
 
-export default function Ledger() {
+export default function Ledger({ session }) {
+  const [filters, setFilters] = useHistoryFilters(session.user.user_id)
+  const sources = useMemo(() => sourcesFor(filters), [filters])
   const round = useRefreshRound(sources)
+  const itemOptions = round.panels.topItems.data?.items.map(item => item.item_name) ?? []
+  const offers = round.panels.offers.data
   return <>
     <p className="eyebrow">Verified trading access</p>
     <h1 id="page-title">Offer history</h1>
-    <p className="detail">Every Offer in your Portfolio, as Flip last received it. Mark an Offer as not a flip, or force one to count as a flip, to change how your history is matched.</p>
+    <p className="detail">Your realized flips, daily cashflow and every Offer in your Portfolio, as Flip last received them. Mark an Offer as not a flip, or force one to count as a flip, to change how your history is matched.</p>
     <div className="refresh-bar">
       <button type="button" onClick={round.refresh} disabled={round.running}>{round.running && round.settled ? 'Refreshing…' : 'Refresh'}</button>
       <p className="refresh-status" role="status">{roundStatus(round)}</p>
       <p className="refresh-note">Flip only knows what the RuneLite Plugin has uploaded. Upload timing and the game&apos;s connection can delay changes, so a recent trade may take a while to appear.</p>
     </div>
-    <OffersPanel round={round} />
+    <FilterBar key={JSON.stringify(filters)} filters={filters} setFilters={setFilters} itemOptions={itemOptions} />
+    <Panel round={round} name="timeseries" title={views.timeseries} noun="cashflow">{data => <Graph timeseries={data} />}</Panel>
+    <Panel round={round} name="topItems" title={views.topItems} noun="top items">{data => <TopEarners topItems={data} />}</Panel>
+    <Panel round={round} name="flips" title={views.flips} noun="flips">{data => <FlipLog flips={data} offers={offers} item={filters.item} />}</Panel>
+    <Panel round={round} name="offers" title={views.offers} noun="Offers">{data => <OfferTable offers={data} refreshing={round.running} refresh={round.refresh} />}</Panel>
   </>
 }

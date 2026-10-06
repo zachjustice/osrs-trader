@@ -7,9 +7,12 @@ registered routes. `/login` and `/register` submit to the Account API;
 static notice that nothing links to. `/authorize` shows a read-only
 preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
-workspace. `/history` is the Offer ledger: the Account's Offers with
-per-Offer overrides and a Refresh that re-reads only the Account's own
-history APIs, through the shared refresh round in `src/refresh.js`.
+workspace. `/history` is the Account's history: the daily profit and
+cashflow graph, Top Earners and the Flip Log under range and item filters
+(`src/historyFilters.js`, millisecond half-open `start_ms`/`end_ms`, kept per
+Account in sessionStorage), and the Offer ledger with per-Offer overrides. One
+Refresh re-reads only the Account's own history APIs, all four together,
+through the shared refresh round in `src/refresh.js`.
 `/settings` edits Personal preferences and applies the Account's theme and
 timezone app-wide. `/account` is the Account overview with `/account/profile`,
 `/account/password` and `/account/email` forms behind it, and
@@ -36,7 +39,8 @@ server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_session_shell_test.go`, `recovery-responses.json` and
 `resend-responses.json` by `e2e/cli_web_recovery_pages_test.go`, `workspace-responses.json` by
 `e2e/cli_web_workspace_recommendations_test.go`, `ledger-responses.json` by
-`e2e/cli_web_ledger_test.go`, `preferences-responses.json` by
+`e2e/cli_web_ledger_test.go`, `history-responses.json` by
+`e2e/cli_web_history_views_test.go`, `preferences-responses.json` by
 `e2e/cli_web_settings_preferences_test.go`, `account-responses.json` by
 `e2e/cli_web_account_management_test.go` -- which also fails when the
 server stops answering exactly those bodies. After a deliberate server change,

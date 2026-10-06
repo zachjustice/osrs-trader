@@ -395,6 +395,17 @@ CSRF, a 404 for another Account's Offer, an empty Portfolio, and the pending
 Account the page restricts; it also pins the anonymous 303 to sign-in.
 Regenerate with `go test . -run TestWebLedgerPage -update`.
 
+`cli_web_history_views_test.go` (issue #189) produces
+`web/tests/fixtures/history-responses.json` for the same page's Flip Log,
+daily profit and cashflow graph, and Top Earners: one Account's flips with a
+null `standing_ms` and a null `roi`, the unknown-time `unrecognized_income`
+and `unrecognized_spend` totals, a half-open calendar-day `start_ms`/`end_ms`
+range (server in America/New_York, crossing 2026-03-08), an exact item filter,
+every view after an override, a 503 `timeseries_too_large`, and an empty
+Account. It pins that the three reads agree on realized profit and refuse the
+retired `start`/`end`. Regenerate with
+`go test . -run TestWebHistoryViews -update`.
+
 ## Re-running `tools/capture`
 
 `tools/capture` hits the **real** wiki API (`https://prices.runescape.wiki`)
