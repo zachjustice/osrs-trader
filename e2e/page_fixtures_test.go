@@ -11,7 +11,7 @@ package e2e
 // instead of passing in a mocked browser. After a deliberate change,
 // regenerate the files from the server itself:
 //
-//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations|TestWebSettingsPreferences' -update
+//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations|TestWebLedgerPage|TestWebSettingsPreferences' -update
 //
 // A later page adds its own fixtures by writing one journey that calls
 // newPageFixtures with a new file name, records what its page reads, and ends

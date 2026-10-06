@@ -340,10 +340,10 @@ Issue #33 (T6) adds the page-specific policies and makes `Admin` real. Missing
 authentication redirects only protected HTML navigation to `/login` with a
 validated same-origin relative `return_to`; APIs and Swagger's document keep
 JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
-`/account` and `/account/sessions`, while `/` requires verification. (Issue
-#184 later let `/` and issue #190's `/settings` serve their shell to a pending
-Account too, so the client can show verification guidance; their personal APIs
-stay verified-only.) Swagger's
+`/account` and `/account/sessions`, while `/` and issue #188's `/history`
+ledger require verification (their shells load for a pending Account, which
+the client shows verification guidance instead of personal data; issue #190's
+`/settings` does the same). Swagger's
 UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.
@@ -967,6 +967,15 @@ client than the browser that consented. It also pins the exact two-minute code
 deadline across a process restart under `FLIP_NOW`, and that a refused
 exchange -- wrong verifier, mismatched redirect, or a cookie-bearing caller --
 consumes nothing.
+`e2e/cli_web_plugin_dto_contract_test.go` (issue #166) is the guard between the
+server and the RuneLite Plugin's Java DTOs: it drives a compiled `flip web` as a
+bearer-authenticated Plugin and compares its recommendation, Quote, Decision and
+error bodies with the golden files in
+`runelite-plugin/src/test/resources/contract`, which the Plugin's own
+`PluginDtoContractTest` holds its DTOs to. A server response type, a golden body
+and a DTO therefore change together or not at all. The page suite has the
+equivalent guard in `e2e/cli_web_authorize_cold_start_test.go` (issue #98; see
+`e2e/README.md`).
 `e2e/harness/seed.go` keeps no copy of `internal/journal`'s schema (e2e is a
 separate module that cannot import `internal/journal`); it executes the golden
 file `internal/journal/testdata/schema_v{N}.sql`, which that package's own test

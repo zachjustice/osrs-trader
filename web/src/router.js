@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { routes } from './routes.js'
 
 // router.js is the app's whole client-side routing: the History API plus a
-// location snapshot React subscribes to. Seven fixed paths need no routing
+// location snapshot React subscribes to. Eight fixed paths need no routing
 // library. Every navigation, back/forward included, gets a new key, so a
 // protected page re-resolves the Account on each one rather than trusting
 // the route it came from.

@@ -388,6 +388,13 @@ and pending-Account 403 answers, and pins that the same Idempotency-Key with
 the identical body replays the stored run byte for byte. Regenerate with
 `go test . -run TestWebWorkspaceRecommendations -update`.
 
+`cli_web_ledger_test.go` (issue #188) produces `web/tests/fixtures/ledger-responses.json`
+for the `/history` Offer ledger: two Accounts holding the same uuid with
+different rows and conflicting overrides, an override set and cleared under
+CSRF, a 404 for another Account's Offer, an empty Portfolio, and the pending
+Account the page restricts; it also pins the anonymous 303 to sign-in.
+Regenerate with `go test . -run TestWebLedgerPage -update`.
+
 ## Re-running `tools/capture`
 
 `tools/capture` hits the **real** wiki API (`https://prices.runescape.wiki`)
