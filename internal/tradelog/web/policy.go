@@ -1,42 +1,11 @@
 package web
 
-// This file is the route-policy registry issue #28 (T1: Secure server entry
-// points and deny unclassified routes) builds. Every route this package
-// serves is registered through register(), which requires an explicit
-// RoutePolicy -- there is no bare s.mux.HandleFunc anywhere else in this
-// package, and register() panics on the zero value, so a route added
-// without a policy fails the moment any test builds a Server (every test
-// does, via NewServer/mustNewServer), not silently in production.
-//
-// s.Handler() (see web.go) is unchanged: the raw mux, no policy
-// enforcement, exactly what this package's own httptest-based regression
-// suite has always exercised -- that suite pins handler CORRECTNESS
-// (Account scoping, FIFO matching, tier semantics, ...), a different
-// concern from whether a caller is allowed to reach the handler at all.
-// SecureHandler() is the new, second entry point: it wraps the same mux
-// with the policy check, the canonical-origin/forwarded-header guard, and
-// the shared response headers, and is what cmd/flip/web.go binds to a real
-// listener. Nothing in this package's own test suite needs to change
-// because of it; new tests here and in e2e exercise SecureHandler()
-// directly to pin denial.
-//
-// T1 shipped with no session store, bearer-token verifier, or administrator
-// check, so every protected policy initially denied unconditionally.
-// Issue #29 (T2) supplies the first real Principal check -- authenticateBrowser,
-// backed by the Browser session store (sessions.go) -- and switches
-// PolicyBrowser over to it below. Issue #30
-// uses that Browser policy for session listing and targeted revocation.
-// Issue #31 (T4) makes PolicyVerifiedBrowser real for the owned Offer
-// ledger (GET /api/offers, GET /api/last-buy/{item_id},
-// PUT /api/overrides/{uuid}), whose handlers now read and write through the
-// CALLER's Principal (offers_api.go). Issue #33 makes the page policies and
-// administrator policy real for the approved page shells and Swagger.
-// PolicyPlugin authenticates a live bearer credential and checks its required
-// scope on every request. Issue #32 (T5) moved the derived-history reads
-// (GET /api/flips, GET /api/timeseries, GET /api/top-items) onto
-// PolicyVerifiedBrowser once their handlers scoped to the caller, and deleted
-// the unconditionally-denying PolicyVerifiedBrowserDeferred that had held them;
-// the only route that is still denied is one matching no registered pattern.
+// This file is the route-policy registry. Every route is registered through
+// register(), which requires an explicit RoutePolicy: there is no bare
+// s.mux.HandleFunc elsewhere in this package, and register() panics on the
+// zero value, so a route added without a policy fails as soon as any test
+// builds a Server rather than silently in production. A request matching no
+// registered pattern is denied.
 import (
 	"errors"
 	"fmt"
@@ -50,17 +19,15 @@ import (
 )
 
 // RoutePolicy is who may reach a route. The zero value (policyUnset) is
-// deliberately invalid -- every call to register() must name one of the
-// named policies below explicitly, matching the acceptance criterion that
-// one centralized registry requires an explicit policy for every route.
+// deliberately invalid, so every register() call names a policy.
 type RoutePolicy int
 
 const (
 	policyUnset RoutePolicy = iota
 
-	// PolicyPublic requires no login. A public handler must not infer
-	// account identity from request input (api.md's common rule) -- there
-	// is no session to read one from anyway in this build.
+	// PolicyPublic requires no login. A public handler never infers an
+	// Account from request input; when it acts on one, the token it redeems
+	// names it.
 	PolicyPublic
 
 	// PolicyBrowser requires a live browser cookie session and admits pending
@@ -75,24 +42,18 @@ const (
 
 	// PolicyVerifiedBrowser requires a live browser session AND a verified,
 	// active Account: a missing/expired/revoked/ineligible session is 401,
-	// and a valid but PENDING session is 403 email_verification_required
-	// (api.md step 03: "Personal trading APIs ... require an active verified
-	// account"). Both checks reload the current Account row on every request
+	// and a valid but PENDING session is 403 email_verification_required.
+	// Both checks reload the current Account row on every request
 	// (authenticateBrowser), so a verification or status change takes effect
 	// on the caller's next request without touching the session.
 	//
-	// A caller that clears both reaches the pattern's registered handler with
-	// its Principal attached to the request context, and that Principal --
-	// never Config.UserID, never anything parsed out of the request -- is the
-	// owner every personal repository the handler opens is scoped to (see
-	// journalForPrincipal in web.go). Issue #31 (T4) carries the owned Offer
-	// ledger: GET /api/offers, GET /api/last-buy/{item_id} and
-	// PUT /api/overrides/{uuid}; issue #32 (T5) the derived history:
-	// GET /api/flips, GET /api/timeseries and GET /api/top-items.
+	// The attached Principal -- never Config.UserID, never anything parsed
+	// out of the request -- is the owner every personal repository the
+	// handler opens is scoped to (journalForPrincipal in web.go).
 	PolicyVerifiedBrowser
 
 	// PolicyPlugin requires a bearer access token whose canonical scope
-	// includes the route's own required scope (issue #93, s.pluginScopes).
+	// includes the route's own required scope (s.pluginScopes).
 	// authorizePlugin hashes the presented token and reloads its access row,
 	// Plugin session, Linked device, and Account from CURRENT journal state
 	// on every request (journal.PluginCredentials.Authenticate) -- nothing
@@ -106,33 +67,23 @@ const (
 	// PolicyVerifiedBrowser's Browser Principal.
 	PolicyPlugin
 
-	// PolicyBrowserOrPlugin is GET /api/me's policy (api.md: "Browser; later
-	// Plugin"): a live Browser session OR a bearer access token, whichever
-	// credential the request presents -- checkCredentialConflict already
-	// refuses a request presenting both before this switch runs, so exactly
-	// one of the two branches below ever applies. It requires no particular
-	// Plugin scope: identity is not a capability, so any live Plugin session
-	// may look up its own. The handler tells the two apart through
-	// pluginAuthFromContext and answers auth_kind accordingly.
+	// PolicyBrowserOrPlugin admits a live Browser session OR a bearer access
+	// token, whichever the request presents; checkCredentialConflict has
+	// already refused a request presenting both. It requires no Plugin scope:
+	// identity is not a capability, so any live Plugin session may look up
+	// its own. Handlers tell the two apart through pluginAuthFromContext.
 	PolicyBrowserOrPlugin
 
-	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy
-	// (and issue #158's POST /api/recommendations and issue #163's POST
-	// /api/decisions, which add CSRF on the Browser branch only, through
-	// csrfUnlessPlugin):
-	// a verified, active Browser session OR a Plugin bearer token whose
-	// canonical scope includes the route's own required scope
-	// (s.pluginScopes, recorded by registerBrowserOrPluginScope). It is
-	// neither PolicyBrowserOrPlugin, which admits a Plugin of any scope, nor
-	// PolicyPlugin, which has no Browser alternative; widening either would
-	// loosen a route that relies on it. As there, checkCredentialConflict has
-	// already refused a request presenting both credentials, and a request
-	// carrying any Authorization header takes the bearer branch -- a
-	// malformed one is a 401, never a fall-through to the cookie. The Browser
-	// branch is authorizeVerified (a pending Account is 403), the Plugin
-	// branch authorizePlugin (current-state reload; 401 or 403
-	// insufficient_scope), and both attach the Account Principal the handler
-	// scopes to.
+	// PolicyBrowserOrPluginScope admits a verified, active Browser session OR
+	// a Plugin bearer whose canonical scope includes the route's required
+	// scope (s.pluginScopes, recorded by registerBrowserOrPluginScope). It is
+	// a policy of its own because widening PolicyBrowserOrPlugin (any scope)
+	// or PolicyPlugin (no Browser alternative) would loosen routes that rely
+	// on them. Any Authorization header selects the bearer branch -- a
+	// malformed one is 401, never a fall-through to the cookie. The Browser
+	// branch is authorizeVerified (pending is 403); the Plugin branch is
+	// authorizePlugin (401, or 403 insufficient_scope). Writes add CSRF on the
+	// Browser branch only (csrfUnlessPlugin).
 	PolicyBrowserOrPluginScope
 
 	// PolicyAdmin requires a verified, active Browser session with the current

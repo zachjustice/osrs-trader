@@ -346,7 +346,7 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .filter-problem { margin: 0; color: var(--danger-ink); font: 14px/1.45 Georgia, serif; }
 .history-total { margin: 18px 0 0; color: var(--ink); font: 16px/1.5 Georgia, serif; }
 .history-empty { margin: 18px 0 0; color: var(--body); font: 16px/1.5 Georgia, serif; }
-.gain { color: var(--gain); }
+.gain { color: var(--gain-ink); }
 .loss { color: var(--danger-ink); }
 .history-badge { display: inline-block; margin-left: 8px; border: 1px solid var(--gold); color: var(--gold-bright); padding: 2px 6px; font: 600 10px ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; vertical-align: middle; }
 .history-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 18px; margin: 18px 0 0; }
@@ -368,7 +368,7 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .graph-svg .axis-label { fill: var(--body); font: 12px ui-monospace, monospace; }
 .series-line { stroke-width: 2.5; }
 .series-profit { color: var(--gold-bright); stroke: var(--gold-bright); fill: var(--gold-bright); }
-.series-income { color: var(--gain); stroke: var(--gain); fill: var(--gain); }
+.series-income { color: var(--gain-ink); stroke: var(--gain-ink); fill: var(--gain-ink); }
 .series-spend { color: var(--danger-ink); stroke: var(--danger-ink); fill: var(--danger-ink); }
 .series-line.series-profit, .series-line.series-income, .series-line.series-spend { fill: none; }
 .flip-item th { white-space: normal; }
