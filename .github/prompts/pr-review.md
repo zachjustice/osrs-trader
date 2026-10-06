@@ -10,7 +10,7 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   description describe. Match each acceptance criterion to the code and the
   test that satisfy it. If something looks missing but the comments, documentation or the ticket explicitly defer
   it to a *different* issue, it is out of scope for this PR.
-- Standards: Whether it follows this repo's documented conventions- `AGENTS.md`,
+- Standards: Whether it follows this repo's documented conventions:
   `CONTRIBUTING.md`, package doc comments, ADRs under `docs/adr/` when the
   change touches scoring, filtering, allocation, or replay.
 - Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines

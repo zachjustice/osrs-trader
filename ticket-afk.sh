@@ -709,9 +709,7 @@ implement_prompt() {
   cat <<EOF
 Implement GitHub issue #$num in $REPO: "$title"
 
-Read the ticket first: \`gh issue view $num --repo $REPO --comments\`. Read
-AGENTS.md and, as it directs, docs/architecture.md before changing any package
-boundary, storage, configuration, web integration, or test seam.
+Read the ticket first: \`gh issue view $num --repo $REPO --comments\`.
 
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
@@ -1006,7 +1004,7 @@ run_ci_fix() {
 # CI fix pass
 
 PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
-\`$BASE_BRANCH\`). Read AGENTS.md first. Make CI green.
+\`$BASE_BRANCH\`). Make CI green.
 
 The failing job's log tail is below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
