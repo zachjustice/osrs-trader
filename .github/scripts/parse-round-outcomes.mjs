@@ -17,20 +17,33 @@ import { pathToFileURL } from "node:url";
 
 // Lax on purpose: the block may be fenced, and the agent's prose may continue
 // after it. Only the bracketed array is parsed.
-const OUTCOMES_RE = /OUTCOMES:\s*(?:```(?:json)?\s*)?(\[[\s\S]*?\])/g;
+const OUTCOMES_RE = /OUTCOMES:\s*(?:```(?:json)?\s*)?\[/g;
 
 const MISSING_NOTE = "The agent's report did not cover this finding.";
+
+// A note can itself hold a `]` (`panels[name].path`), so the array's end is not
+// the first `]` after it: try each one in turn until the slice parses. Prose
+// after the block can never complete the array, because the shortest slice that
+// parses wins.
+function arrayAt(transcript, start) {
+  for (let end = transcript.indexOf("]", start); end !== -1; end = transcript.indexOf("]", end + 1)) {
+    try {
+      const candidate = JSON.parse(transcript.slice(start, end + 1));
+      if (Array.isArray(candidate)) return candidate;
+    } catch {
+      // Not the end yet, or not JSON at all; keep extending.
+    }
+  }
+  return null;
+}
 
 function lastReportedArray(transcript) {
   let parsed = [];
   for (const match of transcript.matchAll(OUTCOMES_RE)) {
-    try {
-      const candidate = JSON.parse(match[1]);
-      if (Array.isArray(candidate)) parsed = candidate;
-    } catch {
-      // A malformed block is not a report. Keep whatever earlier block parsed,
-      // and let any finding it fails to cover default to failed below.
-    }
+    // A malformed block is not a report. Keep whatever earlier block parsed,
+    // and let any finding it fails to cover default to failed below.
+    const candidate = arrayAt(transcript, match.index + match[0].length - 1);
+    if (candidate) parsed = candidate;
   }
   return parsed;
 }

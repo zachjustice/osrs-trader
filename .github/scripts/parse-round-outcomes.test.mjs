@@ -34,6 +34,20 @@ test("parseRoundOutcomes: a fenced OUTCOMES block is read too", () => {
   assert.deepEqual(outcomes.map((entry) => entry.outcome), ["fixed", "fixed"]);
 });
 
+// PR #218: a note naming `panels[name].path` ended the old lazy match at the
+// first `]`, the block failed to parse, and a finished fix was routed to a human.
+test("parseRoundOutcomes: brackets inside a note do not end the block", () => {
+  const outcomes = parseRoundOutcomes(
+    report([
+      { threadId: "thread-a", outcome: "fixed", note: "keep data when panels[name].path === round[name].path" },
+      { threadId: "thread-b", outcome: "fixed", note: "see [the doc] and [x]" },
+    ]) + "\nTrailing prose with [brackets] of its own.\n",
+    IDS,
+  );
+  assert.deepEqual(outcomes.map((entry) => entry.outcome), ["fixed", "fixed"]);
+  assert.equal(outcomes[0].note, "keep data when panels[name].path === round[name].path");
+});
+
 // The whole point of defaulting rather than erroring: a finding the agent
 // silently dropped must land on a human, not be quietly resolved as fixed and
 // not crash the driver mid-round.
