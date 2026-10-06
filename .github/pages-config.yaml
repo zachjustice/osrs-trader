@@ -15,6 +15,8 @@ blacklist_ids:                 # operator-excluded: non-improvable 1-gp queues
   - 556                       # Air rune
   - 557                       # Earth rune
   - 27616                     # Ancient essence
+  - 13190                     # Old school bond
+  - 558                       # Mind Rune
 user_agent: osrs-trader-pages/1.0 - https://github.com/zachjustice/osrs-trader
 db_path: data/market.db
 journal_path: data/journal.db
