@@ -285,10 +285,10 @@ func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testi
 	}
 }
 
-// TestPluginDevicesRevokeIsOwnerScopedAndIdempotent pins the ownership
-// boundary and the idempotent-tombstone contract shared with every other
-// revocation in this package.
-func TestPluginDevicesRevokeIsOwnerScopedAndIdempotent(t *testing.T) {
+// TestPluginDevicesRevokeIsOwnerScoped pins the ownership boundary and
+// issue #192's contract that an already-revoked device is refused like a
+// missing one, leaving its original tombstone in place.
+func TestPluginDevicesRevokeIsOwnerScoped(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
@@ -306,8 +306,8 @@ func TestPluginDevicesRevokeIsOwnerScopedAndIdempotent(t *testing.T) {
 	if err := alice.PluginDevices().Revoke(ctx, "device-a", 5_000); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); err != nil {
-		t.Fatalf("Revoke (already revoked) = %v, want idempotent success", err)
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); !errors.Is(err, ErrNoSuchLinkedDevice) {
+		t.Fatalf("Revoke(already revoked) = %v, want ErrNoSuchLinkedDevice", err)
 	}
 	list, err := alice.PluginDevices().List(ctx)
 	if err != nil {

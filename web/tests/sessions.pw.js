@@ -2,11 +2,13 @@ import { expect, fulfill, loadFixtures, test } from './support.js'
 
 // The session and Linked-device pages (issue #192). Every /api/** response is
 // a live server response recorded by e2e/cli_web_account_sessions_test.go
-// (account-sessions-responses.json) or by the shell journey
-// (session-responses.json); see support.js. Regenerate them there with
-// -update; never edit them by hand.
+// (account-sessions-responses.json), by the shell journey
+// (session-responses.json), or -- for the one generic 500 the server can be
+// made to return -- by the workspace journey (workspace-responses.json); see
+// support.js. Regenerate them there with -update; never edit them by hand.
 const shell = loadFixtures('session-responses')
 const fixtures = loadFixtures('account-sessions-responses')
+const serverError = loadFixtures('workspace-responses').recommendations_failed
 const origin = 'http://127.0.0.1:5174'
 const sessionPath = id => `/api/sessions/${id}`
 const devicePath = id => `/api/devices/${id}`
@@ -176,12 +178,26 @@ test('cancelling a device revocation sends nothing, and a 404 is shown as alread
 })
 
 test('a failed list or revocation is reported without losing the page', async ({ page }) => {
-  const { answers } = api(page, { devices: { status: 500, body: { code: 'internal', detail: 'x' } } })
+  const { answers, deletes, count } = api(page, { devices: serverError, deletes: { [devicePath('device-laptop')]: serverError } })
   await page.goto('/account/devices')
   await expect(page.getByText('Something went wrong. Try again.')).toBeVisible()
+  await expect(page.getByText(serverError.body.detail)).toHaveCount(0)
   answers.devices = fixtures.devices
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(deviceRows(page)).toHaveCount(1)
+
+  const before = { sessions: count('GET /api/sessions'), devices: count('GET /api/devices') }
+  await revokeRow(deviceRows(page).first())
+  await page.getByRole('button', { name: 'Confirm revoke' }).click()
+  await expect.poll(deletes).toEqual([`DELETE ${devicePath('device-laptop')}`])
+  await expect(page.getByText('Something went wrong. Try again.')).toBeVisible()
+  await expect(page.getByText(serverError.body.detail)).toHaveCount(0)
+  await expect(page.getByText('That device is already gone.')).toHaveCount(0)
+  await expect(deviceRows(page)).toHaveCount(1)
+  await expect(deviceRows(page)).toContainText('Active')
+  await expect(deviceRows(page).getByRole('button', { name: /^Revoke/ })).toBeVisible()
+  expect(count('GET /api/sessions')).toBe(before.sessions)
+  expect(count('GET /api/devices')).toBe(before.devices)
 })
 
 test('no token-like value reaches the DOM, browser storage or the console', async ({ page }) => {
@@ -212,9 +228,8 @@ test('the pages are reachable from the header and work from the keyboard', async
   await button.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Cancel' })).toBeFocused()
-  await page.keyboard.press('Tab')
-  await expect(page.getByRole('button', { name: 'Confirm revoke' })).toBeFocused().catch(() => {})
-  await page.getByRole('button', { name: 'Confirm revoke' }).focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: 'Confirm revoke' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect.poll(deletes).toHaveLength(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)

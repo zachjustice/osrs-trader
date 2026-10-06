@@ -12,8 +12,8 @@ package e2e
 // current) and a Plugin session labelled with its Linked device's untrusted
 // name; revoking another session leaves the rest; a repeated revocation is a
 // non-disclosing 404; revoking the Linked device ends its Plugin session but
-// keeps the device listed as revoked; revoking the current Browser session
-// ends it. No body carries a token, digest or family internal.
+// keeps the device listed as revoked, and revoking it again is the same 404;
+// revoking the current Browser session ends it. No body carries a token, digest or family internal.
 //
 // Session and device ids and every timestamp differ on each run, so they are
 // recorded as fixed stand-ins (stabilizeAccountBody).
@@ -164,7 +164,7 @@ func TestWebAccountSessionsAndDevicesPages(t *testing.T) {
 
 	// The Linked device: its Plugin session ends, the device stays listed.
 	revoke("device_revoked", deleteDevice(deviceID), http.StatusNoContent)
-	revoke("device_gone", deleteDevice("missing-device-id"), http.StatusNotFound)
+	revoke("device_gone", deleteDevice(deviceID), http.StatusNotFound)
 	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusUnauthorized {
 		t.Fatalf("bearer after device revoke = %d: %s", status, body)
 	}

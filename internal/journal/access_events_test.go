@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -183,9 +184,10 @@ func TestDeviceRevocationEventCommitsAndRollsBack(t *testing.T) {
 				t.Errorf("session tombstone = %v/%v", sessionRevoked, err)
 			}
 			assertAccessRevocationEvent(t, j, EventTypePluginDeviceRevoked, "alice", "device_id", "device-a", 5_000)
-			if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); err != nil || countEventsOfType(t, j, EventTypePluginDeviceRevoked) != 1 {
-				t.Errorf("repeat device revoke = %v; event count changed", err)
+			if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); !errors.Is(err, ErrNoSuchLinkedDevice) || countEventsOfType(t, j, EventTypePluginDeviceRevoked) != 1 {
+				t.Errorf("repeat device revoke = %v, want ErrNoSuchLinkedDevice and one event", err)
 			}
+			assertAccessRevocationEvent(t, j, EventTypePluginDeviceRevoked, "alice", "device_id", "device-a", 5_000)
 		})
 	}
 }
