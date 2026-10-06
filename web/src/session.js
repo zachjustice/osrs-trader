@@ -72,6 +72,14 @@ export function isCurrent(captured) {
   return captured.generation === state.generation && captured.userId === (state.user?.user_id ?? null)
 }
 
+// A page the browser puts into its back/forward cache keeps nothing of its
+// Account: the generation ends as the page is hidden, so the frozen page
+// holds only the loading state, and a restored one resolves the Account
+// again like any other navigation (router.js).
+addEventListener('pagehide', event => {
+  if (event.persisted) flushSync(() => newGeneration())
+})
+
 // expire handles an involuntary sign-out (any 401): the Account is cleared
 // and the browser goes to sign-in, keeping the current path when it is safe
 // to return to.

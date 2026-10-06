@@ -350,7 +350,7 @@ test('an override set in the ledger reaches the Flip Log, graph and Top Earners'
   await expect(graph(page).locator('.graph-totals div').filter({ hasText: 'Non-flip income' }).locator('dd')).toHaveText(gp(sum(days, 'non_flip_income')))
 })
 
-test('filters persist across Refresh, in-app navigation and a reload', async ({ page, apiRequests }) => {
+test('filters persist across Refresh and in-app navigation, but never reach browser storage', async ({ page, apiRequests }) => {
   await page.clock.setFixedTime(now)
   api(page, { '/api/preferences': route => route.abort() })
   await open(page)
@@ -390,9 +390,14 @@ test('filters persist across Refresh, in-app navigation and a reload', async ({ 
   await page.goForward()
   await expectFiltered(before)
 
+  // Filters are kept in memory only (issue #194), so a reload starts over.
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
   before = apiRequests.length
   await page.reload()
-  await expectFiltered(before)
+  await expect(status(page)).toHaveText('All views refreshed.')
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByLabel(/^Item/)).toHaveValue('')
+  expect(reads(apiRequests, before).every(read => Object.keys(read.query).length === 0)).toBe(true)
 })
 
 test('another Account starts with no filters', async ({ page, apiRequests }) => {
