@@ -1,0 +1,902 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "flips": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 950,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772809200789,
+              "buy_cost": 950,
+              "buy_posted_at_ms": 1772805600456,
+              "buy_price": 95,
+              "buy_uuid": "views-fire-buy",
+              "item_id": 554,
+              "item_name": "Fire rune",
+              "profit": 1990,
+              "qty": 10,
+              "sell_completed_at_ms": 1772992800000,
+              "sell_price": 300,
+              "sell_revenue_net": 2940,
+              "sell_uuid": "views-fire-sell",
+              "standing_ms": 187199544,
+              "tax": 60
+            }
+          ],
+          "profit": 1990,
+          "qty": 10,
+          "tax": 60
+        },
+        {
+          "buy_cost": 1000,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1773061200000,
+              "buy_cost": 1000,
+              "buy_posted_at_ms": null,
+              "buy_price": 200,
+              "buy_uuid": "views-nature-buy",
+              "item_id": 561,
+              "item_name": "Nature rune",
+              "profit": 275,
+              "qty": 5,
+              "sell_completed_at_ms": 1773115200000,
+              "sell_price": 260,
+              "sell_revenue_net": 1275,
+              "sell_uuid": "views-nature-sell",
+              "standing_ms": null,
+              "tax": 25
+            }
+          ],
+          "profit": 275,
+          "qty": 5,
+          "tax": 25
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772888400000,
+              "buy_cost": 0,
+              "buy_posted_at_ms": null,
+              "buy_price": 0,
+              "buy_uuid": "views-free-buy",
+              "item_id": 563,
+              "item_name": "Law <img src=x onerror=alert(189)> rune",
+              "profit": 196,
+              "qty": 2,
+              "sell_completed_at_ms": 1773072000000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "views-free-sell",
+              "standing_ms": null,
+              "tax": 4
+            }
+          ],
+          "profit": 196,
+          "qty": 2,
+          "tax": 4
+        }
+      ],
+      "totals": {
+        "buy_cost": 1950,
+        "lot_count": 3,
+        "profit": 2461,
+        "qty": 17,
+        "tax": 89
+      }
+    }
+  },
+  "flips_after_override": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 1000,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1773061200000,
+              "buy_cost": 1000,
+              "buy_posted_at_ms": null,
+              "buy_price": 200,
+              "buy_uuid": "views-nature-buy",
+              "item_id": 561,
+              "item_name": "Nature rune",
+              "profit": 275,
+              "qty": 5,
+              "sell_completed_at_ms": 1773115200000,
+              "sell_price": 260,
+              "sell_revenue_net": 1275,
+              "sell_uuid": "views-nature-sell",
+              "standing_ms": null,
+              "tax": 25
+            }
+          ],
+          "profit": 275,
+          "qty": 5,
+          "tax": 25
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772888400000,
+              "buy_cost": 0,
+              "buy_posted_at_ms": null,
+              "buy_price": 0,
+              "buy_uuid": "views-free-buy",
+              "item_id": 563,
+              "item_name": "Law <img src=x onerror=alert(189)> rune",
+              "profit": 196,
+              "qty": 2,
+              "sell_completed_at_ms": 1773072000000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "views-free-sell",
+              "standing_ms": null,
+              "tax": 4
+            }
+          ],
+          "profit": 196,
+          "qty": 2,
+          "tax": 4
+        }
+      ],
+      "totals": {
+        "buy_cost": 1000,
+        "lot_count": 2,
+        "profit": 471,
+        "qty": 7,
+        "tax": 29
+      }
+    }
+  },
+  "flips_empty": {
+    "status": 200,
+    "body": {
+      "items": [],
+      "totals": {
+        "buy_cost": 0,
+        "lot_count": 0,
+        "profit": 0,
+        "qty": 0,
+        "tax": 0
+      }
+    }
+  },
+  "flips_item": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 950,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772809200789,
+              "buy_cost": 950,
+              "buy_posted_at_ms": 1772805600456,
+              "buy_price": 95,
+              "buy_uuid": "views-fire-buy",
+              "item_id": 554,
+              "item_name": "Fire rune",
+              "profit": 1990,
+              "qty": 10,
+              "sell_completed_at_ms": 1772992800000,
+              "sell_price": 300,
+              "sell_revenue_net": 2940,
+              "sell_uuid": "views-fire-sell",
+              "standing_ms": 187199544,
+              "tax": 60
+            }
+          ],
+          "profit": 1990,
+          "qty": 10,
+          "tax": 60
+        }
+      ],
+      "totals": {
+        "buy_cost": 950,
+        "lot_count": 1,
+        "profit": 1990,
+        "qty": 10,
+        "tax": 60
+      }
+    }
+  },
+  "flips_range": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 950,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772809200789,
+              "buy_cost": 950,
+              "buy_posted_at_ms": 1772805600456,
+              "buy_price": 95,
+              "buy_uuid": "views-fire-buy",
+              "item_id": 554,
+              "item_name": "Fire rune",
+              "profit": 1990,
+              "qty": 10,
+              "sell_completed_at_ms": 1772992800000,
+              "sell_price": 300,
+              "sell_revenue_net": 2940,
+              "sell_uuid": "views-fire-sell",
+              "standing_ms": 187199544,
+              "tax": 60
+            }
+          ],
+          "profit": 1990,
+          "qty": 10,
+          "tax": 60
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772888400000,
+              "buy_cost": 0,
+              "buy_posted_at_ms": null,
+              "buy_price": 0,
+              "buy_uuid": "views-free-buy",
+              "item_id": 563,
+              "item_name": "Law <img src=x onerror=alert(189)> rune",
+              "profit": 196,
+              "qty": 2,
+              "sell_completed_at_ms": 1773072000000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "views-free-sell",
+              "standing_ms": null,
+              "tax": 4
+            }
+          ],
+          "profit": 196,
+          "qty": 2,
+          "tax": 4
+        }
+      ],
+      "totals": {
+        "buy_cost": 950,
+        "lot_count": 2,
+        "profit": 2186,
+        "qty": 12,
+        "tax": 64
+      }
+    }
+  },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Fixture",
+        "email": "history-views@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18918918-9189-4189-8189-000000000189"
+      }
+    }
+  },
+  "me_other": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Fixture",
+        "email": "history-views-other@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18918918-9189-4189-8189-0000000001b9"
+      }
+    }
+  },
+  "offers": {
+    "status": 200,
+    "body": [
+      {
+        "completed_at_ms": 1773244800000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 560,
+        "item_name": "Death rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 500,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-loot"
+      },
+      {
+        "completed_at_ms": 1773115200000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 561,
+        "item_name": "Nature rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 260,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-nature-sell"
+      },
+      {
+        "completed_at_ms": 1773072000000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 563,
+        "item_name": "Law <img src=x onerror=alert(189)> rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 100,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-free-sell"
+      },
+      {
+        "completed_at_ms": 1773061200000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 561,
+        "item_name": "Nature rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 200,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-nature-buy"
+      },
+      {
+        "completed_at_ms": 1772992800000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 554,
+        "item_name": "Fire rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 300,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-fire-sell"
+      },
+      {
+        "completed_at_ms": 1772924400000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 565,
+        "item_name": "Blood rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 400,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-keep"
+      },
+      {
+        "completed_at_ms": 1772888400000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 563,
+        "item_name": "Law <img src=x onerror=alert(189)> rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 0,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": 0,
+        "state": "BOUGHT",
+        "uuid": "views-free-buy"
+      },
+      {
+        "completed_at_ms": null,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 564,
+        "item_name": "Cosmic rune",
+        "override": null,
+        "posted_at_ms": 1772888400000,
+        "price": 45,
+        "qty_filled": 3,
+        "qty_total": 3,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-unknown-buy"
+      },
+      {
+        "completed_at_ms": 1772809200789,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 554,
+        "item_name": "Fire rune",
+        "override": null,
+        "posted_at_ms": 1772805600456,
+        "price": 100,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": null,
+        "spent": 950,
+        "state": "BOUGHT",
+        "uuid": "views-fire-buy"
+      },
+      {
+        "completed_at_ms": null,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 562,
+        "item_name": "Chaos rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 300,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-unknown-sell"
+      }
+    ]
+  },
+  "offers_after_override": {
+    "status": 200,
+    "body": [
+      {
+        "completed_at_ms": 1773244800000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 560,
+        "item_name": "Death rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 500,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-loot"
+      },
+      {
+        "completed_at_ms": 1773115200000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 561,
+        "item_name": "Nature rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 260,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-nature-sell"
+      },
+      {
+        "completed_at_ms": 1773072000000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 563,
+        "item_name": "Law <img src=x onerror=alert(189)> rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 100,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-free-sell"
+      },
+      {
+        "completed_at_ms": 1773061200000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 561,
+        "item_name": "Nature rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 200,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-nature-buy"
+      },
+      {
+        "completed_at_ms": 1772992800000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 554,
+        "item_name": "Fire rune",
+        "override": "not_flip",
+        "posted_at_ms": null,
+        "price": 300,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-fire-sell"
+      },
+      {
+        "completed_at_ms": 1772924400000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 565,
+        "item_name": "Blood rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 400,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-keep"
+      },
+      {
+        "completed_at_ms": 1772888400000,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 563,
+        "item_name": "Law <img src=x onerror=alert(189)> rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 0,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": 0,
+        "state": "BOUGHT",
+        "uuid": "views-free-buy"
+      },
+      {
+        "completed_at_ms": null,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 564,
+        "item_name": "Cosmic rune",
+        "override": null,
+        "posted_at_ms": 1772888400000,
+        "price": 45,
+        "qty_filled": 3,
+        "qty_total": 3,
+        "slot": null,
+        "spent": null,
+        "state": "BOUGHT",
+        "uuid": "views-unknown-buy"
+      },
+      {
+        "completed_at_ms": 1772809200789,
+        "imported_at_ms": 1772000000123,
+        "is_buy": true,
+        "item_id": 554,
+        "item_name": "Fire rune",
+        "override": null,
+        "posted_at_ms": 1772805600456,
+        "price": 100,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": null,
+        "spent": 950,
+        "state": "BOUGHT",
+        "uuid": "views-fire-buy"
+      },
+      {
+        "completed_at_ms": null,
+        "imported_at_ms": 1772000000123,
+        "is_buy": false,
+        "item_id": 562,
+        "item_name": "Chaos rune",
+        "override": null,
+        "posted_at_ms": null,
+        "price": 300,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": null,
+        "spent": null,
+        "state": "SOLD",
+        "uuid": "views-unknown-sell"
+      }
+    ]
+  },
+  "offers_empty": {
+    "status": 200,
+    "body": []
+  },
+  "override_set": {
+    "status": 200,
+    "body": {
+      "override": "not_flip",
+      "uuid": "views-fire-sell"
+    }
+  },
+  "timeseries": {
+    "status": 200,
+    "body": {
+      "days": [
+        {
+          "date": "2026-03-07",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 400
+        },
+        {
+          "date": "2026-03-08",
+          "flip_profit": 1990,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-09",
+          "flip_profit": 196,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-10",
+          "flip_profit": 275,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-11",
+          "flip_profit": 0,
+          "non_flip_income": 490,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 588,
+      "unrecognized_spend": 135
+    }
+  },
+  "timeseries_after_override": {
+    "status": 200,
+    "body": {
+      "days": [
+        {
+          "date": "2026-03-06",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 1000
+        },
+        {
+          "date": "2026-03-07",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 400
+        },
+        {
+          "date": "2026-03-08",
+          "flip_profit": 0,
+          "non_flip_income": 2940,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-09",
+          "flip_profit": 196,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-10",
+          "flip_profit": 275,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-11",
+          "flip_profit": 0,
+          "non_flip_income": 490,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 588,
+      "unrecognized_spend": 135
+    }
+  },
+  "timeseries_empty": {
+    "status": 200,
+    "body": {
+      "days": [],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  "timeseries_range": {
+    "status": 200,
+    "body": {
+      "days": [
+        {
+          "date": "2026-03-07",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 400
+        },
+        {
+          "date": "2026-03-08",
+          "flip_profit": 1990,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-09",
+          "flip_profit": 196,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 588,
+      "unrecognized_spend": 135
+    }
+  },
+  "timeseries_too_large": {
+    "status": 503,
+    "body": {
+      "code": "timeseries_too_large",
+      "detail": "The requested series is larger than this server returns (at most 10000 days, through year 9999); narrow start_ms and end_ms."
+    }
+  },
+  "top_items": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 950,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "lot_count": 1,
+          "profit": 1990,
+          "profit_per_unit": 199,
+          "qty": 10,
+          "roi": 2.094736842105263,
+          "tax": 60
+        },
+        {
+          "buy_cost": 1000,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "lot_count": 1,
+          "profit": 275,
+          "profit_per_unit": 55,
+          "qty": 5,
+          "roi": 0.275,
+          "tax": 25
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "profit": 196,
+          "profit_per_unit": 98,
+          "qty": 2,
+          "roi": null,
+          "tax": 4
+        }
+      ]
+    }
+  },
+  "top_items_after_override": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 1000,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "lot_count": 1,
+          "profit": 275,
+          "profit_per_unit": 55,
+          "qty": 5,
+          "roi": 0.275,
+          "tax": 25
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "profit": 196,
+          "profit_per_unit": 98,
+          "qty": 2,
+          "roi": null,
+          "tax": 4
+        }
+      ]
+    }
+  },
+  "top_items_empty": {
+    "status": 200,
+    "body": {
+      "items": []
+    }
+  },
+  "top_items_range": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "buy_cost": 950,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "lot_count": 1,
+          "profit": 1990,
+          "profit_per_unit": 199,
+          "qty": 10,
+          "roi": 2.094736842105263,
+          "tax": 60
+        },
+        {
+          "buy_cost": 0,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(189)> rune",
+          "lot_count": 1,
+          "profit": 196,
+          "profit_per_unit": 98,
+          "qty": 2,
+          "roi": null,
+          "tax": 4
+        }
+      ]
+    }
+  }
+}

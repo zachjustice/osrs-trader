@@ -4,7 +4,12 @@ import { api } from './api.js'
 // refresh.js is the history page's shared refresh round (issue #188). Every
 // view on the page names its read in one sources object --
 // { name: { path, expect } }, each an owned GET of the signed-in Account's
-// history -- and one round re-reads all of them together. Nothing here can
+// history -- and one round re-reads all of them together. sources may
+// instead be a function returning that object, called once as each round
+// starts, so paths that depend on the time (a "last 7 days" filter, issue
+// #189) are resolved once per round and every view reads the same interval.
+// Its names must not change between calls; a new sources value (a changed
+// filter) starts a new round. Nothing here can
 // import, name a file path, or ask the server to scan anything: a round is
 // only those GETs, through api.js, so they carry the browser's cookies and
 // never an Authorization header.
@@ -29,9 +34,11 @@ import { api } from './api.js'
 // a round ended by the Account generation (aborted, or a 401 that signed the
 // browser out) commits nothing: the page is about to be dropped with it.
 
+const resolve = sources => typeof sources === 'function' ? sources() : sources
+
 function initial(sources) {
   const panels = {}
-  for (const name of Object.keys(sources)) panels[name] = { data: null, receivedAt: null, error: null }
+  for (const name of Object.keys(resolve(sources))) panels[name] = { data: null, receivedAt: null, error: null }
   return { panels, running: true, settled: false, failed: [] }
 }
 
@@ -44,8 +51,9 @@ export function useRefreshRound(sources) {
     const controller = new AbortController()
     active.current = controller
     setState(current => current.running ? current : { ...current, running: true })
-    const names = Object.keys(sources)
-    Promise.allSettled(names.map(name => api.get(sources[name].path, sources[name].expect, { signal: controller.signal })
+    const round = resolve(sources)
+    const names = Object.keys(round)
+    Promise.allSettled(names.map(name => api.get(round[name].path, round[name].expect, { signal: controller.signal })
       .then(data => ({ data, receivedAt: Date.now() }))))
       .then(results => {
         if (active.current !== controller) return

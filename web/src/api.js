@@ -108,6 +108,10 @@ export const shapes = {
     typeof value.live_capped === 'boolean' && (value.rejected === null || isString(value.rejected)),
   offers: value => Array.isArray(value) && value.every(isOffer),
   override: value => isObject(value) && isString(value.uuid) && isOverride(value.override),
+  flips: value => isObject(value) && Array.isArray(value.items) && value.items.every(isFlipItem) && isTotals(value.totals),
+  timeseries: value => isObject(value) && Array.isArray(value.days) && value.days.every(isDay) &&
+    ['unrecognized_income', 'unrecognized_spend'].every(key => Number.isSafeInteger(value[key])),
+  topItems: value => isObject(value) && Array.isArray(value.items) && value.items.every(isTopItem),
   recommendation: value => isObject(value) && isString(value.user_id) &&
     ['recommendation_id', 'score_generated_at_ms', 'requested_at_ms', 'horizon_minutes', 'preferences_version',
       'remaining_gold', 'remaining_slots', 'open_offers'].every(key => Number.isSafeInteger(value[key])) &&
@@ -122,6 +126,16 @@ const isOffer = value => isObject(value) && isString(value.uuid) && value.uuid !
   typeof value.is_buy === 'boolean' && isString(value.state) && isOverride(value.override) &&
   ['item_id', 'price', 'qty_filled', 'qty_total', 'imported_at_ms'].every(key => Number.isSafeInteger(value[key])) &&
   ['slot', 'completed_at_ms', 'posted_at_ms', 'spent'].every(key => isNullableInteger(value[key]))
+const isTotals = value => isObject(value) && ['qty', 'profit', 'buy_cost', 'tax', 'lot_count'].every(key => Number.isSafeInteger(value[key]))
+const isLot = value => isObject(value) && isString(value.item_name) && isString(value.buy_uuid) && isString(value.sell_uuid) &&
+  ['item_id', 'qty', 'buy_price', 'sell_price', 'sell_completed_at_ms', 'buy_cost', 'tax', 'sell_revenue_net', 'profit'].every(key => Number.isSafeInteger(value[key])) &&
+  ['buy_posted_at_ms', 'buy_completed_at_ms', 'standing_ms'].every(key => isNullableInteger(value[key]))
+const isFlipItem = value => isTotals(value) && Number.isSafeInteger(value.item_id) && isString(value.item_name) &&
+  Array.isArray(value.lots) && value.lots.every(isLot)
+const isDay = value => isObject(value) && isString(value.date) && /^\d{4}-\d{2}-\d{2}$/.test(value.date) &&
+  ['flip_profit', 'non_flip_income', 'non_flip_spend'].every(key => Number.isSafeInteger(value[key]))
+const isTopItem = value => isTotals(value) && Number.isSafeInteger(value.item_id) && isString(value.item_name) &&
+  ['roi', 'profit_per_unit'].every(key => value[key] === null || isNumber(value[key]))
 const isSuggestion = value => isObject(value) && isPositiveInteger(value.item_id) && isString(value.name) &&
   ['buy', 'sell', 'qty', 'full_qty', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
   ['net_unit', 'e_profit', 'score'].every(key => isNumber(value[key])) &&

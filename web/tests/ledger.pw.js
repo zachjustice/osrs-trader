@@ -7,6 +7,9 @@ import { expect, fulfill, held, loadFixtures, paths, test } from './support.js'
 // Regenerate them there with -update; never edit them by hand.
 const fixtures = loadFixtures('ledger-responses')
 const session = loadFixtures('session-responses')
+// The page's derived views (issue #189) read their own recorded responses;
+// here they answer with an empty history, and history.pw.js covers them.
+const history = loadFixtures('history-responses')
 const offers = fixtures.offers.body
 const foreign = fixtures.offers_other.body
 const origin = 'http://127.0.0.1:5174'
@@ -18,19 +21,24 @@ const rows = page => table(page).locator('tbody tr')
 const row = (page, uuid) => rows(page).filter({ hasText: uuid })
 const refresh = page => page.getByRole('button', { name: 'Refresh' })
 const status = page => page.locator('.refresh-status')
-const received = page => page.locator('.received time')
+const offersPanel = page => page.locator('[data-panel="offers"]')
+const received = page => offersPanel(page).locator('.received time')
 
 const counts = new Intl.NumberFormat('en-US')
 const gp = value => `${counts.format(value)} gp`
 
 // The owned reads a refresh round may send; nothing else.
-const ownedReads = new Set(['/api/offers'])
+const ownedReads = new Set(['/api/offers', '/api/flips', '/api/timeseries', '/api/top-items'])
 
 // api answers each API path from the named fixtures; answers may be changed
 // mid-test, and a function answers with its own route handling. Every PUT is
 // recorded with its path, CSRF header and exact body.
 function api(page, answers = {}) {
-  const current = { '/api/me': fixtures.me, '/api/auth/csrf': fixtures.csrf, '/api/offers': fixtures.offers, ...answers }
+  const current = {
+    '/api/me': fixtures.me, '/api/auth/csrf': fixtures.csrf, '/api/offers': fixtures.offers,
+    '/api/flips': history.flips_empty, '/api/timeseries': history.timeseries_empty, '/api/top-items': history.top_items_empty,
+    ...answers,
+  }
   const puts = []
   page.route('**/api/**', async route => {
     const request = route.request()
@@ -198,10 +206,10 @@ test('success updates last received; a failed refresh keeps the data labelled st
   answers['/api/offers'] = route => route.abort('internetdisconnected')
   await page.clock.setFixedTime(second + 60_000)
   await refresh(page).click()
-  await expect(page.locator('.stale-badge')).toHaveText('Stale')
-  await expect(page.locator('.stale-note')).toContainText('could not be reached')
-  await expect(status(page)).toContainText('Refresh failed')
-  await expect(status(page)).not.toContainText('All views refreshed')
+  await expect(page.locator('.stale-badge')).toHaveCount(1)
+  await expect(offersPanel(page).locator('.stale-badge')).toHaveText('Stale')
+  await expect(offersPanel(page).locator('.stale-note')).toContainText('could not be reached')
+  await expect(status(page)).toHaveText('Refresh partly failed. Stale: Offers.')
   await expect(received(page)).toHaveAttribute('datetime', new Date(second).toISOString())
   await expect(rows(page)).toHaveCount(offers.length)
 
