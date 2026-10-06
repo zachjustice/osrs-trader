@@ -2,7 +2,9 @@
 
 This Vite app builds the pages served by `flip web` at its explicitly
 registered routes. `/login` and `/register` submit to the Account API;
-`/verify-email` redeems the emailed token. `/authorize` shows a read-only
+`/verify-email` redeems the emailed token and can resend it;
+`/forgot-password` and `/reset-password` recover a password; `/reactivate` is a
+static notice that nothing links to. `/authorize` shows a read-only
 preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
 workspace. `/history` is the Offer ledger: the Account's Offers with
@@ -31,7 +33,8 @@ Playwright in desktop and mobile Chromium with mocked API responses. The
 mocks are not hand-written: each file under `tests/fixtures/` holds live
 server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_authorize_cold_start_test.go`, `session-responses.json` by
-`e2e/cli_web_session_shell_test.go`, `workspace-responses.json` by
+`e2e/cli_web_session_shell_test.go`, `recovery-responses.json` and
+`resend-responses.json` by `e2e/cli_web_recovery_pages_test.go`, `workspace-responses.json` by
 `e2e/cli_web_workspace_recommendations_test.go`, `ledger-responses.json` by
 `e2e/cli_web_ledger_test.go`, `preferences-responses.json` by
 `e2e/cli_web_settings_preferences_test.go`, `account-responses.json` by

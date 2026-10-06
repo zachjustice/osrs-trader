@@ -1,0 +1,39 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "reset": {
+    "status": 204,
+    "body": null
+  },
+  "reset_invalid_action": {
+    "status": 422,
+    "body": {
+      "code": "invalid_action",
+      "detail": "This link is no longer valid. Request a new one."
+    }
+  },
+  "reset_password_short": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "new_password must contain at least 15 Unicode characters."
+    }
+  },
+  "reset_request": {
+    "status": 202,
+    "body": {
+      "message": "If that email is registered and eligible, a password reset link has been sent to it. The link expires in 30 minutes."
+    }
+  },
+  "reset_request_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "email must be a valid email address."
+    }
+  }
+}
