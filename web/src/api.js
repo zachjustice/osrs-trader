@@ -101,13 +101,20 @@ export const shapes = {
     value.scopes.every(isString) && Number.isSafeInteger(value.expires_at_ms) && isString(value.device_hint),
   preferences: value => isObject(value) && Number.isSafeInteger(value.default_horizon_minutes) &&
     Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
-    value.available_horizons.every(isPositiveInteger),
+    value.available_horizons.every(isPositiveInteger) && typeof value.members === 'boolean' &&
+    Array.isArray(value.blacklist_ids) && value.blacklist_ids.every(isPositiveInteger) &&
+    Number.isSafeInteger(value.min_profit_per_slot) && isNumber(value.min_net_margin) &&
+    Number.isSafeInteger(value.updated_at_ms) &&
+    isObject(value.display) && isString(value.display.theme) && isString(value.display.timezone) &&
+    isObject(value.notifications) && typeof value.notifications.fills === 'boolean' && typeof value.notifications.sound === 'boolean',
   decision: value => isObject(value) && typeof value.recorded === 'boolean',
   quote: value => isObject(value) && isString(value.name) && isPositiveInteger(value.item_id) &&
     ['score_generated_at_ms', 'remaining_gold', 'remaining_slots', 'open_offers', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
     ['buy', 'sell', 'qty', 'full_qty', 'insta_buy', 'insta_sell', 'last_buy_price', 'last_sell_price'].every(key => isNullableInteger(value[key])) &&
     ['net_unit', 'e_profit', 'score'].every(key => value[key] === null || isNumber(value[key])) &&
     typeof value.live_capped === 'boolean' && (value.rejected === null || isString(value.rejected)),
+  offers: value => Array.isArray(value) && value.every(isOffer),
+  override: value => isObject(value) && isString(value.uuid) && isOverride(value.override),
   recommendation: value => isObject(value) && isString(value.user_id) &&
     ['recommendation_id', 'score_generated_at_ms', 'requested_at_ms', 'horizon_minutes', 'preferences_version',
       'remaining_gold', 'remaining_slots', 'open_offers'].every(key => Number.isSafeInteger(value[key])) &&
@@ -117,6 +124,11 @@ export const shapes = {
 const isPositiveInteger = value => Number.isSafeInteger(value) && value > 0
 const isNumber = value => typeof value === 'number' && Number.isFinite(value)
 const isNullableInteger = value => value === null || Number.isSafeInteger(value)
+const isOverride = value => value === null || value === 'not_flip' || value === 'force_flip'
+const isOffer = value => isObject(value) && isString(value.uuid) && value.uuid !== '' && isString(value.item_name) &&
+  typeof value.is_buy === 'boolean' && isString(value.state) && isOverride(value.override) &&
+  ['item_id', 'price', 'qty_filled', 'qty_total', 'imported_at_ms'].every(key => Number.isSafeInteger(value[key])) &&
+  ['slot', 'completed_at_ms', 'posted_at_ms', 'spent'].every(key => isNullableInteger(value[key]))
 const isSuggestion = value => isObject(value) && isPositiveInteger(value.item_id) && isString(value.name) &&
   ['buy', 'sell', 'qty', 'full_qty', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
   ['net_unit', 'e_profit', 'score'].every(key => isNumber(value[key])) &&

@@ -40,7 +40,7 @@ test('the overview shows the Account as text and links each thing that can be ch
   await expect(body(page).getByText('Verified', { exact: true })).toBeVisible()
   await expect(body(page).locator('b[onmouseover]')).toHaveCount(0)
   const links = body(page).getByRole('navigation', { name: 'Manage your Account' })
-  for (const [name, path] of [['Display name', '/account/profile'], ['Password', '/account/password'], ['Email address', '/account/email'], ['Sessions', '/account/sessions']]) {
+  for (const [name, path] of [['Display name', '/account/profile'], ['Password', '/account/password'], ['Email address', '/account/email'], ['Sessions', '/account/sessions'], ['Personal preferences', '/settings']]) {
     await expect(links.getByRole('link', { name })).toHaveAttribute('href', path)
   }
   await noOverflow(page)

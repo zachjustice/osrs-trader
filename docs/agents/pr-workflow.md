@@ -125,6 +125,10 @@ re-reviews it. That takes three things:
   the round and charges the round **one** attempt (every reply carries the same
   `fixer-attempts:N`, and `fetchAttempts` takes the max). It dispatches nothing
   - the driver runs the next phase itself.
+- A scoped re-review. `review-context.mjs` appends the last reviewed head and
+  every finding so far, with its reply, to the review prompt, and
+  `pr-review.md`'s "Scope" limits that follow-up review to those findings, the
+  change set since that head, and the acceptance criteria.
 
 ### No local gate
 

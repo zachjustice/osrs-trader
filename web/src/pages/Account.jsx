@@ -2,7 +2,8 @@ import Link from '../Link.jsx'
 import Notice from './Notice.jsx'
 
 // Account is the overview: who the server says is signed in, and a way into
-// each thing that can be changed. A pending Account reaches it too.
+// each thing that can be changed. A pending Account reaches it too. The
+// Linked devices link joins this nav with issue #192's /account/devices page.
 export default function Account({ session }) {
   const { user, status } = session
   return <><p className="eyebrow">Browser account</p><h1 id="page-title">Account settings</h1>
@@ -17,6 +18,7 @@ export default function Account({ session }) {
       <Link to="/account/password">Password</Link>
       <Link to="/account/email">Email address</Link>
       <Link to="/account/sessions">Sessions</Link>
+      <Link to="/settings">Personal preferences</Link>
     </nav>
   </>
 }

@@ -14,7 +14,9 @@ export const routes = {
   '/account/sessions': { access: 'account' },
   '/authorize': { access: 'account', wide: true },
   '/change-email/confirm': { access: 'public' },
+  '/history': { access: 'verified', wide: true },
   '/login': { access: 'public' },
   '/register': { access: 'public' },
+  '/settings': { access: 'verified', wide: true },
   '/verify-email': { access: 'public' },
 }
