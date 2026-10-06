@@ -34,8 +34,8 @@ describe('useRefreshRound', () => {
       running: false,
       failed: [],
       panels: {
-        offers: { data: offersFirst, receivedAt: 1_000, error: null, sources },
-        flips: { data: flipsFirst, receivedAt: 1_000, error: null, sources },
+        offers: { data: offersFirst, receivedAt: 1_000, error: null, path: '/api/offers' },
+        flips: { data: flipsFirst, receivedAt: 1_000, error: null, path: '/api/flips' },
       },
     })
 
@@ -47,12 +47,12 @@ describe('useRefreshRound', () => {
     expect(result.current.settled).toBe(true)
     expect(result.current.failed).toEqual(['flips'])
     expect(result.current.panels).toEqual({
-      offers: { data: offersSecond, receivedAt: 2_000, error: null, sources },
-      flips: { data: flipsFirst, receivedAt: 1_000, error: failedFlips, sources },
+      offers: { data: offersSecond, receivedAt: 2_000, error: null, path: '/api/offers' },
+      flips: { data: flipsFirst, receivedAt: 1_000, error: failedFlips, path: '/api/flips' },
     })
   })
 
-  it('drops a failed view\'s data when the sources changed since it was read', async () => {
+  it('drops a failed view\'s data when its own path changed since it was read', async () => {
     const failedFlips = { kind: 'network', message: 'Flip could not be reached.' }
     const narrowed = { ...sources, flips: { path: '/api/flips?start_ms=1', expect: () => true } }
     get.mockResolvedValueOnce([{ uuid: 'first' }]).mockResolvedValueOnce({ items: ['first'] })
@@ -64,7 +64,23 @@ describe('useRefreshRound', () => {
     rerender({ current: narrowed })
 
     await waitFor(() => expect(result.current.failed).toEqual(['flips']))
-    expect(result.current.panels.flips).toEqual({ data: null, receivedAt: null, error: failedFlips, sources: narrowed })
+    expect(result.current.panels.flips).toEqual({ data: null, receivedAt: null, error: failedFlips, path: '/api/flips?start_ms=1' })
     expect(result.current.panels.offers.data).toEqual([{ uuid: 'second' }])
+  })
+
+  it('keeps a failed view stale when only another view\'s path changed', async () => {
+    const failedOffers = { kind: 'network', message: 'Flip could not be reached.' }
+    const narrowed = { ...sources, flips: { path: '/api/flips?start_ms=1', expect: () => true } }
+    get.mockResolvedValueOnce([{ uuid: 'first' }]).mockResolvedValueOnce({ items: ['first'] })
+
+    const { result, rerender } = renderHook(({ current }) => useRefreshRound(current), { initialProps: { current: sources } })
+    await waitFor(() => expect(result.current.settled).toBe(true))
+
+    get.mockRejectedValueOnce(failedOffers).mockResolvedValueOnce({ items: ['second'] })
+    rerender({ current: narrowed })
+
+    await waitFor(() => expect(result.current.failed).toEqual(['offers']))
+    expect(result.current.panels.offers).toMatchObject({ data: [{ uuid: 'first' }], error: failedOffers, path: '/api/offers' })
+    expect(result.current.panels.flips).toMatchObject({ data: { items: ['second'] }, error: null, path: '/api/flips?start_ms=1' })
   })
 })
