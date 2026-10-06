@@ -12,6 +12,7 @@ export const routes = {
   '/account/password': { access: 'account' },
   '/account/profile': { access: 'account' },
   '/account/sessions': { access: 'account' },
+  '/account/devices': { access: 'account' },
   '/authorize': { access: 'account', wide: true },
   '/change-email/confirm': { access: 'public' },
   '/history': { access: 'verified', wide: true },

@@ -344,8 +344,8 @@ Issue #33 (T6) adds the page-specific policies and makes `Admin` real. Missing
 authentication redirects only protected HTML navigation to `/login` with a
 validated same-origin relative `return_to`; APIs and Swagger's document keep
 JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
-`/account`, `/account/profile`, `/account/password`, `/account/email` and
-`/account/sessions`, while `/` and issue #188's `/history`
+`/account`, `/account/profile`, `/account/password`, `/account/email`,
+`/account/sessions` and `/account/devices`, while `/` and issue #188's `/history`
 ledger require verification (their shells load for a pending Account, which
 the client shows verification guidance instead of personal data; issue #190's
 `/settings` does the same). The public

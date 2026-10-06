@@ -84,3 +84,11 @@ export function logout() {
   loggingOut = api.post('/api/auth/logout', undefined, shapes.noContent, { scope: 'detached' }).catch(() => {})
   return loggingOut
 }
+
+// endCurrentSession is revoking this browser's own session from the session
+// list: the same local clearing as logout, then a best-effort DELETE.
+export function endCurrentSession(id) {
+  signOutLocally()
+  loggingOut = api.delete(`/api/sessions/${encodeURIComponent(id)}`, shapes.noContent, { scope: 'detached' }).catch(() => {})
+  return loggingOut
+}

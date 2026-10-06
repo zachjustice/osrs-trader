@@ -8,10 +8,11 @@ import AccountForm from './pages/AccountForm.jsx'
 import AccountPassword from './pages/AccountPassword.jsx'
 import AccountProfile from './pages/AccountProfile.jsx'
 import Authorize from './pages/Authorize.jsx'
+import Devices from './pages/Devices.jsx'
 import ChangeEmailConfirm from './pages/ChangeEmailConfirm.jsx'
 import ForgotPassword from './pages/ForgotPassword.jsx'
 import Ledger from './pages/Ledger.jsx'
-import Placeholder from './pages/Placeholder.jsx'
+import Sessions from './pages/Sessions.jsx'
 import Reactivate from './pages/Reactivate.jsx'
 import ResetPassword from './pages/ResetPassword.jsx'
 import Settings from './pages/Settings.jsx'
@@ -29,7 +30,8 @@ const pages = {
   '/account/email': AccountEmail,
   '/account/password': AccountPassword,
   '/account/profile': AccountProfile,
-  '/account/sessions': Placeholder,
+  '/account/sessions': Sessions,
+  '/account/devices': Devices,
   '/authorize': Authorize,
   '/change-email/confirm': ChangeEmailConfirm,
   '/history': Ledger,
@@ -60,7 +62,7 @@ function AccountBar({ navigationKey }) {
   if (error || checkedKey !== navigationKey || (status !== 'pending' && status !== 'verified') || !user) return <span className="build-label">Operator console</span>
   return <div className="account-bar">
     <nav className="account-nav" aria-label="Account pages">
-      <Link to="/">Workspace</Link><Link to="/history">History</Link><Link to="/settings">Settings</Link><Link to="/account">Account</Link><Link to="/account/sessions">Sessions</Link>
+      <Link to="/">Workspace</Link><Link to="/history">History</Link><Link to="/settings">Settings</Link><Link to="/account">Account</Link><Link to="/account/sessions">Sessions</Link><Link to="/account/devices">Devices</Link>
     </nav>
     <div className="account-identity" aria-label="Signed in as">
       <strong>{user.display_name}</strong><small>{user.email}</small>

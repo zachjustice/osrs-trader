@@ -365,6 +365,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /{$}":                              PolicyBrowserPage,
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
+		"GET /account/devices":                  PolicyBrowserPage,
 		"GET /account/profile":                  PolicyBrowserPage,
 		"GET /account/password":                 PolicyBrowserPage,
 		"GET /account/email":                    PolicyBrowserPage,

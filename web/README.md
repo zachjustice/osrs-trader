@@ -14,8 +14,8 @@ history APIs, through the shared refresh round in `src/refresh.js`.
 timezone app-wide. `/account` is the Account overview with `/account/profile`,
 `/account/password` and `/account/email` forms behind it, and
 `/change-email/confirm` redeems the emailed email-change link (it strips the
-fragment token before its first request); `/account/sessions` is still a
-placeholder.
+fragment token before its first request). `/account/sessions` and
+`/account/devices` list and revoke Browser sessions and Linked devices.
 
 ## Checks
 

@@ -627,6 +627,7 @@ func (s *Server) routes() {
 	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
 	// Issue #191: one page per credential form, so a form's typed state is
 	// never remounted by a navigation to a sibling. A pending Account may use
 	// all three, like the APIs behind them.

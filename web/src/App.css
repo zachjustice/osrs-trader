@@ -263,6 +263,22 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .quote-failure p { margin: 12px 0 0; color: var(--ink); font: 16px/1.6 Georgia, serif; }
 .quote-failure .server-detail { color: var(--body); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
 .quote-lookup .workspace-form { margin-top: 22px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.access-list { display: grid; gap: 14px; margin: 28px 0 0; padding: 0; list-style: none; }
+.access-row { display: grid; gap: 16px; min-width: 0; padding: 18px 20px; border: 1px solid var(--line); background: var(--panel); }
+.access-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 14px; min-width: 0; }
+.access-head h2 { margin: 0; color: var(--ink); font: 600 18px/1.3 Georgia, serif; overflow-wrap: anywhere; }
+.kind-tag, .current-tag { border: 1px solid var(--line); padding: 3px 8px; color: var(--body); font: 10px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.current-tag { border-color: var(--gold-bright); color: var(--gold-bright); }
+.revoked-tag { border-color: var(--danger); color: var(--danger-ink); }
+.access-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 0; }
+.danger-button { width: fit-content; border: 1px solid var(--danger); background: transparent; color: var(--danger-ink); padding: 9px 14px; font: 600 11px ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.danger-button.solid { background: var(--danger); color: var(--canvas); }
+.danger-button:disabled, .revoke-confirm .text-button:disabled { opacity: .55; cursor: wait; }
+.revoke-confirm { display: grid; gap: 12px; padding: 14px 16px; border-left: 2px solid var(--danger); background: var(--danger-bg); }
+.revoke-confirm p { margin: 0; color: var(--ink); font: 15px/1.5 Georgia, serif; }
+.revoke-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.revoke-actions .text-button { margin-top: 0; }
 .field-hint { margin: -12px 0 0; color: var(--body); font: 14px Georgia, serif; }
 .resend-form { margin-top: 28px; gap: 14px; }
 .resend-form .detail { margin: 0; }
@@ -335,5 +351,4 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .reconcile-table thead th { color: var(--body); font: 10px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
 .reconcile-table tbody th { color: var(--body); font-weight: 400; }
 .reconcile-differs td { color: var(--gold-bright); font-weight: 600; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 560px) { .reconcile-table { font-size: 14px; } .reconcile-table th, .reconcile-table td { padding: 8px 6px; } }

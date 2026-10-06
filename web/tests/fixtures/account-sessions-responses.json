@@ -1,0 +1,137 @@
+{
+  "current_session_revoked": {
+    "status": 204,
+    "body": null
+  },
+  "device_gone": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "detail": "Device not found."
+    }
+  },
+  "device_revoked": {
+    "status": 204,
+    "body": null
+  },
+  "devices": {
+    "status": 200,
+    "body": {
+      "devices": [
+        {
+          "created_at_ms": 1800003600000,
+          "id": "device-laptop",
+          "last_seen_at_ms": null,
+          "name": "Laptop <img src=x onerror=alert(1)>",
+          "revoked_at_ms": null
+        }
+      ]
+    }
+  },
+  "devices_after_device_revoke": {
+    "status": 200,
+    "body": {
+      "devices": [
+        {
+          "created_at_ms": 1800003600000,
+          "id": "device-laptop",
+          "last_seen_at_ms": null,
+          "name": "Laptop <img src=x onerror=alert(1)>",
+          "revoked_at_ms": 1800004800000
+        }
+      ]
+    }
+  },
+  "session_gone": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "detail": "Session not found."
+    }
+  },
+  "session_revoked": {
+    "status": 204,
+    "body": null
+  },
+  "sessions": {
+    "status": 200,
+    "body": {
+      "sessions": [
+        {
+          "created_at_ms": 1800010800000,
+          "current": true,
+          "device_id": null,
+          "expires_at_ms": 1802602800000,
+          "id": "session-browser-current",
+          "kind": "browser",
+          "label": "Browser",
+          "last_seen_at_ms": 1800011400000
+        },
+        {
+          "created_at_ms": 1800007200000,
+          "current": false,
+          "device_id": null,
+          "expires_at_ms": 1802599200000,
+          "id": "session-browser-other",
+          "kind": "browser",
+          "label": "Browser",
+          "last_seen_at_ms": 1800007800000
+        },
+        {
+          "created_at_ms": 1800003600000,
+          "current": false,
+          "device_id": "device-laptop",
+          "expires_at_ms": 1802595600000,
+          "id": "session-plugin",
+          "kind": "plugin",
+          "label": "Laptop <img src=x onerror=alert(1)>",
+          "last_seen_at_ms": null
+        }
+      ]
+    }
+  },
+  "sessions_after_device_revoke": {
+    "status": 200,
+    "body": {
+      "sessions": [
+        {
+          "created_at_ms": 1800003600000,
+          "current": true,
+          "device_id": null,
+          "expires_at_ms": 1802595600000,
+          "id": "session-browser-current",
+          "kind": "browser",
+          "label": "Browser",
+          "last_seen_at_ms": 1800004200000
+        }
+      ]
+    }
+  },
+  "sessions_after_session_revoke": {
+    "status": 200,
+    "body": {
+      "sessions": [
+        {
+          "created_at_ms": 1800007200000,
+          "current": true,
+          "device_id": null,
+          "expires_at_ms": 1802599200000,
+          "id": "session-browser-current",
+          "kind": "browser",
+          "label": "Browser",
+          "last_seen_at_ms": 1800007800000
+        },
+        {
+          "created_at_ms": 1800003600000,
+          "current": false,
+          "device_id": "device-laptop",
+          "expires_at_ms": 1802595600000,
+          "id": "session-plugin",
+          "kind": "plugin",
+          "label": "Laptop <img src=x onerror=alert(1)>",
+          "last_seen_at_ms": null
+        }
+      ]
+    }
+  }
+}

@@ -107,6 +107,8 @@ export const shapes = {
     Number.isSafeInteger(value.updated_at_ms) &&
     isObject(value.display) && isString(value.display.theme) && isString(value.display.timezone) &&
     isObject(value.notifications) && typeof value.notifications.fills === 'boolean' && typeof value.notifications.sound === 'boolean',
+  sessions: value => isObject(value) && Array.isArray(value.sessions) && value.sessions.every(isAccessSession),
+  devices: value => isObject(value) && Array.isArray(value.devices) && value.devices.every(isLinkedDevice),
   decision: value => isObject(value) && typeof value.recorded === 'boolean',
   quote: value => isObject(value) && isString(value.name) && isPositiveInteger(value.item_id) &&
     ['score_generated_at_ms', 'remaining_gold', 'remaining_slots', 'open_offers', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
@@ -124,6 +126,12 @@ export const shapes = {
 const isPositiveInteger = value => Number.isSafeInteger(value) && value > 0
 const isNumber = value => typeof value === 'number' && Number.isFinite(value)
 const isNullableInteger = value => value === null || Number.isSafeInteger(value)
+const isAccessSession = value => isObject(value) && isString(value.id) && value.id !== '' &&
+  (value.kind === 'browser' || value.kind === 'plugin') && isString(value.label) && typeof value.current === 'boolean' &&
+  (value.device_id === null || isString(value.device_id)) &&
+  Number.isSafeInteger(value.created_at_ms) && isNullableInteger(value.last_seen_at_ms) && Number.isSafeInteger(value.expires_at_ms)
+const isLinkedDevice = value => isObject(value) && isString(value.id) && value.id !== '' && isString(value.name) &&
+  Number.isSafeInteger(value.created_at_ms) && isNullableInteger(value.last_seen_at_ms) && isNullableInteger(value.revoked_at_ms)
 const isOverride = value => value === null || value === 'not_flip' || value === 'force_flip'
 const isOffer = value => isObject(value) && isString(value.uuid) && value.uuid !== '' && isString(value.item_name) &&
   typeof value.is_buy === 'boolean' && isString(value.state) && isOverride(value.override) &&

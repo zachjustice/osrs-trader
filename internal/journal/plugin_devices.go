@@ -35,8 +35,9 @@ type LinkedDevice struct {
 	RevokedAtMs  *int64
 }
 
-// ErrNoSuchLinkedDevice is Revoke's refusal for a missing or foreign device
-// id, so a caller cannot use it to probe another Account's device ids.
+// ErrNoSuchLinkedDevice is Revoke's refusal for a missing, foreign, or
+// already-revoked device id, so a caller cannot use it to probe another
+// Account's device ids.
 var ErrNoSuchLinkedDevice = errors.New("journal: no such linked device")
 
 // pluginDeviceWriteHook is a package-local failure seam mirroring
@@ -84,9 +85,11 @@ func (d *PluginDevices) List(ctx context.Context) ([]LinkedDevice, error) {
 // re-approval (PluginAuthorizations.Approve's RequestedDeviceID path) can
 // still restore it. A missing or foreign device id returns
 // ErrNoSuchLinkedDevice, keeping the ownership boundary from turning a
-// device id into a cross-Account existence oracle; revoking an
-// already-revoked device is an idempotent success, matching every other
-// tombstone in this package.
+// device id into a cross-Account existence oracle. An already-revoked
+// device returns the same error without writing (issue #192: the same 404
+// as a missing device), so its original tombstone and single revocation
+// event stand -- an intentional divergence from this package's other,
+// idempotent tombstones.
 func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64) error {
 	if deviceID == "" {
 		return ErrNoSuchLinkedDevice
@@ -100,9 +103,12 @@ func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64
 			}
 			return fmt.Errorf("journal: read linked device for revocation: %w", err)
 		}
+		if alreadyRevoked.Valid {
+			return ErrNoSuchLinkedDevice
+		}
 		result, err := conn.ExecContext(ctx, `UPDATE plugin_devices
-			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-			WHERE user_id = ? AND device_id = ?`, nowMs, string(d.userID), deviceID)
+			SET revoked_at_ms = ?
+			WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`, nowMs, string(d.userID), deviceID)
 		if err != nil {
 			return fmt.Errorf("journal: revoke linked device: %w", err)
 		}
@@ -123,9 +129,6 @@ func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64
 		}
 		if err := pluginDeviceWritten("sessions"); err != nil {
 			return err
-		}
-		if alreadyRevoked.Valid {
-			return nil
 		}
 		return recordAccessRevocationEvent(ctx, conn, EventTypePluginDeviceRevoked, d.userID, deviceID, nowMs)
 	})
