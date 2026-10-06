@@ -19,4 +19,7 @@ export const routes = {
   '/register': { access: 'public' },
   '/settings': { access: 'verified', wide: true },
   '/verify-email': { access: 'public' },
+  '/forgot-password': { access: 'public' },
+  '/reset-password': { access: 'public' },
+  '/reactivate': { access: 'public' },
 }

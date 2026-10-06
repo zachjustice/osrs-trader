@@ -263,6 +263,10 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .quote-failure p { margin: 12px 0 0; color: var(--ink); font: 16px/1.6 Georgia, serif; }
 .quote-failure .server-detail { color: var(--body); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
 .quote-lookup .workspace-form { margin-top: 22px; }
+.field-hint { margin: -12px 0 0; color: var(--body); font: 14px Georgia, serif; }
+.resend-form { margin-top: 28px; gap: 14px; }
+.resend-form .detail { margin: 0; }
+.notice-box:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
 .account-facts { display: grid; gap: 0; margin: 36px 0 0; width: min(100%, 560px); border: 1px solid var(--line); background: #191a16; }
 .account-facts div { padding: 16px 20px; }
 .account-facts div + div { border-top: 1px solid var(--line); }

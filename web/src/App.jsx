@@ -9,8 +9,11 @@ import AccountPassword from './pages/AccountPassword.jsx'
 import AccountProfile from './pages/AccountProfile.jsx'
 import Authorize from './pages/Authorize.jsx'
 import ChangeEmailConfirm from './pages/ChangeEmailConfirm.jsx'
+import ForgotPassword from './pages/ForgotPassword.jsx'
 import Ledger from './pages/Ledger.jsx'
 import Placeholder from './pages/Placeholder.jsx'
+import Reactivate from './pages/Reactivate.jsx'
+import ResetPassword from './pages/ResetPassword.jsx'
 import Settings from './pages/Settings.jsx'
 import { Loading, NotFound, SessionError, VerificationRequired } from './pages/States.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
@@ -34,6 +37,9 @@ const pages = {
   '/register': props => <AccountForm {...props} register />,
   '/settings': Settings,
   '/verify-email': VerifyEmail,
+  '/forgot-password': ForgotPassword,
+  '/reset-password': ResetPassword,
+  '/reactivate': Reactivate,
 }
 
 // Protected renders a page only after GET /api/me has resolved a signed-in
