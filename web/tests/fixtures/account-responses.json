@@ -1,0 +1,135 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "email_change_confirmed": {
+    "status": 204,
+    "body": null
+  },
+  "email_change_invalid_action": {
+    "status": 422,
+    "body": {
+      "code": "invalid_action",
+      "detail": "This link is no longer valid. Request a new one."
+    }
+  },
+  "email_invalid_address": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "new_email must be a valid email address."
+    }
+  },
+  "email_missing_password": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "current_password is required."
+    }
+  },
+  "email_requested": {
+    "status": 202,
+    "body": {
+      "message": "If that address can be used, a confirmation link has been sent to it. The link expires in 30 minutes, and your current address stays in place until you follow it."
+    }
+  },
+  "email_unavailable": {
+    "status": 503,
+    "body": {
+      "code": "unavailable",
+      "detail": "Email delivery is unavailable. Try again later."
+    }
+  },
+  "email_wrong_password": {
+    "status": 401,
+    "body": {
+      "code": "invalid_credentials",
+      "detail": "Incorrect password."
+    }
+  },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Ledger <b onmouseover=alert(1)>Operator</b>",
+        "email": "ledger-191@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "19119119-1191-4191-8191-191191191191"
+      }
+    }
+  },
+  "me_pending": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Pending",
+        "email": "pending-191@example.com",
+        "email_verified": false,
+        "role": "user",
+        "status": "pending",
+        "user_id": "19319319-3193-4193-8193-193193193193"
+      }
+    }
+  },
+  "me_revoked": {
+    "status": 401,
+    "body": {
+      "code": "authentication_required",
+      "detail": "A valid Browser session is required."
+    }
+  },
+  "password_changed": {
+    "status": 204,
+    "body": null
+  },
+  "password_too_short": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "new_password must contain at least 15 Unicode characters."
+    }
+  },
+  "password_wrong_current": {
+    "status": 401,
+    "body": {
+      "code": "invalid_credentials",
+      "detail": "Incorrect current password."
+    }
+  },
+  "profile_invalid_empty": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "display_name must contain at least one non-whitespace character."
+    }
+  },
+  "profile_invalid_long": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "display_name must be at most 80 characters."
+    }
+  },
+  "profile_updated": {
+    "status": 200,
+    "body": {
+      "user": {
+        "display_name": "Renamed <i>Operator</i>",
+        "email": "ledger-191@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "19119119-1191-4191-8191-191191191191"
+      }
+    }
+  }
+}

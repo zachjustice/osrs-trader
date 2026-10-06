@@ -7,7 +7,15 @@ registered routes. `/login` and `/register` submit to the Account API;
 static notice that nothing links to. `/authorize` shows a read-only
 preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
-workspace; `/account` and `/account/sessions` are still placeholders.
+workspace. `/history` is the Offer ledger: the Account's Offers with
+per-Offer overrides and a Refresh that re-reads only the Account's own
+history APIs, through the shared refresh round in `src/refresh.js`.
+`/settings` edits Personal preferences and applies the Account's theme and
+timezone app-wide. `/account` is the Account overview with `/account/profile`,
+`/account/password` and `/account/email` forms behind it, and
+`/change-email/confirm` redeems the emailed email-change link (it strips the
+fragment token before its first request); `/account/sessions` is still a
+placeholder.
 
 ## Checks
 
@@ -27,7 +35,10 @@ server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_authorize_cold_start_test.go`, `session-responses.json` by
 `e2e/cli_web_session_shell_test.go`, `recovery-responses.json` and
 `resend-responses.json` by `e2e/cli_web_recovery_pages_test.go`, `workspace-responses.json` by
-`e2e/cli_web_workspace_recommendations_test.go` -- which also fails when the
+`e2e/cli_web_workspace_recommendations_test.go`, `ledger-responses.json` by
+`e2e/cli_web_ledger_test.go`, `preferences-responses.json` by
+`e2e/cli_web_settings_preferences_test.go`, `account-responses.json` by
+`e2e/cli_web_account_management_test.go` -- which also fails when the
 server stops answering exactly those bodies. After a deliberate server change,
 regenerate the file with that journey's `-update` (for example
 `cd e2e && go test . -run TestWebAuthorizeColdStart -update`) rather than

@@ -610,6 +610,10 @@ func (s *Server) routes() {
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
 	s.register("GET /register", PolicyPublic, s.handlePageShell)
 	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	// The path the email-change confirmation mail links to (issue #191). Its
+	// token rides in the fragment, which the page strips; the no-referrer
+	// policy in handlePageShell keeps it from any outbound request too.
+	s.register("GET /change-email/confirm", PolicyPublic, s.handlePageShell)
 	// Issue #193's recovery pages. /reset-password is where the emailed link
 	// lands; /reactivate is static and nothing links to it.
 	s.register("GET /forgot-password", PolicyPublic, s.handlePageShell)
@@ -623,6 +627,21 @@ func (s *Server) routes() {
 	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
+	// Issue #191: one page per credential form, so a form's typed state is
+	// never remounted by a navigation to a sibling. A pending Account may use
+	// all three, like the APIs behind them.
+	s.register("GET /account/profile", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/password", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/email", PolicyBrowserPage, s.handlePageShell)
+	// Issue #188's Offer ledger page admits a pending Account for the same
+	// reason the workspace does: the client renders its verification
+	// guidance, while GET /api/offers and the override write stay
+	// verified-only.
+	s.register("GET /history", PolicyBrowserPage, s.handlePageShell)
+	// The Personal preferences page (issue #190). Like the workspace, its
+	// shell admits a pending Account, which the client shows verification
+	// guidance; GET and PUT /api/preferences stay verified-only.
+	s.register("GET /settings", PolicyBrowserPage, s.handlePageShell)
 
 	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each
@@ -693,7 +712,7 @@ func (s *Server) routes() {
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/login", "/register", "/verify-email", "/authorize",
+	case "/login", "/register", "/verify-email", "/change-email/confirm", "/authorize",
 		"/forgot-password", "/reset-password", "/reactivate":
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
