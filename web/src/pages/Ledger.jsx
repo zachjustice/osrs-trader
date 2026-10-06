@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, shapes } from '../api.js'
+import { useDisplay } from '../display.js'
 import { useRefreshRound } from '../refresh.js'
 import Notice from './Notice.jsx'
 
@@ -19,20 +20,28 @@ import Notice from './Notice.jsx'
 // /api/overrides/{uuid}; on success the whole round reloads, so every view
 // reflects the server's classification rather than a local guess.
 //
-// Times are shown in the browser's local time zone.
+// Times are shown in the Account's selected timezone (display.js), keeping
+// their milliseconds, as Time.jsx does for the rest of the app.
 
 const sources = { offers: { path: '/api/offers', expect: shapes.offers } }
 const views = { offers: 'Offers' }
 
 const counts = new Intl.NumberFormat()
 const gp = value => `${counts.format(value)} gp`
-const timeFormat = new Intl.DateTimeFormat(undefined, {
+const timeOptions = {
   year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
-})
+}
 
 function Time({ ms }) {
+  const { timezone } = useDisplay()
   const date = new Date(ms)
-  return <time dateTime={date.toISOString()}>{timeFormat.format(date)}</time>
+  let text
+  try {
+    text = date.toLocaleString(undefined, { ...timeOptions, timeZone: timezone })
+  } catch {
+    text = date.toLocaleString(undefined, timeOptions)
+  }
+  return <time dateTime={date.toISOString()}>{text}</time>
 }
 
 function Missing({ children = 'Not recorded' }) {

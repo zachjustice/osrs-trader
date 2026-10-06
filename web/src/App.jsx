@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { logout, resolveSession } from './account.js'
+import { loadDisplay, useDisplay } from './display.js'
 import Link from './Link.jsx'
 import AccountForm from './pages/AccountForm.jsx'
 import Authorize from './pages/Authorize.jsx'
 import Ledger from './pages/Ledger.jsx'
 import Placeholder from './pages/Placeholder.jsx'
+import Settings from './pages/Settings.jsx'
 import { Loading, NotFound, SessionError, VerificationRequired } from './pages/States.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
 import Workspace from './pages/Workspace.jsx'
@@ -21,6 +23,7 @@ const pages = {
   '/history': Ledger,
   '/login': props => <AccountForm {...props} />,
   '/register': props => <AccountForm {...props} register />,
+  '/settings': Settings,
   '/verify-email': VerifyEmail,
 }
 
@@ -42,7 +45,7 @@ function AccountBar({ navigationKey }) {
   if (error || checkedKey !== navigationKey || (status !== 'pending' && status !== 'verified') || !user) return <span className="build-label">Operator console</span>
   return <div className="account-bar">
     <nav className="account-nav" aria-label="Account pages">
-      <Link to="/">Workspace</Link><Link to="/history">History</Link><Link to="/account">Account</Link><Link to="/account/sessions">Sessions</Link>
+      <Link to="/">Workspace</Link><Link to="/history">History</Link><Link to="/settings">Settings</Link><Link to="/account">Account</Link><Link to="/account/sessions">Sessions</Link>
     </nav>
     <div className="account-identity" aria-label="Signed in as">
       <strong>{user.display_name}</strong><small>{user.email}</small>
@@ -51,8 +54,24 @@ function AccountBar({ navigationKey }) {
   </div>
 }
 
+// useDisplayPreferences loads the verified Account's display preferences
+// once per Account generation and applies its theme to the document; until
+// they load, and for anyone else, the theme follows the system (display.js).
+function useDisplayPreferences(navigationKey) {
+  const { status, generation, checkedKey, error } = useSession()
+  const { theme } = useDisplay()
+  useEffect(() => {
+    if (status === 'verified' && checkedKey === navigationKey && !error) loadDisplay(generation)
+  }, [status, generation, checkedKey, navigationKey, error])
+  useLayoutEffect(() => {
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+    else delete document.documentElement.dataset.theme
+  }, [theme])
+}
+
 export default function App() {
   const here = useLocation()
+  useDisplayPreferences(here.key)
   const route = Object.hasOwn(routes, here.pathname) ? routes[here.pathname] : null
   const Page = route && pages[here.pathname]
   const body = useRef(null)

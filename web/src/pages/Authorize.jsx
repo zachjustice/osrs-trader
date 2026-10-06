@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, formCsrfToken, shapes } from '../api.js'
 import { previewPath, rememberRequest, requestHandle } from '../authorizationRequests.js'
 import Link from '../Link.jsx'
+import Time from '../Time.jsx'
 import Notice from './Notice.jsx'
 
 // Authorize is the read-only preview of a pending RuneLite Plugin connection
@@ -38,13 +39,12 @@ export default function Authorize({ here, session }) {
   if (state.kind === 'error') return <><h1 id="page-title">Unable to load request</h1><p className="detail">{state.error.message}</p><Link className="text-link" to={previewPath(handle)}>Try again</Link></>
 
   const { account, device_name, scopes, expires_at_ms, device_hint } = state.data
-  const expiry = new Date(expires_at_ms)
   return <>
     <p className="eyebrow">RuneLite / Connection request</p><h1 id="page-title">Review this connection</h1>
     <p className="detail">A RuneLite installation is asking to connect to your Flip Account. Review the details before taking any action.</p>
     <div className="preview-grid">
       <section className="preview-panel" aria-label="Account and installation"><p className="panel-kicker">01 / Identity</p><div className="field"><span>Account to connect</span><strong>{account.display_name}</strong><small>{account.email}</small></div><div className="field"><span>Installation label <em>Untrusted</em></span><strong>{device_name}</strong><small>This label was supplied by the Plugin. Check that you recognize it.</small></div></section>
-      <section className="preview-panel" aria-label="Requested access"><p className="panel-kicker">02 / Access</p><div className="field"><span>Canonical scopes</span><ul className="scope-list">{scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></div><div className="field"><span>Request expires</span><strong><time dateTime={expiry.toISOString()}>{expiry.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time></strong></div></section>
+      <section className="preview-panel" aria-label="Requested access"><p className="panel-kicker">02 / Access</p><div className="field"><span>Canonical scopes</span><ul className="scope-list">{scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></div><div className="field"><span>Request expires</span><strong><Time ms={expires_at_ms} timeStyle="short" /></strong></div></section>
     </div>
     <Notice tone="accent">{device_hint === 'reauthorization' ? 'This request would reconnect a device already linked to this Account.' : device_hint === 'revoked' ? 'This device was previously linked to this Account and is now revoked.' : 'This request is not a same-Account device reauthorization.'}</Notice>
     <p className="completion-note">Choose whether to connect this installation. No access has been granted yet.</p>

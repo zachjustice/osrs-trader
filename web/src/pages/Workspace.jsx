@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { api, request, shapes } from '../api.js'
 import Link from '../Link.jsx'
+import { adoptDisplay } from '../display.js'
 import { fieldOrder, validate } from '../recommendationRequest.js'
+import Time from '../Time.jsx'
 import Notice from './Notice.jsx'
 import QuoteLookup from './QuoteLookup.jsx'
 
@@ -29,7 +31,8 @@ import QuoteLookup from './QuoteLookup.jsx'
 // The Quote lookup below the form is a separate component with no state in
 // common with the run: a Quote never touches the Suggestions on screen.
 //
-// Times are shown in the browser's local time zone.
+// Times are shown in the Account's selected timezone (Time.jsx), and the
+// preferences this page loads also apply the Account's display app-wide.
 
 const counts = new Intl.NumberFormat()
 const gp = value => `${counts.format(value)} gp`
@@ -40,11 +43,6 @@ const gpDecimal = value => `${value} gp`
 
 function horizonLabel(minutes) {
   return minutes % 60 === 0 ? `${minutes / 60} h (${minutes} minutes)` : `${minutes} minutes`
-}
-
-function Time({ ms }) {
-  const date = new Date(ms)
-  return <time dateTime={date.toISOString()}>{date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}</time>
 }
 
 function Fact({ term, children }) {
@@ -333,16 +331,19 @@ function RecommendationForm({ preferences }) {
   </>
 }
 
-export default function Workspace() {
+export default function Workspace({ session }) {
   const [preferences, setPreferences] = useState({ kind: 'loading' })
   const [loads, setLoads] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
-    api.get('/api/preferences', shapes.preferences, { signal: controller.signal }).then(data => setPreferences({ kind: 'ready', data }), error => {
+    api.get('/api/preferences', shapes.preferences, { signal: controller.signal }).then(data => {
+      adoptDisplay(data, session.generation)
+      setPreferences({ kind: 'ready', data })
+    }, error => {
       if (error.kind !== 'aborted' && error.kind !== 'unauthorized') setPreferences({ kind: 'error', error })
     })
     return () => controller.abort()
-  }, [loads])
+  }, [loads, session.generation])
 
   return <>
     <p className="eyebrow">Verified trading access</p>

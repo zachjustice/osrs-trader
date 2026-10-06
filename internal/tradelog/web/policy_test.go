@@ -66,7 +66,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/", "/history", "/account", "/account/sessions", "/authorize"} {
+	for _, path := range []string{"/", "/history", "/account", "/account/sessions", "/settings", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -195,7 +195,7 @@ func TestPagePoliciesReloadCurrentAccountEligibility(t *testing.T) {
 		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	for _, page := range []string{"/history", "/account", "/account/sessions"} {
+	for _, page := range []string{"/history", "/account", "/account/sessions", "/settings"} {
 		if rr := c.do(http.MethodGet, page, nil, nil); rr.Code != http.StatusOK {
 			t.Errorf("pending GET %s = %d, want 200: %s", page, rr.Code, rr.Body.String())
 		}
@@ -359,6 +359,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
 		"GET /history":                          PolicyBrowserPage,
+		"GET /settings":                         PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":           PolicyVerifiedBrowser,
 		"GET /api/offers":                       PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,

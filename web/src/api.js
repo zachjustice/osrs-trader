@@ -99,7 +99,12 @@ export const shapes = {
     value.scopes.every(isString) && Number.isSafeInteger(value.expires_at_ms) && isString(value.device_hint),
   preferences: value => isObject(value) && Number.isSafeInteger(value.default_horizon_minutes) &&
     Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
-    value.available_horizons.every(isPositiveInteger),
+    value.available_horizons.every(isPositiveInteger) && typeof value.members === 'boolean' &&
+    Array.isArray(value.blacklist_ids) && value.blacklist_ids.every(isPositiveInteger) &&
+    Number.isSafeInteger(value.min_profit_per_slot) && isNumber(value.min_net_margin) &&
+    Number.isSafeInteger(value.updated_at_ms) &&
+    isObject(value.display) && isString(value.display.theme) && isString(value.display.timezone) &&
+    isObject(value.notifications) && typeof value.notifications.fills === 'boolean' && typeof value.notifications.sound === 'boolean',
   decision: value => isObject(value) && typeof value.recorded === 'boolean',
   quote: value => isObject(value) && isString(value.name) && isPositiveInteger(value.item_id) &&
     ['score_generated_at_ms', 'remaining_gold', 'remaining_slots', 'open_offers', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&

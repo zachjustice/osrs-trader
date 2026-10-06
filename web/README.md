@@ -8,7 +8,8 @@ Account. It cannot approve or deny the request. `/` is the recommendation
 workspace. `/history` is the Offer ledger: the Account's Offers with
 per-Offer overrides and a Refresh that re-reads only the Account's own
 history APIs, through the shared refresh round in `src/refresh.js`.
-`/account` and `/account/sessions` are still placeholders.
+`/settings` edits Personal preferences and applies the Account's theme and
+timezone app-wide. `/account` and `/account/sessions` are still placeholders.
 
 ## Checks
 
@@ -28,7 +29,8 @@ server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_authorize_cold_start_test.go`, `session-responses.json` by
 `e2e/cli_web_session_shell_test.go`, `workspace-responses.json` by
 `e2e/cli_web_workspace_recommendations_test.go`, `ledger-responses.json` by
-`e2e/cli_web_ledger_test.go` -- which also fails when the
+`e2e/cli_web_ledger_test.go`, `preferences-responses.json` by
+`e2e/cli_web_settings_preferences_test.go` -- which also fails when the
 server stops answering exactly those bodies. After a deliberate server change,
 regenerate the file with that journey's `-update` (for example
 `cd e2e && go test . -run TestWebAuthorizeColdStart -update`) rather than

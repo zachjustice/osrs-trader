@@ -1,0 +1,183 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Fixture",
+        "email": "settings@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "19019019-0190-4190-8190-000000000190"
+      }
+    }
+  },
+  "me_other": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Fixture",
+        "email": "settings-other@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "19019019-0190-4190-8190-0000000001a0"
+      }
+    }
+  },
+  "preferences": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [
+        4151
+      ],
+      "default_horizon_minutes": 240,
+      "display": {
+        "theme": "system",
+        "timezone": "UTC"
+      },
+      "members": true,
+      "min_net_margin": 0.01,
+      "min_profit_per_slot": 1000,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1700000000000,
+      "version": 3
+    }
+  },
+  "preferences_conflict": {
+    "status": 409,
+    "body": {
+      "code": "conflict",
+      "detail": "Preferences changed since you last read them; refetch and retry."
+    }
+  },
+  "preferences_current": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [
+        4151,
+        561
+      ],
+      "default_horizon_minutes": 480,
+      "display": {
+        "theme": "dark",
+        "timezone": "America/New_York"
+      },
+      "members": false,
+      "min_net_margin": 0.05,
+      "min_profit_per_slot": 25000,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1787273002000,
+      "version": 4
+    }
+  },
+  "preferences_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "preferences: display.timezone \"Mars/Olympus\" is not in the platform timezone database"
+    }
+  },
+  "preferences_other": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [],
+      "default_horizon_minutes": 480,
+      "display": {
+        "theme": "light",
+        "timezone": "Asia/Tokyo"
+      },
+      "members": false,
+      "min_net_margin": 0,
+      "min_profit_per_slot": 0,
+      "notifications": {
+        "fills": false,
+        "sound": true
+      },
+      "updated_at_ms": 1700000100000,
+      "version": 7
+    }
+  },
+  "preferences_resaved": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [
+        4151,
+        2
+      ],
+      "default_horizon_minutes": 240,
+      "display": {
+        "theme": "light",
+        "timezone": "Europe/London"
+      },
+      "members": true,
+      "min_net_margin": 0.02,
+      "min_profit_per_slot": 1500,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1787273002000,
+      "version": 5
+    }
+  },
+  "preferences_saved": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [
+        4151,
+        561
+      ],
+      "default_horizon_minutes": 480,
+      "display": {
+        "theme": "dark",
+        "timezone": "America/New_York"
+      },
+      "members": false,
+      "min_net_margin": 0.05,
+      "min_profit_per_slot": 25000,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1787273002000,
+      "version": 4
+    }
+  }
+}
