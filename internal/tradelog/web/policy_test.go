@@ -58,7 +58,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/login", "/register", "/verify-email", "/assets/shell.js"} {
+	for _, path := range []string{"/login", "/register", "/verify-email", "/change-email/confirm", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
@@ -66,7 +66,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/", "/account", "/account/sessions", "/authorize"} {
+	for _, path := range []string{"/", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -352,12 +352,16 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /login":                            PolicyPublic,
 		"GET /register":                         PolicyPublic,
 		"GET /verify-email":                     PolicyPublic,
+		"GET /change-email/confirm":             PolicyPublic,
 		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
 		"GET /{$}":                              PolicyBrowserPage,
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
+		"GET /account/profile":                  PolicyBrowserPage,
+		"GET /account/password":                 PolicyBrowserPage,
+		"GET /account/email":                    PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":           PolicyVerifiedBrowser,
 		"GET /api/offers":                       PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,

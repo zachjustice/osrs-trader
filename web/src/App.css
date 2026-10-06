@@ -262,3 +262,17 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .quote-failure p { margin: 12px 0 0; color: var(--ink); font: 16px/1.6 Georgia, serif; }
 .quote-failure .server-detail { color: var(--body); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
 .quote-lookup .workspace-form { margin-top: 22px; }
+.account-facts { display: grid; gap: 0; margin: 36px 0 0; width: min(100%, 560px); border: 1px solid var(--line); background: #191a16; }
+.account-facts div { padding: 16px 20px; }
+.account-facts div + div { border-top: 1px solid var(--line); }
+.account-facts dt { color: var(--body); font: 10px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.account-facts dd { margin: 6px 0 0; color: var(--ink); font: 17px/1.35 Georgia, serif; overflow-wrap: anywhere; }
+.account-links { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 26px; }
+.account-links a { color: var(--gold-bright); font: 15px Georgia, serif; text-underline-offset: 4px; }
+.account-field { display: grid; gap: 8px; min-width: 0; }
+.account-field label { color: var(--body); font: 11px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.account-field input { width: 100%; border: 1px solid var(--line); border-radius: 0; background: #191a16; color: var(--ink); padding: 14px 15px; font: 16px Georgia, serif; outline-offset: 2px; }
+.account-field input:focus { outline: 2px solid var(--gold-bright); }
+.account-field input[aria-invalid="true"] { border-color: #cb7963; }
+.account-field small { color: var(--muted); font: 13px/1.45 Georgia, serif; }
+.field-error { margin: 0; color: #e8a08c; font: 14px/1.5 Georgia, serif; }

@@ -1,8 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { logout, resolveSession } from './account.js'
 import Link from './Link.jsx'
+import Account from './pages/Account.jsx'
+import AccountEmail from './pages/AccountEmail.jsx'
 import AccountForm from './pages/AccountForm.jsx'
+import AccountPassword from './pages/AccountPassword.jsx'
+import AccountProfile from './pages/AccountProfile.jsx'
 import Authorize from './pages/Authorize.jsx'
+import ChangeEmailConfirm from './pages/ChangeEmailConfirm.jsx'
 import Placeholder from './pages/Placeholder.jsx'
 import { Loading, NotFound, SessionError, VerificationRequired } from './pages/States.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
@@ -14,9 +19,13 @@ import './App.css'
 
 const pages = {
   '/': Workspace,
-  '/account': Placeholder,
+  '/account': Account,
+  '/account/email': AccountEmail,
+  '/account/password': AccountPassword,
+  '/account/profile': AccountProfile,
   '/account/sessions': Placeholder,
   '/authorize': Authorize,
+  '/change-email/confirm': ChangeEmailConfirm,
   '/login': props => <AccountForm {...props} />,
   '/register': props => <AccountForm {...props} register />,
   '/verify-email': VerifyEmail,

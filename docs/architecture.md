@@ -340,7 +340,11 @@ Issue #33 (T6) adds the page-specific policies and makes `Admin` real. Missing
 authentication redirects only protected HTML navigation to `/login` with a
 validated same-origin relative `return_to`; APIs and Swagger's document keep
 JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
-`/account` and `/account/sessions`, while `/` requires verification. Swagger's
+`/account`, `/account/profile`, `/account/password`, `/account/email` and
+`/account/sessions`, while `/` requires verification. The public
+`/change-email/confirm` shell (issue #191) is served with
+`Referrer-Policy: no-referrer`; its page strips the fragment token from the
+history entry before sending the confirmation. Swagger's
 UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.

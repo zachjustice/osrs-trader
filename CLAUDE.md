@@ -260,8 +260,10 @@ device, without ever extending the fixed 12-hour session lifetime or
 clearing a revocation. Browser navigation to a valid Plugin URL
 redirects to `/authorize` with only its opaque request handle; API callers
 still receive JSON. It also serves public `/login`, `/register`, and
-`/verify-email` shells and static assets; pending-capable `/authorize`,
-`/account`, `/account/sessions`, and trading-workspace `/` shells (a pending
+`/verify-email`, `/change-email/confirm` shells (the last with
+`Referrer-Policy: no-referrer`) and static assets; pending-capable `/authorize`,
+`/account`, `/account/profile`, `/account/password`, `/account/email`,
+`/account/sessions`, and trading-workspace `/` shells (a pending
 Account's `/` renders verification guidance; its personal APIs stay
 verified-only); and administrator-only Swagger UI/document. Issue #185 makes
 the verified `/` a recommendation workspace (`web/src/pages/Workspace.jsx`):

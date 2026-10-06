@@ -8,8 +8,12 @@
 export const routes = {
   '/': { access: 'verified', wide: true },
   '/account': { access: 'account' },
+  '/account/email': { access: 'account' },
+  '/account/password': { access: 'account' },
+  '/account/profile': { access: 'account' },
   '/account/sessions': { access: 'account' },
   '/authorize': { access: 'account', wide: true },
+  '/change-email/confirm': { access: 'public' },
   '/login': { access: 'public' },
   '/register': { access: 'public' },
   '/verify-email': { access: 'public' },
