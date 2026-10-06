@@ -72,13 +72,12 @@ function themeError(text) {
 export function knownTimezone(name, saved) {
   if (name === saved) return true
   if (name === 'Local') return false
-  let resolved
   try {
-    resolved = new Intl.DateTimeFormat('en-US', { timeZone: name }).resolvedOptions().timeZone
+    new Intl.DateTimeFormat('en-US', { timeZone: name })
   } catch {
     return false
   }
-  return supportedZones.has(name) || name === 'UTC' || resolved === name || zoneName.test(name)
+  return supportedZones.has(name) || name === 'UTC' || zoneName.test(name)
 }
 
 function timezoneError(text, saved) {

@@ -148,6 +148,7 @@ test('each invalid field is rejected at that field before submit', async ({ page
     ['minMargin', 'Infinity', 'Minimum net margin must be a number from 0 to 1, such as 0.05 for 5%.'],
     ['timezone', 'Mars/Olympus', '“Mars/Olympus” is not a timezone name. Use an IANA name such as Europe/London or UTC.'],
     ['timezone', 'europe/london', '“europe/london” is not a timezone name. Use an IANA name such as Europe/London or UTC.'],
+    ['timezone', '+05:00', '“+05:00” is not a timezone name. Use an IANA name such as Europe/London or UTC.'],
     ['timezone', '', 'Enter a timezone, such as Europe/London or UTC.'],
   ]
   for (const [name, value, message] of cases) {
