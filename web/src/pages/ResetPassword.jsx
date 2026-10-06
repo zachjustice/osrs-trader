@@ -4,7 +4,7 @@ import { takeFragmentToken } from '../fragmentToken.js'
 import Link from '../Link.jsx'
 import { go } from '../router.js'
 import { useErrorFocus } from '../useErrorFocus.js'
-import Notice, { ErrorNotice } from './Notice.jsx'
+import { ErrorNotice } from './Notice.jsx'
 
 // ResetPassword redeems the token an emailed link carries in its fragment.
 // The fragment is removed while the page first renders, before any request.
@@ -12,7 +12,7 @@ import Notice, { ErrorNotice } from './Notice.jsx'
 export default function ResetPassword({ here }) {
   const [token] = useState(() => takeFragmentToken(here.key))
   const [state, setState] = useState({ kind: token ? 'idle' : 'unusable' })
-  const errorRef = useErrorFocus(state)
+  const errorRef = useErrorFocus(state, ['error', 'unusable'])
   async function submit(event) {
     event.preventDefault()
     const newPassword = new FormData(event.currentTarget).get('new_password')
@@ -26,7 +26,7 @@ export default function ResetPassword({ here }) {
     }
   }
   return <><p className="eyebrow">Account recovery</p><h1 id="page-title">Choose a new password</h1>
-    {state.kind === 'unusable' ? <><Notice tone="error">This reset link is no longer usable.</Notice><Link className="text-link" to="/forgot-password">Request a new reset link</Link></> : <form className="auth-form" onSubmit={submit}>
+    {state.kind === 'unusable' ? <><ErrorNotice innerRef={errorRef}>This reset link is no longer usable.</ErrorNotice><Link className="text-link" to="/forgot-password">Request a new reset link</Link></> : <form className="auth-form" onSubmit={submit}>
       <label>New password<input name="new_password" type="password" autoComplete="new-password" required minLength={15} aria-describedby="password-rule" /></label>
       <p id="password-rule" className="field-hint">Use 15 to 128 characters. Spaces count and are kept exactly as typed.</p>
       {state.kind === 'error' && <ErrorNotice innerRef={errorRef}>{state.error.message}</ErrorNotice>}

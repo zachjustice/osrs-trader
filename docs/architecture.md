@@ -296,7 +296,11 @@ token, not a session, names the Account. Issue #78's forgotten-password
 recovery is `PolicyPublic` for the same reason on both routes: a caller who
 forgot their password is not signed in, and the token redeemed by
 `POST /api/auth/password/reset`, not a session, names the Account it acts
-on. Issue #77's registration and email-verification routes are
+on. Issue #193 registers the `PolicyPublic` page shells `/forgot-password`,
+`/reset-password` (the emailed link's landing page, whose fragment token is
+removed before any request) and the static, unlinked `/reactivate`, all served
+with `Referrer-Policy: no-referrer` like the other credential shells. Issue
+#77's registration and email-verification routes are
 `PolicyPublic` on the same logic: `POST /api/auth/register` creates the
 pending Account no session could yet name, `POST /api/auth/email/verification`
 only re-sends the link to an address a pending Account already holds, and
@@ -365,7 +369,7 @@ device produces the same `none` hint. Browser navigation to the entry URL
 redirects to the explicitly registered `/authorize` shell with only the
 opaque request handle; API clients still receive the JSON entry response.
 The React page reads the preview API and carries the handle through the
-public `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, and `/reactivate` shells. A pending Account
+public `/login`, `/register`, and `/verify-email` shells. A pending Account
 can reach `/authorize` to see verification guidance, while the preview API
 continues to require a verified Account. Issue #91 adds CSRF-protected
 `POST /api/auth/authorize/approve` and `/deny`, both restricted to a

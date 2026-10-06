@@ -96,6 +96,7 @@ test('a used, expired or superseded reset link gets one message with a way to re
   await page.goto('/reset-password#a-used-token')
   await page.getByLabel('New password', { exact: true }).fill('a perfectly fine new password')
   await page.getByRole('button', { name: 'Reset password' }).click()
+  await expect(page.getByRole('alert')).toBeFocused()
   const message = body(page).getByText('This reset link is no longer usable.')
   await expect(message).toBeVisible()
   const used = await body(page).innerHTML()
