@@ -27,6 +27,8 @@ import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import javax.swing.JLabel;
@@ -72,10 +74,32 @@ public class FlipCopilotPluginTest
 			"{\"items\":[{\"lots\":[{\"sell_completed_at_ms\":1,\"profit\":150,\"buy_cost\":100}]}]}", FlipStats.class)));
 		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderStats");
 		render.setAccessible(true);
-		render.invoke(plugin);
-		// The binding change drops the ledger before either queued redraw runs.
-		setField(plugin, "statsLedger", StatsLedger.empty());
-		render.invoke(plugin);
+		// Hold the EDT so neither redraw can run before the reset.
+		CountDownLatch edtHeld = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		SwingUtilities.invokeLater(() -> {
+			edtHeld.countDown();
+			try
+			{
+				release.await();
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+		});
+		assertTrue(edtHeld.await(5, TimeUnit.SECONDS));
+		try
+		{
+			render.invoke(plugin);
+			// The binding change drops the ledger before either queued redraw runs.
+			setField(plugin, "statsLedger", StatsLedger.empty());
+			render.invoke(plugin);
+		}
+		finally
+		{
+			release.countDown();
+		}
 		SwingUtilities.invokeAndWait(() -> { });
 		assertEquals("queued redraws must use the reset ledger", java.util.Arrays.asList(0L, 0L), drawn);
 	}
@@ -108,6 +132,81 @@ public class FlipCopilotPluginTest
 		replies.get(0).onSuccess(old);
 		assertEquals(fresh, cache.get());
 	}
+
+	@Test
+	public void pausedTaxPollCannotRestoreThePreviousOrigin() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		TaxConfig old = new TaxConfig(0.01, 100, 1, Collections.emptyList());
+		TaxConfig fresh = new TaxConfig(0.02, 200, 2, Collections.emptyList());
+		setField(plugin, "taxConfigCache", cache);
+		AtomicReference<String> configured = new AtomicReference<>("http://127.0.0.1:1234");
+		CountDownLatch pollRead = new CountDownLatch(1);
+		CountDownLatch resumePoll = new CountDownLatch(1);
+		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
+			FlipCopilotPluginTest.class.getClassLoader(), new Class<?>[] { FlipCopilotConfig.class },
+			(proxy, method, args) -> {
+				if (!"serverOrigin".equals(method.getName()))
+				{
+					return null;
+				}
+				String origin = configured.get();
+				pollRead.countDown();
+				resumePoll.await(5, TimeUnit.SECONDS);
+				return origin;
+			}));
+		List<HttpUrl> asked = Collections.synchronizedList(new ArrayList<>());
+		List<FlipApiClient.TaxConfigCallback> replies = Collections.synchronizedList(new ArrayList<>());
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson(), null)
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				asked.add(origin);
+				replies.add(callback);
+			}
+		});
+		Method poll = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig");
+		poll.setAccessible(true);
+		Method onChange = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		onChange.setAccessible(true);
+
+		Thread poller = new Thread(() -> invoke(poll, plugin));
+		poller.start();
+		assertTrue("poll read origin A", pollRead.await(5, TimeUnit.SECONDS));
+		// The operator switches to B while the poll is paused on its read of A.
+		configured.set("http://127.0.0.1:1235");
+		Thread changer = new Thread(() -> invoke(onChange, plugin, "http://127.0.0.1:1235"));
+		changer.start();
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (changer.getState() != Thread.State.BLOCKED && changer.isAlive() && System.nanoTime() < deadline)
+		{
+			Thread.yield();
+		}
+		resumePoll.countDown();
+		poller.join(5000);
+		changer.join(5000);
+
+		assertEquals(2, replies.size());
+		int aIndex = asked.get(0).port() == 1234 ? 0 : 1;
+		replies.get(1 - aIndex).onSuccess(fresh);
+		replies.get(aIndex).onSuccess(old);
+		assertEquals("A's late reply must not replace B's rules", fresh, cache.get());
+	}
+
+	private static void invoke(Method method, Object target, Object... args)
+	{
+		try
+		{
+			method.invoke(target, args);
+		}
+		catch (ReflectiveOperationException e)
+		{
+			throw new AssertionError(e);
+		}
+	}
+
 	public static void main(String[] args) throws Exception
 	{
 		// Enables dev-only diagnostics such as the F9 widget dump; see FlipCopilotPlugin.DEV_BUILD.

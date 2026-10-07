@@ -329,6 +329,36 @@ public class PersonalPortfolioTest
 	}
 
 	@Test
+	public void aLocalBuyAfterAFailedLastBuyClearsTheOfflineNotice() throws Exception
+	{
+		AtomicReference<FlipApiClient.LastBuyPriceCallback> reply = new AtomicReference<>();
+		PersonalPortfolio testing = heldLastBuys(reply);
+		assertNull(testing.lastBuy(555));
+		reply.get().onFailure(new IOException("offline"));
+		h.ui.runAll();
+		assertEquals(true, offline.get());
+
+		testing.setLastBuy(555, 99);
+		h.ui.runAll();
+		assertEquals("the recorded buy settles the failed read", false, offline.get());
+		assertEquals(Long.valueOf(99), testing.lastBuy(555));
+	}
+
+	@Test
+	public void aLastBuyFailingAfterANewerLocalBuyRaisesNoOfflineNotice() throws Exception
+	{
+		AtomicReference<FlipApiClient.LastBuyPriceCallback> reply = new AtomicReference<>();
+		PersonalPortfolio testing = heldLastBuys(reply);
+		assertNull(testing.lastBuy(555));
+		testing.setLastBuy(555, 99);
+		reply.get().onFailure(new IOException("offline"));
+		h.ui.runAll();
+		assertEquals("a newer local buy answers the failed read", 0, unavailable.get());
+		assertEquals(false, offline.get());
+		assertEquals(Long.valueOf(99), testing.lastBuy(555));
+	}
+
+	@Test
 	public void queuedOfflineNoticeIsDiscardedAfterReset() throws Exception
 	{
 		FlipApiClient immediate = new FlipApiClient(null, new Gson(), null)
@@ -510,6 +540,36 @@ public class PersonalPortfolioTest
 	}
 
 	// --- helpers ----------------------------------------------------------------
+
+	/** A Portfolio whose last-buy reads wait for the test to answer {@code reply}. */
+	private PersonalPortfolio heldLastBuys(AtomicReference<FlipApiClient.LastBuyPriceCallback> reply)
+	{
+		FlipApiClient held = new FlipApiClient(null, new Gson(), null)
+		{
+			@Override
+			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
+			{
+				reply.set(callback);
+			}
+		};
+		return new PersonalPortfolio(held, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
+		{
+			@Override public void onLedger() { }
+
+			@Override
+			public void onUnavailable()
+			{
+				unavailable.incrementAndGet();
+				offline.set(true);
+			}
+
+			@Override
+			public void onAvailable()
+			{
+				offline.set(false);
+			}
+		});
+	}
 
 	private static String lastBuy(int item)
 	{

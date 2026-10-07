@@ -33,7 +33,8 @@ import org.slf4j.LoggerFactory;
  * an item not yet known is asked for once (identical requests in flight are
  * one call) and answers on a later call. A price is a fixed fact until the
  * Account buys again, so an entry stays until {@link #reset}, {@link
- * #setLastBuy} (the client saw a buy complete) or a change of binding.
+ * #setLastBuy} (the client saw a buy complete) or a change of binding. A
+ * local buy also settles that item's failure, before or after its read fails.
  *
  * <b>Flips.</b> {@link #refreshFlips} reads the whole log into a {@link
  * StatsLedger}; a range is then a search over it, so a change of range makes
@@ -154,10 +155,20 @@ public final class PersonalPortfolio
 		{
 			return;
 		}
+		boolean recovered;
+		long current;
 		synchronized (lock)
 		{
 			bind(auth);
 			lastBuys.put(itemId, price);
+			// The price is known now, so nothing will ask again to clear a failure.
+			lastBuyNotBefore.remove(itemId);
+			recovered = failedLastBuys.remove(itemId);
+			current = epoch;
+		}
+		if (recovered)
+		{
+			notifyAvailability(auth, current);
 		}
 	}
 
@@ -262,6 +273,11 @@ public final class PersonalPortfolio
 				return;
 			}
 			lastBuysInFlight.remove(itemId);
+			if (lastBuys.containsKey(itemId))
+			{
+				// A buy the client saw complete while this was in flight answers it.
+				return;
+			}
 			long now = clock.millis();
 			long until = holdUntil(now, failure);
 			unreachable = until != Long.MAX_VALUE;

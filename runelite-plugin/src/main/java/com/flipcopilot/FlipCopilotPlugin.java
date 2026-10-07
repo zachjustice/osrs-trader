@@ -48,6 +48,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
@@ -1240,15 +1241,28 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void fetchTaxConfig()
 	{
-		fetchTaxConfig(config.serverOrigin());
+		fetchTaxConfig(config::serverOrigin);
 	}
 
 	private void fetchTaxConfig(String rawOrigin)
 	{
-		String origin = ServerOrigin.isLocalMode(rawOrigin) ? LOCAL_BINDING : rawOrigin.trim();
+		fetchTaxConfig(() -> rawOrigin);
+	}
+
+	/**
+	 * Reads the origin under taxConfigLock: a poll that read origin A outside
+	 * the lock and then lost the race to a switch to B would otherwise put A
+	 * back and let A's reply replace B's rules.
+	 */
+	private void fetchTaxConfig(Supplier<String> originSource)
+	{
+		final String rawOrigin;
+		final String origin;
 		final long generation;
 		synchronized (taxConfigLock)
 		{
+			rawOrigin = originSource.get();
+			origin = ServerOrigin.isLocalMode(rawOrigin) ? LOCAL_BINDING : rawOrigin.trim();
 			if (!Objects.equals(origin, taxConfigOrigin))
 			{
 				taxConfigOrigin = origin;
