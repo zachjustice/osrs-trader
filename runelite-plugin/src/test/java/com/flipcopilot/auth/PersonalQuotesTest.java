@@ -17,8 +17,10 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.google.gson.Gson;
 import java.time.Duration;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -49,13 +51,12 @@ public class PersonalQuotesTest
 	private PersonalQuotes quotes;
 	private final AtomicInteger changed = new AtomicInteger();
 	private final AtomicInteger unavailable = new AtomicInteger();
+	private final AtomicInteger available = new AtomicInteger();
 
 	@Before
 	public void setUp() throws Exception
 	{
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
-		// Eight Quotes must be able to be in flight at once; OkHttp's default is five per host.
-		h.http.dispatcher().setMaxRequestsPerHost(16);
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui, h.clock,
@@ -71,6 +72,12 @@ public class PersonalQuotesTest
 				public void onUnavailable()
 				{
 					unavailable.incrementAndGet();
+				}
+
+				@Override
+				public void onAvailable()
+				{
+					available.incrementAndGet();
 				}
 			});
 	}
@@ -325,6 +332,83 @@ public class PersonalQuotesTest
 		h.untilRequested(path(556), 1);
 	}
 
+	@Test
+	public void aLongRetryAfterIsNotCappedAtFiveMinutes() throws Exception
+	{
+		h.server.script(path(555), reply(555, 429).header("Retry-After", "600"));
+		script(556, 200);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		untilChanged(1);
+		h.clock.now += 599_999;
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals(0, h.server.requests(path(556)).size());
+		h.clock.now++;
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+	}
+
+	@Test
+	public void aDeviceChangeKeepsItsAccountsQuota() throws Exception
+	{
+		script(554, 200);
+		fetch(554, 1);
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = reply(557, 200);
+		held.hold = hold;
+		h.server.script(path(557), held);
+		quotes.get(557, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(557), 1);
+		h.server.script(path(555), reply(555, 429).header("Retry-After", "600"));
+		script(556, 200);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		untilChanged(2);
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op", "active", DEVICE_B)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(Phase.CONNECTED);
+		assertNull("the old device's cached Quote is gone", quotes.get(554, HORIZON, GOLD, SLOTS));
+		hold.countDown();
+		pumpUntilQuiet();
+		assertNull("the old device's held reply was dropped", quotes.get(557, HORIZON, GOLD, SLOTS));
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals("the device changed, but the Account's 429 still applies", 0, h.server.requests(path(556)).size());
+	}
+
+	@Test
+	public void returningToAnAccountDoesNotRefillItsBucket() throws Exception
+	{
+		for (int i = 0; i < PersonalQuotes.BURST; i++)
+		{
+			script(555, 200);
+			quotes.get(555, HORIZON, GOLD + i, SLOTS);
+		}
+		h.untilRequested(path(555), PersonalQuotes.BURST);
+		untilChanged(PersonalQuotes.BURST);
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(Phase.CONNECTED);
+		script(556, 200);
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op", "active", SessionHarness.DEVICE_A)));
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(Phase.CONNECTED);
+		script(557, 200);
+		quotes.get(557, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals("returning to A cannot restore A's spent burst", 0, h.server.requests(path(557)).size());
+	}
+
 	// --- failures ------------------------------------------------------------
 
 	@Test
@@ -348,6 +432,23 @@ public class PersonalQuotesTest
 		script(555, 200);
 		quotes.get(555, HORIZON, GOLD, SLOTS);
 		h.untilRequested(path(555), 3);
+		awaitUi(() -> available.get() == 2);
+	}
+
+	@Test
+	public void expiredFailureCooldownsArePrunedAcrossChangingContexts() throws Exception
+	{
+		for (int i = 0; i < 15; i++)
+		{
+			h.server.script(path(555), reply(555, i % 2 == 0 ? 503 : 404));
+			quotes.get(555, HORIZON, GOLD + i, SLOTS);
+			untilChanged(i + 1);
+			h.clock.now += PersonalQuotes.TTL_MS;
+		}
+		quotes.get(555, HORIZON, GOLD + 100, SLOTS);
+		Field field = PersonalQuotes.class.getDeclaredField("notBefore");
+		field.setAccessible(true);
+		assertEquals("expired failure keys cannot accumulate", 0, ((Map<?, ?>) field.get(quotes)).size());
 	}
 
 	@Test

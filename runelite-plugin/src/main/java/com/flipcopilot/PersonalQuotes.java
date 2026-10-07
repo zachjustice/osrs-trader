@@ -53,9 +53,10 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Isolation.</b> {@link #reset} drops the cache and every reply in flight
  * (a tier change, or the Sidebar dropping its showing session). A change of
- * bound Account, Linked device or origin seen by {@link #get} does the same
- * and also forgets the back-off and the bucket, which belong to the Account
- * that earned them. A reply applies only if the epoch it was sent under and
+ * bound Account, Linked device or origin seen by {@link #get} does the same.
+ * The shared Retry-After and token bucket belong to the origin and Account,
+ * so a Linked device change or a return to an earlier Account keeps its quota.
+ * A reply applies only if the epoch it was sent under and
  * {@link PluginSession#isCurrent} still hold.
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
@@ -88,7 +89,6 @@ public final class PersonalQuotes
 	/** After a 503, 5xx or network failure, the same Quote is not asked again for this long. */
 	public static final long FAILURE_COOLDOWN_MS = 15_000;
 	private static final long DEFAULT_RETRY_AFTER_SECONDS = 60;
-	private static final long MAX_RETRY_AFTER_SECONDS = 300;
 
 	/** Receives results on {@code ui}. */
 	public interface Listener
@@ -98,6 +98,9 @@ public final class PersonalQuotes
 
 		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
 		void onUnavailable();
+
+		/** A successful Quote response makes the Quote transport available again. */
+		void onAvailable();
 	}
 
 	private final FlipApiClient api;
@@ -115,9 +118,8 @@ public final class PersonalQuotes
 	private final Map<Key, Long> notBefore = new HashMap<>();
 	private final Set<Slot> failed = new HashSet<>();
 	private final Map<Key, Flight> inFlight = new HashMap<>();
-	private long suppressedUntilMs;
-	private double tokens = BURST;
-	private long tokensAtMs;
+	private final Map<String, Quota> quotas = new HashMap<>();
+	private Quota quota;
 
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
 	{
@@ -126,7 +128,6 @@ public final class PersonalQuotes
 		this.ui = ui;
 		this.clock = clock;
 		this.listener = listener;
-		this.tokensAtMs = clock.millis();
 	}
 
 	/**
@@ -149,13 +150,14 @@ public final class PersonalQuotes
 		{
 			bind(auth);
 			long now = clock.millis();
+			prune(now);
 			Entry hit = entries.get(key);
 			if (hit != null && now - hit.fetchedAtMs < TTL_MS)
 			{
 				return hit.quote;
 			}
 			ItemQuote fallback = lastGood.get(slot);
-			if (inFlight.containsKey(key) || now < suppressedUntilMs || now < notBefore.getOrDefault(key, 0L)
+			if (inFlight.containsKey(key) || now < quota.suppressedUntilMs || now < notBefore.getOrDefault(key, 0L)
 				|| !takeToken(now))
 			{
 				return fallback;
@@ -212,7 +214,7 @@ public final class PersonalQuotes
 		{
 			// Gold or Slots outside what the server accepts: nothing to ask.
 			inFlight.remove(key);
-			notBefore.put(key, now + TTL_MS);
+			notBefore.put(key, saturatingAdd(now, TTL_MS));
 			log.warn("personal quote not sent: {}", e.getMessage());
 		}
 	}
@@ -234,6 +236,7 @@ public final class PersonalQuotes
 			notBefore.remove(key);
 		}
 		ui.execute(listener::onChanged);
+		ui.execute(listener::onAvailable);
 	}
 
 	private void refused(SessionAuthorization auth, Key key, Flight flight, IOException failure)
@@ -258,19 +261,20 @@ public final class PersonalQuotes
 			if (transport == null)
 			{
 				unreachable = true;
-				holdBack(key, now + FAILURE_COOLDOWN_MS);
+				holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
 			}
 			else
 			{
 				switch (transport.kind())
 				{
 					case RATE_LIMITED:
-						suppressedUntilMs = Math.max(suppressedUntilMs, now + retryAfterMs(transport));
+						quota.suppressedUntilMs = Math.max(quota.suppressedUntilMs,
+							saturatingAdd(now, retryAfterMs(transport)));
 						break;
 					case UNAVAILABLE:
 					case SERVER:
 						unreachable = true;
-						holdBack(key, now + FAILURE_COOLDOWN_MS);
+						holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
 						break;
 					case AUTHENTICATION:
 					case SCOPE:
@@ -278,7 +282,7 @@ public final class PersonalQuotes
 						break;
 					default:
 						log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
-						holdBack(key, now + TTL_MS);
+						holdBack(key, saturatingAdd(now, TTL_MS));
 						break;
 				}
 			}
@@ -310,12 +314,17 @@ public final class PersonalQuotes
 	private static long retryAfterMs(TransportException failure)
 	{
 		long seconds = failure.retryAfterSeconds() >= 0 ? failure.retryAfterSeconds() : DEFAULT_RETRY_AFTER_SECONDS;
-		return Math.max(1, Math.min(seconds, MAX_RETRY_AFTER_SECONDS)) * 1000;
+		return seconds > Long.MAX_VALUE / 1000 ? Long.MAX_VALUE : seconds * 1000;
+	}
+
+	private static long saturatingAdd(long start, long duration)
+	{
+		return duration > Long.MAX_VALUE - start ? Long.MAX_VALUE : start + duration;
 	}
 
 	// -- state ------------------------------------------------------------------
 
-	/** A different Account, Linked device or origin starts from nothing, and takes none of the old one's back-off. */
+	/** A new binding drops Quotes; the origin and Account retain their shared quota. */
 	private void bind(SessionAuthorization auth)
 	{
 		String now = auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
@@ -326,9 +335,8 @@ public final class PersonalQuotes
 		boolean first = binding == null;
 		binding = now;
 		dropCache();
-		suppressedUntilMs = 0;
-		tokens = BURST;
-		tokensAtMs = clock.millis();
+		String account = auth.origin().url() + "|" + auth.identity().userId();
+		quota = quotas.computeIfAbsent(account, ignored -> new Quota(clock.millis()));
 		if (!first)
 		{
 			log.debug("personal quotes restarted for a new binding");
@@ -347,13 +355,13 @@ public final class PersonalQuotes
 
 	private boolean takeToken(long now)
 	{
-		tokens = Math.min(BURST, tokens + (now - tokensAtMs) / (double) REFILL_MS);
-		tokensAtMs = now;
-		if (tokens < 1)
+		quota.tokens = Math.min(BURST, quota.tokens + (now - quota.tokensAtMs) / (double) REFILL_MS);
+		quota.tokensAtMs = now;
+		if (quota.tokens < 1)
 		{
 			return false;
 		}
-		tokens -= 1;
+		quota.tokens -= 1;
 		return true;
 	}
 
@@ -367,6 +375,19 @@ public final class PersonalQuotes
 			{
 				it.remove();
 			}
+		}
+		notBefore.values().removeIf(until -> now >= until);
+	}
+
+	private static final class Quota
+	{
+		long suppressedUntilMs;
+		double tokens = BURST;
+		long tokensAtMs;
+
+		Quota(long now)
+		{
+			tokensAtMs = now;
 		}
 	}
 

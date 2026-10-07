@@ -800,7 +800,16 @@ public class FlipCopilotPlugin extends Plugin
 				{
 					if (panel != null)
 					{
-						panel.showPersonalUnreachable();
+						panel.showQuoteUnreachable();
+					}
+				}
+
+				@Override
+				public void onAvailable()
+				{
+					if (panel != null)
+					{
+						panel.clearQuoteUnreachable();
 					}
 				}
 			});
@@ -1033,6 +1042,7 @@ public class FlipCopilotPlugin extends Plugin
 		if (panel != null)
 		{
 			panel.clearPersonalUnreachable();
+			panel.clearQuoteUnreachable();
 			panel.clearDecisionNotice();
 		}
 	}

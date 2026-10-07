@@ -29,6 +29,18 @@ public class FlipCopilotPanelTest
 		assertFalse(notice.isVisible());
 	}
 
+	@Test
+	public void quoteOutageSurvivesAHealthyRecommendationAndClearsOnQuoteRecovery() throws Exception
+	{
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		JLabel notice = (JLabel) field(panel, "offlineNotice");
+		panel.showQuoteUnreachable();
+		panel.clearPersonalUnreachable();
+		assertTrue("a successful recommendations poll cannot clear a Quote outage", notice.isVisible());
+		panel.clearQuoteUnreachable();
+		assertFalse("the recovered Quote clears its own outage", notice.isVisible());
+	}
+
 	private static Object field(Object target, String name) throws Exception
 	{
 		Field field = target.getClass().getDeclaredField(name);
