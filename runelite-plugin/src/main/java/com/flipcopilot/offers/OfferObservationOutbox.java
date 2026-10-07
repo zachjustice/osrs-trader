@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -117,6 +118,18 @@ public class OfferObservationOutbox
 			{
 				throw new IOException("observation outbox contains an incomplete event");
 			}
+			if (event.formatVersion != null || event.origin != null || event.userId != null
+				|| event.deviceId != null || event.characterBinding != null)
+			{
+				if (event.formatVersion == null || event.formatVersion != 1
+					|| event.origin == null || event.origin.isEmpty()
+					|| event.userId == null || event.userId.isEmpty()
+					|| event.deviceId == null || event.deviceId.isEmpty()
+					|| event.characterBinding == null || event.characterBinding.isEmpty())
+				{
+					throw new IOException("observation outbox contains an incomplete partition stamp");
+				}
+			}
 			return event;
 		}
 		catch (JsonSyntaxException e)
@@ -177,6 +190,7 @@ public class OfferObservationOutbox
 			writeFully(channel, ByteBuffer.wrap(bytes));
 			channel.force(true);
 		}
+		forceDirectory(path.getParent());
 	}
 
 	private void rewrite(Path path, List<PendingEvent> remaining) throws IOException
@@ -206,6 +220,7 @@ public class OfferObservationOutbox
 			{
 				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
 			}
+			forceDirectory(path.getParent());
 		}
 		finally
 		{
@@ -218,6 +233,42 @@ public class OfferObservationOutbox
 		while (buffer.hasRemaining())
 		{
 			channel.write(buffer);
+		}
+	}
+
+	static void forceDirectory(Path directory) throws IOException
+	{
+		forceDirectory(directory, System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows"),
+			OfferObservationOutbox::forceDirectoryChannel);
+	}
+
+	@FunctionalInterface
+	interface DirectorySync
+	{
+		void force(Path directory) throws IOException;
+	}
+
+	/** Windows cannot open directories as FileChannels; file contents are still fsynced by callers. */
+	static void forceDirectory(Path directory, boolean windows, DirectorySync sync) throws IOException
+	{
+		try
+		{
+			sync.force(directory);
+		}
+		catch (IOException | UnsupportedOperationException e)
+		{
+			if (!windows)
+			{
+				throw e;
+			}
+		}
+	}
+
+	private static void forceDirectoryChannel(Path directory) throws IOException
+	{
+		try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ))
+		{
+			channel.force(true);
 		}
 	}
 
@@ -245,6 +296,15 @@ public class OfferObservationOutbox
 	 */
 	public static class PendingEvent
 	{
+		@SerializedName("format_version")
+		public Integer formatVersion;
+		public String origin;
+		@SerializedName("user_id")
+		public String userId;
+		@SerializedName("device_id")
+		public String deviceId;
+		@SerializedName("character_binding")
+		public String characterBinding;
 		public OfferObservation.ParentOffer parent;
 		public OfferObservation.Event observation;
 		@SerializedName("linked_device_id")

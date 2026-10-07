@@ -94,6 +94,9 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null,
+			new com.flipcopilot.offers.OfferHistoryFile(), new com.flipcopilot.offers.OfferHistoryWal(),
+			null, null, null));
 		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
 			getClass().getClassLoader(), new Class<?>[] {FlipCopilotConfig.class},
 			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));

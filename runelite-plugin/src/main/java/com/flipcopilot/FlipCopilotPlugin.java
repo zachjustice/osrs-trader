@@ -28,6 +28,7 @@ import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.OfferTracker;
+import com.flipcopilot.offers.OfferHistoryFile;
 import com.flipcopilot.ui.ConnectionCard;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
@@ -594,6 +595,10 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
+		if (!ServerOrigin.isLocalMode(config.serverOrigin()))
+		{
+			offerTracker.configureAuthenticated(OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated"));
+		}
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
 
@@ -708,6 +713,14 @@ public class FlipCopilotPlugin extends Plugin
 		if (FlipCopilotConfig.GROUP.equals(event.getGroup())
 			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
 		{
+			if (ServerOrigin.isLocalMode(event.getNewValue()))
+			{
+				clientThread.invokeLater(offerTracker::useLocalMode);
+			}
+			else
+			{
+				offerTracker.configureAuthenticated(OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated"));
+			}
 			pluginSession.configure(event.getNewValue());
 		}
 	}
@@ -884,6 +897,14 @@ public class FlipCopilotPlugin extends Plugin
 	private void onSessionView(SessionView view)
 	{
 		panel.showSession(view);
+		if (view.phase() == SessionView.Phase.CONNECTED)
+		{
+			offerTracker.connected(view.origin(), view.accountId(), view.deviceId());
+		}
+		else
+		{
+			offerTracker.disconnected();
+		}
 		sessionPhase = view.phase();
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
 		boolean wasConnected = sessionWasConnected;
@@ -899,6 +920,7 @@ public class FlipCopilotPlugin extends Plugin
 		shownBinding = binding;
 		if (changed)
 		{
+			panel.showCharacterMismatch(false);
 			resetShownRecommendations();
 		}
 		if (changed || first)
@@ -1085,9 +1107,14 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			// The next login's coins are not these coins.
 			goldKnown = false;
+			offerTracker.characterLogout();
+			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(false));
 		}
 		if (isNewLogin(previous, current))
 		{
+			offerTracker.characterLogin(client.getUsername(), client.getGrandExchangeOffers());
+			boolean mismatch = offerTracker.characterMismatch();
+			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(mismatch));
 			clientThread.invokeLater(this::readCurrentInventory);
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();

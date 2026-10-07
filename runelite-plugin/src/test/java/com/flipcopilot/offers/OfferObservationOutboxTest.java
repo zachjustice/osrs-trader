@@ -21,6 +21,37 @@ public class OfferObservationOutboxTest
 	public TemporaryFolder tmp = new TemporaryFolder();
 
 	@Test
+	public void unsupportedWindowsDirectorySyncDoesNotFailAnOutboxWrite() throws Exception
+	{
+		Path directory = tmp.getRoot().toPath();
+		OfferObservationOutbox.forceDirectory(directory, true, path ->
+		{
+			throw new IOException("directory channels are unsupported");
+		});
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = directory.resolve("outbox.jsonl");
+		outbox.append(path, pending("after-directory-sync"));
+		assertEquals("after-directory-sync", outbox.readAll(path).get(0).observation.eventId);
+	}
+
+	@Test
+	public void directorySyncFailureStillSurfacesOnSupportedPlatforms() throws Exception
+	{
+		try
+		{
+			OfferObservationOutbox.forceDirectory(tmp.getRoot().toPath(), false, path ->
+			{
+				throw new IOException("disk failure");
+			});
+			fail("directory sync failure should remain visible");
+		}
+		catch (IOException expected)
+		{
+			assertEquals("disk failure", expected.getMessage());
+		}
+	}
+
+	@Test
 	public void incompleteFinalWriteIsDiscardedWhileTheDurablePrefixRemainsReplayable() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox();
@@ -36,6 +67,52 @@ public class OfferObservationOutboxTest
 		outbox.append(path, pending("later-event"));
 		assertEquals(List.of("durable-event", "later-event"), outbox.readAll(path).stream()
 			.map(event -> event.observation.eventId).collect(java.util.stream.Collectors.toList()));
+	}
+
+	@Test
+	public void partitionedEnvelopeSurvivesIncompleteAppendWithItsOwnershipStamp() throws Exception
+	{
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = tmp.getRoot().toPath().resolve("partition").resolve("outbox.jsonl");
+		OfferObservationOutbox.PendingEvent first = pending("owned-event");
+		first.formatVersion = 1;
+		first.origin = "https://example.com";
+		first.userId = "account-a";
+		first.deviceId = "device-a";
+		first.characterBinding = "local-character-hash";
+		outbox.append(path, first);
+		Files.writeString(path, "{\"format_version\":1,\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+
+		OfferObservationOutbox.PendingEvent recovered = new OfferObservationOutbox().readAll(path).get(0);
+		assertEquals(1, recovered.formatVersion.intValue());
+		assertEquals("https://example.com", recovered.origin);
+		assertEquals("account-a", recovered.userId);
+		assertEquals("device-a", recovered.deviceId);
+		assertEquals("local-character-hash", recovered.characterBinding);
+		assertEquals("owned-event", recovered.observation.eventId);
+		assertTrue(Files.readString(path).endsWith("\n"));
+	}
+
+	@Test
+	public void completedPartitionedLineWithMissingOwnershipStampBlocksRecovery() throws Exception
+	{
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox.PendingEvent incomplete = pending("incomplete-ownership");
+		incomplete.formatVersion = 1;
+		incomplete.origin = "https://example.com";
+		incomplete.userId = "account-a";
+		incomplete.deviceId = "device-a";
+		outbox.append(path, incomplete);
+		try
+		{
+			outbox.readAll(path);
+			fail("a completed line must not be accepted without its character binding");
+		}
+		catch (IOException expected)
+		{
+			assertTrue(expected.getMessage().contains("partition"));
+		}
 	}
 
 	@Test

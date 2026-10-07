@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -80,6 +81,11 @@ import net.runelite.client.game.ItemManager;
  * outbox is the deliberate exception: its short append and fsync complete on
  * the client thread before a callback returns, closing the crash window before
  * delivery.
+ *
+ * With a Server origin set, {@link PartitionedOfferEvidence} owns recording.
+ * This tracker does not load, append, compact or drain its legacy files in
+ * that mode. Recording starts only after a connected session and a genuine
+ * game login select the complete local partition.
  *
  * Two-tier write model (avoids rewriting the entire account history on every
  * single parent event): every post/terminal parent update, including the one
@@ -156,6 +162,10 @@ public class OfferTracker
 	private volatile Map<Integer, Long> heldBuyPrices = Map.of();
 	private int appendsSinceCompaction;
 	private long lastObservationBoundaryMs = Long.MIN_VALUE;
+	private volatile PartitionedOfferEvidence authenticatedEvidence;
+	private volatile String[] connectedPartition;
+	private volatile String[] recordingPartition;
+	private volatile boolean authenticatedMode;
 
 	@Inject
 	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
@@ -181,6 +191,100 @@ public class OfferTracker
 		{
 			pusher.setOnBatchPushed(listener);
 		}
+	}
+
+	/** Selects authenticated storage before register can read any legacy file. */
+	public void configureAuthenticated(Path root)
+	{
+		recordingPartition = null;
+		connectedPartition = null;
+		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
+		heldBuyPrices = Map.of();
+		authenticatedMode = true;
+	}
+
+	/** Restores the existing loopback history when the server address is cleared. */
+	public void useLocalMode()
+	{
+		if (!authenticatedMode)
+		{
+			return;
+		}
+		connectedPartition = null;
+		recordingPartition = null;
+		authenticatedEvidence.logout();
+		authenticatedMode = false;
+		loadModel();
+		loadObservationState();
+		tracked.clear();
+		slotsSeenEmpty.clear();
+		deferredAfterEmpty.clear();
+		lastObservationBoundaryMs = floorBoundary(clock.getAsLong());
+		if (client != null)
+		{
+			adoptActiveOffers();
+		}
+	}
+
+	/** The EDT publishes only the verified connected identity; disk I/O stays on the client thread. */
+	public void connected(String origin, String userId, String deviceId)
+	{
+		String[] current = connectedPartition;
+		if (current == null || !Objects.equals(current[0], origin)
+			|| !Objects.equals(current[1], userId) || !Objects.equals(current[2], deviceId))
+		{
+			recordingPartition = null;
+			connectedPartition = new String[]{origin, userId, deviceId};
+		}
+	}
+
+	public void disconnected()
+	{
+		connectedPartition = null;
+		recordingPartition = null;
+	}
+
+	/** Called only for a real game login, never for a world hop. */
+	public void characterLogin(String character, GrandExchangeOffer[] offers)
+	{
+		if (!authenticatedMode || connectedPartition == null)
+		{
+			return;
+		}
+		String[] selected = connectedPartition;
+		try
+		{
+			authenticatedEvidence.connected(selected[0], selected[1], selected[2]);
+			if (authenticatedEvidence.login(character, offers))
+			{
+				recordingPartition = selected;
+			}
+		}
+		catch (IOException | IllegalArgumentException e)
+		{
+			log.warn("Failed to bind authenticated Offer evidence: {}", e.toString());
+			authenticatedEvidence.logout();
+			recordingPartition = null;
+		}
+	}
+
+	public void characterLogout()
+	{
+		if (authenticatedMode)
+		{
+			recordingPartition = null;
+			authenticatedEvidence.logout();
+		}
+	}
+
+	public boolean characterMismatch()
+	{
+		return authenticatedMode && authenticatedEvidence.mismatch();
+	}
+
+	Path authenticatedOutboxPath()
+	{
+		return authenticatedEvidence.outboxPath();
 	}
 
 	/**
@@ -211,6 +315,11 @@ public class OfferTracker
 
 	public void register(EventBus eventBus)
 	{
+		if (authenticatedMode)
+		{
+			eventBus.register(this);
+			return;
+		}
 		loadModel();
 		loadObservationState();
 		tracked.clear();
@@ -285,6 +394,11 @@ public class OfferTracker
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
+		if (authenticatedMode)
+		{
+			authenticatedEvidence.logout();
+			return;
+		}
 		// The only guaranteed checkpoint (register()'s crash-recovery
 		// replay is what covers the case where this never ran, e.g. an
 		// unclean shutdown) -- so a normal plugin disable always leaves
@@ -406,6 +520,14 @@ public class OfferTracker
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		if (authenticatedMode)
+		{
+			if (event.getGameState() == GameState.LOGIN_SCREEN)
+			{
+				characterLogout();
+			}
+			return;
+		}
 		if (event.getGameState() == GameState.LOGGED_IN)
 		{
 			// Do not backfill boundary snapshots across an offline gap. The
@@ -458,6 +580,24 @@ public class OfferTracker
 
 	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
 	{
+		if (authenticatedMode)
+		{
+			if (connectedPartition != null && connectedPartition == recordingPartition
+				&& (client == null || client.getGameState() == GameState.LOGGED_IN))
+			{
+				try
+				{
+					authenticatedEvidence.observe(slot, offer, adopted, observedAtMs);
+				}
+				catch (IOException e)
+				{
+					log.warn("Failed to persist authenticated Offer evidence: {}", e.toString());
+					recordingPartition = null;
+					authenticatedEvidence.logout();
+				}
+			}
+			return;
+		}
 		applyOfferChange(slot, offer, adopted, observedAtMs);
 		refreshHoldings();
 	}
@@ -599,6 +739,22 @@ public class OfferTracker
 	// Package-private deterministic seam used by the UTC-grid and shared-batch tests.
 	void onClockTick(long nowMs, GrandExchangeOffer[] offers)
 	{
+		if (authenticatedMode)
+		{
+			if (offers != null)
+			{
+				for (int slot = 0; slot < offers.length; slot++)
+				{
+					// A polled EMPTY may be the cleared array of a login or
+					// world hop; only a live callback reports a slot emptied.
+					if (offers[slot] != null && offers[slot].getState() != GrandExchangeOfferState.EMPTY)
+					{
+						handleOfferChangeAt(slot, offers[slot], false, nowMs);
+					}
+				}
+			}
+			return;
+		}
 		long boundary = floorBoundary(nowMs);
 		if (lastObservationBoundaryMs == Long.MIN_VALUE)
 		{

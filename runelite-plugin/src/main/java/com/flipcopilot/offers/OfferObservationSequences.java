@@ -68,6 +68,7 @@ public class OfferObservationSequences
 			{
 				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
 			}
+			OfferObservationOutbox.forceDirectory(path.getParent());
 		}
 		finally
 		{
