@@ -1,0 +1,557 @@
+package com.flipcopilot.auth;
+
+import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
+import static com.flipcopilot.auth.SessionHarness.me;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import com.flipcopilot.PersonalQuotes;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.auth.SessionHarness.Reply;
+import com.flipcopilot.auth.SessionHarness.Seen;
+import com.flipcopilot.auth.SessionView.Phase;
+import com.google.gson.Gson;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+/**
+ * The Account's Quotes over the Plugin session, end to end through
+ * {@link SessionHarness}: the real session, real OkHttp calls to a scripted
+ * loopback server, and a clock and executors under the test's hand. Nothing
+ * sleeps; a held reply is how a request is kept in flight, and moving the
+ * clock is how the 60 seconds, the Retry-After and the refill pass.
+ */
+public class PersonalQuotesTest
+{
+	private static final int HORIZON = 240;
+	private static final long GOLD = 1_000_000;
+	private static final int SLOTS = 3;
+	private static final String ERROR_JSON = "{\"detail\":\"no\",\"code\":\"%s\"}";
+
+	@Rule
+	public final TemporaryFolder temp = new TemporaryFolder();
+
+	private SessionHarness h;
+	private PersonalQuotes quotes;
+	private final AtomicInteger changed = new AtomicInteger();
+	private final AtomicInteger unavailable = new AtomicInteger();
+
+	@Before
+	public void setUp() throws Exception
+	{
+		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
+		// Eight Quotes must be able to be in flight at once; OkHttp's default is five per host.
+		h.http.dispatcher().setMaxRequestsPerHost(16);
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui, h.clock,
+			new PersonalQuotes.Listener()
+			{
+				@Override
+				public void onChanged()
+				{
+					changed.incrementAndGet();
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					unavailable.incrementAndGet();
+				}
+			});
+	}
+
+	@After
+	public void tearDown()
+	{
+		h.close();
+	}
+
+	// --- the exact request ------------------------------------------------
+
+	@Test
+	public void aQuoteCarriesTheBearerAndTheLiveContextAndNeverAnOwner() throws Exception
+	{
+		script(555, 200);
+
+		assertNull("nothing known yet", quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 1);
+		untilChanged(1);
+
+		Seen seen = h.server.requests(path(555)).get(0);
+		assertEquals("GET", seen.method);
+		assertEquals("Bearer bearer-1", seen.authorization);
+		assertNull(seen.cookie);
+		assertEquals("horizon=240&gold=1000000&slots=3", seen.query);
+		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("user"));
+		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("owner"));
+		ItemQuote quote = quotes.get(555, HORIZON, GOLD, SLOTS);
+		assertNotNull(quote);
+		assertEquals(555, quote.getItemId());
+		assertEquals(Integer.valueOf(4), quote.getBuy());
+		assertEquals(Integer.valueOf(7), quote.getSell());
+	}
+
+	@Test
+	public void noQuoteGoesOutWithoutAConnectedAccount() throws Exception
+	{
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+
+		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.settle();
+
+		assertEquals(0, h.server.requests(path(555)).size());
+	}
+
+	// --- the 60-second cache ----------------------------------------------
+
+	@Test
+	public void aCacheHitMakesNoCallUntilSixtySecondsHavePassed() throws Exception
+	{
+		script(555, 200);
+		script(555, 200);
+		fetch(555, 1);
+
+		h.clock.now += 59_999;
+		ItemQuote hit = quotes.get(555, HORIZON, GOLD, SLOTS);
+		assertNotNull(hit);
+		h.settle();
+		assertEquals("a hit inside 60 seconds is silent", 1, h.server.requests(path(555)).size());
+
+		h.clock.now += 1;
+		assertSame("the last good Quote shows while it refreshes", hit, quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+		untilChanged(2);
+		assertEquals("a Quote is refetched once 60 seconds are over", 2, h.server.requests(path(555)).size());
+	}
+
+	@Test
+	public void aDifferentHorizonGoldOrSlotsIsAnotherQuote() throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			script(555, 200);
+		}
+		fetch(555, 1);
+
+		quotes.get(555, HORIZON, GOLD + 1, SLOTS);
+		quotes.get(555, HORIZON, GOLD, SLOTS - 1);
+		quotes.get(555, 60, GOLD, SLOTS);
+		h.untilRequested(path(555), 4);
+		untilChanged(4);
+
+		List<String> queries = new ArrayList<>();
+		for (Seen seen : h.server.requests(path(555)))
+		{
+			queries.add(seen.query);
+		}
+		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000001&slots=3"));
+		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000000&slots=2"));
+		assertTrue(queries.toString(), queries.contains("horizon=60&gold=1000000&slots=3"));
+	}
+
+	// --- coalescing and concurrency ----------------------------------------
+
+	@Test
+	public void identicalRequestsInFlightAreOneCall() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = reply(555, 200);
+		held.hold = hold;
+		h.server.script(path(555), held);
+
+		for (int caller = 0; caller < 6; caller++)
+		{
+			quotes.get(555, HORIZON, GOLD, SLOTS);
+		}
+		h.untilRequested(path(555), 1);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals("callers share the one call", 1, h.server.requests(path(555)).size());
+
+		hold.countDown();
+		untilChanged(1);
+		assertNotNull(quotes.get(555, HORIZON, GOLD, SLOTS));
+		assertEquals(1, h.server.requests(path(555)).size());
+		assertEquals("one reply, one redraw", 1, changed.get());
+	}
+
+	@Test
+	public void aColdEightSlotOverviewFetchesEightDistinctQuotesConcurrently() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		for (int item = 1; item <= 8; item++)
+		{
+			Reply held = reply(item, 200);
+			held.hold = hold;
+			h.server.script(path(item), held);
+		}
+
+		for (int item = 1; item <= 8; item++)
+		{
+			assertNull(quotes.get(item, HORIZON, GOLD, SLOTS));
+		}
+		for (int item = 1; item <= 8; item++)
+		{
+			h.untilRequested(path(item), 1);
+		}
+		assertEquals("all eight are out before any answers", 0, changed.get());
+
+		hold.countDown();
+		untilChanged(8);
+		for (int item = 1; item <= 8; item++)
+		{
+			assertNotNull(quotes.get(item, HORIZON, GOLD, SLOTS));
+			assertEquals(1, h.server.requests(path(item)).size());
+		}
+	}
+
+	@Test
+	public void aShownViewRefreshesAtMostOncePerMinute() throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			script(555, 200);
+		}
+
+		// A view redrawn every 12 seconds for three minutes asks for its Quote each time.
+		int polls = 0;
+		for (int second = 0; second < 180; second += 12)
+		{
+			int before = h.server.requests(path(555)).size();
+			quotes.get(555, HORIZON, GOLD, SLOTS);
+			polls++;
+			if (second % 60 == 0)
+			{
+				h.untilRequested(path(555), before + 1);
+				untilChanged(before + 1);
+			}
+			h.clock.now += 12_000;
+		}
+
+		assertEquals(15, polls);
+		assertEquals("seconds 0, 60 and 120 only", 3, h.server.requests(path(555)).size());
+	}
+
+	// --- the quota ---------------------------------------------------------
+
+	@Test
+	public void aChangingLiveContextStaysInsideTheBurstAndTheRefill() throws Exception
+	{
+		for (int i = 0; i < 12; i++)
+		{
+			script(555, 200);
+		}
+		for (int gold = 0; gold < 12; gold++)
+		{
+			quotes.get(555, HORIZON, 1_000 + gold, SLOTS);
+		}
+		h.untilRequested(path(555), PersonalQuotes.BURST);
+		untilChanged(PersonalQuotes.BURST);
+		h.settle();
+		assertEquals("only the burst goes out", PersonalQuotes.BURST, h.server.requests(path(555)).size());
+
+		h.clock.now += PersonalQuotes.REFILL_MS - 1;
+		quotes.get(555, HORIZON, 5_000, SLOTS);
+		h.settle();
+		assertEquals(PersonalQuotes.BURST, h.server.requests(path(555)).size());
+
+		h.clock.now += 1;
+		quotes.get(555, HORIZON, 5_000, SLOTS);
+		h.untilRequested(path(555), PersonalQuotes.BURST + 1);
+		assertEquals("one token came back", PersonalQuotes.BURST + 1, h.server.requests(path(555)).size());
+	}
+
+	@Test
+	public void a429SuppressesEveryItemForRetryAfter() throws Exception
+	{
+		h.server.script(path(555), reply(555, 429).header("Retry-After", "30"));
+		script(555, 200);
+		script(556, 200);
+		script(557, 200);
+
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 1);
+		untilChanged(1);
+		assertEquals("a rate limit is not an outage", 0, unavailable.get());
+
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.settle();
+		h.clock.now += 29_999;
+		quotes.get(557, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals("another item is held back too", 0, h.server.requests(path(556)).size());
+		assertEquals(0, h.server.requests(path(557)).size());
+		assertEquals("so is a retry of the same item", 1, h.server.requests(path(555)).size());
+
+		h.clock.now += 1;
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 2);
+	}
+
+	@Test
+	public void a429WithoutRetryAfterStillBacksOff() throws Exception
+	{
+		h.server.script(path(555), reply(555, 429));
+		script(556, 200);
+
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 1);
+		untilChanged(1);
+
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals(0, h.server.requests(path(556)).size());
+		h.clock.now += 60_000;
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+	}
+
+	// --- failures ------------------------------------------------------------
+
+	@Test
+	public void a503KeepsTheLastGoodQuoteAndSaysOffline() throws Exception
+	{
+		script(555, 200);
+		ItemQuote good = fetch(555, 1);
+		h.server.script(path(555), reply(555, 503));
+		h.clock.now += PersonalQuotes.TTL_MS;
+
+		assertSame(good, quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+		awaitUi(() -> unavailable.get() == 1);
+
+		assertSame("the card keeps its last good numbers", good, quotes.get(555, HORIZON, GOLD, SLOTS));
+		assertFalse("a good Quote is still shown", quotes.failed(555, HORIZON));
+		h.settle();
+		assertEquals("not asked again at once", 2, h.server.requests(path(555)).size());
+
+		h.clock.now += PersonalQuotes.FAILURE_COOLDOWN_MS;
+		script(555, 200);
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 3);
+	}
+
+	@Test
+	public void aFailureWithNothingGoodToShowIsReportedAsFailed() throws Exception
+	{
+		h.server.script(path(555), reply(555, 503));
+
+		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 1);
+		awaitUi(() -> unavailable.get() == 1);
+
+		assertTrue(quotes.failed(555, HORIZON));
+		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS));
+	}
+
+	@Test
+	public void anUnknownItemIsNotAskedAgainInsideTheCacheWindow() throws Exception
+	{
+		h.server.script(path(999), reply(999, 404));
+
+		quotes.get(999, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(999), 1);
+		untilChanged(1);
+		assertEquals("a 404 is not an outage", 0, unavailable.get());
+		assertTrue(quotes.failed(999, HORIZON));
+
+		h.clock.now += PersonalQuotes.TTL_MS - 1;
+		quotes.get(999, HORIZON, GOLD, SLOTS);
+		h.settle();
+		assertEquals(1, h.server.requests(path(999)).size());
+	}
+
+	@Test
+	public void a401MovesTheSessionToReconnectAndNothingMoreGoesOut() throws Exception
+	{
+		h.server.script(path(555), reply(555, 401));
+		script(556, 200);
+
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 1);
+		awaitUi(() -> !h.views.isEmpty() && h.last().phase() == Phase.RECONNECT_REQUIRED);
+
+		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS));
+		h.settle();
+		assertEquals(0, h.server.requests(path(556)).size());
+		assertEquals("no retry", 1, h.server.requests(path(555)).size());
+	}
+
+	@Test
+	public void a403PausesQuotesUntilTheSessionResumes() throws Exception
+	{
+		h.server.script(path(555), reply(555, 403));
+		script(556, 200);
+
+		quotes.get(555, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(555), 1);
+		awaitUi(() -> !h.views.isEmpty() && h.last().phase() == Phase.PAUSED);
+
+		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS));
+		h.settle();
+		assertEquals("paused: nothing goes out", 0, h.server.requests(path(556)).size());
+
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+	}
+
+	// --- clearing and isolation ------------------------------------------------
+
+	@Test
+	public void resetDropsTheCacheAndTheRepliesStillInFlight() throws Exception
+	{
+		script(555, 200);
+		fetch(555, 1);
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = reply(556, 200);
+		held.hold = hold;
+		h.server.script(path(556), held);
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+
+		quotes.reset();
+		hold.countDown();
+		pumpUntilQuiet();
+
+		assertEquals("the reply asked before the reset is dropped", 1, changed.get());
+		script(555, 200);
+		script(556, 200);
+		assertNull("nothing carries over a reset", quotes.get(555, HORIZON, GOLD, SLOTS));
+		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+		h.untilRequested(path(556), 2);
+	}
+
+	@Test
+	public void anAccountChangeSharesNeitherQuotesNorRepliesNorBackOff() throws Exception
+	{
+		script(555, 200);
+		fetch(555, 1);
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = reply(556, 200);
+		held.hold = hold;
+		h.server.script(path(556), held);
+		quotes.get(556, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(556), 1);
+		h.server.script(path(557), reply(557, 429).header("Retry-After", "300"));
+		quotes.get(557, HORIZON, GOLD, SLOTS);
+		h.untilRequested(path(557), 1);
+		untilChanged(2);
+
+		// Account A logs out; Account B connects from the same RuneLite.
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
+
+		hold.countDown();
+		pumpUntilQuiet();
+		int seenByA = changed.get();
+
+		script(555, 200);
+		assertNull("A's cached Quote is not B's", quotes.get(555, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+		assertEquals("B's own call carries B's bearer", "Bearer bearer-2",
+			h.server.requests(path(555)).get(1).authorization);
+		script(556, 200);
+		assertNull("A's late reply never reached B", quotes.get(556, HORIZON, GOLD, SLOTS));
+		h.untilRequested(path(556), 2);
+		assertEquals("A's 429 does not hold B back", 2, h.server.requests(path(556)).size());
+		untilChanged(seenByA + 2);
+	}
+
+	// --- helpers ----------------------------------------------------------------
+
+	private static String path(int item)
+	{
+		return "/api/quote/" + item;
+	}
+
+	private static Reply reply(int item, int status)
+	{
+		return new Reply(status, status == 200 ? quoteJson(item) : String.format(ERROR_JSON, "no"));
+	}
+
+	private void script(int item, int status)
+	{
+		h.server.script(path(item), reply(item, status));
+	}
+
+	private static String quoteJson(int item)
+	{
+		return "{\"user_id\":\"u-1\",\"score_generated_at_ms\":1787273002000,\"item_id\":" + item
+			+ ",\"name\":\"Item " + item + "\",\"buy\":4,\"sell\":7,\"qty\":12000,\"net_unit\":2.5,"
+			+ "\"e_profit\":29500.5,\"score\":1250.75,\"full_qty\":20000,\"live_capped\":true,\"rejected\":null,"
+			+ "\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,\"last_sell_price\":7,"
+			+ "\"remaining_gold\":1000000,\"remaining_slots\":3,\"open_offers\":0,\"remaining_buy_limit\":12000}";
+	}
+
+	/** Asks for {@code item} under the default context and waits for its {@code nth} reply to be applied. */
+	private ItemQuote fetch(int item, int nth) throws InterruptedException
+	{
+		quotes.get(item, HORIZON, GOLD, SLOTS);
+		untilChanged(nth);
+		ItemQuote quote = quotes.get(item, HORIZON, GOLD, SLOTS);
+		assertNotNull(quote);
+		return quote;
+	}
+
+	private void untilChanged(int count) throws InterruptedException
+	{
+		awaitUi(() -> changed.get() >= count);
+	}
+
+	/** Runs hops as they arrive until {@code done}. */
+	private void awaitUi(BooleanSupplier done) throws InterruptedException
+	{
+		long giveUp = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		h.settle();
+		while (!done.getAsBoolean())
+		{
+			if (System.nanoTime() > giveUp)
+			{
+				throw new AssertionError("condition never held; changed=" + changed.get()
+					+ " unavailable=" + unavailable.get());
+			}
+			h.work.runNext(Duration.ofMillis(10));
+			h.ui.runNext(Duration.ofMillis(10));
+			h.settle();
+		}
+	}
+
+	/** Lets late replies land: runs hops until none arrives for a short while. */
+	private void pumpUntilQuiet() throws InterruptedException
+	{
+		h.settle();
+		int idle = 0;
+		while (idle < 10)
+		{
+			boolean ran = h.work.runNext(Duration.ofMillis(20)) | h.ui.runNext(Duration.ofMillis(20));
+			h.settle();
+			idle = ran ? 0 : idle + 1;
+		}
+	}
+}

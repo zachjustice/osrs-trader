@@ -27,15 +27,35 @@ import net.runelite.client.callback.ClientThread;
  * whole cache when the operator picks a different one -- a 30-minute quote
  * left on screen under the 8-hour tier would be a wrong number, not a stale
  * one.
+ *
+ * With a Server address set, nothing here asks the loopback server: the
+ * quote is the Account's, and {@link PersonalSource} (the Plugin session's
+ * {@code PersonalQuotes}, which owns the 60-second cache, the coalescing and
+ * the shared back-off) answers instead.
  */
 @Singleton
 public class QuoteCache
 {
 	private static final long TTL_MS = 15_000;
 
+	/** The Account's quotes over the Plugin session, used instead of the loopback server while {@link #active()}. */
+	public interface PersonalSource
+	{
+		/** True with a Server address set. */
+		boolean active();
+
+		/** The Quote to show for the item at the trade horizon, or null when none is known yet. Never blocks. */
+		@Nullable
+		ItemQuote quote(int itemId, int horizonMinutes);
+
+		/** Drops what it holds (the trade horizon changed). */
+		void clear();
+	}
+
 	private final FlipApiClient apiClient;
 	private final ClientThread clientThread;
 	private final FlipCopilotConfig config;
+	private volatile PersonalSource personal;
 
 	private final Map<Integer, ItemQuote> quoteByItem = new HashMap<>();
 	private final Map<Integer, Long> fetchedAtByItem = new HashMap<>();
@@ -52,6 +72,12 @@ public class QuoteCache
 		this.config = config;
 	}
 
+	/** Routes quotes through the Plugin session whenever {@code source} is active; null restores local mode only. */
+	public void setPersonalSource(@Nullable PersonalSource source)
+	{
+		personal = source;
+	}
+
 	/**
 	 * Drops every cached quote and every fetch in flight. Called when the
 	 * operator changes the trade horizon: those quotes were priced under the
@@ -61,6 +87,11 @@ public class QuoteCache
 	 */
 	public void clear()
 	{
+		PersonalSource source = personal;
+		if (source != null)
+		{
+			source.clear();
+		}
 		clientThread.invokeLater(() -> {
 			quoteByItem.clear();
 			fetchedAtByItem.clear();
@@ -82,6 +113,11 @@ public class QuoteCache
 	@Nullable
 	public ItemQuote get(int itemId)
 	{
+		PersonalSource source = personal;
+		if (source != null && source.active())
+		{
+			return source.quote(itemId, config.tradeHorizonTier().minutes());
+		}
 		Long fetchedAt = fetchedAtByItem.get(itemId);
 		boolean fresh = fetchedAt != null && System.currentTimeMillis() - fetchedAt < TTL_MS;
 		if (fresh)

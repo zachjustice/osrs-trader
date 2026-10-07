@@ -77,6 +77,38 @@ public class ItemQuote
 	@SerializedName("remaining_buy_limit")
 	private int remainingBuyLimit;
 
+	/** For Gson, which builds the loopback transport's answer field by field. */
+	private ItemQuote()
+	{
+	}
+
+	/**
+	 * The shape every Sidebar and highlighter consumer reads, built from the
+	 * authenticated Quote so they need not know which transport answered. The
+	 * Account-only members ({@code user_id}, remaining gold, Slots and open
+	 * offers) are not carried: the consumers never read them.
+	 */
+	public static ItemQuote of(PersonalQuote quote)
+	{
+		ItemQuote copy = new ItemQuote();
+		copy.itemId = quote.getItemId();
+		copy.name = quote.getName();
+		copy.buy = quote.getBuy();
+		copy.sell = quote.getSell();
+		copy.qty = quote.getQty();
+		copy.netUnit = quote.getNetUnit();
+		copy.eProfit = quote.getEProfit();
+		copy.score = quote.getScore();
+		copy.rejected = quote.getRejected();
+		copy.instaBuy = quote.getInstaBuy();
+		copy.instaSell = quote.getInstaSell();
+		copy.lastBuyPrice = quote.getLastBuyPrice();
+		copy.lastSellPrice = quote.getLastSellPrice();
+		copy.fullQty = quote.getFullQty();
+		copy.remainingBuyLimit = (int) Math.min(Integer.MAX_VALUE, quote.getRemainingBuyLimit());
+		return copy;
+	}
+
 	public int getItemId()
 	{
 		return itemId;
