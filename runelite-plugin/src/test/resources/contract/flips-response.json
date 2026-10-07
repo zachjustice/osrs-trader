@@ -1,0 +1,67 @@
+{
+  "items": [
+    {
+      "item_id": 554,
+      "item_name": "Fire rune",
+      "qty": 1000,
+      "profit": 3000,
+      "buy_cost": 4000,
+      "tax": 0,
+      "lots": [
+        {
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "qty": 1000,
+          "buy_price": 4,
+          "sell_price": 7,
+          "buy_posted_at_ms": 1787273000000,
+          "buy_completed_at_ms": 1787273100000,
+          "sell_completed_at_ms": 1787276600000,
+          "buy_uuid": "buy-1",
+          "sell_uuid": "sell-1",
+          "buy_cost": 4000,
+          "tax": 0,
+          "sell_revenue_net": 7000,
+          "profit": 3000,
+          "standing_ms": 3600000
+        }
+      ],
+      "lot_count": 1
+    },
+    {
+      "item_id": 561,
+      "item_name": "Nature rune",
+      "qty": 10,
+      "profit": 100,
+      "buy_cost": 1000,
+      "tax": 0,
+      "lots": [
+        {
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "qty": 10,
+          "buy_price": 100,
+          "sell_price": 110,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": null,
+          "sell_completed_at_ms": 1787276700000,
+          "buy_uuid": "buy-2",
+          "sell_uuid": "sell-2",
+          "buy_cost": 1000,
+          "tax": 0,
+          "sell_revenue_net": 1100,
+          "profit": 100,
+          "standing_ms": null
+        }
+      ],
+      "lot_count": 1
+    }
+  ],
+  "totals": {
+    "qty": 1010,
+    "profit": 3100,
+    "buy_cost": 5000,
+    "tax": 0,
+    "lot_count": 2
+  }
+}

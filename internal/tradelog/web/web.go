@@ -609,7 +609,9 @@ func (s *Server) routes() {
 	// authorized. The override write is CSRF-protected here, innermost of
 	// the policy middleware, so authentication and current Account
 	// eligibility are checked before the token is (see csrf.go).
-	s.register("GET /api/last-buy/{item_id}", PolicyVerifiedBrowser, s.handleLastBuy)
+	// Issue #195: a Plugin holding trades:read reads its own last-buy price and
+	// Flips too; both handlers bind to the Principal either credential resolved.
+	s.registerBrowserOrPluginScope("GET /api/last-buy/{item_id}", journal.PluginScopeTradesRead, s.handleLastBuy)
 	s.register("GET /api/offers", PolicyVerifiedBrowser, s.handleGetOffers)
 	// Issue #139: the read side of Personal preferences; issue #140's PUT
 	// replaces the record behind the verified-Browser policy plus CSRF, with
@@ -623,7 +625,7 @@ func (s *Server) routes() {
 	// The derived history (issue #32/T5, flips.go): realized Flips, daily
 	// cashflow and the item ranking, each FIFO-matched from ONLY the
 	// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
-	s.register("GET /api/flips", PolicyVerifiedBrowser, s.handleFlips)
+	s.registerBrowserOrPluginScope("GET /api/flips", journal.PluginScopeTradesRead, s.handleFlips)
 	s.register("GET /api/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
 	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 

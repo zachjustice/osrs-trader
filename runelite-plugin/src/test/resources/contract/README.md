@@ -3,8 +3,10 @@
 Golden request and response bodies for the authenticated Plugin routes
 (`POST /api/offers`, `POST /api/offer-observations`, `GET /api/slots`,
 `POST /api/recommendations`, `GET /api/quote/{item_id}`,
-`POST /api/decisions`) and the shared `{detail, code}` error body.
-Every side checks them, so none can drift alone:
+`POST /api/decisions`, `GET /api/last-buy/{item_id}`, `GET /api/flips`) and the shared `{detail, code}` error body.
+Every side checks them, so none can drift alone. `last-buy-response*.json`
+and `flips-response.json` (issue #195) have no Java DTO yet; the Go server
+and the live e2e comparison hold them:
 
 - `FlipApiClientTest` (Java) asserts the plugin sends exactly each
   `*-request.json` and accepts each `*-response.json`.
