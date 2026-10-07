@@ -140,9 +140,16 @@ It shows only while the search box is empty: once the user types, the plugin
 hides its row so it never covers a search result.
 
 **Sidebar**:
-The plugin's own panel in RuneLite's side panel area, holding the offline
-notice, trade card (or message card), and Stats card.
+The plugin's own panel in RuneLite's side panel area, holding the connection
+card, offline notice, trade card (or message card), and Stats card.
 _Avoid_: Plugin Panel
+
+**Connection card**:
+The Sidebar's top card while a server address is set: which Account and
+Linked device this RuneLite feeds, and the one control that moves its Plugin
+session on (Connect, Cancel, Reconnect, a device choice, or Check again).
+Hidden in local mode.
+_Avoid_: login panel, account card
 
 **Trade card**:
 The Sidebar's main block for one item: its order-to-place values,

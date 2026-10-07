@@ -144,10 +144,12 @@ public final class BrowserAuthorization
 	 * already running. When neither loopback address binds, emits
 	 * {@link AuthorizationStatus.Phase#BIND_FAILED} and creates no attempt.
 	 *
+	 * @return the new attempt's id, which every status it causes carries; 0
+	 *         when no attempt was created
 	 * @throws IllegalArgumentException if {@code origin} is not an https origin
 	 *                                  (or an explicit numeric-loopback http one)
 	 */
-	public void connect(String origin)
+	public long connect(String origin)
 	{
 		HttpUrl base = parseOrigin(origin);
 		synchronized (lock)
@@ -174,7 +176,7 @@ public final class BrowserAuthorization
 			{
 				log.debug("authorization listener could not bind");
 				emit(AuthorizationStatus.of(0, AuthorizationStatus.Phase.BIND_FAILED));
-				return;
+				return 0;
 			}
 			attempt.authorizationUrl = authorizationUrl(base, attempt.listener.redirectUri(), attempt.pkce);
 			attempts = attempt.id;
@@ -183,6 +185,7 @@ public final class BrowserAuthorization
 			// LinkBrowser reports no failure, so the copyable URL is offered from the start.
 			emit(AuthorizationStatus.awaitingBrowser(attempt.id, attempt.authorizationUrl));
 			openBrowser(attempt);
+			return attempt.id;
 		}
 	}
 
@@ -402,27 +405,9 @@ public final class BrowserAuthorization
 		}
 	}
 
-	/**
-	 * https, or http only for a numeric loopback address, with no user info,
-	 * query, fragment or path. Returns the normalized origin.
-	 */
+	/** The normalized origin; see {@link ServerOrigin} for what is accepted. */
 	static HttpUrl parseOrigin(String raw)
 	{
-		HttpUrl url = raw == null ? null : HttpUrl.parse(raw.trim());
-		if (url == null)
-		{
-			throw new IllegalArgumentException("server origin is not a URL");
-		}
-		boolean loopback = url.host().equals("127.0.0.1") || url.host().equals("::1");
-		if (!url.isHttps() && !loopback)
-		{
-			throw new IllegalArgumentException("server origin must be https");
-		}
-		if (!url.username().isEmpty() || !url.password().isEmpty() || url.encodedQuery() != null
-			|| url.fragment() != null || !url.encodedPath().equals("/"))
-		{
-			throw new IllegalArgumentException("server origin must be scheme, host and port only");
-		}
-		return url;
+		return ServerOrigin.parse(raw).url();
 	}
 }

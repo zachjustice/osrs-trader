@@ -1,0 +1,145 @@
+package com.flipcopilot.auth;
+
+/**
+ * One immutable snapshot of the Plugin session for the Sidebar. It carries no
+ * credential; {@link #copyableUrl()} is the authorization URL the operator may
+ * copy while approval is pending, and {@link #toString()} leaves it out.
+ */
+public final class SessionView
+{
+	public enum Phase
+	{
+		/** The server-origin setting is empty: today's host/port local mode, unchanged. */
+		LOCAL,
+		/** The server-origin setting is not an accepted origin; Connect is unavailable. */
+		INVALID_ORIGIN,
+		/** No Plugin session and this installation was never linked to this origin. */
+		DISCONNECTED,
+		/** The Browser is open on the authorization page; Cancel and the copyable URL apply. */
+		AWAITING_BROWSER,
+		/** The Browser approved; the Plugin is exchanging the code and checking {@code /api/me}. */
+		FINISHING,
+		/** Bound to {@link #accountName()} and {@link #deviceId()}; personal requests may run. */
+		CONNECTED,
+		/** The server answered for a different Linked device than this installation's; nothing is bound yet. */
+		DEVICE_CHANGED,
+		/** The Account is pending or disabled, or the server refused a personal request (403). */
+		PAUSED,
+		/** This installation was linked before, but has no live credential: one Browser approval reconnects it. */
+		RECONNECT_REQUIRED,
+	}
+
+	/** How the last attempt or session ended, shown beside the resting phase. */
+	public enum Outcome
+	{
+		NONE,
+		/** The operator refused in the Browser. */
+		DENIED,
+		/** No Browser answer within the deadline. */
+		TIMED_OUT,
+		/** The operator cancelled. */
+		CANCELLED,
+		/** The attempt failed for another reason (listener, exchange, server or network). */
+		FAILED,
+		/** {@code /api/me} answered, but not with a complete Plugin identity. */
+		IDENTITY_REJECTED,
+		/** The credential reached its fixed lifetime. */
+		EXPIRED,
+		/** The server refused the credential (401): revoked, expired or unknown. */
+		SIGNED_OUT,
+		/** The operator kept this installation's Linked device instead of a new one. */
+		DEVICE_KEPT,
+	}
+
+	private final Phase phase;
+	private final Outcome outcome;
+	private final String origin;
+	private final String originError;
+	private final String copyableUrl;
+	private final PluginIdentity identity;
+	private final String previousDeviceId;
+	private final long generation;
+
+	SessionView(Phase phase, Outcome outcome, String origin, String originError, String copyableUrl,
+		PluginIdentity identity, String previousDeviceId, long generation)
+	{
+		this.phase = phase;
+		this.outcome = outcome;
+		this.origin = origin;
+		this.originError = originError;
+		this.copyableUrl = copyableUrl;
+		this.identity = identity;
+		this.previousDeviceId = previousDeviceId;
+		this.generation = generation;
+	}
+
+	public Phase phase()
+	{
+		return phase;
+	}
+
+	public Outcome outcome()
+	{
+		return outcome;
+	}
+
+	/** The normalized origin for display, or null in local mode or with an invalid setting. */
+	public String origin()
+	{
+		return origin;
+	}
+
+	/** Why the setting was refused, on {@link Phase#INVALID_ORIGIN} only. Plain words, no input echoed. */
+	public String originError()
+	{
+		return originError;
+	}
+
+	/** The authorization URL, on {@link Phase#AWAITING_BROWSER} only. */
+	public String copyableUrl()
+	{
+		return copyableUrl;
+	}
+
+	/** The Account display name (plain text, possibly blank) when bound, paused, or offered as a device change. */
+	public String accountName()
+	{
+		return identity == null ? null : identity.displayName();
+	}
+
+	public PluginIdentity.AccountStatus accountStatus()
+	{
+		return identity == null ? null : identity.status();
+	}
+
+	/** The verified Linked device ID, or the server's new one on {@link Phase#DEVICE_CHANGED}. */
+	public String deviceId()
+	{
+		return identity == null ? null : identity.deviceId();
+	}
+
+	/** This installation's remembered Linked device ID, on {@link Phase#DEVICE_CHANGED} only. */
+	public String previousDeviceId()
+	{
+		return previousDeviceId;
+	}
+
+	/** The session generation this snapshot was taken at. */
+	public long generation()
+	{
+		return generation;
+	}
+
+	/** A short form of a Linked device ID for display: its first eight characters. */
+	public static String shortDevice(String deviceId)
+	{
+		return deviceId == null ? "" : deviceId.substring(0, Math.min(8, deviceId.length()));
+	}
+
+	@Override
+	public String toString()
+	{
+		return "SessionView{phase=" + phase + ", outcome=" + outcome + ", origin=" + origin + ", identity=" + identity
+			+ ", generation=" + generation + "}";
+	}
+}

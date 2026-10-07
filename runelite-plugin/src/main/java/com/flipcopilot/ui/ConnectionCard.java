@@ -1,0 +1,351 @@
+package com.flipcopilot.ui;
+
+import com.flipcopilot.auth.PluginIdentity;
+import com.flipcopilot.auth.SessionView;
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
+import java.util.Collections;
+import java.util.List;
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JTextField;
+
+/**
+ * The Sidebar's Plugin-session card: which Account and Linked device this
+ * installation feeds, and the one control that moves it on (Connect, Cancel,
+ * Reconnect, a device choice, or Check again). It is hidden in local mode,
+ * where the server-origin setting is empty.
+ *
+ * None of its buttons touches the game or a Grand Exchange box; each only
+ * asks the session to talk to the server or the Browser. Its text is short
+ * and never shows a code, a status number or a secret. The authorization URL
+ * appears only while approval is pending, in a read-only field to copy.
+ */
+public final class ConnectionCard extends JPanel
+{
+	private static final int TEXT_WRAP_PX = 162;
+	private static final int MAX_NAME_CHARS = 20;
+
+	/** What the card's buttons ask of the session. Called on the EDT; each must hand off at once. */
+	public interface Actions
+	{
+		void connect();
+
+		void cancel();
+
+		void acceptDeviceChange();
+
+		void keepDevice();
+
+		void recheck();
+	}
+
+	enum Action
+	{
+		CONNECT("Connect", "Open your Browser to connect this RuneLite to your Account."),
+		RECONNECT("Reconnect", "Open your Browser to connect this RuneLite again."),
+		CANCEL("Cancel", "Stop this connection attempt."),
+		USE_NEW_DEVICE("Use new device", "Use the new device. Work you saved under the old device stays on this computer."),
+		KEEP_DEVICE("Keep old device", "Do not use the new device. Connect again later to try the old device."),
+		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin.");
+
+		final String label;
+		final String help;
+
+		Action(String label, String help)
+		{
+			this.label = label;
+			this.help = help;
+		}
+	}
+
+	/** What the card shows for one snapshot. Plain text; the card escapes it. */
+	static final class Content
+	{
+		final boolean visible;
+		final String title;
+		final String body;
+		final String account;
+		final String device;
+		final String copyableUrl;
+		final List<Action> actions;
+
+		Content(boolean visible, String title, String body, String account, String device, String copyableUrl,
+			List<Action> actions)
+		{
+			this.visible = visible;
+			this.title = title;
+			this.body = body;
+			this.account = account;
+			this.device = device;
+			this.copyableUrl = copyableUrl;
+			this.actions = actions;
+		}
+	}
+
+	static Content describe(SessionView view)
+	{
+		switch (view.phase())
+		{
+			case LOCAL:
+				return new Content(false, "", "", null, null, null, Collections.emptyList());
+			case INVALID_ORIGIN:
+				return content("Server address not valid", view.originError(), view, List.of());
+			case DISCONNECTED:
+				return content("Not connected", outcomeOr(view.outcome(), "Connect this RuneLite to your Account."),
+					view, List.of(Action.CONNECT));
+			case AWAITING_BROWSER:
+				return new Content(true, "Approve in your Browser",
+					"If the Browser did not open, copy this link into it.", null, null, view.copyableUrl(),
+					List.of(Action.CANCEL));
+			case FINISHING:
+				return content("Connecting", "Checking your Account with the server.", view, List.of(Action.CANCEL));
+			case CONNECTED:
+				return content("Connected", null, view, List.of());
+			case DEVICE_CHANGED:
+				return content("New device",
+					"The server linked this RuneLite as a new device, not as device "
+						+ SessionView.shortDevice(view.previousDeviceId()) + ".",
+					view, List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE));
+			case PAUSED:
+				return content("Paused", pausedReason(view.accountStatus()), view,
+					List.of(Action.CHECK_AGAIN, Action.RECONNECT));
+			case RECONNECT_REQUIRED:
+			default:
+				return content("Reconnect required", outcomeOr(view.outcome(), "Approve this RuneLite again to continue."),
+					view, List.of(Action.RECONNECT));
+		}
+	}
+
+	private static Content content(String title, String body, SessionView view, List<Action> actions)
+	{
+		String account = null;
+		String device = null;
+		if (view.deviceId() != null)
+		{
+			String name = view.accountName();
+			account = name == null || name.isEmpty() ? "Your Account" : name;
+			device = SessionView.shortDevice(view.deviceId());
+		}
+		return new Content(true, title, body, account, device, null, actions);
+	}
+
+	private static String pausedReason(PluginIdentity.AccountStatus status)
+	{
+		if (status == PluginIdentity.AccountStatus.PENDING)
+		{
+			return "Your Account is not verified yet. Verify it on the website, then check again.";
+		}
+		if (status == PluginIdentity.AccountStatus.DISABLED || status == PluginIdentity.AccountStatus.DEACTIVATED)
+		{
+			return "Your Account is disabled.";
+		}
+		return "The server refused access for this RuneLite.";
+	}
+
+	private static String outcomeOr(SessionView.Outcome outcome, String otherwise)
+	{
+		switch (outcome)
+		{
+			case DENIED:
+				return "You denied the request in your Browser.";
+			case TIMED_OUT:
+				return "The Browser approval timed out.";
+			case CANCELLED:
+				return "You cancelled the connection.";
+			case FAILED:
+				return "The connection did not complete. Try again.";
+			case IDENTITY_REJECTED:
+				return "The server's Account details were not usable. Try again.";
+			case EXPIRED:
+				return "Your connection expired.";
+			case SIGNED_OUT:
+				return "The server ended this connection.";
+			case DEVICE_KEPT:
+				return "This RuneLite kept its old device.";
+			default:
+				return otherwise;
+		}
+	}
+
+	private final JLabel title = new JLabel();
+	private final JLabel body = new JLabel();
+	private final StatRow account = StatRow.of("Account", "The plugin works for this website Account.");
+	private final StatRow device = StatRow.of("Device",
+		"The server knows this RuneLite by this device ID. The plugin shows the first part of the ID only.");
+	private final JTextField url = new JTextField();
+	private final JButton copy;
+	private final JPanel urlRow = new JPanel(new BorderLayout(4, 0));
+	private final JPanel buttons = new JPanel();
+	private Actions actions;
+
+	public ConnectionCard()
+	{
+		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+		setBackground(PanelTheme.CARD);
+		setBorder(PanelTheme.card());
+		setAlignmentX(Component.LEFT_ALIGNMENT);
+
+		title.setFont(PanelTheme.VALUE_BOLD);
+		title.setForeground(PanelTheme.TEXT);
+		title.setToolTipText(PanelTheme.tooltip(
+			"This card shows the connection between this RuneLite and your website Account."));
+		body.setFont(PanelTheme.SMALL);
+		body.setForeground(PanelTheme.DIM);
+
+		url.setEditable(false);
+		url.setFont(PanelTheme.SMALL);
+		url.setForeground(PanelTheme.TEXT);
+		url.setBackground(PanelTheme.RAISED);
+		url.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(PanelTheme.EDGE),
+			PanelTheme.pad(3, 3, 3, 3)));
+		url.setToolTipText(PanelTheme.tooltip("Open this link in your Browser to approve the connection."));
+		copy = button("Copy", "Copy the link. Then paste it into your Browser.");
+		copy.addActionListener(e -> Toolkit.getDefaultToolkit().getSystemClipboard()
+			.setContents(new StringSelection(url.getText()), null));
+		urlRow.setOpaque(false);
+		urlRow.add(url, BorderLayout.CENTER);
+		urlRow.add(copy, BorderLayout.EAST);
+
+		buttons.setLayout(new BoxLayout(buttons, BoxLayout.X_AXIS));
+		buttons.setOpaque(false);
+
+		add(holder(title));
+		add(holder(body));
+		add(Box.createVerticalStrut(4));
+		add(account);
+		add(device);
+		add(holder(urlRow));
+		add(Box.createVerticalStrut(6));
+		add(holder(buttons));
+		setVisible(false);
+	}
+
+	/** Where the buttons go; until set, they do nothing. EDT only. */
+	public void setActions(Actions actions)
+	{
+		this.actions = actions;
+	}
+
+	/** Draws {@code view}. EDT only. */
+	public void show(SessionView view)
+	{
+		Content content = describe(view);
+		setVisible(content.visible);
+		if (!content.visible)
+		{
+			return;
+		}
+		title.setText(html(content.title));
+		body.setText(content.body == null ? "" : wrapped(content.body));
+		body.setVisible(content.body != null);
+		account.setVisible(content.account != null);
+		device.setVisible(content.device != null);
+		if (content.account != null)
+		{
+			String name = content.account.length() > MAX_NAME_CHARS
+				? content.account.substring(0, MAX_NAME_CHARS - 1) + "…" : content.account;
+			account.set(html(name));
+			device.set(html(content.device));
+		}
+		urlRow.setVisible(content.copyableUrl != null);
+		url.setText(content.copyableUrl == null ? "" : content.copyableUrl);
+		url.setCaretPosition(0);
+
+		buttons.removeAll();
+		for (Action action : content.actions)
+		{
+			if (buttons.getComponentCount() > 0)
+			{
+				buttons.add(Box.createHorizontalStrut(6));
+			}
+			JButton button = button(action.label, action.help);
+			button.addActionListener(e -> run(action));
+			buttons.add(button);
+		}
+		buttons.setVisible(!content.actions.isEmpty());
+		revalidate();
+		repaint();
+	}
+
+	private void run(Action action)
+	{
+		if (actions == null)
+		{
+			return;
+		}
+		switch (action)
+		{
+			case CONNECT:
+			case RECONNECT:
+				actions.connect();
+				break;
+			case CANCEL:
+				actions.cancel();
+				break;
+			case USE_NEW_DEVICE:
+				actions.acceptDeviceChange();
+				break;
+			case KEEP_DEVICE:
+				actions.keepDevice();
+				break;
+			case CHECK_AGAIN:
+				actions.recheck();
+				break;
+		}
+	}
+
+	/** Server-supplied text is escaped, so a display name can never become Swing HTML. */
+	static String escape(String text)
+	{
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+	}
+
+	private static String html(String text)
+	{
+		return "<html>" + escape(text) + "</html>";
+	}
+
+	private static String wrapped(String text)
+	{
+		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + escape(text) + "</div></html>";
+	}
+
+	private static JButton button(String text, String help)
+	{
+		JButton button = new JButton(text);
+		button.setFont(PanelTheme.VALUE);
+		button.setForeground(PanelTheme.TEXT);
+		button.setBackground(PanelTheme.RAISED);
+		button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(PanelTheme.EDGE),
+			PanelTheme.pad(5, 4, 5, 4)));
+		button.setFocusPainted(false);
+		button.setCursor(new Cursor(Cursor.HAND_CURSOR));
+		button.setToolTipText(PanelTheme.tooltip(help));
+		return button;
+	}
+
+	private static JPanel holder(Component child)
+	{
+		JPanel holder = new JPanel(new BorderLayout())
+		{
+			@Override
+			public Dimension getMaximumSize()
+			{
+				return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+			}
+		};
+		holder.setOpaque(false);
+		holder.setAlignmentX(Component.LEFT_ALIGNMENT);
+		holder.add(child, BorderLayout.CENTER);
+		return holder;
+	}
+}
