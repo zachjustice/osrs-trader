@@ -99,6 +99,13 @@ public class PanelPreview
 			panel.showCandidate(item);
 			panel.showDecisionNotice("The server refused this choice.");
 		}
+		else if ("unresolved".equals(mode))
+		{
+			// Acknowledged evidence the server kept without counting it.
+			panel.showSession(sessionView("connected"));
+			panel.showUnresolvedEvidence(2);
+			panel.showCandidate(item);
+		}
 		else if ("stats".equals(mode))
 		{
 			panel.showCandidate(item);

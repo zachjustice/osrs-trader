@@ -106,6 +106,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private boolean quoteUnreachable;
 	private final JLabel decisionNotice = new JLabel();
 	private final JLabel characterNotice = new JLabel("OFFER RECORDING PAUSED: DIFFERENT CHARACTER");
+	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
+	private final JLabel unresolvedNotice = new JLabel();
 
 	/** The Plugin-session card and its holder, hidden in local mode. */
 	private final ConnectionCard connectionCard = new ConnectionCard();
@@ -302,6 +304,13 @@ public class FlipCopilotPanel extends PluginPanel
 		characterNotice.setToolTipText(PanelTheme.tooltip("This Account is bound to another local character profile. Offer recording has stopped."));
 		characterNotice.setVisible(false);
 		column.add(row(characterNotice));
+		unresolvedNotice.setFont(PanelTheme.EYEBROW);
+		unresolvedNotice.setForeground(PanelTheme.DIM);
+		unresolvedNotice.setToolTipText(PanelTheme.tooltip("This is the number of Offer observations "
+			+ "that the server keeps but does not count. They are not in your Flips. They do not change your "
+			+ "Offers or your totals. A copy stays on this computer."));
+		unresolvedNotice.setVisible(false);
+		column.add(row(unresolvedNotice));
 		column.add(buildDecisionNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
@@ -851,6 +860,16 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCharacterMismatch(boolean mismatch)
 	{
 		characterNotice.setVisible(mismatch);
+	}
+
+	/**
+	 * How many of the connected partition's Offer observations the server
+	 * retained without counting them. Zero hides the notice.
+	 */
+	public void showUnresolvedEvidence(int count)
+	{
+		unresolvedNotice.setText(count + " RETAINED, NOT COUNTED");
+		unresolvedNotice.setVisible(count > 0);
 	}
 
 	private void setBody(JPanel card)

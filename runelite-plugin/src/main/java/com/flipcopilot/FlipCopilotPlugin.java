@@ -27,6 +27,7 @@ import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
+import com.flipcopilot.offers.EvidenceDelivery;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.offers.OfferHistoryFile;
 import com.flipcopilot.ui.ConnectionCard;
@@ -38,6 +39,7 @@ import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Collections;
 import java.util.HashSet;
@@ -272,6 +274,10 @@ public class FlipCopilotPlugin extends Plugin
 	// whatever the server-address setting says, until later #11 tickets.
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
+	// Delivers each partition's Offer evidence on its own thread, so fsyncs
+	// and uploads never wait behind the session's or RuneLite's executors.
+	private EvidenceDelivery evidenceDelivery;
+	private ScheduledExecutorService evidenceExecutor;
 	private PersonalRecommendations personal;
 	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
 	// highlighters through QuoteCache); null until the session starts.
@@ -597,7 +603,7 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setTier(tradeHorizonTier);
 		if (!ServerOrigin.isLocalMode(config.serverOrigin()))
 		{
-			offerTracker.configureAuthenticated(OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated"));
+			offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		}
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
@@ -665,6 +671,7 @@ public class FlipCopilotPlugin extends Plugin
 		sessionPhase = SessionView.Phase.LOCAL;
 		startPersonalRecommendations();
 		startPersonalQuotes();
+		startEvidenceDelivery();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -707,6 +714,43 @@ public class FlipCopilotPlugin extends Plugin
 		pluginSession.configure(config.serverOrigin());
 	}
 
+	/** Where authenticated Offer evidence is recorded, one partition per Account, Linked device and character. */
+	private static Path authenticatedEvidenceRoot()
+	{
+		return OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated");
+	}
+
+	/**
+	 * Delivers each partition's Offer evidence under its own Linked device:
+	 * on every UTC five-minute boundary, when an identity connects, and on
+	 * game logout (both through the Offer Tracker). Local mode never has a
+	 * connected session, so nothing is read or sent there.
+	 */
+	private void startEvidenceDelivery()
+	{
+		evidenceExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
+			Thread thread = new Thread(task, "flip-copilot-evidence");
+			thread.setDaemon(true);
+			return thread;
+		});
+		evidenceDelivery = new EvidenceDelivery(apiClient, pluginSession, authenticatedEvidenceRoot(),
+			evidenceExecutor, Scheduler.of(evidenceExecutor), SwingUtilities::invokeLater, Clock.systemUTC(),
+			EvidenceDelivery.Limits.SERVER, this::onEvidenceStatus);
+		offerTracker.setEvidenceDelivery(evidenceDelivery);
+		evidenceDelivery.start();
+	}
+
+	/** EDT-only. Shows the connected partition's unresolved count; a pass for another session changes nothing. */
+	private void onEvidenceStatus(EvidenceDelivery.Status status)
+	{
+		PluginSession session = pluginSession;
+		if (panel != null && session != null && status.authorization() != null
+			&& session.isCurrent(status.authorization()))
+		{
+			panel.showUnresolvedEvidence(status.unresolved());
+		}
+	}
+
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
@@ -719,7 +763,7 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			else
 			{
-				offerTracker.configureAuthenticated(OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated"));
+				offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 			}
 			pluginSession.configure(event.getNewValue());
 		}
@@ -904,6 +948,7 @@ public class FlipCopilotPlugin extends Plugin
 		else
 		{
 			offerTracker.disconnected();
+			panel.showUnresolvedEvidence(0);
 		}
 		sessionPhase = view.phase();
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
@@ -2175,6 +2220,19 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			personalQuotes.reset();
 			personalQuotes = null;
+		}
+		offerTracker.setEvidenceDelivery(null);
+		if (evidenceDelivery != null)
+		{
+			// Queued evidence stays on disk; a reply still in flight is dropped
+			// and its events go out again next time.
+			evidenceDelivery.shutdown();
+			evidenceDelivery = null;
+		}
+		if (evidenceExecutor != null)
+		{
+			evidenceExecutor.shutdownNow();
+			evidenceExecutor = null;
 		}
 		if (pluginSession != null)
 		{
