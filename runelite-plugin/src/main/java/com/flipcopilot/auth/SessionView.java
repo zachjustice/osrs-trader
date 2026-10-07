@@ -111,6 +111,12 @@ public final class SessionView
 		return identity == null ? null : identity.displayName();
 	}
 
+	/** The Account's opaque ID when bound, paused, or offered as a device change; two Accounts can share a display name. */
+	public String accountId()
+	{
+		return identity == null ? null : identity.userId();
+	}
+
 	public PluginIdentity.AccountStatus accountStatus()
 	{
 		return identity == null ? null : identity.status();

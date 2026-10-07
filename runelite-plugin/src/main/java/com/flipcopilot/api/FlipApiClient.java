@@ -366,8 +366,10 @@ public class FlipApiClient
 	// /api/offers, POST /api/offer-observations, GET /api/slots, POST
 	// /api/recommendations, GET /api/quote/{item_id}, POST /api/decisions). They are
 	// separate from the loopback calls above on purpose: the running plugin
-	// still talks to the unauthenticated localhost adapter, and nothing here
-	// is reached until the login feature hands OfferPusher a PluginCredential.
+	// still talks to the unauthenticated localhost adapter for most calls;
+	// with a Server address set, PersonalRecommendations calls the
+	// recommendation and Decision methods below, and nothing else here is
+	// reached until the login feature hands OfferPusher a PluginCredential.
 	//
 	// Every failure is an IOException, and a TransportException when the
 	// server answered, so a caller can only ever retry: no failure path

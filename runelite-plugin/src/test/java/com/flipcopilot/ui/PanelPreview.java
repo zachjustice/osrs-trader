@@ -83,6 +83,22 @@ public class PanelPreview
 		{
 			panel.showShortlistUnreachable();
 		}
+		else if ("offline-session".equals(mode))
+		{
+			// A Plugin session's Offline notice over the last good card.
+			panel.showCandidate(item);
+			panel.showPersonalUnreachable();
+		}
+		else if ("not-connected".equals(mode))
+		{
+			panel.showSession(sessionView("reconnect"));
+			panel.showNotConnected();
+		}
+		else if ("decision-refused".equals(mode))
+		{
+			panel.showCandidate(item);
+			panel.showDecisionNotice("The server refused this choice.");
+		}
 		else if ("stats".equals(mode))
 		{
 			panel.showCandidate(item);

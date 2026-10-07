@@ -77,6 +77,8 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/** {@link #shownItemId} before the card has ever drawn an item. */
 	private static final int NO_ITEM = -1;
+	private static final String LOCAL_OFFLINE_TEXT = "SERVER OFFLINE — RUN `flip web`";
+	private static final String PERSONAL_OFFLINE_TEXT = "SERVER OFFLINE — RETRYING";
 
 	/**
 	 * The Stats card counts flips only: one buy matched to one sell. The
@@ -100,6 +102,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * evidence it is working.
 	 */
 	private final JLabel offlineNotice = new JLabel();
+	private final JLabel decisionNotice = new JLabel();
 
 	/** The Plugin-session card and its holder, hidden in local mode. */
 	private final ConnectionCard connectionCard = new ConnectionCard();
@@ -291,6 +294,7 @@ public class FlipCopilotPanel extends PluginPanel
 		column.setOpaque(false);
 		column.add(row(connectionHolder));
 		column.add(buildOfflineNotice());
+		column.add(buildDecisionNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
 		column.add(buildActions(onTierChanged));
@@ -423,11 +427,52 @@ public class FlipCopilotPanel extends PluginPanel
 	 */
 	public void showShortlistUnreachable()
 	{
+		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
 		setConnected(false);
 		if (shownItemId == NO_ITEM)
 		{
 			showMessage("Server unreachable", "Run `flip web`, then this panel fills in on its own.");
 		}
+	}
+
+	/**
+	 * {@link #showShortlistUnreachable()} for a Plugin session: the server is the
+	 * Account's own, so the notice does not tell the operator to start one.
+	 */
+	public void showPersonalUnreachable()
+	{
+		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
+		setConnected(false);
+		if (shownItemId == NO_ITEM)
+		{
+			showMessage("Server unreachable", "The server did not answer. This panel fills in on its own.");
+		}
+	}
+
+	/**
+	 * Shown instead of a candidate while a Server address is set but no Account is
+	 * connected. The connection card above carries the button that fixes it.
+	 */
+	public void showNotConnected()
+	{
+		setConnected(true);
+		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
+	}
+
+	/**
+	 * Says the server refused to save a Decision. {@code reason} is one plain
+	 * sentence for the tooltip. Shown until {@link #clearDecisionNotice()}.
+	 */
+	public void showDecisionNotice(String reason)
+	{
+		decisionNotice.setToolTipText(PanelTheme.tooltip(reason
+			+ " The recommendation you acted on is not affected. The notice goes away on the next recommendation."));
+		decisionNotice.setVisible(true);
+	}
+
+	public void clearDecisionNotice()
+	{
+		decisionNotice.setVisible(false);
 	}
 
 	/**
@@ -820,11 +865,21 @@ public class FlipCopilotPanel extends PluginPanel
 	// Construction
 	// ------------------------------------------------------------------
 
+	private JPanel buildDecisionNotice()
+	{
+		decisionNotice.setFont(PanelTheme.EYEBROW);
+		decisionNotice.setForeground(PanelTheme.LOSS);
+		decisionNotice.setText("DECISION NOT SAVED");
+		decisionNotice.setBorder(PanelTheme.pad(0, 2, 6, 2));
+		decisionNotice.setVisible(false);
+		return row(decisionNotice);
+	}
+
 	private JPanel buildOfflineNotice()
 	{
 		offlineNotice.setFont(PanelTheme.EYEBROW);
 		offlineNotice.setForeground(PanelTheme.LOSS);
-		offlineNotice.setText("SERVER OFFLINE — RUN `flip web`");
+		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
 			"The plugin cannot reach the flip server. Start the server with `flip web`. "
 				+ "The numbers below stay on screen, but they get old."));

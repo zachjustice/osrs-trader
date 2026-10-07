@@ -400,4 +400,45 @@ public class RecommendationSessionTest
 
 		assertNull(session.pendingDecision());
 	}
+
+	// -- sourceId: the saved Recommendation whose numbers the card shows, so a
+	// Decision can echo it --
+
+	@Test
+	public void aPinnedItemRemembersTheRecommendationThatShowedItsNumbers()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+
+		assertEquals(Long.valueOf(42), session.pendingDecision().sourceId);
+
+		session.applyResponse(Collections.singletonList(item(1)), 43L);
+		assertEquals("refreshed in place: the newer Recommendation shows the numbers now",
+			Long.valueOf(43), session.pendingDecision().sourceId);
+	}
+
+	@Test
+	public void aDroppedItemKeepsTheRecommendationItsOnScreenNumbersCameFrom()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+
+		session.applyResponse(Collections.singletonList(item(2)), 43L);
+
+		assertEquals("the card still shows 42's numbers, so a Decision names 42",
+			Long.valueOf(42), session.pendingDecision().sourceId);
+	}
+
+	@Test
+	public void aLocalResponseHasNoSourceAndAClearedPinForgetsIt()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		assertNull(session.pendingDecision().sourceId);
+
+		session.applyResponse(Collections.singletonList(item(1)), 9L);
+		session.clearPin();
+		session.applyResponse(Collections.singletonList(item(1)));
+		assertNull(session.pendingDecision().sourceId);
+	}
 }

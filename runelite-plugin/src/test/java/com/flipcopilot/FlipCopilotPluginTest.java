@@ -7,6 +7,9 @@ import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.auth.PluginIdentity;
+import com.flipcopilot.auth.SessionView;
+import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import java.lang.reflect.Field;
@@ -48,6 +51,38 @@ public class FlipCopilotPluginTest
 	// isNewLogin is the shared test FlipCopilotPlugin.onGameStateChanged
 	// uses for both the Stats card's session start and the recommendations
 	// session reset, so covering it here covers both call sites at once. --
+
+	// -- bindingOf: what the Sidebar's recommendations belong to. A different
+	// value drops the showing session, so one Account's numbers never stay on
+	// screen under another. --
+
+	@Test
+	public void bindingNamesTheAccountAndDeviceAndOrigin()
+	{
+		String alpha = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
+		String sameAccountOtherDevice = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED,
+			"Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", null));
+		String paused = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.PAUSED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
+
+		assertNotNull(alpha);
+		assertFalse(alpha.equals(sameAccountOtherDevice));
+		assertEquals("a pause keeps the Account's numbers on screen", alpha, paused);
+	}
+
+	@Test
+	public void bindingIsNullWhenNoAccountIsBoundAndLocalWhenThereIsNoOrigin()
+	{
+		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
+			SessionView.Outcome.SIGNED_OUT)));
+		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.DISCONNECTED,
+			SessionView.Outcome.NONE)));
+		assertNull("an unaccepted device binds nothing", FlipCopilotPlugin.bindingOf(SessionViews.bound(
+			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a")));
+		assertEquals("local", FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.LOCAL,
+			SessionView.Outcome.NONE)));
+	}
 
 	// -- countFreeSlots: the `slots` count sent with every Recommendations
 	// request. A slot is occupied by ANY non-EMPTY offer, including finished
@@ -188,6 +223,7 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		RecordingApiClient api = new RecordingApiClient();
 		setField(plugin, "apiClient", api);
+		setField(plugin, "config", localModeConfig());
 		setField(plugin, "decisionReporter", new DecisionReporter(api));
 		setField(plugin, "currentRunId", Long.valueOf(1234));
 		FakeClient client = new FakeClient();
@@ -232,6 +268,7 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		RecordingApiClient api = new RecordingApiClient();
 		setField(plugin, "apiClient", api);
+		setField(plugin, "config", localModeConfig());
 		setField(plugin, "viewingItemId", Integer.valueOf(554));
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
@@ -308,6 +345,14 @@ public class FlipCopilotPluginTest
 					return null;
 				});
 		}
+	}
+
+	/** The settings of an installation with no Server address: today's loopback mode. */
+	private static FlipCopilotConfig localModeConfig()
+	{
+		return (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
+			FlipCopilotPluginTest.class.getClassLoader(), new Class<?>[] { FlipCopilotConfig.class },
+			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "" : null);
 	}
 
 	private static Object getField(Object target, String name) throws Exception

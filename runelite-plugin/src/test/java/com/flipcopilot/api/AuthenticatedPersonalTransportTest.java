@@ -33,8 +33,9 @@ import org.junit.Test;
 /**
  * The Plugin's authenticated recommendation, Quote and Decision transport,
  * against the shared fixtures in src/test/resources/contract. The shipped
- * Plugin does not call any of this yet (it still speaks the loopback
- * adapter's contracts until #11), so what is pinned here is the wire: the
+ * Plugin calls only the recommendation and Decision methods through a session
+ * (PersonalRecommendations; the rest still speaks the loopback adapter's
+ * contracts until #11), so what is pinned here is the wire: the
  * exact bodies and headers sent, the exact shape accepted, a fresh
  * Idempotency-Key per logical poll reused only to retry that same poll, and
  * what each refusal looks like to the caller.

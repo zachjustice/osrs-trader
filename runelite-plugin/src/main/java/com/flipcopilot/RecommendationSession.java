@@ -67,6 +67,13 @@ class RecommendationSession
 	private volatile int pinnedItemId = NO_ITEM;
 	private volatile ShortlistItem pinnedItem;
 	private volatile ItemQuote pinnedItemQuote;
+	/**
+	 * Which saved Recommendation (authenticated mode's {@code recommendation_id})
+	 * the pinned item's numbers came from; null in local mode, which has none.
+	 * A Decision must echo the Recommendation that showed the numbers, and a
+	 * pin that dropped out of the newest answer still shows an older one's.
+	 */
+	private volatile Long pinnedSourceId;
 
 	/**
 	 * Bumped whenever a response would no longer describe the card we want to
@@ -174,6 +181,7 @@ class RecommendationSession
 		pinnedItemId = NO_ITEM;
 		pinnedItem = null;
 		pinnedItemQuote = null;
+		pinnedSourceId = null;
 	}
 
 	/**
@@ -183,6 +191,12 @@ class RecommendationSession
 	 * (its last known numbers stay on screen) pending an on-demand quote.
 	 */
 	Outcome applyResponse(List<ShortlistItem> items)
+	{
+		return applyResponse(items, null);
+	}
+
+	/** {@link #applyResponse(List)} for an answer that names the saved Recommendation it is, which the pin remembers for its Decision. */
+	Outcome applyResponse(List<ShortlistItem> items, @Nullable Long sourceId)
 	{
 		if (pinnedItemId == NO_ITEM)
 		{
@@ -194,6 +208,7 @@ class RecommendationSession
 			pinnedItemId = first.getItemId();
 			pinnedItem = first;
 			pinnedItemQuote = null;
+			pinnedSourceId = sourceId;
 			return Outcome.NEW_PIN;
 		}
 		ShortlistItem match = findItemInList(items, pinnedItemId);
@@ -201,6 +216,7 @@ class RecommendationSession
 		{
 			pinnedItem = match;
 			pinnedItemQuote = null;
+			pinnedSourceId = sourceId;
 			return Outcome.UPDATED_IN_PLACE;
 		}
 		return Outcome.DROPPED;
@@ -257,14 +273,14 @@ class RecommendationSession
 			if (quote.hasQuote() && quote.getNetUnit() != null)
 			{
 				return new PendingDecision(pinnedItemId, quote.getBuy(), quote.getSell(),
-					quote.getQty(), quote.getNetUnit());
+					quote.getQty(), quote.getNetUnit(), pinnedSourceId);
 			}
 			return null;
 		}
 		if (pinnedItem != null)
 		{
 			return new PendingDecision(pinnedItemId, pinnedItem.getBuy(), pinnedItem.getSell(),
-				pinnedItem.getQty(), pinnedItem.getNetUnit());
+				pinnedItem.getQty(), pinnedItem.getNetUnit(), pinnedSourceId);
 		}
 		return null;
 	}
@@ -277,9 +293,18 @@ class RecommendationSession
 		final int sell;
 		final int qty;
 		final double netUnit;
+		/** The saved Recommendation the numbers came from, or null in local mode. */
+		@Nullable
+		final Long sourceId;
 
 		PendingDecision(int itemId, int buy, int sell, int qty, double netUnit)
 		{
+			this(itemId, buy, sell, qty, netUnit, null);
+		}
+
+		PendingDecision(int itemId, int buy, int sell, int qty, double netUnit, @Nullable Long sourceId)
+		{
+			this.sourceId = sourceId;
 			this.itemId = itemId;
 			this.buy = buy;
 			this.sell = sell;

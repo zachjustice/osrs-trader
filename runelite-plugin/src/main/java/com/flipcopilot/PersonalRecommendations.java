@@ -1,0 +1,344 @@
+package com.flipcopilot;
+
+import com.flipcopilot.api.DecisionAck;
+import com.flipcopilot.api.DecisionSubmission;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.RecommendationPoll;
+import com.flipcopilot.api.RecommendationRequest;
+import com.flipcopilot.api.RecommendationSet;
+import com.flipcopilot.api.TransportException;
+import com.flipcopilot.auth.PluginSession;
+import com.flipcopilot.auth.Scheduler;
+import com.flipcopilot.auth.SessionAuthorization;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.concurrent.Executor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * The Sidebar's Recommendations and the operator's Decisions over the Plugin
+ * session: {@code POST /api/recommendations} and {@code POST /api/decisions}
+ * with the bearer {@link PluginSession} hands out, and nothing else. Local mode
+ * (no Server address) never reaches this class.
+ *
+ * <b>Idempotency.</b> {@link #poll} makes a new {@link RecommendationPoll} for
+ * every logical poll, so each carries a fresh {@code Idempotency-Key}. Only a
+ * transport retry of that same poll (a network failure, 429 or 503, 5xx) sends
+ * the same object again, under the same key and body. A newer poll cancels the
+ * older one's pending retry and its reply is dropped. A Decision is the same
+ * shape: {@link #decide} retries the same {@link DecisionSubmission}, so its
+ * {@code decision_id} survives every retry; a 409 or 404 is handed to
+ * {@link Listener#onDecisionRefused} and never sent again as a new Decision.
+ *
+ * <b>Replies.</b> A Recommendation applies only while the session that sent it
+ * is still the current one ({@link PluginSession#isCurrent}: same Account,
+ * Linked device and origin), the plugin's session generation and tier are
+ * unchanged, and no newer poll exists. A Decision retry also stops once its
+ * session is gone, so a Decision made under Account A can never be re-sent
+ * with Account B's bearer.
+ *
+ * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
+ * (Reconnect, never retried), 403 to {@link PluginSession#reportForbidden}
+ * (the session pauses, so nothing personal goes out until it resumes), 429
+ * waits for {@code Retry-After}, and 503 or a network failure calls
+ * {@link Listener#onUnavailable} so the Sidebar keeps its last good display
+ * behind the Offline notice. Retries are bounded by {@link #MAX_ATTEMPTS}.
+ *
+ * <b>Threads.</b> Every method and every {@link Context} and {@link Listener}
+ * call runs on the {@code ui} executor (the EDT in the plugin). HTTP runs on
+ * OkHttp's dispatcher and hops back to {@code ui}. Nothing here reads the game
+ * client: Fill and Focus stay direct-action-only, and no reply opens or writes
+ * a Grand Exchange prompt.
+ */
+public final class PersonalRecommendations
+{
+	private static final Logger log = LoggerFactory.getLogger(PersonalRecommendations.class);
+
+	/** One logical request is sent at most this many times in all, the first try included. */
+	public static final int MAX_ATTEMPTS = 4;
+	private static final long[] BACKOFF_SECONDS = {2, 5, 15};
+	private static final long MAX_RETRY_AFTER_SECONDS = 300;
+
+	/** What the plugin currently wants answered, read on {@code ui} when a reply lands. */
+	public interface Context
+	{
+		/** The plugin's showing-session generation ({@code RecommendationSession.generation()}). */
+		long generation();
+
+		/** The selected Trade horizon in minutes. */
+		int horizonMinutes();
+	}
+
+	/** Receives results on {@code ui}. */
+	public interface Listener
+	{
+		/** A reply for the current question; apply it. */
+		void onRecommendations(RecommendationSet set);
+
+		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
+		void onUnavailable();
+
+		/** The server refused a Decision for good (409, 404, or a refused body); it was not and will not be retried. */
+		void onDecisionRefused(DecisionSubmission decision, TransportException why);
+	}
+
+	private final FlipApiClient api;
+	private final PluginSession session;
+	private final Executor ui;
+	private final Scheduler scheduler;
+	private final Context context;
+	private final Listener listener;
+
+	/** Identifies the newest logical poll; ui-confined. */
+	private long pollSeq;
+	private Scheduler.Cancellable pollRetry;
+
+	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
+		Context context, Listener listener)
+	{
+		this.api = api;
+		this.session = session;
+		this.ui = ui;
+		this.scheduler = scheduler;
+		this.context = context;
+		this.listener = listener;
+	}
+
+	/**
+	 * Starts a new logical poll under a fresh key: the live game state as the
+	 * strict request body. A no-op unless the session is connected. Zero gold
+	 * and zero free slots are valid.
+	 */
+	public void poll(long gold, int freeSlots, Collection<Integer> skip, Collection<Integer> holding)
+	{
+		reset();
+		SessionAuthorization auth = session.authorization();
+		if (auth == null)
+		{
+			return;
+		}
+		final Poll poll;
+		try
+		{
+			poll = new Poll(++pollSeq, auth, new RecommendationPoll(
+				new RecommendationRequest(gold, freeSlots, skip, holding, context.horizonMinutes())),
+				context.generation(), context.horizonMinutes());
+		}
+		catch (IllegalArgumentException e)
+		{
+			log.warn("personal poll not sent: {}", e.getMessage());
+			listener.onUnavailable();
+			return;
+		}
+		sendPoll(poll, 1);
+	}
+
+	/** Drops the pending retry and every reply still in flight (a restarted session, or a change of Account or tier). */
+	public void reset()
+	{
+		pollSeq++;
+		if (pollRetry != null)
+		{
+			pollRetry.cancel();
+			pollRetry = null;
+		}
+	}
+
+	/**
+	 * Records one accept or skip under the session that is connected now. The
+	 * same {@code decision} is the retry unit; the caller makes a new
+	 * {@link DecisionSubmission} for the next choice.
+	 */
+	public void decide(DecisionSubmission decision)
+	{
+		SessionAuthorization auth = session.authorization();
+		if (auth == null)
+		{
+			log.debug("decision {} not sent: no connected session", decision.decisionId());
+			return;
+		}
+		sendDecision(auth, decision, 1);
+	}
+
+	// -- recommendations ------------------------------------------------------
+
+	private void sendPoll(Poll poll, int attempt)
+	{
+		api.fetchRecommendations(poll.auth.credential(), poll.poll, new FlipApiClient.RecommendationSetCallback()
+		{
+			@Override
+			public void onSuccess(RecommendationSet recommendations)
+			{
+				ui.execute(() -> received(poll, recommendations));
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				ui.execute(() -> pollFailed(poll, attempt, e));
+			}
+		});
+	}
+
+	private boolean current(Poll poll)
+	{
+		return poll.seq == pollSeq && session.isCurrent(poll.auth) && poll.generation == context.generation()
+			&& poll.horizonMinutes == context.horizonMinutes();
+	}
+
+	private void received(Poll poll, RecommendationSet set)
+	{
+		if (!current(poll))
+		{
+			return;
+		}
+		listener.onRecommendations(set);
+	}
+
+	private void pollFailed(Poll poll, int attempt, IOException failure)
+	{
+		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
+		if (reportRefusal(poll.auth, transport) || !current(poll))
+		{
+			return;
+		}
+		if (transport != null && !retryable(transport))
+		{
+			log.warn("personal poll refused: {} ({})", transport.kind(), transport.code());
+			listener.onUnavailable();
+			return;
+		}
+		if (!isRateLimited(transport))
+		{
+			listener.onUnavailable();
+		}
+		if (attempt >= MAX_ATTEMPTS)
+		{
+			return;
+		}
+		pollRetry = scheduler.schedule(() -> ui.execute(() -> {
+			if (current(poll))
+			{
+				pollRetry = null;
+				sendPoll(poll, attempt + 1);
+			}
+		}), delayFor(transport, attempt));
+	}
+
+	// -- decisions --------------------------------------------------------------
+
+	private void sendDecision(SessionAuthorization auth, DecisionSubmission decision, int attempt)
+	{
+		api.postDecision(auth.credential(), decision, new FlipApiClient.DecisionAckCallback()
+		{
+			@Override
+			public void onSuccess(DecisionAck ack)
+			{
+				// recorded true (first use) and false (an identical retry) both mean durable.
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				ui.execute(() -> decisionFailed(auth, decision, attempt, e));
+			}
+		});
+	}
+
+	private void decisionFailed(SessionAuthorization auth, DecisionSubmission decision, int attempt, IOException failure)
+	{
+		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
+		if (reportRefusal(auth, transport) || !session.isCurrent(auth))
+		{
+			return;
+		}
+		if (transport != null && !retryable(transport))
+		{
+			listener.onDecisionRefused(decision, transport);
+			return;
+		}
+		if (attempt >= MAX_ATTEMPTS)
+		{
+			log.warn("decision {} not recorded after {} attempts", decision.decisionId(), attempt);
+			return;
+		}
+		scheduler.schedule(() -> ui.execute(() -> {
+			if (session.isCurrent(auth))
+			{
+				sendDecision(auth, decision, attempt + 1);
+			}
+		}), delayFor(transport, attempt));
+	}
+
+	// -- shared -------------------------------------------------------------------
+
+	/** 401 and 403 go to the session, which decides whether they still count; true when the failure was one of them. */
+	private boolean reportRefusal(SessionAuthorization auth, TransportException failure)
+	{
+		if (failure == null)
+		{
+			return false;
+		}
+		switch (failure.kind())
+		{
+			case AUTHENTICATION:
+				session.reportUnauthorized(auth);
+				return true;
+			case SCOPE:
+				session.reportForbidden(auth);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** A network failure, 429, 503 and any other 5xx can succeed later; everything else the server meant. */
+	private static boolean retryable(TransportException failure)
+	{
+		switch (failure.kind())
+		{
+			case RATE_LIMITED:
+			case UNAVAILABLE:
+			case SERVER:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	private static boolean isRateLimited(TransportException failure)
+	{
+		return failure != null && failure.kind() == TransportException.Kind.RATE_LIMITED;
+	}
+
+	/** Retry-After for a 429 (at least a second, at most {@link #MAX_RETRY_AFTER_SECONDS}), else a short growing back-off. */
+	private static Duration delayFor(TransportException failure, int attempt)
+	{
+		if (isRateLimited(failure) && failure.retryAfterSeconds() >= 0)
+		{
+			return Duration.ofSeconds(Math.max(1, Math.min(failure.retryAfterSeconds(), MAX_RETRY_AFTER_SECONDS)));
+		}
+		return Duration.ofSeconds(BACKOFF_SECONDS[Math.min(attempt, BACKOFF_SECONDS.length) - 1]);
+	}
+
+	/** One logical poll: its identity, the session it was sent under, and what the plugin wanted when it was sent. */
+	private static final class Poll
+	{
+		final long seq;
+		final SessionAuthorization auth;
+		final RecommendationPoll poll;
+		final long generation;
+		final int horizonMinutes;
+
+		Poll(long seq, SessionAuthorization auth, RecommendationPoll poll, long generation, int horizonMinutes)
+		{
+			this.seq = seq;
+			this.auth = auth;
+			this.poll = poll;
+			this.generation = generation;
+			this.horizonMinutes = horizonMinutes;
+		}
+	}
+}
