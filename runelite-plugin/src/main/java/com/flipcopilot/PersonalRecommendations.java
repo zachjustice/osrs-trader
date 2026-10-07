@@ -97,11 +97,9 @@ public final class PersonalRecommendations
 	private long pollSeq;
 	private Scheduler.Cancellable pollRetry;
 	private boolean pollCoolingDown;
-	private boolean decisionCoolingDown;
+	private int activeDecisionCooldowns;
 	private Scheduler.Cancellable pollCooldownTimer;
-	private Scheduler.Cancellable decisionCooldownTimer;
 	private long pollCooldownVersion;
-	private long decisionCooldownVersion;
 	private Runnable pendingPoll;
 	private final List<Runnable> pendingDecisions = new ArrayList<>();
 
@@ -269,7 +267,7 @@ public final class PersonalRecommendations
 		{
 			return;
 		}
-		if (decisionCoolingDown)
+		if (activeDecisionCooldowns > 0)
 		{
 			pendingDecisions.add(() -> sendDecision(auth, decision, generation, horizonMinutes, attempt));
 			return;
@@ -349,19 +347,13 @@ public final class PersonalRecommendations
 
 	private void coolDecisions(Duration delay)
 	{
-		decisionCoolingDown = true;
-		long version = ++decisionCooldownVersion;
-		if (decisionCooldownTimer != null)
-		{
-			decisionCooldownTimer.cancel();
-		}
-		decisionCooldownTimer = scheduler.schedule(() -> ui.execute(() -> {
-			if (version != decisionCooldownVersion)
+		activeDecisionCooldowns++;
+		scheduler.schedule(() -> ui.execute(() -> {
+			activeDecisionCooldowns--;
+			if (activeDecisionCooldowns > 0)
 			{
 				return;
 			}
-			decisionCoolingDown = false;
-			decisionCooldownTimer = null;
 			List<Runnable> ready = new ArrayList<>(pendingDecisions);
 			pendingDecisions.clear();
 			for (Runnable next : ready)

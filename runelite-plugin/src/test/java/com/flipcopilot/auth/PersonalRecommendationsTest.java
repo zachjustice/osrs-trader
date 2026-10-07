@@ -508,6 +508,43 @@ public class PersonalRecommendationsTest
 	}
 
 	@Test
+	public void overlappingDecisionRateLimitsWaitForBothRetryAfterDelays() throws Exception
+	{
+		CountDownLatch longReply = new CountDownLatch(1);
+		CountDownLatch shortReply = new CountDownLatch(1);
+		Reply first = new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "30");
+		first.hold = longReply;
+		Reply second = new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "3");
+		second.hold = shortReply;
+		h.server.script(DECISIONS, first);
+		h.server.script(DECISIONS, second);
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+
+		feed.decide(decision("long-delay", 42));
+		h.untilRequested(DECISIONS, 1);
+		feed.decide(decision("short-delay", 42));
+		h.untilRequested(DECISIONS, 2);
+		longReply.countDown();
+		untilTimers(1);
+		int longTimer = h.scheduler.tasks.size() - 1;
+		shortReply.countDown();
+		untilTimers(2);
+		int shortTimer = h.scheduler.tasks.size() - 1;
+		assertEquals(Duration.ofSeconds(30), h.scheduler.delays.get(longTimer));
+		assertEquals(Duration.ofSeconds(3), h.scheduler.delays.get(shortTimer));
+		assertEquals("both cooldowns remain active", 2, retryTimers());
+
+		h.scheduler.forceFire(shortTimer);
+		h.settle();
+		assertEquals("the shorter Retry-After cannot release either Decision", 2,
+			h.server.requests(DECISIONS).size());
+		h.scheduler.forceFire(longTimer);
+		h.untilRequested(DECISIONS, 4);
+	}
+
+	@Test
 	public void decisionRetryStopsAfterTierChange() throws Exception
 	{
 		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));

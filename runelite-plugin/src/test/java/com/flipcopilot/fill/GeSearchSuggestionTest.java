@@ -219,6 +219,80 @@ public class GeSearchSuggestionTest
 		assertTrue(clicks.isEmpty());
 	}
 
+	@Test
+	public void clearLeavesNativeSearchResultsVisibleAfterTyping()
+	{
+		FakeWidget results = nativeResults();
+		AtomicReference<String> query = new AtomicReference<>("");
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900, 0, query), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		query.set("fire");
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.get(i).name = "Result " + i;
+			results.indexed.get(i).text = "Result " + i;
+		}
+
+		suggestion.clear();
+
+		for (FakeWidget child : results.indexed.values())
+		{
+			assertFalse("typing replaces the suggestion with native results", child.hidden);
+		}
+	}
+
+	@Test
+	public void clearLeavesNativeRowVisibleWhenSuggestionWasReplaced()
+	{
+		FakeWidget results = nativeResults();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		results.indexed.get(0).name = "<col=ff9040>Water rune</col>";
+		results.indexed.get(1).text = "Previous search:";
+
+		suggestion.clear();
+
+		for (FakeWidget child : results.indexed.values())
+		{
+			assertFalse("the native row replaced the plugin suggestion", child.hidden);
+		}
+	}
+
+	@Test
+	public void clearLeavesNativeRowVisibleAfterSearchScreenReopens()
+	{
+		AtomicReference<FakeWidget> currentResults = new AtomicReference<>(nativeResults());
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(currentResults, 12900, 0, new AtomicReference<>("")), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		currentResults.set(null);
+		suggestion.show(fireRune());
+		FakeWidget reopened = nativeResults();
+		reopened.indexed.get(1).text = "Previous search:";
+		currentResults.set(reopened);
+
+		suggestion.clear();
+
+		for (FakeWidget child : reopened.indexed.values())
+		{
+			assertFalse("the reopened screen has its own native row", child.hidden);
+		}
+	}
+
+	private static FakeWidget nativeResults()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
+		}
+		return results;
+	}
+
 	private static ShortlistItem fireRune()
 	{
 		return new Gson().fromJson("{\"item_id\":554,\"name\":\"Fire rune\"}", ShortlistItem.class);
@@ -237,12 +311,25 @@ public class GeSearchSuggestionTest
 	private static Client client(FakeWidget results, int lastSearchItem, int showLastSearchVarbit,
 		AtomicReference<String> query, List<String> menuActions)
 	{
+		return client(new AtomicReference<>(results), lastSearchItem, showLastSearchVarbit, query, menuActions);
+	}
+
+	private static Client client(AtomicReference<FakeWidget> results, int lastSearchItem, int showLastSearchVarbit,
+		AtomicReference<String> query)
+	{
+		return client(results, lastSearchItem, showLastSearchVarbit, query, new ArrayList<>());
+	}
+
+	private static Client client(AtomicReference<FakeWidget> results, int lastSearchItem, int showLastSearchVarbit,
+		AtomicReference<String> query, List<String> menuActions)
+	{
 		return (Client) Proxy.newProxyInstance(
 			GeSearchSuggestionTest.class.getClassLoader(), new Class<?>[] {Client.class},
 			(proxy, method, args) -> {
 				switch (method.getName())
 				{
-					case "getWidget": return (Integer) args[0] == 162 && (Integer) args[1] == 53 ? results.widget : null;
+					case "getWidget": return (Integer) args[0] == 162 && (Integer) args[1] == 53
+						&& results.get() != null ? results.get().widget : null;
 					case "getVarpValue": return lastSearchItem;
 					case "getVarbitValue": return showLastSearchVarbit;
 					case "getVarcStrValue": return (Integer) args[0] == VarClientID.MESLAYERINPUT ? query.get() : "";
@@ -296,6 +383,7 @@ public class GeSearchSuggestionTest
 				case "getRelativeY": return relativeY;
 				case "getDynamicChildren": return dynamicChildren.stream().map(child -> child.widget).toArray(Widget[]::new);
 				case "getName": return this.name;
+				case "getText": return text;
 				case "getChild": return indexed.containsKey((Integer) args[0]) ? indexed.get((Integer) args[0]).widget : null;
 				case "setText": this.text = (String) args[0]; return widget;
 				case "createChild":
