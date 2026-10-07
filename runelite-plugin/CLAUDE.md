@@ -182,6 +182,38 @@ bodies are compared with a compiled server by
 `e2e/cli_web_plugin_dto_contract_test.go`. Change a DTO, a fixture and the
 server's response type together.
 
+**Browser authorization.** `auth/BrowserAuthorization` is the RuneLite half
+of Authorization Code + S256 PKCE for the fixed public client `flip-runelite`
+(the server half is `GET /api/auth/authorize` and `POST /api/auth/token`).
+`connect(origin)` binds one ephemeral numeric-loopback listener (`127.0.0.1`,
+then `[::1]`; never a wildcard), opens the authorization URL through
+`LinkBrowser`, accepts one validated `GET /callback`, exchanges the code over
+HTTPS, and keeps the bearer only in memory. Read `auth/package-info.java` for
+the invariants. Rules a change must keep:
+
+- A bind failure creates no attempt. `LinkBrowser` reports no failure to
+  open, so every `AWAITING_BROWSER` status carries `copyableUrl()` while the
+  listener is up.
+- Repeated Connect supersedes the old attempt. Cancel, the two-minute
+  deadline, logout, shutdown, denial and success each close the listener and
+  drop the verifier and state. A late callback, deadline, launcher failure or
+  exchange reply from an ended attempt does nothing.
+- There is no refresh and no stored credential: restart, expiry
+  (`credential()` turns null), `invalidate()` and `logout()` all need another
+  Browser authorization.
+- The Linked device ID in `LinkedDeviceHints` is an untrusted hint. This
+  package reads it and never writes it; the caller that has verified identity
+  against `/api/me` is the only writer (issue #196).
+- Never log or print a code, verifier, state or token. The one accepted
+  exception is RuneLite's own `LinkBrowser` log line, which holds the
+  authorization URL and so its `state` and `code_challenge` (issue #99): state
+  is a two-minute CSRF nonce. Tests drive the flow
+  with `AuthorizationHarness` (real listener, scripted scheduler, Browser,
+  exchanger and clock) and never sleep.
+
+The Sidebar Connect control and the `/api/me` binding are not built yet
+(issues #196, #197); nothing in the running Plugin calls `connect` today.
+
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
 triggers one shared batch for all slots — these are client observation
