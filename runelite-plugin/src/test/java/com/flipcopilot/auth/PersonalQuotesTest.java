@@ -445,10 +445,22 @@ public class PersonalQuotesTest
 			untilChanged(i + 1);
 			h.clock.now += PersonalQuotes.TTL_MS;
 		}
-		quotes.get(555, HORIZON, GOLD + 100, SLOTS);
-		Field field = PersonalQuotes.class.getDeclaredField("notBefore");
-		field.setAccessible(true);
-		assertEquals("expired failure keys cannot accumulate", 0, ((Map<?, ?>) field.get(quotes)).size());
+		CountDownLatch releaseFinalResponse = new CountDownLatch(1);
+		Reply finalReply = reply(555, 404);
+		finalReply.hold = releaseFinalResponse;
+		h.server.script(path(555), finalReply);
+		try
+		{
+			quotes.get(555, HORIZON, GOLD + 100, SLOTS);
+			h.untilRequested(path(555), 16);
+			Field field = PersonalQuotes.class.getDeclaredField("notBefore");
+			field.setAccessible(true);
+			assertEquals("expired failure keys cannot accumulate", 0, ((Map<?, ?>) field.get(quotes)).size());
+		}
+		finally
+		{
+			releaseFinalResponse.countDown();
+		}
 	}
 
 	@Test
