@@ -105,6 +105,7 @@ public class FlipCopilotPanel extends PluginPanel
 	private boolean recommendationsUnreachable;
 	private boolean quoteUnreachable;
 	private final JLabel decisionNotice = new JLabel();
+	private final JLabel characterNotice = new JLabel("OFFER RECORDING PAUSED: DIFFERENT CHARACTER");
 
 	/** The Plugin-session card and its holder, hidden in local mode. */
 	private final ConnectionCard connectionCard = new ConnectionCard();
@@ -296,6 +297,11 @@ public class FlipCopilotPanel extends PluginPanel
 		column.setOpaque(false);
 		column.add(row(connectionHolder));
 		column.add(buildOfflineNotice());
+		characterNotice.setFont(PanelTheme.EYEBROW);
+		characterNotice.setForeground(PanelTheme.LOSS);
+		characterNotice.setToolTipText(PanelTheme.tooltip("This Account is bound to another local character profile. Offer recording has stopped."));
+		characterNotice.setVisible(false);
+		column.add(row(characterNotice));
 		column.add(buildDecisionNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
@@ -839,6 +845,12 @@ public class FlipCopilotPanel extends PluginPanel
 		messageBody.setText("<html><div style='text-align:center;width:" + TEXT_WRAP_PX + "px'>"
 			+ direction + "</div></html>");
 		setBody(messageCard);
+	}
+
+	/** A persistent notice while the connected Account's character binding does not match. */
+	public void showCharacterMismatch(boolean mismatch)
+	{
+		characterNotice.setVisible(mismatch);
 	}
 
 	private void setBody(JPanel card)
