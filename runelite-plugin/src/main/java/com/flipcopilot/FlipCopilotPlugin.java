@@ -65,6 +65,7 @@ import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.events.VarClientStrChanged;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
@@ -181,6 +182,9 @@ public class FlipCopilotPlugin extends Plugin
 	private Client client;
 
 	@Inject
+	private ClientThread clientThread;
+
+	@Inject
 	private WidgetDumper widgetDumper;
 
 	@Inject
@@ -274,6 +278,7 @@ public class FlipCopilotPlugin extends Plugin
 	// Account's numbers must never stay on screen). EDT-only.
 	private static final String LOCAL_BINDING = "local";
 	private String shownBinding = LOCAL_BINDING;
+	private boolean shownFirstSessionView;
 	private boolean sessionWasConnected;
 	private SessionView.Phase sessionPhase = SessionView.Phase.LOCAL;
 
@@ -583,6 +588,7 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
 		startPluginSession();
+		clientThread.invokeLater(this::readCurrentInventory);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -642,6 +648,7 @@ public class FlipCopilotPlugin extends Plugin
 				}
 			});
 		shownBinding = ServerOrigin.isLocalMode(config.serverOrigin()) ? LOCAL_BINDING : null;
+		shownFirstSessionView = false;
 		sessionWasConnected = false;
 		sessionPhase = SessionView.Phase.LOCAL;
 		startPersonalRecommendations();
@@ -733,6 +740,7 @@ public class FlipCopilotPlugin extends Plugin
 					{
 						return;
 					}
+					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
 					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
 						set.getScoreGeneratedAtMs() / 1000.0);
@@ -782,13 +790,21 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		String binding = bindingOf(view);
+		boolean first = !shownFirstSessionView;
 		boolean changed = !Objects.equals(binding, shownBinding);
+		shownFirstSessionView = true;
 		shownBinding = binding;
 		if (changed)
 		{
 			resetShownRecommendations();
+		}
+		if (changed || first)
+		{
 			renderCurrentCandidate();
-			showSuggestedSearchItem();
+			if (changed)
+			{
+				showSuggestedSearchItem();
+			}
 			panel.setShortlistAge(lastGeneratedAt);
 			renderStaleness();
 		}
@@ -907,6 +923,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void resetShownRecommendations()
 	{
 		session.startNewSession();
+		geSearchSuggestion.clear();
 		if (personal != null)
 		{
 			personal.reset();
@@ -920,6 +937,7 @@ public class FlipCopilotPlugin extends Plugin
 		quoteCache.clear();
 		if (panel != null)
 		{
+			panel.clearPersonalUnreachable();
 			panel.clearDecisionNotice();
 		}
 	}
@@ -965,6 +983,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (isNewLogin(previous, current))
 		{
+			clientThread.invokeLater(this::readCurrentInventory);
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
 			SwingUtilities.invokeLater(this::handleLogin);
@@ -1088,9 +1107,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Merges a GET /api/recommendations response into session (see
-	 * RecommendationSession.applyResponse for the merge rule -- Change 4:
-	 * the pinned item is never removed by a passing response) and renders
-	 * the result. EDT-only, like every other write of session's state.
+	 * RecommendationSession.applyResponse for the merge rule) and renders the
+	 * result. EDT-only, like every other write of session's state.
 	 */
 	private void applyRecommendations(long requestedGeneration, LiveShortlist response)
 	{
@@ -1392,6 +1410,10 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		if (!goldKnown)
+		{
+			readCurrentInventory();
+		}
 		// Recomputed every tick purely to keep the `holding` query parameter
 		// fetchRecommendations sends accurate -- the server excludes held
 		// items itself now (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md
@@ -1747,7 +1769,23 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return;
 		}
-		ItemContainer inventory = event.getItemContainer();
+		updateGold(event.getItemContainer());
+	}
+
+	private void readCurrentInventory()
+	{
+		if (client.getGameState() == GameState.LOGGED_IN)
+		{
+			ItemContainer inventory = client.getItemContainer(InventoryID.INVENTORY);
+			if (inventory != null)
+			{
+				updateGold(inventory);
+			}
+		}
+	}
+
+	private void updateGold(ItemContainer inventory)
+	{
 		boolean firstRead = !goldKnown;
 		currentGoldCount = inventory.count(COINS_ITEM_ID);
 		goldKnown = true;

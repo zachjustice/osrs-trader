@@ -92,6 +92,8 @@ public class GeSearchSuggestion
 
 	private final Client client;
 	private final ClientThread clientThread;
+	private volatile long version;
+	private boolean rewrittenNativeRow;
 
 	@Inject
 	public GeSearchSuggestion(Client client, ClientThread clientThread)
@@ -106,12 +108,43 @@ public class GeSearchSuggestion
 	 */
 	public void show(ShortlistItem item)
 	{
-		show(item.getItemId(), item.getName(), 0);
+		show(item.getItemId(), item.getName(), 0, version);
 	}
 
-	private void show(int itemId, String name, int attempt)
+	/** Removes an Account's suggestion, including a native row we repointed at it. */
+	public void clear()
+	{
+		version++;
+		clientThread.invokeLater(() -> {
+			Widget results = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			if (results == null)
+			{
+				return;
+			}
+			hideOwnWidgets(suggestionLayer(results));
+			if (rewrittenNativeRow)
+			{
+				for (int i = 0; i < 4; i++)
+				{
+					Widget child = results.getChild(i);
+					if (child != null)
+					{
+						child.setHidden(true);
+						child.revalidate();
+					}
+				}
+				rewrittenNativeRow = false;
+			}
+		});
+	}
+
+	private void show(int itemId, String name, int attempt, long expectedVersion)
 	{
 		clientThread.invokeLater(() -> {
+			if (expectedVersion != version)
+			{
+				return;
+			}
 			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
 			if (searchResults == null || searchResults.isHidden())
 			{
@@ -139,7 +172,7 @@ public class GeSearchSuggestion
 					// This runs the moment the chatbox state flips, before the
 					// client's own script has built the native row; creating
 					// our own row now would leave a duplicate once it does.
-					show(itemId, name, attempt + 1);
+					show(itemId, name, attempt + 1, expectedVersion);
 					return;
 				}
 			}
@@ -239,6 +272,11 @@ public class GeSearchSuggestion
 			return false;
 		}
 		label.setText(LABEL_TEXT);
+		row.setHidden(false);
+		label.setHidden(false);
+		itemName.setHidden(false);
+		icon.setHidden(false);
+		rewrittenNativeRow = true;
 		label.revalidate();
 		configureRow(row, itemId, name, 114, 0);
 		// Native rows use their name as the hover text, while our layer row's

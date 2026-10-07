@@ -13,9 +13,8 @@ import javax.annotation.Nullable;
  * currently pinned to the Sidebar's trade card. Implements the two rules
  * from plans/done/2026_08_22-recommendation-query-layer.md: Change 3 (the skip set --
  * session-only, cleared at login, NOT on a world hop) and Change 4 (the pin
- * -- a passing GET /api/recommendations response never removes the item on
- * screen; it either refreshes it in place or, if the item dropped out,
- * leaves it exactly as it was pending an on-demand quote).
+ * -- a nonempty response refreshes the pin in place or leaves it pending
+ * an on-demand quote; an authenticated empty response clears it).
  *
  * EDT-only, matching the discipline currentItems/candidateIndex used to
  * carry in FlipCopilotPlugin (see that class's own field comments): every
@@ -185,10 +184,9 @@ class RecommendationSession
 	}
 
 	/**
-	 * Merges a new GET /api/recommendations response against the current
-	 * pin, per Change 4: the pin is never removed by a passing response, it
-	 * is only ever updated in place or, if the item dropped out, left alone
-	 * (its last known numbers stay on screen) pending an on-demand quote.
+	 * Merges a new response against the current pin. An authenticated empty
+	 * result clears the pin; a nonempty result preserves a dropped pin pending
+	 * an on-demand quote.
 	 */
 	Outcome applyResponse(List<ShortlistItem> items)
 	{
@@ -198,6 +196,11 @@ class RecommendationSession
 	/** {@link #applyResponse(List)} for an answer that names the saved Recommendation it is, which the pin remembers for its Decision. */
 	Outcome applyResponse(List<ShortlistItem> items, @Nullable Long sourceId)
 	{
+		if (sourceId != null && items.isEmpty())
+		{
+			clearPin();
+			return Outcome.EMPTY;
+		}
 		if (pinnedItemId == NO_ITEM)
 		{
 			if (items.isEmpty())

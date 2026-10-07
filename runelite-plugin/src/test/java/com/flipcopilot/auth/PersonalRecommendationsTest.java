@@ -426,6 +426,100 @@ public class PersonalRecommendationsTest
 	}
 
 	@Test
+	public void oldPollRefusalsDoNotChangeANewerSuccessfulSession() throws Exception
+	{
+		for (int status : new int[] {401, 403})
+		{
+			CountDownLatch hold = new CountDownLatch(1);
+			Reply old = new Reply(status, String.format(ERROR_JSON,
+				status == 401 ? "invalid_token" : "insufficient_scope"));
+			old.hold = hold;
+			h.server.script(RECOMMENDATIONS, old);
+			h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			h.untilRequested(RECOMMENDATIONS, status == 401 ? 1 : 3);
+			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			untilApplied(status == 401 ? 1 : 2);
+			hold.countDown();
+			pumpUntilQuiet();
+			assertEquals(Phase.CONNECTED, h.last().phase());
+		}
+	}
+
+	@Test
+	public void decisionRepliesFromAnOldTierAreIgnored() throws Exception
+	{
+		int[] statuses = {401, 403, 404, 409};
+		for (int i = 0; i < statuses.length; i++)
+		{
+			int status = statuses[i];
+			CountDownLatch hold = new CountDownLatch(1);
+			String code = status == 401 ? "invalid_token" : status == 403 ? "insufficient_scope"
+				: status == 404 ? "not_found" : "decision_id_reused";
+			Reply old = new Reply(status, String.format(ERROR_JSON, code));
+			old.hold = hold;
+			h.server.script(DECISIONS, old);
+			feed.decide(decision("old-tier-" + i, 42));
+			h.untilRequested(DECISIONS, i + 1);
+			horizon = horizon == 240 ? 480 : 240;
+			generation++;
+			hold.countDown();
+			pumpUntilQuiet();
+			assertEquals(Phase.CONNECTED, h.last().phase());
+			assertTrue(refusals.isEmpty());
+		}
+	}
+
+	@Test
+	public void newPollWaitsBehindRateLimitAndUsesItsOwnKey() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "7"));
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilTimers(1);
+		feed.poll(6_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.settle();
+		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
+		fireRetry();
+		untilApplied(1);
+		assertEquals(2, h.server.requests(RECOMMENDATIONS).size());
+		assertNotEquals(key(h.server.requests(RECOMMENDATIONS).get(0)),
+			key(h.server.requests(RECOMMENDATIONS).get(1)));
+	}
+
+	@Test
+	public void newDecisionWaitsBehindDecisionRateLimit() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "7"));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("limited", 42));
+		untilTimers(1);
+		feed.decide(decision("new", 42));
+		h.settle();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+		fireRetry();
+		h.untilRequested(DECISIONS, 3);
+		String original = h.server.requests(DECISIONS).get(0).body;
+		assertTrue("the limited Decision keeps its original id and body",
+			original.equals(h.server.requests(DECISIONS).get(1).body)
+				|| original.equals(h.server.requests(DECISIONS).get(2).body));
+	}
+
+	@Test
+	public void decisionRetryStopsAfterTierChange() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		feed.decide(decision("old-retry", 42));
+		untilTimers(1);
+		horizon = 480;
+		generation++;
+		fireRetry();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+	}
+
+	@Test
 	public void accountAsInFlightRepliesNeverReachAccountB() throws Exception
 	{
 		CountDownLatch hold = new CountDownLatch(1);

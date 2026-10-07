@@ -183,6 +183,42 @@ public class GeSearchSuggestionTest
 		assertTrue("a hidden suggestion must not be selectable by hotkey", clicks.isEmpty());
 	}
 
+	@Test
+	public void clearHidesPluginOwnedSuggestionAndStopsItsHotkey()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.TEXT);
+		results.parent = layer.widget;
+		List<String> clicks = new ArrayList<>();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, -1, 1, new AtomicReference<>(""), clicks), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		suggestion.clear();
+		suggestion.selectPrevious();
+		for (FakeWidget child : layer.dynamicChildren) assertTrue(child.hidden);
+		assertTrue(clicks.isEmpty());
+	}
+
+	@Test
+	public void clearHidesRewrittenNativeSuggestionAndStopsItsHotkey()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
+		}
+		List<String> clicks = new ArrayList<>();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900, 0, new AtomicReference<>(""), clicks), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		suggestion.clear();
+		suggestion.selectPrevious();
+		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
+		assertTrue(clicks.isEmpty());
+	}
+
 	private static ShortlistItem fireRune()
 	{
 		return new Gson().fromJson("{\"item_id\":554,\"name\":\"Fire rune\"}", ShortlistItem.class);

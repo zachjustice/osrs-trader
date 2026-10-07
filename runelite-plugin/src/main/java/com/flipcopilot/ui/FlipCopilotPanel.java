@@ -102,6 +102,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * evidence it is working.
 	 */
 	private final JLabel offlineNotice = new JLabel();
+	private boolean personalUnreachable;
 	private final JLabel decisionNotice = new JLabel();
 
 	/** The Plugin-session card and its holder, hidden in local mode. */
@@ -427,7 +428,10 @@ public class FlipCopilotPanel extends PluginPanel
 	 */
 	public void showShortlistUnreachable()
 	{
+		personalUnreachable = false;
 		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
+		offlineNotice.setToolTipText(PanelTheme.tooltip(
+			"The plugin cannot reach the flip server. Start the server with `flip web`. The numbers below get old."));
 		setConnected(false);
 		if (shownItemId == NO_ITEM)
 		{
@@ -441,12 +445,22 @@ public class FlipCopilotPanel extends PluginPanel
 	 */
 	public void showPersonalUnreachable()
 	{
+		personalUnreachable = true;
 		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
+		offlineNotice.setToolTipText(PanelTheme.tooltip(
+			"The Account server did not answer. The plugin will retry. The numbers below get old."));
 		setConnected(false);
 		if (shownItemId == NO_ITEM)
 		{
 			showMessage("Server unreachable", "The server did not answer. This panel fills in on its own.");
 		}
+	}
+
+	/** A current recommendation or a session reset ends the personal outage. */
+	public void clearPersonalUnreachable()
+	{
+		personalUnreachable = false;
+		setConnected(true);
 	}
 
 	/**
@@ -821,7 +835,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private void setConnected(boolean connected)
 	{
-		offlineNotice.setVisible(!connected);
+		offlineNotice.setVisible(personalUnreachable || !connected);
 	}
 
 	private void setIcon(int itemId)

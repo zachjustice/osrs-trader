@@ -430,6 +430,17 @@ public class RecommendationSessionTest
 	}
 
 	@Test
+	public void authenticatedEmptyResultClearsAnOldPinEvenWhenSlotsAreFull()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+		assertEquals(RecommendationSession.Outcome.EMPTY,
+			session.applyResponse(Collections.emptyList(), 43L));
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertNull(session.pendingDecision());
+	}
+
+	@Test
 	public void aLocalResponseHasNoSourceAndAClearedPinForgetsIt()
 	{
 		RecommendationSession session = new RecommendationSession();

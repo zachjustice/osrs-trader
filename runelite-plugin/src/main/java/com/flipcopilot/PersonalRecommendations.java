@@ -12,7 +12,9 @@ import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.Executor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,6 +96,14 @@ public final class PersonalRecommendations
 	/** Identifies the newest logical poll; ui-confined. */
 	private long pollSeq;
 	private Scheduler.Cancellable pollRetry;
+	private boolean pollCoolingDown;
+	private boolean decisionCoolingDown;
+	private Scheduler.Cancellable pollCooldownTimer;
+	private Scheduler.Cancellable decisionCooldownTimer;
+	private long pollCooldownVersion;
+	private long decisionCooldownVersion;
+	private Runnable pendingPoll;
+	private final List<Runnable> pendingDecisions = new ArrayList<>();
 
 	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Context context, Listener listener)
@@ -144,6 +154,7 @@ public final class PersonalRecommendations
 			pollRetry.cancel();
 			pollRetry = null;
 		}
+		pendingPoll = null;
 	}
 
 	/**
@@ -159,13 +170,20 @@ public final class PersonalRecommendations
 			log.debug("decision {} not sent: no connected session", decision.decisionId());
 			return;
 		}
-		sendDecision(auth, decision, 1);
+		sendDecision(auth, decision, context.generation(), context.horizonMinutes(), 1);
 	}
 
 	// -- recommendations ------------------------------------------------------
 
 	private void sendPoll(Poll poll, int attempt)
 	{
+		if (pollCoolingDown)
+		{
+			pendingPoll = () -> {
+				if (current(poll)) sendPoll(poll, attempt);
+			};
+			return;
+		}
 		api.fetchRecommendations(poll.auth.credential(), poll.poll, new FlipApiClient.RecommendationSetCallback()
 		{
 			@Override
@@ -200,7 +218,7 @@ public final class PersonalRecommendations
 	private void pollFailed(Poll poll, int attempt, IOException failure)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
-		if (reportRefusal(poll.auth, transport) || !current(poll))
+		if (!current(poll) || reportRefusal(poll.auth, transport))
 		{
 			return;
 		}
@@ -216,6 +234,15 @@ public final class PersonalRecommendations
 		}
 		if (attempt >= MAX_ATTEMPTS)
 		{
+			if (isRateLimited(transport)) coolPoll(delayFor(transport, attempt));
+			return;
+		}
+		if (isRateLimited(transport))
+		{
+			pendingPoll = () -> {
+				if (current(poll)) sendPoll(poll, attempt + 1);
+			};
+			coolPoll(delayFor(transport, attempt));
 			return;
 		}
 		pollRetry = scheduler.schedule(() -> ui.execute(() -> {
@@ -229,8 +256,24 @@ public final class PersonalRecommendations
 
 	// -- decisions --------------------------------------------------------------
 
-	private void sendDecision(SessionAuthorization auth, DecisionSubmission decision, int attempt)
+	private boolean currentDecision(SessionAuthorization auth, long generation, int horizonMinutes)
 	{
+		return session.isCurrent(auth) && generation == context.generation()
+			&& horizonMinutes == context.horizonMinutes();
+	}
+
+	private void sendDecision(SessionAuthorization auth, DecisionSubmission decision, long generation,
+		int horizonMinutes, int attempt)
+	{
+		if (!currentDecision(auth, generation, horizonMinutes))
+		{
+			return;
+		}
+		if (decisionCoolingDown)
+		{
+			pendingDecisions.add(() -> sendDecision(auth, decision, generation, horizonMinutes, attempt));
+			return;
+		}
 		api.postDecision(auth.credential(), decision, new FlipApiClient.DecisionAckCallback()
 		{
 			@Override
@@ -242,15 +285,16 @@ public final class PersonalRecommendations
 			@Override
 			public void onFailure(IOException e)
 			{
-				ui.execute(() -> decisionFailed(auth, decision, attempt, e));
+				ui.execute(() -> decisionFailed(auth, decision, generation, horizonMinutes, attempt, e));
 			}
 		});
 	}
 
-	private void decisionFailed(SessionAuthorization auth, DecisionSubmission decision, int attempt, IOException failure)
+	private void decisionFailed(SessionAuthorization auth, DecisionSubmission decision, long generation,
+		int horizonMinutes, int attempt, IOException failure)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
-		if (reportRefusal(auth, transport) || !session.isCurrent(auth))
+		if (!currentDecision(auth, generation, horizonMinutes) || reportRefusal(auth, transport))
 		{
 			return;
 		}
@@ -261,15 +305,70 @@ public final class PersonalRecommendations
 		}
 		if (attempt >= MAX_ATTEMPTS)
 		{
+			if (isRateLimited(transport)) coolDecisions(delayFor(transport, attempt));
 			log.warn("decision {} not recorded after {} attempts", decision.decisionId(), attempt);
 			return;
 		}
+		if (isRateLimited(transport))
+		{
+			pendingDecisions.add(() -> sendDecision(auth, decision, generation, horizonMinutes, attempt + 1));
+			coolDecisions(delayFor(transport, attempt));
+			return;
+		}
 		scheduler.schedule(() -> ui.execute(() -> {
-			if (session.isCurrent(auth))
+			if (currentDecision(auth, generation, horizonMinutes))
 			{
-				sendDecision(auth, decision, attempt + 1);
+				sendDecision(auth, decision, generation, horizonMinutes, attempt + 1);
 			}
 		}), delayFor(transport, attempt));
+	}
+
+	private void coolPoll(Duration delay)
+	{
+		pollCoolingDown = true;
+		long version = ++pollCooldownVersion;
+		if (pollCooldownTimer != null)
+		{
+			pollCooldownTimer.cancel();
+		}
+		pollCooldownTimer = scheduler.schedule(() -> ui.execute(() -> {
+			if (version != pollCooldownVersion)
+			{
+				return;
+			}
+			pollCoolingDown = false;
+			pollCooldownTimer = null;
+			Runnable next = pendingPoll;
+			pendingPoll = null;
+			if (next != null)
+			{
+				next.run();
+			}
+		}), delay);
+	}
+
+	private void coolDecisions(Duration delay)
+	{
+		decisionCoolingDown = true;
+		long version = ++decisionCooldownVersion;
+		if (decisionCooldownTimer != null)
+		{
+			decisionCooldownTimer.cancel();
+		}
+		decisionCooldownTimer = scheduler.schedule(() -> ui.execute(() -> {
+			if (version != decisionCooldownVersion)
+			{
+				return;
+			}
+			decisionCoolingDown = false;
+			decisionCooldownTimer = null;
+			List<Runnable> ready = new ArrayList<>(pendingDecisions);
+			pendingDecisions.clear();
+			for (Runnable next : ready)
+			{
+				next.run();
+			}
+		}), delay);
 	}
 
 	// -- shared -------------------------------------------------------------------

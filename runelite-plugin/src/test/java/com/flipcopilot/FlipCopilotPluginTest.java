@@ -1,6 +1,7 @@
 package com.flipcopilot;
 
 import net.runelite.api.GameState;
+import net.runelite.api.ItemContainer;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
@@ -12,11 +13,14 @@ import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
+import com.flipcopilot.ui.FlipCopilotPanel;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
+import javax.swing.JLabel;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -82,6 +86,65 @@ public class FlipCopilotPluginTest
 			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a")));
 		assertEquals("local", FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.LOCAL,
 			SessionView.Outcome.NONE)));
+	}
+
+	@Test
+	public void firstServerViewWithoutAnAccountReplacesTheLocalStartupMessage() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
+			getClass().getClassLoader(), new Class<?>[] {FlipCopilotConfig.class},
+			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));
+		setField(plugin, "shownBinding", null);
+		Method view = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
+		view.setAccessible(true);
+		view.invoke(plugin, SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.NONE));
+		assertEquals("Not connected", ((JLabel) getField(panel, "messageTitle")).getText());
+	}
+
+	@Test
+	public void startupWhileLoggedInReadsExistingInventoryAndWaitsIfUnavailable() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "config", localModeConfig());
+		AtomicReference<ItemContainer> inventory = new AtomicReference<>();
+		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] {net.runelite.api.Client.class}, (proxy, method, args) -> {
+				if ("getGameState".equals(method.getName())) return GameState.LOGGED_IN;
+				if ("getItemContainer".equals(method.getName())) return inventory.get();
+				return null;
+			}));
+		Method read = FlipCopilotPlugin.class.getDeclaredMethod("readCurrentInventory");
+		read.setAccessible(true);
+		read.invoke(plugin);
+		assertFalse((Boolean) getField(plugin, "goldKnown"));
+		inventory.set((ItemContainer) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] {ItemContainer.class}, (proxy, method, args) ->
+				"count".equals(method.getName()) ? 123 : null));
+		read.invoke(plugin);
+		assertTrue((Boolean) getField(plugin, "goldKnown"));
+		assertEquals(123L, getField(plugin, "currentGoldCount"));
+	}
+
+	@Test
+	public void authenticatedEmptyResultReplacesPinnedCardWithFullSlotsMessage() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", localModeConfig());
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		session.applyResponse(Collections.singletonList(new com.google.gson.Gson().fromJson(
+			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class)), 42L);
+		Method apply = FlipCopilotPlugin.class.getDeclaredMethod("applyShortlist", java.util.List.class,
+			Long.class, int.class, Double.class);
+		apply.setAccessible(true);
+		apply.invoke(plugin, Collections.emptyList(), 43L, 0, null);
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
 	}
 
 	// -- countFreeSlots: the `slots` count sent with every Recommendations
