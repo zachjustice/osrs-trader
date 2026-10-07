@@ -7,19 +7,36 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 import com.flipcopilot.PersonalPortfolio;
+import com.flipcopilot.FlipCopilotConfig;
+import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.FlipStats;
+import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.ui.StatsLedger;
+import com.flipcopilot.ui.StatsView;
+import com.flipcopilot.ui.StatsWindow;
+import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import javax.swing.SwingUtilities;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -45,6 +62,7 @@ public class PersonalPortfolioTest
 	private final AtomicInteger ledgers = new AtomicInteger();
 	private final AtomicInteger unavailable = new AtomicInteger();
 	private final AtomicInteger available = new AtomicInteger();
+	private final AtomicBoolean offline = new AtomicBoolean();
 
 	@Before
 	public void setUp() throws Exception
@@ -53,7 +71,7 @@ public class PersonalPortfolioTest
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		api = new FlipApiClient(h.http, new Gson(), null);
-		portfolio = new PersonalPortfolio(api, h.session, h.ui, h.clock, new PersonalPortfolio.Listener()
+		portfolio = new PersonalPortfolio(api, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
 		{
 			@Override
 			public void onLedger()
@@ -65,12 +83,14 @@ public class PersonalPortfolioTest
 			public void onUnavailable()
 			{
 				unavailable.incrementAndGet();
+				offline.set(true);
 			}
 
 			@Override
 			public void onAvailable()
 			{
 				available.incrementAndGet();
+				offline.set(false);
 			}
 		});
 	}
@@ -148,8 +168,9 @@ public class PersonalPortfolioTest
 
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 2);
-		awaitUi(() -> unavailable.get() == 0 && ledgers.get() == 1 && portfolio.ledger().slice(0).profit == 150);
+		awaitUi(() -> h.http.dispatcher().runningCallsCount() == 0);
 
+		assertEquals("a malformed reply did not publish a second ledger", 1, ledgers.get());
 		assertEquals(150, portfolio.ledger().slice(0).profit);
 	}
 
@@ -261,8 +282,195 @@ public class PersonalPortfolioTest
 
 		h.clock.now += PersonalPortfolio.FAILURE_COOLDOWN_MS;
 		h.server.script(FLIPS, new Reply(200, flipsJson()));
-		portfolio.refreshFlips();
+		h.scheduler.fireLast();
 		h.untilRequested(FLIPS, 3);
+		awaitUi(() -> ledgers.get() == 2 && !offline.get());
+	}
+
+	@Test
+	public void mixedRepliesKeepOfflineUntilEveryFailedReadRecovers() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.script(lastBuy(555), new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		portfolio.refreshFlips();
+		portfolio.lastBuy(555);
+		awaitUi(() -> unavailable.get() >= 2);
+		assertEquals(true, offline.get());
+
+		h.server.script(lastBuy(556), new Reply(200, lastBuyJson(556, "10")));
+		portfolio.lastBuy(556);
+		awaitUi(() -> unavailable.get() >= 3);
+		assertEquals("a successful last buy cannot clear Flips or another item", true, offline.get());
+
+		h.clock.now += PersonalPortfolio.FAILURE_COOLDOWN_MS;
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		h.scheduler.fireLast();
+		awaitUi(() -> ledgers.get() == 1 && unavailable.get() >= 4);
+		assertEquals("a successful Flips reply cannot clear a failed item", true, offline.get());
+
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "20")));
+		portfolio.lastBuy(555);
+		awaitUi(() -> !offline.get());
+	}
+
+	@Test
+	public void failedStartupFlipsReadRetriesWithoutAnOfferEvent() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		portfolio.refreshFlips();
+		awaitUi(() -> unavailable.get() == 1);
+		assertEquals(0, portfolio.ledger().slice(0).flips);
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		h.clock.now += PersonalPortfolio.FAILURE_COOLDOWN_MS;
+		h.scheduler.fireLast();
+		h.untilRequested(FLIPS, 2);
+		awaitUi(() -> ledgers.get() == 1);
+		assertEquals(150, portfolio.ledger().slice(0).profit);
+	}
+
+	@Test
+	public void queuedOfflineNoticeIsDiscardedAfterReset() throws Exception
+	{
+		FlipApiClient immediate = new FlipApiClient(null, new Gson(), null)
+		{
+			@Override
+			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
+			{
+				callback.onFailure(new IOException("offline"));
+			}
+		};
+		PersonalPortfolio testing = new PersonalPortfolio(immediate, h.session, h.ui, h.clock, h.scheduler,
+			new PersonalPortfolio.Listener()
+			{
+				@Override public void onLedger() { }
+				@Override public void onUnavailable() { unavailable.incrementAndGet(); }
+				@Override public void onAvailable() { available.incrementAndGet(); }
+			});
+		testing.refreshFlips();
+		testing.reset();
+		h.ui.runAll();
+		assertEquals("an old callback must not restore Offline after reset", 0, unavailable.get());
+	}
+
+	@Test
+	public void queuedStatsRedrawAfterAccountSwitchUsesTheNewLedger() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.refreshFlips();
+		awaitUi(() -> ledgers.get() == 1);
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		List<Long> drawn = new CopyOnWriteArrayList<>();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { })
+		{
+			@Override
+			public void showStats(StatsWindow window, StatsView view)
+			{
+				drawn.add(view.profit);
+			}
+		};
+		setPluginField(plugin, "panel", panel);
+		setPluginField(plugin, "personalPortfolio", portfolio);
+		setPluginField(plugin, "statsWindow", StatsWindow.ALL);
+		setPluginField(plugin, "config", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] { FlipCopilotConfig.class },
+			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? h.origin() : null));
+		CountDownLatch blocked = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		SwingUtilities.invokeLater(() -> {
+			blocked.countDown();
+			try
+			{
+				release.await(20, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+		});
+		try
+		{
+			assertEquals(true, blocked.await(5, TimeUnit.SECONDS));
+			Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderStats");
+			render.setAccessible(true);
+			render.invoke(plugin);
+			h.session.logout();
+			h.until(Phase.RECONNECT_REQUIRED);
+			h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
+				new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+			h.connectAndApprove(Phase.DEVICE_CHANGED);
+			h.session.acceptDeviceChange();
+			h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
+			h.server.script(lastBuy(999), new Reply(200, lastBuyJson(999, "null")));
+			portfolio.lastBuy(999); // binds B and drops A's ledger before the EDT redraw runs
+			assertEquals(0, portfolio.ledger().slice(0).profit);
+		}
+		finally
+		{
+			release.countDown();
+		}
+		SwingUtilities.invokeAndWait(() -> { });
+		assertEquals(java.util.Collections.singletonList(0L), drawn);
+	}
+
+	@Test
+	public void buildingAFlipsLedgerDoesNotBlockClientThreadLastBuy() throws Exception
+	{
+		AtomicReference<FlipApiClient.FlipStatsCallback> reply = new AtomicReference<>();
+		FlipApiClient delayed = new FlipApiClient(null, new Gson(), null)
+		{
+			@Override
+			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
+			{
+				reply.set(callback);
+			}
+
+			@Override
+			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
+			{
+			}
+		};
+		PersonalPortfolio testing = new PersonalPortfolio(delayed, h.session, h.ui, h.clock, h.scheduler,
+			new PersonalPortfolio.Listener()
+			{
+				@Override public void onLedger() { }
+				@Override public void onUnavailable() { }
+				@Override public void onAvailable() { }
+			});
+		testing.refreshFlips();
+		CountDownLatch building = new CountDownLatch(1);
+		CountDownLatch finish = new CountDownLatch(1);
+		FlipStats slow = new FlipStats()
+		{
+			@Override
+			public java.util.List<FlipStats.Item> getItems()
+			{
+				building.countDown();
+				try
+				{
+					finish.await(10, TimeUnit.SECONDS);
+				}
+				catch (InterruptedException e)
+				{
+					Thread.currentThread().interrupt();
+				}
+				return java.util.Collections.emptyList();
+			}
+		};
+		ExecutorService threads = Executors.newFixedThreadPool(2);
+		try
+		{
+			Future<?> response = threads.submit(() -> reply.get().onSuccess(slow));
+			assertEquals(true, building.await(5, TimeUnit.SECONDS));
+			Future<Long> clientRead = threads.submit(() -> testing.lastBuy(555));
+			assertNull("lastBuy must not wait for sorting the Flips reply", clientRead.get(1, TimeUnit.SECONDS));
+			finish.countDown();
+			response.get(5, TimeUnit.SECONDS);
+		}
+		finally
+		{
+			finish.countDown();
+			threads.shutdownNow();
+		}
 	}
 
 	// --- isolation --------------------------------------------------------------
@@ -306,6 +514,13 @@ public class PersonalPortfolioTest
 	private static String lastBuy(int item)
 	{
 		return "/api/last-buy/" + item;
+	}
+
+	private static void setPluginField(FlipCopilotPlugin plugin, String name, Object value) throws Exception
+	{
+		Field field = FlipCopilotPlugin.class.getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(plugin, value);
 	}
 
 	private static String lastBuyJson(int item, String price)

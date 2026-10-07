@@ -6,9 +6,11 @@ import com.flipcopilot.api.LastBuyPrice;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.SessionAuthorization;
+import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.ui.StatsLedger;
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -48,7 +50,8 @@ import org.slf4j.LoggerFactory;
  * pauses, so {@link PluginSession#authorization} is null and nothing goes
  * out). 503, any other 5xx, a 429 and a network failure keep the last good
  * display, ask again no sooner than {@link #FAILURE_COOLDOWN_MS} (or the
- * Retry-After) later, and call {@link Listener#onUnavailable}; any other
+ * Retry-After) later, and call {@link Listener#onUnavailable}. Flips schedules
+ * its own retry at that deadline; any other
  * refusal is not asked again for the same item until a reset.
  *
  * <b>Threads.</b> Every method is safe from any thread (the highlighters read
@@ -73,7 +76,7 @@ public final class PersonalPortfolio
 		/** The server did not answer usefully: keep the last good display, show the Offline notice. */
 		void onUnavailable();
 
-		/** A reply succeeded, so the Offline notice this class raised can go. */
+		/** No failed read remains, so the Offline notice this class raised can go. */
 		void onAvailable();
 	}
 
@@ -81,6 +84,7 @@ public final class PersonalPortfolio
 	private final PluginSession session;
 	private final Executor ui;
 	private final Clock clock;
+	private final Scheduler scheduler;
 	private final Listener listener;
 
 	private final Object lock = new Object();
@@ -92,18 +96,23 @@ public final class PersonalPortfolio
 	private final Map<Integer, Long> lastBuys = new HashMap<>();
 	private final Set<Integer> lastBuysInFlight = new HashSet<>();
 	private final Map<Integer, Long> lastBuyNotBefore = new HashMap<>();
+	private final Set<Integer> failedLastBuys = new HashSet<>();
 
 	private StatsLedger ledger = StatsLedger.empty();
 	private boolean flipsInFlight;
 	private boolean flipsAgain;
 	private long flipsNotBefore;
+	private boolean flipsFailed;
+	private Scheduler.Cancellable flipsRetry;
 
-	public PersonalPortfolio(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
+	public PersonalPortfolio(FlipApiClient api, PluginSession session, Executor ui, Clock clock,
+		Scheduler scheduler, Listener listener)
 	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.clock = clock;
+		this.scheduler = scheduler;
 		this.listener = listener;
 	}
 
@@ -237,8 +246,9 @@ public final class PersonalPortfolio
 			// A buy the client saw complete while this was in flight is newer.
 			lastBuys.putIfAbsent(itemId, price.getLastBuyPrice());
 			lastBuyNotBefore.remove(itemId);
+			failedLastBuys.remove(itemId);
 		}
-		ui.execute(listener::onAvailable);
+		notifyAvailability(auth, sent);
 	}
 
 	private void lastBuyRefused(SessionAuthorization auth, long sent, int itemId, IOException failure)
@@ -258,6 +268,7 @@ public final class PersonalPortfolio
 			if (unreachable)
 			{
 				lastBuyNotBefore.put(itemId, until);
+				failedLastBuys.add(itemId);
 			}
 			else if (isSessionStop(failure))
 			{
@@ -271,7 +282,7 @@ public final class PersonalPortfolio
 		}
 		if (unreachable)
 		{
-			ui.execute(listener::onUnavailable);
+			notifyAvailability(auth, sent);
 		}
 	}
 
@@ -300,6 +311,7 @@ public final class PersonalPortfolio
 
 	private void flipsReceived(SessionAuthorization auth, long sent, FlipStats flips)
 	{
+		StatsLedger next = StatsLedger.of(flips);
 		boolean again;
 		synchronized (lock)
 		{
@@ -307,8 +319,14 @@ public final class PersonalPortfolio
 			{
 				return;
 			}
-			ledger = StatsLedger.of(flips);
+			ledger = next;
 			flipsNotBefore = 0;
+			flipsFailed = false;
+			if (flipsRetry != null)
+			{
+				flipsRetry.cancel();
+				flipsRetry = null;
+			}
 			again = flipsAgain;
 			if (again)
 			{
@@ -316,7 +334,7 @@ public final class PersonalPortfolio
 			}
 		}
 		ui.execute(listener::onLedger);
-		ui.execute(listener::onAvailable);
+		notifyAvailability(auth, sent);
 	}
 
 	private void flipsRefused(SessionAuthorization auth, long sent, IOException failure)
@@ -332,6 +350,25 @@ public final class PersonalPortfolio
 			long until = holdUntil(clock.millis(), failure);
 			unreachable = until != Long.MAX_VALUE;
 			flipsNotBefore = unreachable ? until : 0;
+			if (unreachable)
+			{
+				flipsFailed = true;
+				if (flipsRetry != null)
+				{
+					flipsRetry.cancel();
+				}
+				flipsRetry = scheduler.schedule(() -> {
+					synchronized (lock)
+					{
+						if (!settle(auth, sent))
+						{
+							return;
+						}
+						flipsRetry = null;
+					}
+					refreshFlips();
+				}, Duration.ofMillis(Math.max(0, until - clock.millis())));
+			}
 			if (!unreachable && !isSessionStop(failure))
 			{
 				log.warn("flips refused: {}", failure.getClass().getSimpleName());
@@ -339,8 +376,31 @@ public final class PersonalPortfolio
 		}
 		if (unreachable)
 		{
-			ui.execute(listener::onUnavailable);
+			notifyAvailability(auth, sent);
 		}
+	}
+
+	private void notifyAvailability(SessionAuthorization auth, long sent)
+	{
+		ui.execute(() -> {
+			boolean unavailable;
+			synchronized (lock)
+			{
+				if (!settle(auth, sent))
+				{
+					return;
+				}
+				unavailable = flipsFailed || !failedLastBuys.isEmpty();
+			}
+			if (unavailable)
+			{
+				listener.onUnavailable();
+			}
+			else
+			{
+				listener.onAvailable();
+			}
+		});
 	}
 
 	private boolean settleFlips(SessionAuthorization auth, long sent)
@@ -437,9 +497,16 @@ public final class PersonalPortfolio
 		lastBuys.clear();
 		lastBuysInFlight.clear();
 		lastBuyNotBefore.clear();
+		failedLastBuys.clear();
 		ledger = StatsLedger.empty();
 		flipsInFlight = false;
 		flipsAgain = false;
 		flipsNotBefore = 0;
+		flipsFailed = false;
+		if (flipsRetry != null)
+		{
+			flipsRetry.cancel();
+			flipsRetry = null;
+		}
 	}
 }

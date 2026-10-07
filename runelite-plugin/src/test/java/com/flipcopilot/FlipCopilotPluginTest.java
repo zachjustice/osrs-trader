@@ -8,19 +8,29 @@ import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.FlipStats;
+import com.flipcopilot.api.TaxConfig;
+import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.auth.PluginIdentity;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.ui.FlipCopilotPanel;
+import com.flipcopilot.ui.StatsLedger;
+import com.flipcopilot.ui.StatsView;
+import com.flipcopilot.ui.StatsWindow;
+import com.google.gson.Gson;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import javax.swing.JLabel;
+import okhttp3.HttpUrl;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -42,6 +52,62 @@ import static org.junit.Assert.assertTrue;
  */
 public class FlipCopilotPluginTest
 {
+	@Test
+	public void queuedStatsRedrawReadsTheLedgerAfterAnAccountReset() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		List<Long> drawn = new ArrayList<>();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { })
+		{
+			@Override
+			public void showStats(StatsWindow window, StatsView view)
+			{
+				drawn.add(view.profit);
+			}
+		};
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", localModeConfig());
+		setField(plugin, "statsWindow", StatsWindow.ALL);
+		setField(plugin, "statsLedger", StatsLedger.of(new Gson().fromJson(
+			"{\"items\":[{\"lots\":[{\"sell_completed_at_ms\":1,\"profit\":150,\"buy_cost\":100}]}]}", FlipStats.class)));
+		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderStats");
+		render.setAccessible(true);
+		render.invoke(plugin);
+		// The binding change drops the ledger before either queued redraw runs.
+		setField(plugin, "statsLedger", StatsLedger.empty());
+		render.invoke(plugin);
+		SwingUtilities.invokeAndWait(() -> { });
+		assertEquals("queued redraws must use the reset ledger", java.util.Arrays.asList(0L, 0L), drawn);
+	}
+
+	@Test
+	public void oldTaxConfigReplyCannotReplaceNewOriginsRules() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		TaxConfig old = new TaxConfig(0.01, 100, 1, Collections.emptyList());
+		TaxConfig fresh = new TaxConfig(0.02, 200, 2, Collections.emptyList());
+		cache.set(old);
+		setField(plugin, "taxConfigCache", cache);
+		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson(), null)
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				replies.add(callback);
+			}
+		});
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		fetch.setAccessible(true);
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin, "http://127.0.0.1:1235");
+		assertNull("origin change clears old rules immediately", cache.get());
+		assertEquals("new origin fetched immediately", 2, replies.size());
+		replies.get(1).onSuccess(fresh);
+		replies.get(0).onSuccess(old);
+		assertEquals(fresh, cache.get());
+	}
 	public static void main(String[] args) throws Exception
 	{
 		// Enables dev-only diagnostics such as the F9 widget dump; see FlipCopilotPlugin.DEV_BUILD.

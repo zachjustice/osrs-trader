@@ -321,6 +321,9 @@ public class FlipCopilotPlugin extends Plugin
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
+	private final Object taxConfigLock = new Object();
+	private String taxConfigOrigin;
+	private long taxConfigGeneration;
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -718,6 +721,7 @@ public class FlipCopilotPlugin extends Plugin
 			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
 		{
 			pluginSession.configure(event.getNewValue());
+			fetchTaxConfig(event.getNewValue());
 		}
 	}
 
@@ -856,7 +860,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void startPersonalPortfolio()
 	{
 		personalPortfolio = new PersonalPortfolio(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Clock.systemUTC(), new PersonalPortfolio.Listener()
+			Clock.systemUTC(), Scheduler.of(sessionExecutor), new PersonalPortfolio.Listener()
 			{
 				@Override
 				public void onLedger()
@@ -1161,14 +1165,14 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void renderStats()
 	{
-		StatsWindow window = statsWindow;
-		long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
-		PersonalPortfolio portfolio = personalPortfolio;
-		StatsLedger ledger = localMode() || portfolio == null ? statsLedger : portfolio.ledger();
-		StatsView view = ledger.slice(startMs);
 		SwingUtilities.invokeLater(() -> {
 			if (panel != null)
 			{
+				StatsWindow window = statsWindow;
+				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
+				PersonalPortfolio portfolio = personalPortfolio;
+				StatsLedger ledger = localMode() || portfolio == null ? statsLedger : portfolio.ledger();
+				StatsView view = ledger.slice(startMs);
 				panel.showStats(window, view);
 			}
 		});
@@ -1236,12 +1240,35 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void fetchTaxConfig()
 	{
+		fetchTaxConfig(config.serverOrigin());
+	}
+
+	private void fetchTaxConfig(String rawOrigin)
+	{
+		String origin = ServerOrigin.isLocalMode(rawOrigin) ? LOCAL_BINDING : rawOrigin.trim();
+		final long generation;
+		synchronized (taxConfigLock)
+		{
+			if (!Objects.equals(origin, taxConfigOrigin))
+			{
+				taxConfigOrigin = origin;
+				taxConfigGeneration++;
+				taxConfigCache.set(null);
+			}
+			generation = taxConfigGeneration;
+		}
 		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
 			@Override
 			public void onSuccess(TaxConfig taxConfig)
 			{
-				taxConfigCache.set(taxConfig);
+				synchronized (taxConfigLock)
+				{
+					if (generation == taxConfigGeneration)
+					{
+						taxConfigCache.set(taxConfig);
+					}
+				}
 			}
 
 			@Override
@@ -1253,7 +1280,7 @@ public class FlipCopilotPlugin extends Plugin
 				// be redundant.
 			}
 		};
-		if (localMode())
+		if (LOCAL_BINDING.equals(origin))
 		{
 			apiClient.fetchTaxConfig(callback);
 			return;
@@ -1262,7 +1289,7 @@ public class FlipCopilotPlugin extends Plugin
 		// credential, even while a session is connected.
 		try
 		{
-			apiClient.fetchTaxConfig(ServerOrigin.parse(config.serverOrigin()).url(), callback);
+			apiClient.fetchTaxConfig(ServerOrigin.parse(rawOrigin).url(), callback);
 		}
 		catch (IllegalArgumentException e)
 		{

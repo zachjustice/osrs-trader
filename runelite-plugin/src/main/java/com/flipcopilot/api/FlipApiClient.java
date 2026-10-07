@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.CookieJar;
 import okhttp3.Dispatcher;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -56,7 +57,7 @@ public class FlipApiClient
 			Dispatcher authenticatedDispatcher = new Dispatcher();
 			authenticatedDispatcher.setMaxRequestsPerHost(8);
 			this.authenticatedClient = httpClient.newBuilder().dispatcher(authenticatedDispatcher)
-				.followRedirects(false).followSslRedirects(false).build();
+				.cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).build();
 		}
 		this.gson = gson;
 		this.config = config;
