@@ -60,7 +60,7 @@ public class ConnectionCardTest
 		assertEquals("Connected", content.title);
 		assertEquals("Op Alpha", content.account);
 		assertEquals("6f1c1a3e", content.device);
-		assertTrue(content.actions.isEmpty());
+		assertEquals(List.of(Action.LOG_OUT), content.actions);
 		assertEquals("Your Account", ConnectionCard.describe(
 			SessionViews.bound(Phase.CONNECTED, "", AccountStatus.ACTIVE, DEVICE, null)).account);
 	}
@@ -70,7 +70,7 @@ public class ConnectionCardTest
 	{
 		Content content = ConnectionCard.describe(
 			SessionViews.bound(Phase.DEVICE_CHANGED, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE));
-		assertEquals(List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE), content.actions);
+		assertEquals(List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE, Action.LOG_OUT), content.actions);
 		assertTrue(content.body.contains("0b9e5d1c"));
 		assertEquals("6f1c1a3e", content.device);
 	}
@@ -86,7 +86,7 @@ public class ConnectionCardTest
 			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.ACTIVE, DEVICE, null)).body;
 		assertNotEquals(pending, disabled);
 		assertNotEquals(disabled, refused);
-		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), ConnectionCard.describe(
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT), ConnectionCard.describe(
 			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.PENDING, DEVICE, null)).actions);
 	}
 
@@ -99,6 +99,26 @@ public class ConnectionCardTest
 			assertEquals("Reconnect required", content.title);
 			assertEquals(List.of(Action.RECONNECT), content.actions);
 		}
+	}
+
+	@Test
+	public void loggedOutOffersReconnectAndAnUnconfirmedLogoutPointsToTheWebsite()
+	{
+		Content done = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.LOGGED_OUT));
+		assertEquals(List.of(Action.RECONNECT), done.actions);
+		Content unconfirmed = ConnectionCard.describe(
+			SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.LOGOUT_UNCONFIRMED));
+		assertTrue(unconfirmed.body, unconfirmed.body.contains("may still be live"));
+		assertTrue(unconfirmed.body, unconfirmed.body.contains("Sessions on the website"));
+		assertNotEquals(done.body, unconfirmed.body);
+	}
+
+	@Test
+	public void aBoundSessionOffersLogOut()
+	{
+		assertTrue(ConnectionCard.describe(
+			SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null)).actions
+			.contains(Action.LOG_OUT));
 	}
 
 	@Test

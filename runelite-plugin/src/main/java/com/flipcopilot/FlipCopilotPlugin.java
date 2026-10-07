@@ -651,6 +651,12 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				session.recheck();
 			}
+
+			@Override
+			public void logout()
+			{
+				session.logout();
+			}
 		});
 		pluginSession.configure(config.serverOrigin());
 	}

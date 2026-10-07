@@ -385,6 +385,156 @@ public class PluginSessionTest
 		assertNotNull(h.session.authorization());
 	}
 
+	// --- log out --------------------------------------------------------
+
+	@Test
+	public void onlineLogoutClearsLocallyThenPostsTheCapturedBearerWithoutCsrfOrCookie() throws Exception
+	{
+		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(200, "{}"));
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		SessionAuthorization auth = h.session.authorization();
+		long before = h.last().generation();
+
+		h.session.logout();
+		h.work.runAll();
+
+		assertEquals("HTTP must wait for Sidebar delivery", 0, h.logoutStarts.get());
+		assertEquals("no logout request while Sidebar still shows the Account", 0,
+			h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());
+		assertNull(h.session.authorization());
+		assertFalse(h.session.isCurrent(auth));
+		assertTrue(h.session.view().generation() > before);
+		assertEquals("the Sidebar has not yet delivered logout", Phase.CONNECTED, h.last().phase());
+		h.ui.runAll();
+		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
+		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
+		assertNull(h.last().accountName());
+		h.work.runAll();
+		assertEquals(1, h.logoutStarts.get());
+
+		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		Seen logout = h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).get(0);
+		assertEquals("POST", logout.method);
+		assertEquals("Bearer bearer-1", logout.authorization);
+		assertNull(logout.query);
+		assertNull(logout.cookie);
+		assertNull(logout.csrfToken);
+		assertEquals("", logout.body);
+		h.settle();
+		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
+		assertEquals(DEVICE_A, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void offlineLogoutSaysTheServerSessionMayStillBeLiveAndStaysLoggedOut() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		h.server.close();
+
+		h.session.logout();
+		SessionView view = h.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED);
+
+		assertEquals(Phase.RECONNECT_REQUIRED, view.phase());
+		assertNull(h.session.authorization());
+	}
+
+	@Test
+	public void aRefusedLogoutIsUnconfirmedButNeverReenablesTraffic() throws Exception
+	{
+		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(500, "{}"));
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+
+		h.session.logout();
+		h.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED);
+
+		assertNull(h.session.authorization());
+	}
+
+	@Test
+	public void aLateLogoutFailureAfterAnotherConnectChangesNothing() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply slow = new Reply(500, "{}");
+		slow.hold = hold;
+		h.server.script(OkHttpSessionLogout.LOGOUT_PATH, slow);
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+
+		h.session.logout();
+		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		h.connect();
+		hold.countDown();
+		int views = h.views.size();
+		String hint = h.hintFor(h.origin());
+		assertTrue("the late logout callback still lands", h.work.runNext(Duration.ofSeconds(20)));
+		h.settle();
+
+		assertEquals(Phase.AWAITING_BROWSER, h.last().phase());
+		assertEquals(views, h.views.size());
+		assertNull(h.session.authorization());
+		assertEquals("the late callback leaves the durable hint alone", hint, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void aLateIdentityAfterLogoutChangesNothing() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply slow = new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A));
+		slow.hold = hold;
+		h.server.script(OkHttpIdentityCheck.ME_PATH, slow);
+		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(200, "{}"));
+		h.identityIgnoresCancel = true;
+		h.start();
+		h.connect();
+		h.approve("code");
+		h.untilRequested(OkHttpIdentityCheck.ME_PATH, 1);
+
+		h.session.logout();
+		h.settle();
+		hold.countDown();
+		int views = h.views.size();
+		assertTrue("the late identity callback still lands", h.work.runNext(Duration.ofSeconds(20)));
+		h.settle();
+
+		assertEquals(views, h.views.size());
+		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
+		assertNull(h.session.authorization());
+		assertNull("nothing durable written by the late reply", h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void connectAfterLogoutOffersTheSameDeviceHint() throws Exception
+	{
+		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(200, "{}"));
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		h.session.logout();
+		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
+		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+
+		h.connectAndApprove(Phase.CONNECTED);
+
+		assertEquals(DEVICE_A, h.authorizationParams().get("requested_device_id"));
+		assertEquals(DEVICE_A, h.last().deviceId());
+		assertEquals(DEVICE_A, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void logoutWithoutACredentialMakesNoRequest() throws Exception
+	{
+		h.start();
+		h.connect();
+
+		h.session.logout();
+		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
+
+		assertEquals(Phase.DISCONNECTED, h.last().phase());
+		assertEquals(0, h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());
+	}
+
 	@Test
 	public void aRevokedCredentialAtApiMeAsksForReconnect() throws Exception
 	{

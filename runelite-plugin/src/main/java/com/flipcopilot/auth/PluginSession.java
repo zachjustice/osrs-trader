@@ -58,6 +58,7 @@ public final class PluginSession
 	{
 		BrowserAuthorization.Parts authorization = new BrowserAuthorization.Parts();
 		IdentityReader identity;
+		SessionEnder ender;
 		Executor work;
 		Executor ui;
 		Scheduler scheduler;
@@ -89,6 +90,8 @@ public final class PluginSession
 	private Scheduler.Cancellable identityCall;
 	private Scheduler.Cancellable expiry;
 	private boolean shutDown;
+	/** The generation Log out left behind; a failed server call speaks only while it is still current. */
+	private long loggedOutGeneration = -1;
 
 	/**
 	 * @param work a background executor of its own: operator actions, Browser
@@ -106,6 +109,7 @@ public final class PluginSession
 	{
 		Parts parts = new Parts();
 		parts.identity = new OkHttpIdentityCheck(http);
+		parts.ender = new OkHttpSessionLogout(http);
 		parts.work = work;
 		parts.ui = ui;
 		parts.scheduler = Scheduler.of(work);
@@ -192,6 +196,18 @@ public final class PluginSession
 				verify();
 			}
 		});
+	}
+
+	/**
+	 * Log out: everything personal stops and the credential and Account leave the
+	 * Sidebar before any network call. Then, best effort, the server session is
+	 * ended with the bearer held until now. The server's answer never re-enables
+	 * personal traffic; a failure only tells the operator the session may live on.
+	 * The remembered Linked device stays, so the next Connect offers the same hint.
+	 */
+	public void logout()
+	{
+		parts.work.execute(this::endSession);
 	}
 
 	/** Plugin shutdown: ends any attempt, drops the credential, and ignores everything after. */
@@ -299,6 +315,69 @@ public final class PluginSession
 			outcome = SessionView.Outcome.NONE;
 			phase = restingPhase();
 			log.debug("plugin session origin changed to {}", origin);
+			publish();
+		}
+	}
+
+	private void endSession()
+	{
+		synchronized (lock)
+		{
+			if (shutDown || origin == null)
+			{
+				return;
+			}
+			AccessToken held = token;
+			ServerOrigin heldOrigin = origin;
+			attempt = 0;
+			authorization.logout();
+			clearCredential();
+			generation++;
+			loggedOutGeneration = generation;
+			outcome = SessionView.Outcome.LOGGED_OUT;
+			phase = restingPhase();
+			log.debug("plugin session logged out");
+			if (held == null)
+			{
+				publish();
+				return;
+			}
+			long asked = generation;
+			SessionView loggedOut = snapshot();
+			parts.ui.execute(() -> {
+				listener.onChange(loggedOut);
+				parts.work.execute(() -> endRemoteSession(heldOrigin, held, asked));
+			});
+		}
+	}
+
+	private void endRemoteSession(ServerOrigin heldOrigin, AccessToken held, long asked)
+	{
+		parts.ender.end(heldOrigin, held, new SessionEnder.Result()
+		{
+			@Override
+			public void onEnded()
+			{
+			}
+
+			@Override
+			public void onUnconfirmed()
+			{
+				parts.work.execute(() -> logoutUnconfirmed(asked));
+			}
+		});
+	}
+
+	private void logoutUnconfirmed(long asked)
+	{
+		synchronized (lock)
+		{
+			if (shutDown || asked != generation || asked != loggedOutGeneration
+				|| outcome != SessionView.Outcome.LOGGED_OUT)
+			{
+				return;
+			}
+			outcome = SessionView.Outcome.LOGOUT_UNCONFIRMED;
 			publish();
 		}
 	}
