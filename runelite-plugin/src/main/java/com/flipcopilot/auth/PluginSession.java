@@ -337,26 +337,35 @@ public final class PluginSession
 			outcome = SessionView.Outcome.LOGGED_OUT;
 			phase = restingPhase();
 			log.debug("plugin session logged out");
-			publish();
 			if (held == null)
 			{
+				publish();
 				return;
 			}
 			long asked = generation;
-			parts.ender.end(heldOrigin, held, new SessionEnder.Result()
-			{
-				@Override
-				public void onEnded()
-				{
-				}
-
-				@Override
-				public void onUnconfirmed()
-				{
-					parts.work.execute(() -> logoutUnconfirmed(asked));
-				}
+			SessionView loggedOut = snapshot();
+			parts.ui.execute(() -> {
+				listener.onChange(loggedOut);
+				parts.work.execute(() -> endRemoteSession(heldOrigin, held, asked));
 			});
 		}
+	}
+
+	private void endRemoteSession(ServerOrigin heldOrigin, AccessToken held, long asked)
+	{
+		parts.ender.end(heldOrigin, held, new SessionEnder.Result()
+		{
+			@Override
+			public void onEnded()
+			{
+			}
+
+			@Override
+			public void onUnconfirmed()
+			{
+				parts.work.execute(() -> logoutUnconfirmed(asked));
+			}
+		});
 	}
 
 	private void logoutUnconfirmed(long asked)

@@ -399,15 +399,19 @@ public class PluginSessionTest
 		h.session.logout();
 		h.work.runAll();
 
-		assertEquals("cleared before the network call", 0,
+		assertEquals("HTTP must wait for Sidebar delivery", 0, h.logoutStarts.get());
+		assertEquals("no logout request while Sidebar still shows the Account", 0,
 			h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());
 		assertNull(h.session.authorization());
 		assertFalse(h.session.isCurrent(auth));
 		assertTrue(h.session.view().generation() > before);
+		assertEquals("the Sidebar has not yet delivered logout", Phase.CONNECTED, h.last().phase());
 		h.ui.runAll();
 		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
 		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
 		assertNull(h.last().accountName());
+		h.work.runAll();
+		assertEquals(1, h.logoutStarts.get());
 
 		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
 		Seen logout = h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).get(0);
@@ -415,6 +419,7 @@ public class PluginSessionTest
 		assertEquals("Bearer bearer-1", logout.authorization);
 		assertNull(logout.query);
 		assertNull(logout.cookie);
+		assertNull(logout.csrfToken);
 		assertEquals("", logout.body);
 		h.settle();
 		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
@@ -463,12 +468,14 @@ public class PluginSessionTest
 		h.connect();
 		hold.countDown();
 		int views = h.views.size();
-		Thread.sleep(200);
-		h.work.runAll();
+		String hint = h.hintFor(h.origin());
+		assertTrue("the late logout callback still lands", h.work.runNext(Duration.ofSeconds(20)));
 		h.settle();
 
 		assertEquals(Phase.AWAITING_BROWSER, h.last().phase());
 		assertEquals(views, h.views.size());
+		assertNull(h.session.authorization());
+		assertEquals("the late callback leaves the durable hint alone", hint, h.hintFor(h.origin()));
 	}
 
 	@Test
@@ -489,8 +496,7 @@ public class PluginSessionTest
 		h.settle();
 		hold.countDown();
 		int views = h.views.size();
-		Thread.sleep(200);
-		h.work.runAll();
+		assertTrue("the late identity callback still lands", h.work.runNext(Duration.ofSeconds(20)));
 		h.settle();
 
 		assertEquals(views, h.views.size());

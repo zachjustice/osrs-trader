@@ -49,9 +49,14 @@
  * run on the session's background executor; Sidebar snapshots go out on the
  * EDT. Nothing here reads the game or opens or writes a Grand Exchange
  * prompt.</li>
+ * <li>Log out clears the bearer and Account locally, delivers the cleared
+ * Sidebar view, then uses the captured bearer for one best-effort
+ * {@code POST /api/auth/logout}. A failed server response may show an
+ * unconfirmed logout but never restores personal access. The Linked device
+ * hint remains for the next Connect.</li>
  * </ul>
  *
- * Deliberately not here yet: Log out with {@code POST /api/auth/logout}
- * (issue #197) and the personal features that will read through the session.
+ * Deliberately not here yet: the personal features that will read through the
+ * session.
  */
 package com.flipcopilot.auth;

@@ -54,6 +54,7 @@ final class SessionHarness implements AutoCloseable
 		String body;
 		String authorization;
 		String cookie;
+		String csrfToken;
 		Map<String, String> form = new HashMap<>();
 	}
 
@@ -103,6 +104,7 @@ final class SessionHarness implements AutoCloseable
 				}
 				request.authorization = exchange.getRequestHeaders().getFirst("Authorization");
 				request.cookie = exchange.getRequestHeaders().getFirst("Cookie");
+				request.csrfToken = exchange.getRequestHeaders().getFirst("X-CSRF-Token");
 				if (!request.body.isEmpty() && "application/x-www-form-urlencoded".equals(
 					exchange.getRequestHeaders().getFirst("Content-Type")))
 				{
@@ -331,6 +333,7 @@ final class SessionHarness implements AutoCloseable
 	final List<SessionView> views = new CopyOnWriteArrayList<>();
 	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
 	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
+	final AtomicInteger logoutStarts = new AtomicInteger();
 	/** When true, the identity read cannot be called off, as if its reply won the race with a cancel. */
 	volatile boolean identityIgnoresCancel;
 	PluginSession session;
@@ -379,7 +382,11 @@ final class SessionHarness implements AutoCloseable
 				}
 			};
 		};
-		parts.ender = new OkHttpSessionLogout(http);
+		OkHttpSessionLogout logout = new OkHttpSessionLogout(http);
+		parts.ender = (o, token, result) -> {
+			logoutStarts.incrementAndGet();
+			return logout.end(o, token, result);
+		};
 		parts.work = work;
 		parts.ui = ui;
 		parts.scheduler = scheduler;
