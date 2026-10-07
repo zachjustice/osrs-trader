@@ -2,6 +2,9 @@ package com.flipcopilot.ui;
 
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ShortlistItem;
+import com.flipcopilot.auth.PluginIdentity;
+import com.flipcopilot.auth.SessionView;
+import com.flipcopilot.auth.SessionViews;
 import com.google.gson.Gson;
 import java.awt.Component;
 import java.awt.Container;
@@ -95,6 +98,14 @@ public class PanelPreview
 			panel.showCandidate(item);
 			panel.setStale(true);
 		}
+		else if (mode.startsWith("session-"))
+		{
+			// The Plugin-session card above the trade card, one state per mode:
+			// session-connect, session-approve, session-connected,
+			// session-device, session-paused, session-reconnect.
+			panel.showCandidate(item);
+			panel.showSession(sessionView(mode.substring("session-".length())));
+		}
 		else if ("candidate-dropped".equals(mode))
 		{
 			// Change 4: the pinned candidate has dropped out of the live
@@ -122,6 +133,29 @@ public class PanelPreview
 		ImageIO.write(image, "png", new File(args[0]));
 		System.out.println("wrote " + args[0]);
 		System.exit(0);
+	}
+
+	private static SessionView sessionView(String state)
+	{
+		String device = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
+		switch (state)
+		{
+			case "approve":
+				return SessionViews.awaiting("https://flip.example/api/auth/authorize?response_type=code&client_id=flip-runelite");
+			case "connected":
+				return SessionViews.bound(SessionView.Phase.CONNECTED, "Op Alpha", PluginIdentity.AccountStatus.ACTIVE,
+					device, null);
+			case "device":
+				return SessionViews.bound(SessionView.Phase.DEVICE_CHANGED, "Op Alpha",
+					PluginIdentity.AccountStatus.ACTIVE, device, "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f");
+			case "paused":
+				return SessionViews.bound(SessionView.Phase.PAUSED, "Op Alpha", PluginIdentity.AccountStatus.PENDING,
+					device, null);
+			case "reconnect":
+				return SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED, SessionView.Outcome.EXPIRED);
+			default:
+				return SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.DENIED);
+		}
 	}
 
 	private static void layoutDeep(Component c)

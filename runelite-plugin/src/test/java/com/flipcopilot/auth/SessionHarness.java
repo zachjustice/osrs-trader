@@ -1,0 +1,502 @@
+package com.flipcopilot.auth;
+
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+import okhttp3.OkHttpClient;
+
+/**
+ * The integration harness for {@link PluginSession}: a scripted loopback HTTP
+ * server speaking {@code POST /api/auth/token} (real form decoding) and
+ * {@code GET /api/me} (real JSON), the real loopback listener, the real OkHttp
+ * exchange and identity read, the Linked device hint in a durable file in a
+ * temporary directory, and everything that would otherwise need a wall clock
+ * -- the work and Sidebar executors, the scheduler, the clock and the Browser
+ * -- under the test's hand. Nothing sleeps: waits are on queues and monitors.
+ */
+final class SessionHarness implements AutoCloseable
+{
+	static final String DEVICE_A = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
+	static final String DEVICE_B = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
+	static final long LIFETIME_SECONDS = 43_200;
+	private static final Duration WAIT = Duration.ofSeconds(20);
+
+	/** One request as the scripted server saw it. */
+	static final class Seen
+	{
+		String method;
+		String path;
+		String query;
+		String body;
+		String authorization;
+		String cookie;
+		Map<String, String> form = new HashMap<>();
+	}
+
+	/** One scripted answer; {@code hold}, when set, keeps the response back until counted down. */
+	static final class Reply
+	{
+		final int status;
+		final String body;
+		final Map<String, String> headers = new HashMap<>();
+		CountDownLatch hold;
+
+		Reply(int status, String body)
+		{
+			this.status = status;
+			this.body = body;
+		}
+
+		Reply header(String name, String value)
+		{
+			headers.put(name, value);
+			return this;
+		}
+	}
+
+	/** A scripted HTTP server on 127.0.0.1 with a reply queue per path and a default for each. */
+	static final class ScriptedServer implements AutoCloseable
+	{
+		final HttpServer server;
+		final ExecutorService threads = Executors.newCachedThreadPool();
+		final List<Seen> seen = new CopyOnWriteArrayList<>();
+		final Map<String, ConcurrentLinkedQueue<Reply>> scripts = new HashMap<>();
+		final Map<String, Reply> defaults = new HashMap<>();
+		final AtomicInteger tokens = new AtomicInteger();
+
+		ScriptedServer() throws IOException
+		{
+			server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.setExecutor(threads);
+			server.createContext("/", exchange -> {
+				Seen request = new Seen();
+				request.method = exchange.getRequestMethod();
+				request.path = exchange.getRequestURI().getRawPath();
+				request.query = exchange.getRequestURI().getRawQuery();
+				try (InputStream in = exchange.getRequestBody())
+				{
+					request.body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+				}
+				request.authorization = exchange.getRequestHeaders().getFirst("Authorization");
+				request.cookie = exchange.getRequestHeaders().getFirst("Cookie");
+				if (!request.body.isEmpty() && "application/x-www-form-urlencoded".equals(
+					exchange.getRequestHeaders().getFirst("Content-Type")))
+				{
+					for (String pair : request.body.split("&"))
+					{
+						String[] kv = pair.split("=", 2);
+						request.form.put(URLDecoder.decode(kv[0], StandardCharsets.UTF_8),
+							kv.length < 2 ? "" : URLDecoder.decode(kv[1], StandardCharsets.UTF_8));
+					}
+				}
+				seen.add(request);
+				synchronized (seen)
+				{
+					seen.notifyAll();
+				}
+				Reply reply = next(request.path);
+				if (reply.hold != null)
+				{
+					try
+					{
+						reply.hold.await(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+					}
+					catch (InterruptedException e)
+					{
+						Thread.currentThread().interrupt();
+					}
+				}
+				String text = reply.body.contains("{token}")
+					? reply.body.replace("{token}", "bearer-" + tokens.incrementAndGet()) : reply.body;
+				byte[] body = text.getBytes(StandardCharsets.UTF_8);
+				exchange.getResponseHeaders().set("Content-Type", "application/json");
+				reply.headers.forEach((name, value) -> exchange.getResponseHeaders().set(name, value));
+				exchange.sendResponseHeaders(reply.status, body.length == 0 ? -1 : body.length);
+				try (OutputStream out = exchange.getResponseBody())
+				{
+					out.write(body);
+				}
+			});
+			server.start();
+		}
+
+		String origin()
+		{
+			return "http://127.0.0.1:" + server.getAddress().getPort();
+		}
+
+		synchronized Reply next(String path)
+		{
+			ConcurrentLinkedQueue<Reply> queue = scripts.get(path);
+			Reply scripted = queue == null ? null : queue.poll();
+			if (scripted != null)
+			{
+				return scripted;
+			}
+			Reply fallback = defaults.get(path);
+			return fallback != null ? fallback : new Reply(404, "{\"detail\":\"not found\",\"code\":\"not_found\"}");
+		}
+
+		synchronized void script(String path, Reply reply)
+		{
+			scripts.computeIfAbsent(path, p -> new ConcurrentLinkedQueue<>()).add(reply);
+		}
+
+		synchronized void byDefault(String path, Reply reply)
+		{
+			defaults.put(path, reply);
+		}
+
+		List<Seen> requests(String path)
+		{
+			List<Seen> matching = new ArrayList<>();
+			for (Seen request : seen)
+			{
+				if (request.path.equals(path))
+				{
+					matching.add(request);
+				}
+			}
+			return matching;
+		}
+
+		@Override
+		public void close()
+		{
+			server.stop(0);
+			threads.shutdownNow();
+		}
+	}
+
+	/** Holds submitted work until the test runs it, so every hop is visible and ordered. */
+	static final class QueueExecutor implements java.util.concurrent.Executor
+	{
+		final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+		volatile boolean running;
+
+		@Override
+		public void execute(Runnable command)
+		{
+			queue.add(command);
+		}
+
+		/** Runs what is queued now and anything it queues in turn. */
+		void runAll()
+		{
+			Runnable next;
+			while ((next = queue.poll()) != null)
+			{
+				run(next);
+			}
+		}
+
+		/** Waits for one task (an HTTP callback or listener hop that has not landed yet) and runs it. */
+		boolean runNext(Duration wait) throws InterruptedException
+		{
+			Runnable next = queue.poll(wait.toMillis(), TimeUnit.MILLISECONDS);
+			if (next == null)
+			{
+				return false;
+			}
+			run(next);
+			return true;
+		}
+
+		private void run(Runnable task)
+		{
+			running = true;
+			try
+			{
+				task.run();
+			}
+			finally
+			{
+				running = false;
+			}
+		}
+	}
+
+	/** RuneLite configuration stand-in: a properties file rewritten atomically on every change. */
+	static final class FileStorage implements LinkedDeviceHints.Storage
+	{
+		final Path file;
+
+		FileStorage(Path file)
+		{
+			this.file = file;
+		}
+
+		synchronized Properties load()
+		{
+			Properties properties = new Properties();
+			if (Files.exists(file))
+			{
+				try (InputStream in = Files.newInputStream(file))
+				{
+					properties.load(in);
+				}
+				catch (IOException e)
+				{
+					throw new UncheckedIOException(e);
+				}
+			}
+			return properties;
+		}
+
+		private synchronized void store(Properties properties)
+		{
+			try
+			{
+				Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+				try (OutputStream out = Files.newOutputStream(temp))
+				{
+					properties.store(out, null);
+				}
+				Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			}
+			catch (IOException e)
+			{
+				throw new UncheckedIOException(e);
+			}
+		}
+
+		@Override
+		public synchronized String get(String key)
+		{
+			return load().getProperty(key);
+		}
+
+		@Override
+		public synchronized void set(String key, String value)
+		{
+			Properties properties = load();
+			properties.setProperty(key, value);
+			store(properties);
+		}
+
+		@Override
+		public synchronized void unset(String key)
+		{
+			Properties properties = load();
+			properties.remove(key);
+			store(properties);
+		}
+
+		String contents()
+		{
+			try
+			{
+				return Files.exists(file) ? new String(Files.readAllBytes(file), StandardCharsets.UTF_8) : "";
+			}
+			catch (IOException e)
+			{
+				throw new UncheckedIOException(e);
+			}
+		}
+	}
+
+	final ScriptedServer server;
+	final QueueExecutor work = new QueueExecutor();
+	final QueueExecutor ui = new QueueExecutor();
+	final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
+	final AuthorizationHarness.MovableClock clock = new AuthorizationHarness.MovableClock();
+	final AuthorizationHarness.FakeBrowser browser = new AuthorizationHarness.FakeBrowser();
+	final FileStorage storage;
+	final LinkedDeviceHints hints;
+	final OkHttpClient http = new OkHttpClient();
+	final List<SessionView> views = new CopyOnWriteArrayList<>();
+	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
+	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
+	/** When true, the identity read cannot be called off, as if its reply won the race with a cancel. */
+	volatile boolean identityIgnoresCancel;
+	PluginSession session;
+
+	SessionHarness(Path hintFile) throws IOException
+	{
+		server = new ScriptedServer();
+		storage = new FileStorage(hintFile);
+		hints = new LinkedDeviceHints(storage);
+		server.byDefault(OkHttpTokenExchange.TOKEN_PATH, new Reply(200,
+			"{\"access_token\":\"{token}\",\"token_type\":\"Bearer\",\"expires_in\":" + LIFETIME_SECONDS
+				+ ",\"scope\":\"recommendations:read decisions:write offers:write\"}"));
+		server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A)));
+	}
+
+	static String me(String userId, String displayName, String status, String deviceId)
+	{
+		return "{\"user\":{\"user_id\":\"" + userId + "\",\"email\":\"op@example.com\",\"display_name\":\""
+			+ displayName + "\",\"email_verified\":true,\"status\":\"" + status + "\",\"role\":\"user\"},"
+			+ "\"auth_kind\":\"plugin\",\"device_id\":\"" + deviceId + "\"}";
+	}
+
+	String origin()
+	{
+		return server.origin();
+	}
+
+	/** Builds a session (as a fresh Plugin start would) and applies {@code origin} as the setting. */
+	PluginSession start(String origin)
+	{
+		PluginSession.Parts parts = new PluginSession.Parts();
+		CallbackListener.Binder real = parts.authorization.binder;
+		parts.authorization.binder = address -> {
+			bound.add(address);
+			return real.bind(address);
+		};
+		parts.authorization.browser = browser;
+		parts.authorization.exchanger = new OkHttpTokenExchange(http);
+		OkHttpIdentityCheck check = new OkHttpIdentityCheck(http);
+		parts.identity = (o, token, result) -> {
+			Scheduler.Cancellable cancel = check.check(o, token, result);
+			return () -> {
+				if (!identityIgnoresCancel)
+				{
+					cancel.cancel();
+				}
+			};
+		};
+		parts.work = work;
+		parts.ui = ui;
+		parts.scheduler = scheduler;
+		parts.clock = clock;
+		parts.hints = hints;
+		session = new PluginSession(parts, "Test PC", view -> {
+			viewsOnUi.add(ui.running);
+			views.add(view);
+		});
+		session.configure(origin);
+		settle();
+		return session;
+	}
+
+	PluginSession start()
+	{
+		return start(origin());
+	}
+
+	/** Runs every queued work and Sidebar task, and anything they queue. */
+	void settle()
+	{
+		while (!work.queue.isEmpty() || !ui.queue.isEmpty())
+		{
+			work.runAll();
+			ui.runAll();
+		}
+	}
+
+	/** Runs work as it arrives (HTTP and listener hops included) until the Sidebar shows a matching view. */
+	SessionView until(Predicate<SessionView> done) throws InterruptedException
+	{
+		settle();
+		while (views.isEmpty() || !done.test(last()))
+		{
+			if (!work.runNext(WAIT))
+			{
+				throw new AssertionError("Sidebar never matched; last view " + (views.isEmpty() ? null : last()));
+			}
+			settle();
+		}
+		return last();
+	}
+
+	/** Runs work as it arrives until the scripted server has seen {@code count} requests to {@code path}. */
+	void untilRequested(String path, int count) throws InterruptedException
+	{
+		long giveUp = System.nanoTime() + WAIT.toNanos();
+		while (server.requests(path).size() < count)
+		{
+			if (System.nanoTime() > giveUp)
+			{
+				throw new AssertionError("expected " + count + " requests to " + path);
+			}
+			work.runNext(Duration.ofMillis(50));
+			settle();
+		}
+	}
+
+	SessionView until(SessionView.Phase phase) throws InterruptedException
+	{
+		return until(view -> view.phase() == phase);
+	}
+
+	SessionView last()
+	{
+		return views.get(views.size() - 1);
+	}
+
+	/** Connect, then wait for the authorization page to be open with its copyable URL. */
+	SessionView connect() throws InterruptedException
+	{
+		session.connect();
+		return until(view -> view.phase() == SessionView.Phase.AWAITING_BROWSER && view.copyableUrl() != null);
+	}
+
+	Map<String, String> authorizationParams()
+	{
+		return AuthorizationHarness.params(browser.opened.get(browser.opened.size() - 1));
+	}
+
+	/** The operator approves in the Browser: the server redirects back to the listener with a code. */
+	int approve(String code) throws IOException
+	{
+		Map<String, String> params = authorizationParams();
+		return AuthorizationHarness.get(params.get("redirect_uri"),
+			"/callback?code=" + AuthorizationHarness.enc(code) + "&state=" + AuthorizationHarness.enc(params.get("state")));
+	}
+
+	int deny() throws IOException
+	{
+		Map<String, String> params = authorizationParams();
+		return AuthorizationHarness.get(params.get("redirect_uri"),
+			"/callback?error=access_denied&state=" + AuthorizationHarness.enc(params.get("state")));
+	}
+
+	/** Connect, approve, and wait for the session to settle on {@code phase}. */
+	SessionView connectAndApprove(SessionView.Phase phase) throws Exception
+	{
+		connect();
+		approve("code-" + browser.opened.size());
+		return until(phase);
+	}
+
+	String hintFor(String origin)
+	{
+		return hints.hint(ServerOrigin.parse(origin).url().toString());
+	}
+
+	@Override
+	public void close()
+	{
+		if (session != null)
+		{
+			session.shutdown();
+		}
+		server.close();
+		http.dispatcher().executorService().shutdownNow();
+		http.connectionPool().evictAll();
+	}
+}

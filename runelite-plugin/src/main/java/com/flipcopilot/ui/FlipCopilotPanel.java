@@ -4,6 +4,7 @@ import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.highlight.BreakEven;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -99,6 +100,10 @@ public class FlipCopilotPanel extends PluginPanel
 	 * evidence it is working.
 	 */
 	private final JLabel offlineNotice = new JLabel();
+
+	/** The Plugin-session card and its holder, hidden in local mode. */
+	private final ConnectionCard connectionCard = new ConnectionCard();
+	private final JPanel connectionHolder = new JPanel(new BorderLayout());
 
 	/**
 	 * Holds exactly one of the trade card or the message card. A CardLayout
@@ -276,9 +281,15 @@ public class FlipCopilotPanel extends PluginPanel
 			"Ask the server for a fresh shortlist now, instead of waiting for the next automatic check."));
 		refreshButton.addActionListener(e -> onRefresh.run());
 
+		connectionHolder.setOpaque(false);
+		connectionHolder.setBorder(PanelTheme.pad(0, 0, 6, 0));
+		connectionHolder.add(connectionCard, BorderLayout.CENTER);
+		connectionHolder.setVisible(false);
+
 		JPanel column = new JPanel();
 		column.setLayout(new BoxLayout(column, BoxLayout.Y_AXIS));
 		column.setOpaque(false);
+		column.add(row(connectionHolder));
 		column.add(buildOfflineNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
@@ -512,6 +523,21 @@ public class FlipCopilotPanel extends PluginPanel
 		{
 			statsNote.setText(wrapped(text));
 		}
+	}
+
+	/** Where the session card's buttons go. Each must hand its work off the EDT at once. */
+	public void setSessionActions(ConnectionCard.Actions actions)
+	{
+		connectionCard.setActions(actions);
+	}
+
+	/** Draws the Plugin session: which Account and Linked device this RuneLite feeds. EDT only. */
+	public void showSession(SessionView view)
+	{
+		connectionCard.show(view);
+		connectionHolder.setVisible(view.phase() != SessionView.Phase.LOCAL);
+		revalidate();
+		repaint();
 	}
 
 	/** Labels the Skip button and the fill caption with their configured hotkeys; pass null for an unset keybind. */

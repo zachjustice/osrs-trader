@@ -14,6 +14,25 @@ public interface FlipCopilotConfig extends Config
 	/** Also the key ConfigManager writes under -- see FlipCopilotPlugin.selectStatsWindow. */
 	String GROUP = "flipcopilot";
 
+	/** Watched by FlipCopilotPlugin.onConfigChanged, which hands each new value to the Plugin session. */
+	String SERVER_ORIGIN_KEY = "serverOrigin";
+
+	/**
+	 * The shared server to connect this RuneLite to. Empty keeps today's local
+	 * mode on Server host and Server port, unchanged; personal features move
+	 * onto a connected session in later releases.
+	 */
+	@ConfigItem(
+		keyName = SERVER_ORIGIN_KEY,
+		name = "Server address",
+		description = "Leave empty to use Server host and port. Otherwise https://your-server, or http://127.0.0.1:port for development",
+		position = -1
+	)
+	default String serverOrigin()
+	{
+		return "";
+	}
+
 	@ConfigItem(
 		keyName = "serverHost",
 		name = "Server host",

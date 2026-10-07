@@ -1,0 +1,176 @@
+package com.flipcopilot.ui;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import com.flipcopilot.auth.PluginIdentity.AccountStatus;
+import com.flipcopilot.auth.SessionView;
+import com.flipcopilot.auth.SessionView.Outcome;
+import com.flipcopilot.auth.SessionView.Phase;
+import com.flipcopilot.auth.SessionViews;
+import com.flipcopilot.ui.ConnectionCard.Action;
+import com.flipcopilot.ui.ConnectionCard.Content;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import org.junit.Test;
+
+/** What the Sidebar's session card says and offers in each state. */
+public class ConnectionCardTest
+{
+	private static final String DEVICE = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
+	private static final String OLD_DEVICE = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
+
+	@Test
+	public void localModeShowsNoCard()
+	{
+		assertFalse(ConnectionCard.describe(SessionViews.of(Phase.LOCAL, Outcome.NONE)).visible);
+	}
+
+	@Test
+	public void disconnectedOffersConnect()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.DISCONNECTED, Outcome.NONE));
+		assertEquals("Not connected", content.title);
+		assertEquals(List.of(Action.CONNECT), content.actions);
+		assertNull(content.account);
+	}
+
+	@Test
+	public void pendingApprovalOffersCancelAndTheCopyableUrl()
+	{
+		Content content = ConnectionCard.describe(SessionViews.awaiting("https://flip.example/api/auth/authorize?x=1"));
+		assertEquals(List.of(Action.CANCEL), content.actions);
+		assertEquals("https://flip.example/api/auth/authorize?x=1", content.copyableUrl);
+		assertFalse("the URL is in its own field, not the text", content.body.contains("authorize"));
+		assertEquals(List.of(Action.CANCEL),
+			ConnectionCard.describe(SessionViews.of(Phase.FINISHING, Outcome.NONE)).actions);
+	}
+
+	@Test
+	public void connectedShowsTheAccountAndLinkedDevice()
+	{
+		Content content = ConnectionCard.describe(
+			SessionViews.bound(Phase.CONNECTED, "Op Alpha", AccountStatus.ACTIVE, DEVICE, null));
+		assertEquals("Connected", content.title);
+		assertEquals("Op Alpha", content.account);
+		assertEquals("6f1c1a3e", content.device);
+		assertTrue(content.actions.isEmpty());
+		assertEquals("Your Account", ConnectionCard.describe(
+			SessionViews.bound(Phase.CONNECTED, "", AccountStatus.ACTIVE, DEVICE, null)).account);
+	}
+
+	@Test
+	public void aDeviceChangeOffersAnExplicitChoice()
+	{
+		Content content = ConnectionCard.describe(
+			SessionViews.bound(Phase.DEVICE_CHANGED, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE));
+		assertEquals(List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE), content.actions);
+		assertTrue(content.body.contains("0b9e5d1c"));
+		assertEquals("6f1c1a3e", content.device);
+	}
+
+	@Test
+	public void pausedSaysWhyAndOffersCheckAgain()
+	{
+		String pending = ConnectionCard.describe(
+			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.PENDING, DEVICE, null)).body;
+		String disabled = ConnectionCard.describe(
+			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.DISABLED, DEVICE, null)).body;
+		String refused = ConnectionCard.describe(
+			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.ACTIVE, DEVICE, null)).body;
+		assertNotEquals(pending, disabled);
+		assertNotEquals(disabled, refused);
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), ConnectionCard.describe(
+			SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.PENDING, DEVICE, null)).actions);
+	}
+
+	@Test
+	public void reconnectRequiredOffersOneBrowserApproval()
+	{
+		for (Outcome outcome : new Outcome[] {Outcome.NONE, Outcome.EXPIRED, Outcome.SIGNED_OUT, Outcome.DEVICE_KEPT})
+		{
+			Content content = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, outcome));
+			assertEquals("Reconnect required", content.title);
+			assertEquals(List.of(Action.RECONNECT), content.actions);
+		}
+	}
+
+	@Test
+	public void deniedTimedOutAndCancelledReadDistinctly()
+	{
+		Set<String> bodies = new HashSet<>();
+		for (Outcome outcome : new Outcome[] {Outcome.DENIED, Outcome.TIMED_OUT, Outcome.CANCELLED, Outcome.FAILED,
+			Outcome.IDENTITY_REJECTED})
+		{
+			bodies.add(ConnectionCard.describe(SessionViews.of(Phase.DISCONNECTED, outcome)).body);
+		}
+		assertEquals(5, bodies.size());
+	}
+
+	@Test
+	public void textIsConciseAndCarriesNoCodes()
+	{
+		for (Phase phase : Phase.values())
+		{
+			for (Outcome outcome : Outcome.values())
+			{
+				SessionView view = phase == Phase.INVALID_ORIGIN
+					? SessionViews.invalid("Use an https:// server address.")
+					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
+				if (phase == Phase.LOCAL || phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
+				{
+					view = SessionViews.of(phase, outcome);
+				}
+				Content content = ConnectionCard.describe(view);
+				String text = content.title + " " + (content.body == null ? "" : content.body);
+				assertTrue(phase + "/" + outcome + ": " + text, text.length() < 140);
+				assertFalse(text, text.matches(".*\\b(401|403|429|500|access_denied|invalid_grant|token)\\b.*"));
+			}
+		}
+	}
+
+	@Test
+	public void everyDisplayedBodyHasATooltipOnTheRenderedLabel()
+	{
+		ConnectionCard card = new ConnectionCard();
+		JLabel body = (JLabel) ((JPanel) card.getComponent(1)).getComponent(0);
+		for (Phase phase : Phase.values())
+		{
+			for (Outcome outcome : Outcome.values())
+			{
+				SessionView view = phase == Phase.INVALID_ORIGIN
+					? SessionViews.invalid("Use an https:// server address.")
+					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
+				if (phase == Phase.LOCAL || phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
+				{
+					view = SessionViews.of(phase, outcome);
+				}
+				Content content = ConnectionCard.describe(view);
+				card.show(view);
+				if (content.visible && content.body != null)
+				{
+					assertTrue(phase + "/" + outcome, body.isVisible());
+					assertEquals(phase + "/" + outcome,
+						PanelTheme.tooltip(ConnectionCard.escape(content.body)), body.getToolTipText());
+				}
+				else if (content.visible)
+				{
+					assertFalse(phase + "/" + outcome, body.isVisible());
+					assertNull(phase + "/" + outcome, body.getToolTipText());
+				}
+			}
+		}
+	}
+
+	@Test
+	public void serverTextIsEscapedSoItCannotBecomeHtml()
+	{
+		assertEquals("&lt;html&gt;&lt;img src=x&gt; &amp; &quot;", ConnectionCard.escape("<html><img src=x> & \""));
+	}
+}

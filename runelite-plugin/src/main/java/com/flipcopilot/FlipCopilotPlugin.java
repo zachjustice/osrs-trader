@@ -7,6 +7,8 @@ import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.auth.LinkedDeviceHints;
+import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.fill.ChatInput;
 import com.flipcopilot.fill.GeOfferConfirmer;
 import com.flipcopilot.fill.GeOfferTypeClicker;
@@ -20,6 +22,7 @@ import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.OfferTracker;
+import com.flipcopilot.ui.ConnectionCard;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
 import com.flipcopilot.ui.StatsView;
@@ -32,6 +35,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -58,6 +62,7 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
@@ -68,6 +73,7 @@ import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
+import okhttp3.OkHttpClient;
 
 @Slf4j
 @PluginDescriptor(
@@ -241,6 +247,16 @@ public class FlipCopilotPlugin extends Plugin
 	// OfferTracker injects its own copy for name resolution.
 	@Inject
 	private ItemManager itemManager;
+
+	// Only the Plugin session uses this directly; FlipApiClient injects its own copy.
+	@Inject
+	private OkHttpClient okHttpClient;
+
+	// The one owner of the website Account credential and its Linked device
+	// (auth/PluginSession). Nothing personal reads through it yet: the
+	// loopback calls above still run whatever the server-address setting says.
+	private PluginSession pluginSession;
+	private ScheduledExecutorService sessionExecutor;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -544,6 +560,7 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
+		startPluginSession();
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -580,6 +597,72 @@ public class FlipCopilotPlugin extends Plugin
 			renderStats();
 			SwingUtilities.invokeLater(this::renderStaleness);
 		}, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
+	}
+
+	/**
+	 * Builds the Plugin session on its own background thread and applies the
+	 * server-address setting. Browser, HTTP and hint-file work run on that
+	 * thread; the card is redrawn on the EDT.
+	 */
+	private void startPluginSession()
+	{
+		sessionExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
+			Thread thread = new Thread(task, "flip-copilot-session");
+			thread.setDaemon(true);
+			return thread;
+		});
+		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
+			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
+			"RuneLite", view -> {
+				if (panel != null)
+				{
+					panel.showSession(view);
+				}
+			});
+		PluginSession session = pluginSession;
+		panel.setSessionActions(new ConnectionCard.Actions()
+		{
+			@Override
+			public void connect()
+			{
+				session.connect();
+			}
+
+			@Override
+			public void cancel()
+			{
+				session.cancel();
+			}
+
+			@Override
+			public void acceptDeviceChange()
+			{
+				session.acceptDeviceChange();
+			}
+
+			@Override
+			public void keepDevice()
+			{
+				session.keepDevice();
+			}
+
+			@Override
+			public void recheck()
+			{
+				session.recheck();
+			}
+		});
+		pluginSession.configure(config.serverOrigin());
+	}
+
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (FlipCopilotConfig.GROUP.equals(event.getGroup())
+			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
+		{
+			pluginSession.configure(event.getNewValue());
+		}
 	}
 
 	/**
@@ -1595,6 +1678,16 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void shutDown()
 	{
+		if (pluginSession != null)
+		{
+			pluginSession.shutdown();
+			pluginSession = null;
+		}
+		if (sessionExecutor != null)
+		{
+			sessionExecutor.shutdownNow();
+			sessionExecutor = null;
+		}
 		if (recommendationsPollTask != null)
 		{
 			recommendationsPollTask.cancel(true);

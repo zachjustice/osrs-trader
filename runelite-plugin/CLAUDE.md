@@ -28,8 +28,10 @@ game title text the plugin matches against ("Set up offer", "Set a price
 for each item:", "How many do you wish to buy?").
 
 **Sidebar.** See `CONTEXT.md` for what it shows. Skip and Refresh are the
-only buttons, because both only ask the server for a fresh shortlist —
-neither writes to a live Grand Exchange box. Filling a price or a quantity
+only trading buttons, because both only ask the server for a fresh shortlist —
+neither writes to a live Grand Exchange box. The connection card's buttons
+(`ui/ConnectionCard.java`) only talk to the Plugin session, the Browser and the
+server; they never touch the game. Filling a price or a quantity
 stays hotkey-only (ADR-0004): a button that writes into a live Grand
 Exchange box is one stray click from a real offer. Do not add a fill
 button. `ui/PanelTheme.java` holds the Sidebar's colours and fonts and
@@ -105,7 +107,8 @@ because the operator may still be reading those numbers.
 
 Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
-client.
+client. `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
+paints the connection card in each state.
 
 ## Behavior terms
 
@@ -201,9 +204,9 @@ the invariants. Rules a change must keep:
 - There is no refresh and no stored credential: restart, expiry
   (`credential()` turns null), `invalidate()` and `logout()` all need another
   Browser authorization.
-- The Linked device ID in `LinkedDeviceHints` is an untrusted hint. This
-  package reads it and never writes it; the caller that has verified identity
-  against `/api/me` is the only writer (issue #196).
+- The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
+  `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
+  `/api/me` verified the device, is the only writer.
 - Never log or print a code, verifier, state or token. The one accepted
   exception is RuneLite's own `LinkBrowser` log line, which holds the
   authorization URL and so its `state` and `code_challenge` (issue #99): state
@@ -211,8 +214,37 @@ the invariants. Rules a change must keep:
   with `AuthorizationHarness` (real listener, scripted scheduler, Browser,
   exchanger and clock) and never sleep.
 
-The Sidebar Connect control and the `/api/me` binding are not built yet
-(issues #196, #197); nothing in the running Plugin calls `connect` today.
+**Plugin session.** `auth/PluginSession` wraps `BrowserAuthorization` in the
+session lifecycle every personal API consumer will use. The **Server address**
+setting (`serverOrigin`) selects it: empty keeps the host/port local mode
+exactly as it was, and nothing personal reads through the session yet, so
+the loopback calls above run either way until later #11 tickets move them.
+Rules a change must keep:
+
+- `ServerOrigin` is the only origin rule: https, or explicit http on
+  `127.0.0.1`/`[::1]`; no user info, query, fragment or path; equivalent
+  spellings are equal. A change of origin drops the credential, bumps the
+  generation and selects that origin's own device hint.
+- After every authorization the session calls `GET /api/me` and binds only a
+  complete Plugin identity (`PluginIdentity.parse`). It remembers the verified
+  device ID per origin and offers it as the hint next time. A different device
+  in the answer is `DEVICE_CHANGED`: nothing is bound until the operator picks
+  Use new device or Keep old device.
+- A personal request takes its bearer from `authorization()` (null unless
+  `CONNECTED`), reports a 401 with `reportUnauthorized` and a 403 with
+  `reportForbidden`, and applies its reply only if `isCurrent`. A 401, expiry
+  or restart ends in Reconnect, and nothing retries.
+- Every async exit carries its attempt or generation. Operator actions and
+  Browser statuses run on the session's own background thread (never a
+  direct executor: statuses arrive under the authorization lock); Sidebar
+  snapshots (`SessionView`) go out through `SwingUtilities.invokeLater`.
+
+Tests drive the whole flow with `SessionHarness`: a scripted loopback server
+for `/api/auth/token` and `/api/me`, the real listener and OkHttp calls, the
+device hint in a temporary file, and hand-run executors, scheduler, clock and
+Browser. `PluginSessionTest` holds the scenarios; `SessionRedactionTest`
+proves the bearer reaches no log, file, snapshot or `toString`. Log out is
+issue #197.
 
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
