@@ -473,6 +473,77 @@ public class FlipApiClient
 	}
 
 	/**
+	 * GET /api/last-buy/{item_id}: the Account's own last buy price for one
+	 * item (null when it has none). Needs trades:read. No query, no body.
+	 */
+	public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
+	{
+		if (itemId < 1)
+		{
+			throw new IllegalArgumentException("a last buy price needs a positive item");
+		}
+		callAuthenticated(credential, "/api/last-buy/" + itemId, null,
+			body -> parseLastBuyPrice(itemId, body), callback::onSuccess, callback::onFailure);
+	}
+
+	/**
+	 * GET /api/flips with no query: every realized lot of the Account, FIFO
+	 * matched by the server. Needs trades:read. Lot times are Unix
+	 * milliseconds; a lot with a missing or non-integer figure makes the whole
+	 * response MALFORMED_RESPONSE rather than a card of guessed zeros.
+	 */
+	public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
+	{
+		callAuthenticated(credential, "/api/flips", null,
+			this::parseFlips, callback::onSuccess, callback::onFailure);
+	}
+
+	/**
+	 * GET /api/tax-config from {@code origin}, deliberately with no
+	 * credential: the rules are public, so a connected session never offers
+	 * its bearer for them.
+	 */
+	public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+	{
+		Request request = new Request.Builder()
+			.url(origin.newBuilder().encodedPath("/api/tax-config").build())
+			.header("Accept", "application/json")
+			.build();
+		authenticatedClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody body = r.body())
+				{
+					if (!r.isSuccessful() || body == null)
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					TaxConfig parsed = gson.fromJson(body.string(), TaxConfig.class);
+					if (parsed == null)
+					{
+						callback.onFailure(new IOException("Empty tax config"));
+						return;
+					}
+					callback.onSuccess(parsed);
+				}
+				catch (IOException | RuntimeException e)
+				{
+					callback.onFailure(e instanceof IOException ? (IOException) e : new IOException(e));
+				}
+			}
+		});
+	}
+
+	/**
 	 * POST /api/decisions: one accept or skip, idempotent per Account by
 	 * {@code decision.decisionId()}. Send the same {@link DecisionSubmission}
 	 * again to retry (the answer is then {@code recorded:false}); a changed
@@ -755,6 +826,58 @@ public class FlipApiClient
 		if (parsed.getRemainingSlots() < 0 || parsed.getRemainingSlots() > RecommendationRequest.MAX_SLOTS)
 		{
 			throw malformed("Invalid remaining_slots");
+		}
+		return parsed;
+	}
+
+	private LastBuyPrice parseLastBuyPrice(int itemId, String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid last buy response");
+		requireLong(response, "item_id");
+		requireNullableLong(response, "last_buy_price");
+		LastBuyPrice parsed = gson.fromJson(body, LastBuyPrice.class);
+		if (parsed == null || parsed.getItemId() != itemId)
+		{
+			throw malformed("Invalid last buy response");
+		}
+		return parsed;
+	}
+
+	private FlipStats parseFlips(String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid flips response");
+		JsonElement items = required(response, "items");
+		if (!items.isJsonArray())
+		{
+			throw malformed("Invalid flips items");
+		}
+		for (JsonElement item : items.getAsJsonArray())
+		{
+			if (!item.isJsonObject())
+			{
+				throw malformed("Invalid flips item");
+			}
+			JsonElement lots = required(item.getAsJsonObject(), "lots");
+			if (!lots.isJsonArray())
+			{
+				throw malformed("Invalid flips lots");
+			}
+			for (JsonElement lot : lots.getAsJsonArray())
+			{
+				if (!lot.isJsonObject())
+				{
+					throw malformed("Invalid flips lot");
+				}
+				JsonObject fields = lot.getAsJsonObject();
+				requireLong(fields, "sell_completed_at_ms");
+				requireLong(fields, "profit");
+				requireLong(fields, "buy_cost");
+			}
+		}
+		FlipStats parsed = gson.fromJson(body, FlipStats.class);
+		if (parsed == null)
+		{
+			throw malformed("Invalid flips response");
 		}
 		return parsed;
 	}

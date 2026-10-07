@@ -24,6 +24,7 @@ import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.fill.WidgetDumper;
 import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
+import com.flipcopilot.highlight.LastBuyPriceCache;
 import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
@@ -198,6 +199,9 @@ public class FlipCopilotPlugin extends Plugin
 	private TaxConfigCache taxConfigCache;
 
 	@Inject
+	private LastBuyPriceCache lastBuyPriceCache;
+
+	@Inject
 	private SellOfferHighlighter sellOfferHighlighter;
 
 	@Inject
@@ -275,6 +279,10 @@ public class FlipCopilotPlugin extends Plugin
 	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
 	// highlighters through QuoteCache); null until the session starts.
 	private PersonalQuotes personalQuotes;
+	// The Account's last buy prices and Flips over the Plugin session (the
+	// highlighters through LastBuyPriceCache, the Stats card); null until the
+	// session starts.
+	private PersonalPortfolio personalPortfolio;
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -660,6 +668,7 @@ public class FlipCopilotPlugin extends Plugin
 		sessionPhase = SessionView.Phase.LOCAL;
 		startPersonalRecommendations();
 		startPersonalQuotes();
+		startPersonalPortfolio();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -841,6 +850,77 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
+	 * Builds the authenticated Portfolio path and routes {@link LastBuyPriceCache}
+	 * and the Stats card through it while a Server address is set.
+	 */
+	private void startPersonalPortfolio()
+	{
+		personalPortfolio = new PersonalPortfolio(apiClient, pluginSession, SwingUtilities::invokeLater,
+			Clock.systemUTC(), new PersonalPortfolio.Listener()
+			{
+				@Override
+				public void onLedger()
+				{
+					renderStats();
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					if (panel != null)
+					{
+						panel.showPortfolioUnreachable();
+					}
+				}
+
+				@Override
+				public void onAvailable()
+				{
+					if (panel != null)
+					{
+						panel.clearPortfolioUnreachable();
+					}
+				}
+			});
+		lastBuyPriceCache.setPersonalSource(new LastBuyPriceCache.PersonalSource()
+		{
+			@Override
+			public boolean active()
+			{
+				return !localMode();
+			}
+
+			@Override
+			@Nullable
+			public Long get(int itemId)
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				return portfolio == null ? null : portfolio.lastBuy(itemId);
+			}
+
+			@Override
+			public void set(int itemId, long price)
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				if (portfolio != null)
+				{
+					portfolio.setLastBuy(itemId, price);
+				}
+			}
+
+			@Override
+			public void clear()
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				if (portfolio != null)
+				{
+					portfolio.reset();
+				}
+			}
+		});
+	}
+
+	/**
 	 * The Account's Quote for {@code itemId} under what the game shows now
 	 * (coins and free Slots), asking the server when none is fresh. Null until
 	 * the first complete Grand Exchange and coin read after login, which are
@@ -900,6 +980,7 @@ public class FlipCopilotPlugin extends Plugin
 		if (changed)
 		{
 			resetShownRecommendations();
+			resetPortfolio();
 		}
 		if (changed || first)
 		{
@@ -914,7 +995,23 @@ public class FlipCopilotPlugin extends Plugin
 		if ((connected && (changed || !wasConnected)) || (changed && LOCAL_BINDING.equals(binding)))
 		{
 			fetchRecommendations();
+			fetchFlipStats();
 		}
+	}
+
+	/**
+	 * Drops the last buy prices and the Stats ledger of whatever was bound, and
+	 * every reply in flight for it, then redraws the card empty. EDT-only.
+	 */
+	private void resetPortfolio()
+	{
+		lastBuyPriceCache.clear();
+		statsLedger = StatsLedger.empty();
+		if (panel != null)
+		{
+			panel.clearPortfolioUnreachable();
+		}
+		renderStats();
 	}
 
 	/** Who the recommendations belong to while {@code view} is showing; null when no one. Static so a test can read it. */
@@ -940,6 +1037,15 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchFlipStats()
 	{
+		if (!localMode())
+		{
+			PersonalPortfolio portfolio = personalPortfolio;
+			if (portfolio != null)
+			{
+				portfolio.refreshFlips();
+			}
+			return;
+		}
 		apiClient.fetchFlips(new FlipApiClient.FlipStatsCallback()
 		{
 			@Override
@@ -1057,7 +1163,9 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		StatsWindow window = statsWindow;
 		long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
-		StatsView view = statsLedger.slice(startMs);
+		PersonalPortfolio portfolio = personalPortfolio;
+		StatsLedger ledger = localMode() || portfolio == null ? statsLedger : portfolio.ledger();
+		StatsView view = ledger.slice(startMs);
 		SwingUtilities.invokeLater(() -> {
 			if (panel != null)
 			{
@@ -1128,7 +1236,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void fetchTaxConfig()
 	{
-		apiClient.fetchTaxConfig(new FlipApiClient.TaxConfigCallback()
+		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
 			@Override
 			public void onSuccess(TaxConfig taxConfig)
@@ -1144,7 +1252,22 @@ public class FlipCopilotPlugin extends Plugin
 				// own cadence, so a second copy of that message would just
 				// be redundant.
 			}
-		});
+		};
+		if (localMode())
+		{
+			apiClient.fetchTaxConfig(callback);
+			return;
+		}
+		// The rules are public: the configured origin is asked with no
+		// credential, even while a session is connected.
+		try
+		{
+			apiClient.fetchTaxConfig(ServerOrigin.parse(config.serverOrigin()).url(), callback);
+		}
+		catch (IllegalArgumentException e)
+		{
+			log.debug("tax config not fetched: {}", e.getMessage());
+		}
 	}
 
 	/**
@@ -2144,6 +2267,12 @@ public class FlipCopilotPlugin extends Plugin
 			personal = null;
 		}
 		quoteCache.setPersonalSource(null);
+		lastBuyPriceCache.setPersonalSource(null);
+		if (personalPortfolio != null)
+		{
+			personalPortfolio.reset();
+			personalPortfolio = null;
+		}
 		if (personalQuotes != null)
 		{
 			personalQuotes.reset();
