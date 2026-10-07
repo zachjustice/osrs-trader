@@ -191,8 +191,9 @@ then `[::1]`; never a wildcard), opens the authorization URL through
 HTTPS, and keeps the bearer only in memory. Read `auth/package-info.java` for
 the invariants. Rules a change must keep:
 
-- A bind failure creates no attempt. A Browser that will not open leaves the
-  listener up and shows `copyableUrl()`.
+- A bind failure creates no attempt. `LinkBrowser` reports no failure to
+  open, so every `AWAITING_BROWSER` status carries `copyableUrl()` while the
+  listener is up.
 - Repeated Connect supersedes the old attempt. Cancel, the two-minute
   deadline, logout, shutdown, denial and success each close the listener and
   drop the verifier and state. A late callback, deadline, launcher failure or

@@ -71,8 +71,10 @@ public final class AuthorizationStatus
 	}
 
 	/**
-	 * The authorization URL to show for copying, present only when the Browser
-	 * could not be opened. The listener stays up while it is shown.
+	 * The authorization URL to show for copying, present on every
+	 * {@link Phase#AWAITING_BROWSER} status because RuneLite's launcher never
+	 * reports that the Browser failed to open. The listener stays up while it is
+	 * shown.
 	 */
 	public String copyableUrl()
 	{

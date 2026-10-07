@@ -180,7 +180,8 @@ public final class BrowserAuthorization
 			attempts = attempt.id;
 			current = attempt;
 			attempt.deadline = parts.scheduler.schedule(() -> deadline(attempt), DEADLINE);
-			emit(AuthorizationStatus.awaitingBrowser(attempt.id, null));
+			// LinkBrowser reports no failure, so the copyable URL is offered from the start.
+			emit(AuthorizationStatus.awaitingBrowser(attempt.id, attempt.authorizationUrl));
 			openBrowser(attempt);
 		}
 	}

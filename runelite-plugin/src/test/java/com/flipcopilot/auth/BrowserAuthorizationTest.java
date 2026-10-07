@@ -196,7 +196,7 @@ public class BrowserAuthorizationTest
 		assertNull(params.get("requested_device_id"));
 		assertNull(params.get("code_verifier"));
 		assertEquals(Phase.AWAITING_BROWSER, h.lastPhase());
-		assertNull(h.last().copyableUrl());
+		assertEquals(url, h.last().copyableUrl());
 	}
 
 	@Test
