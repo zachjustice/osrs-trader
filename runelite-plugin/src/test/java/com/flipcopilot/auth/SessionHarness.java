@@ -55,6 +55,7 @@ final class SessionHarness implements AutoCloseable
 		String authorization;
 		String cookie;
 		String csrfToken;
+		String idempotencyKey;
 		Map<String, String> form = new HashMap<>();
 	}
 
@@ -105,6 +106,7 @@ final class SessionHarness implements AutoCloseable
 				request.authorization = exchange.getRequestHeaders().getFirst("Authorization");
 				request.cookie = exchange.getRequestHeaders().getFirst("Cookie");
 				request.csrfToken = exchange.getRequestHeaders().getFirst("X-CSRF-Token");
+				request.idempotencyKey = exchange.getRequestHeaders().getFirst("Idempotency-Key");
 				if (!request.body.isEmpty() && "application/x-www-form-urlencoded".equals(
 					exchange.getRequestHeaders().getFirst("Content-Type")))
 				{

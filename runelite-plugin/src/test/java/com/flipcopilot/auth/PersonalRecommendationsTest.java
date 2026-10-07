@@ -1,0 +1,709 @@
+package com.flipcopilot.auth;
+
+import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
+import static com.flipcopilot.auth.SessionHarness.me;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import com.flipcopilot.PersonalRecommendations;
+import com.flipcopilot.api.DecisionSubmission;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.RecommendationSet;
+import com.flipcopilot.api.TransportException;
+import com.flipcopilot.auth.SessionHarness.Reply;
+import com.flipcopilot.auth.SessionHarness.Seen;
+import com.flipcopilot.auth.SessionView.Phase;
+import com.google.gson.Gson;
+import com.google.gson.JsonParser;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+/**
+ * Personal Recommendations and Decisions over the Plugin session, end to end
+ * through {@link SessionHarness}: the real session, real OkHttp calls to a
+ * scripted loopback server, and hand-driven executors and scheduler. Nothing
+ * sleeps; a held reply is how a request is kept in flight.
+ */
+public class PersonalRecommendationsTest
+{
+	private static final String RECOMMENDATIONS = "/api/recommendations";
+	private static final String DECISIONS = "/api/decisions";
+	private static final String SET_JSON = "{\"user_id\":\"u-1\",\"recommendation_id\":42,"
+		+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":240,"
+		+ "\"preferences_version\":3,\"items\":[{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,"
+		+ "\"qty\":12000,\"net_unit\":2.5,\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,"
+		+ "\"last_buy_price\":4,\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"
+		+ "\"remaining_gold\":904000,\"remaining_slots\":1,\"open_offers\":4}";
+	private static final String EMPTY_SET_JSON = emptySet(240);
+	private static final String ACK_JSON = "{\"recorded\":true}";
+	private static final String ERROR_JSON = "{\"detail\":\"no\",\"code\":\"%s\"}";
+
+	private static String emptySet(int horizonMinutes)
+	{
+		return "{\"user_id\":\"u-1\",\"recommendation_id\":43,"
+			+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":"
+			+ horizonMinutes + ",\"preferences_version\":3,\"items\":[],\"remaining_gold\":0,"
+			+ "\"remaining_slots\":0,\"open_offers\":8}";
+	}
+
+	@Rule
+	public final TemporaryFolder temp = new TemporaryFolder();
+
+	private SessionHarness h;
+	private PersonalRecommendations feed;
+	private final List<RecommendationSet> applied = new CopyOnWriteArrayList<>();
+	private final List<String> notices = new CopyOnWriteArrayList<>();
+	private final List<TransportException> refusals = new CopyOnWriteArrayList<>();
+	private long generation = 1;
+	private int horizon = 240;
+
+	@Before
+	public void setUp() throws Exception
+	{
+		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui,
+			h.scheduler, new PersonalRecommendations.Context()
+			{
+				@Override
+				public long generation()
+				{
+					return generation;
+				}
+
+				@Override
+				public int horizonMinutes()
+				{
+					return horizon;
+				}
+			}, new PersonalRecommendations.Listener()
+			{
+				@Override
+				public void onRecommendations(RecommendationSet set)
+				{
+					applied.add(set);
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					notices.add("offline");
+				}
+
+				@Override
+				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
+				{
+					refusals.add(why);
+				}
+			});
+		baseline = h.scheduler.tasks.size();
+	}
+
+	@After
+	public void tearDown()
+	{
+		h.close();
+	}
+
+	// --- the exact request ----------------------------------------------
+
+	@Test
+	public void aPollSendsTheBearerAndTheExactBodyWithAFreshKey() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+
+		feed.poll(1_000_000, 3, Arrays.asList(561), Arrays.asList(554));
+		untilApplied(1);
+
+		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
+		assertEquals("POST", seen.method);
+		assertEquals("Bearer bearer-1", seen.authorization);
+		assertNull(seen.cookie);
+		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"holding\":[554],"
+			+ "\"horizon_minutes\":240}"), new JsonParser().parse(seen.body));
+		assertEquals(42, applied.get(0).getRecommendationId());
+		assertEquals("a UUID", key(seen), UUID.fromString(key(seen)).toString());
+		assertTrue(notices.isEmpty());
+	}
+
+	@Test
+	public void everyLogicalPollGetsItsOwnKey() throws Exception
+	{
+		h.server.byDefault(RECOMMENDATIONS, new Reply(200, SET_JSON));
+
+		feed.poll(1_000, 1, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+		feed.poll(1_000, 1, Collections.emptyList(), Collections.emptyList());
+		untilApplied(2);
+
+		List<Seen> seen = h.server.requests(RECOMMENDATIONS);
+		assertEquals(2, seen.size());
+		assertNotEquals("the same inputs, a new poll: a new key", key(seen.get(0)), key(seen.get(1)));
+	}
+
+	@Test
+	public void zeroGoldAndZeroSlotsAreValidAndAnEmptyListIsNotAnError() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(200, emptySet(30)));
+		horizon = 30;
+
+		feed.poll(0, 0, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+
+		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
+		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"horizon_minutes\":30}"),
+			new JsonParser().parse(seen.body));
+		assertTrue(applied.get(0).getItems().isEmpty());
+		assertEquals(0, applied.get(0).getRemainingSlots());
+		assertTrue("an empty result is not offline", notices.isEmpty());
+	}
+
+	// --- retries ---------------------------------------------------------
+
+	@Test
+	public void aTransportRetryReusesTheKeyAndBodyAndOnlyThatRetryDoes() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		h.server.byDefault(RECOMMENDATIONS, new Reply(200, SET_JSON));
+
+		feed.poll(5_000, 2, Arrays.asList(561), Collections.emptyList());
+		untilNotice(1);
+		untilTimers(1);
+		assertTrue("nothing applied while the poll failed", applied.isEmpty());
+		assertEquals("the retry waits for its timer", 1, h.server.requests(RECOMMENDATIONS).size());
+
+		fireRetry();
+		untilApplied(1);
+
+		List<Seen> seen = h.server.requests(RECOMMENDATIONS);
+		assertEquals(2, seen.size());
+		assertEquals(key(seen.get(0)), key(seen.get(1)));
+		assertEquals(seen.get(0).body, seen.get(1).body);
+
+		feed.poll(5_000, 2, Arrays.asList(561), Collections.emptyList());
+		untilApplied(2);
+		assertNotEquals("the next poll is a new question", key(seen.get(0)),
+			key(h.server.requests(RECOMMENDATIONS).get(2)));
+	}
+
+	@Test
+	public void aNetworkFailureKeepsTheKeyForItsRetry() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		h.server.close();
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilNotice(1);
+		untilTimers(1);
+		assertTrue(applied.isEmpty());
+		assertEquals("a retry is scheduled", 1, retryTimers());
+	}
+
+	@Test
+	public void a429WaitsForRetryAfterThenRetriesTheSamePoll() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "7"));
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		untilTimers(1);
+
+		assertEquals(Duration.ofSeconds(7), lastDelay());
+		assertEquals("no request before Retry-After has passed", 1, h.server.requests(RECOMMENDATIONS).size());
+		assertTrue("a rate limit is not an outage", notices.isEmpty());
+
+		fireRetry();
+		untilApplied(1);
+		List<Seen> seen = h.server.requests(RECOMMENDATIONS);
+		assertEquals(key(seen.get(0)), key(seen.get(1)));
+	}
+
+	@Test
+	public void retriesStopAfterABoundedNumberOfAttempts() throws Exception
+	{
+		h.server.byDefault(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		for (int sent = 1; sent < PersonalRecommendations.MAX_ATTEMPTS; sent++)
+		{
+			h.untilRequested(RECOMMENDATIONS, sent);
+			untilTimers(sent);
+			fireRetry();
+		}
+		h.untilRequested(RECOMMENDATIONS, PersonalRecommendations.MAX_ATTEMPTS);
+		pumpUntilQuiet();
+		int timers = h.scheduler.tasks.size();
+		h.settle();
+		assertEquals(PersonalRecommendations.MAX_ATTEMPTS, h.server.requests(RECOMMENDATIONS).size());
+		assertEquals("no timer after the last attempt", timers, h.scheduler.tasks.size());
+	}
+
+	@Test
+	public void aNewPollSupersedesAPendingRetry() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilNotice(1);
+
+		feed.poll(6_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+		fireRetry();
+		h.settle();
+
+		assertEquals("the superseded retry sends nothing", 2, h.server.requests(RECOMMENDATIONS).size());
+	}
+
+	// --- refusals ---------------------------------------------------------
+
+	@Test
+	public void a403PausesTheSessionAndNothingPersonalGoesOutUntilItResumes() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(403, String.format(ERROR_JSON, "insufficient_scope")));
+
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		untilPhase(Phase.PAUSED);
+
+		assertTrue(applied.isEmpty());
+		assertEquals("no retry", 0, retryTimers());
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.decide(decision("d1", 42));
+		h.settle();
+		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
+		assertEquals(0, h.server.requests(DECISIONS).size());
+
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+	}
+
+	@Test
+	public void a401MovesTheSessionToReconnectWithoutRetrying() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
+
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		untilPhase(Phase.RECONNECT_REQUIRED);
+
+		assertEquals(0, retryTimers());
+		assertTrue(applied.isEmpty());
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.settle();
+		assertEquals("signed out: no further personal traffic", 1, h.server.requests(RECOMMENDATIONS).size());
+	}
+
+	// --- Decisions --------------------------------------------------------
+
+	@Test
+	public void aDecisionSendsTheOriginalIdsAndTheShownValuesAndRetriesWithTheSameId() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+		DecisionSubmission decision = new DecisionSubmission("6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", 42, 555,
+			DecisionSubmission.ACCEPT, 4, 7, 12000, 2.5);
+
+		feed.decide(decision);
+		h.untilRequested(DECISIONS, 1);
+		untilTimers(1);
+		fireRetry();
+		h.untilRequested(DECISIONS, 2);
+
+		for (Seen seen : h.server.requests(DECISIONS))
+		{
+			assertEquals("Bearer bearer-1", seen.authorization);
+			assertEquals(new JsonParser().parse("{\"decision_id\":\"6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55\","
+				+ "\"recommendation_id\":42,\"item_id\":555,\"action\":\"accept\",\"buy\":4,\"sell\":7,"
+				+ "\"qty\":12000,\"net_unit\":2.5}"), new JsonParser().parse(seen.body));
+		}
+		assertTrue(refusals.isEmpty());
+	}
+
+	@Test
+	public void a409Or404IsSurfacedAndNeverRetriedAsANewDecision() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(409, String.format(ERROR_JSON, "decision_id_reused")));
+		h.server.script(DECISIONS, new Reply(404, String.format(ERROR_JSON, "not_found")));
+
+		feed.decide(decision("d-409", 42));
+		untilRefused(1);
+		feed.decide(decision("d-404", 41));
+		untilRefused(2);
+
+		assertEquals(TransportException.Kind.CONFLICT, refusals.get(0).kind());
+		assertEquals(TransportException.Kind.NOT_FOUND, refusals.get(1).kind());
+		assertEquals("one request each", 2, h.server.requests(DECISIONS).size());
+		assertEquals(0, retryTimers());
+	}
+
+	@Test
+	public void aDecision403PausesAndA401SignsOut() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(403, String.format(ERROR_JSON, "insufficient_scope")));
+		feed.decide(decision("d1", 42));
+		h.untilRequested(DECISIONS, 1);
+		untilPhase(Phase.PAUSED);
+		assertEquals(0, retryTimers());
+		assertTrue(refusals.isEmpty());
+
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		h.server.script(DECISIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
+		feed.decide(decision("d2", 42));
+		untilPhase(Phase.RECONNECT_REQUIRED);
+		assertEquals(0, retryTimers());
+	}
+
+	// --- generations and Account isolation --------------------------------
+
+	@Test
+	public void aReplyAfterATierOrSessionGenerationChangeIsDropped() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = new Reply(200, SET_JSON);
+		held.hold = hold;
+		h.server.script(RECOMMENDATIONS, held);
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+
+		generation++;
+		hold.countDown();
+		pumpUntilQuiet();
+
+		assertTrue("a reply for a restarted session is dropped", applied.isEmpty());
+
+		CountDownLatch second = new CountDownLatch(1);
+		Reply heldAgain = new Reply(200, SET_JSON);
+		heldAgain.hold = second;
+		h.server.script(RECOMMENDATIONS, heldAgain);
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 2);
+		horizon = 480;
+		second.countDown();
+		pumpUntilQuiet();
+		assertTrue("a reply priced under another tier is dropped", applied.isEmpty());
+	}
+
+	@Test
+	public void aSupersededPollsReplyIsDropped() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = new Reply(200, SET_JSON);
+		held.hold = hold;
+		h.server.script(RECOMMENDATIONS, held);
+		h.server.script(RECOMMENDATIONS, new Reply(200, EMPTY_SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+
+		hold.countDown();
+		pumpUntilQuiet();
+
+		assertEquals("only the newest poll applies", 1, applied.size());
+		assertEquals(43, applied.get(0).getRecommendationId());
+	}
+
+	@Test
+	public void oldPollRefusalsDoNotChangeANewerSuccessfulSession() throws Exception
+	{
+		for (int status : new int[] {401, 403})
+		{
+			CountDownLatch hold = new CountDownLatch(1);
+			Reply old = new Reply(status, String.format(ERROR_JSON,
+				status == 401 ? "invalid_token" : "insufficient_scope"));
+			old.hold = hold;
+			h.server.script(RECOMMENDATIONS, old);
+			h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			h.untilRequested(RECOMMENDATIONS, status == 401 ? 1 : 3);
+			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			untilApplied(status == 401 ? 1 : 2);
+			hold.countDown();
+			pumpUntilQuiet();
+			assertEquals(Phase.CONNECTED, h.last().phase());
+		}
+	}
+
+	@Test
+	public void decisionRepliesFromAnOldTierAreIgnored() throws Exception
+	{
+		int[] statuses = {401, 403, 404, 409};
+		for (int i = 0; i < statuses.length; i++)
+		{
+			int status = statuses[i];
+			CountDownLatch hold = new CountDownLatch(1);
+			String code = status == 401 ? "invalid_token" : status == 403 ? "insufficient_scope"
+				: status == 404 ? "not_found" : "decision_id_reused";
+			Reply old = new Reply(status, String.format(ERROR_JSON, code));
+			old.hold = hold;
+			h.server.script(DECISIONS, old);
+			feed.decide(decision("old-tier-" + i, 42));
+			h.untilRequested(DECISIONS, i + 1);
+			horizon = horizon == 240 ? 480 : 240;
+			generation++;
+			hold.countDown();
+			pumpUntilQuiet();
+			assertEquals(Phase.CONNECTED, h.last().phase());
+			assertTrue(refusals.isEmpty());
+		}
+	}
+
+	@Test
+	public void newPollWaitsBehindRateLimitAndUsesItsOwnKey() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "7"));
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilTimers(1);
+		feed.poll(6_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.settle();
+		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
+		fireRetry();
+		untilApplied(1);
+		assertEquals(2, h.server.requests(RECOMMENDATIONS).size());
+		assertNotEquals(key(h.server.requests(RECOMMENDATIONS).get(0)),
+			key(h.server.requests(RECOMMENDATIONS).get(1)));
+	}
+
+	@Test
+	public void newDecisionWaitsBehindDecisionRateLimit() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "7"));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("limited", 42));
+		untilTimers(1);
+		feed.decide(decision("new", 42));
+		h.settle();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+		fireRetry();
+		h.untilRequested(DECISIONS, 3);
+		String original = h.server.requests(DECISIONS).get(0).body;
+		assertTrue("the limited Decision keeps its original id and body",
+			original.equals(h.server.requests(DECISIONS).get(1).body)
+				|| original.equals(h.server.requests(DECISIONS).get(2).body));
+	}
+
+	@Test
+	public void overlappingDecisionRateLimitsWaitForBothRetryAfterDelays() throws Exception
+	{
+		CountDownLatch longReply = new CountDownLatch(1);
+		CountDownLatch shortReply = new CountDownLatch(1);
+		Reply first = new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "30");
+		first.hold = longReply;
+		Reply second = new Reply(429, String.format(ERROR_JSON, "rate_limited"))
+			.header("Retry-After", "3");
+		second.hold = shortReply;
+		h.server.script(DECISIONS, first);
+		h.server.script(DECISIONS, second);
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+
+		feed.decide(decision("long-delay", 42));
+		h.untilRequested(DECISIONS, 1);
+		feed.decide(decision("short-delay", 42));
+		h.untilRequested(DECISIONS, 2);
+		longReply.countDown();
+		untilTimers(1);
+		int longTimer = h.scheduler.tasks.size() - 1;
+		shortReply.countDown();
+		untilTimers(2);
+		int shortTimer = h.scheduler.tasks.size() - 1;
+		assertEquals(Duration.ofSeconds(30), h.scheduler.delays.get(longTimer));
+		assertEquals(Duration.ofSeconds(3), h.scheduler.delays.get(shortTimer));
+		assertEquals("both cooldowns remain active", 2, retryTimers());
+
+		h.scheduler.forceFire(shortTimer);
+		h.settle();
+		assertEquals("the shorter Retry-After cannot release either Decision", 2,
+			h.server.requests(DECISIONS).size());
+		h.scheduler.forceFire(longTimer);
+		h.untilRequested(DECISIONS, 4);
+	}
+
+	@Test
+	public void decisionRetryStopsAfterTierChange() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		feed.decide(decision("old-retry", 42));
+		untilTimers(1);
+		horizon = 480;
+		generation++;
+		fireRetry();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+	}
+
+	@Test
+	public void accountAsInFlightRepliesNeverReachAccountB() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = new Reply(200, SET_JSON);
+		held.hold = hold;
+		h.server.script(RECOMMENDATIONS, held);
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		feed.decide(decision("a-decision", 42));
+		h.untilRequested(DECISIONS, 1);
+		untilTimers(1);
+		int aRetry = h.scheduler.tasks.size() - 1;
+
+		// Account A logs out; Account B connects from the same RuneLite.
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
+
+		hold.countDown();
+		h.scheduler.forceFire(aRetry);
+		pumpUntilQuiet();
+
+		assertTrue("A's reply never applies under B", applied.isEmpty());
+		assertEquals("A's Decision is never retried under B's bearer", 1, h.server.requests(DECISIONS).size());
+
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+		Seen seen = h.server.requests(RECOMMENDATIONS).get(1);
+		assertEquals("B's own poll carries B's bearer", "Bearer bearer-2", seen.authorization);
+	}
+
+	@Test
+	public void aPollWithoutAConnectedSessionSendsNothing() throws Exception
+	{
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.decide(decision("d1", 42));
+		h.settle();
+
+		assertEquals(0, h.server.requests(RECOMMENDATIONS).size());
+		assertEquals(0, h.server.requests(DECISIONS).size());
+		assertNotNull(h.session.view());
+	}
+
+	// --- helpers -----------------------------------------------------------
+
+	private static DecisionSubmission decision(String label, long recommendationId)
+	{
+		return new DecisionSubmission(UUID.nameUUIDFromBytes(label.getBytes()).toString(), recommendationId, 555,
+			DecisionSubmission.SKIP, 4, 7, 100, 2.5);
+	}
+
+	private static String key(Seen seen)
+	{
+		return seen.idempotencyKey;
+	}
+
+	/** The scheduler's task count once the feed existed; every task from here on is the session's or the feed's. */
+	private int baseline;
+
+	/** Feed timers not called off. Only meaningful while the session schedules none of its own. */
+	private int retryTimers()
+	{
+		int live = 0;
+		for (int i = baseline; i < h.scheduler.tasks.size(); i++)
+		{
+			if (!h.scheduler.cancelled.get(i))
+			{
+				live++;
+			}
+		}
+		return live;
+	}
+
+	/** Waits (running every hop) until {@code count} timers exist beyond the baseline. */
+	private void untilTimers(int count) throws InterruptedException
+	{
+		awaitUi(() -> h.scheduler.tasks.size() - baseline >= count);
+	}
+
+	private Duration lastDelay()
+	{
+		return h.scheduler.delays.get(h.scheduler.delays.size() - 1);
+	}
+
+	/** Fires the most recent timer, as its delay passing would. */
+	private void fireRetry()
+	{
+		h.scheduler.fireLast();
+		h.settle();
+	}
+
+	private void untilApplied(int count) throws InterruptedException
+	{
+		awaitUi(() -> applied.size() >= count);
+	}
+
+	private void untilNotice(int count) throws InterruptedException
+	{
+		awaitUi(() -> notices.size() >= count);
+	}
+
+	private void untilPhase(Phase phase) throws InterruptedException
+	{
+		awaitUi(() -> !h.views.isEmpty() && h.last().phase() == phase);
+	}
+
+	private void untilRefused(int count) throws InterruptedException
+	{
+		awaitUi(() -> refusals.size() >= count);
+	}
+
+	/** Runs hops as they arrive until {@code done}. */
+	private void awaitUi(BooleanSupplier done) throws InterruptedException
+	{
+		long giveUp = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		h.settle();
+		while (!done.getAsBoolean())
+		{
+			if (System.nanoTime() > giveUp)
+			{
+				throw new AssertionError("condition never held; applied=" + applied.size()
+					+ " notices=" + notices.size() + " refusals=" + refusals.size());
+			}
+			h.work.runNext(Duration.ofMillis(10));
+			h.ui.runNext(Duration.ofMillis(10));
+			h.settle();
+		}
+	}
+
+	/** Lets late replies land: runs hops until none arrives for a short while. */
+	private void pumpUntilQuiet() throws InterruptedException
+	{
+		h.settle();
+		int idle = 0;
+		while (idle < 10)
+		{
+			boolean ran = h.work.runNext(Duration.ofMillis(20)) | h.ui.runNext(Duration.ofMillis(20));
+			h.settle();
+			idle = ran ? 0 : idle + 1;
+		}
+	}
+}

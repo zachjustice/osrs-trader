@@ -1,19 +1,26 @@
 package com.flipcopilot;
 
 import net.runelite.api.GameState;
+import net.runelite.api.ItemContainer;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.auth.PluginIdentity;
+import com.flipcopilot.auth.SessionView;
+import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
+import com.flipcopilot.ui.FlipCopilotPanel;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
+import javax.swing.JLabel;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -48,6 +55,97 @@ public class FlipCopilotPluginTest
 	// isNewLogin is the shared test FlipCopilotPlugin.onGameStateChanged
 	// uses for both the Stats card's session start and the recommendations
 	// session reset, so covering it here covers both call sites at once. --
+
+	// -- bindingOf: what the Sidebar's recommendations belong to. A different
+	// value drops the showing session, so one Account's numbers never stay on
+	// screen under another. --
+
+	@Test
+	public void bindingNamesTheAccountAndDeviceAndOrigin()
+	{
+		String alpha = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
+		String sameAccountOtherDevice = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED,
+			"Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", null));
+		String paused = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.PAUSED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
+
+		assertNotNull(alpha);
+		assertFalse(alpha.equals(sameAccountOtherDevice));
+		assertEquals("a pause keeps the Account's numbers on screen", alpha, paused);
+	}
+
+	@Test
+	public void bindingIsNullWhenNoAccountIsBoundAndLocalWhenThereIsNoOrigin()
+	{
+		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
+			SessionView.Outcome.SIGNED_OUT)));
+		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.DISCONNECTED,
+			SessionView.Outcome.NONE)));
+		assertNull("an unaccepted device binds nothing", FlipCopilotPlugin.bindingOf(SessionViews.bound(
+			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a")));
+		assertEquals("local", FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.LOCAL,
+			SessionView.Outcome.NONE)));
+	}
+
+	@Test
+	public void firstServerViewWithoutAnAccountReplacesTheLocalStartupMessage() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
+			getClass().getClassLoader(), new Class<?>[] {FlipCopilotConfig.class},
+			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));
+		setField(plugin, "shownBinding", null);
+		Method view = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
+		view.setAccessible(true);
+		view.invoke(plugin, SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.NONE));
+		assertEquals("Not connected", ((JLabel) getField(panel, "messageTitle")).getText());
+	}
+
+	@Test
+	public void startupWhileLoggedInReadsExistingInventoryAndWaitsIfUnavailable() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "config", localModeConfig());
+		AtomicReference<ItemContainer> inventory = new AtomicReference<>();
+		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] {net.runelite.api.Client.class}, (proxy, method, args) -> {
+				if ("getGameState".equals(method.getName())) return GameState.LOGGED_IN;
+				if ("getItemContainer".equals(method.getName())) return inventory.get();
+				return null;
+			}));
+		Method read = FlipCopilotPlugin.class.getDeclaredMethod("readCurrentInventory");
+		read.setAccessible(true);
+		read.invoke(plugin);
+		assertFalse((Boolean) getField(plugin, "goldKnown"));
+		inventory.set((ItemContainer) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] {ItemContainer.class}, (proxy, method, args) ->
+				"count".equals(method.getName()) ? 123 : null));
+		read.invoke(plugin);
+		assertTrue((Boolean) getField(plugin, "goldKnown"));
+		assertEquals(123L, getField(plugin, "currentGoldCount"));
+	}
+
+	@Test
+	public void authenticatedEmptyResultReplacesPinnedCardWithFullSlotsMessage() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", localModeConfig());
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		session.applyResponse(Collections.singletonList(new com.google.gson.Gson().fromJson(
+			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class)), 42L);
+		Method apply = FlipCopilotPlugin.class.getDeclaredMethod("applyShortlist", java.util.List.class,
+			Long.class, int.class, Double.class);
+		apply.setAccessible(true);
+		apply.invoke(plugin, Collections.emptyList(), 43L, 0, null);
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
+	}
 
 	// -- countFreeSlots: the `slots` count sent with every Recommendations
 	// request. A slot is occupied by ANY non-EMPTY offer, including finished
@@ -188,6 +286,7 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		RecordingApiClient api = new RecordingApiClient();
 		setField(plugin, "apiClient", api);
+		setField(plugin, "config", localModeConfig());
 		setField(plugin, "decisionReporter", new DecisionReporter(api));
 		setField(plugin, "currentRunId", Long.valueOf(1234));
 		FakeClient client = new FakeClient();
@@ -232,6 +331,7 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		RecordingApiClient api = new RecordingApiClient();
 		setField(plugin, "apiClient", api);
+		setField(plugin, "config", localModeConfig());
 		setField(plugin, "viewingItemId", Integer.valueOf(554));
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
@@ -308,6 +408,14 @@ public class FlipCopilotPluginTest
 					return null;
 				});
 		}
+	}
+
+	/** The settings of an installation with no Server address: today's loopback mode. */
+	private static FlipCopilotConfig localModeConfig()
+	{
+		return (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
+			FlipCopilotPluginTest.class.getClassLoader(), new Class<?>[] { FlipCopilotConfig.class },
+			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "" : null);
 	}
 
 	private static Object getField(Object target, String name) throws Exception

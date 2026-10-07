@@ -92,6 +92,10 @@ public class GeSearchSuggestion
 
 	private final Client client;
 	private final ClientThread clientThread;
+	private volatile long version;
+	private Widget rewrittenResults;
+	private Widget rewrittenRow;
+	private String rewrittenRowName;
 
 	@Inject
 	public GeSearchSuggestion(Client client, ClientThread clientThread)
@@ -106,20 +110,55 @@ public class GeSearchSuggestion
 	 */
 	public void show(ShortlistItem item)
 	{
-		show(item.getItemId(), item.getName(), 0);
+		show(item.getItemId(), item.getName(), 0, version);
 	}
 
-	private void show(int itemId, String name, int attempt)
+	/** Removes an Account's suggestion, including a native row we repointed at it. */
+	public void clear()
+	{
+		version++;
+		clientThread.invokeLater(() -> {
+			Widget results = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			forgetIfWidgetChanged(results);
+			if (results == null)
+			{
+				return;
+			}
+			hideOwnWidgets(suggestionLayer(results));
+			if (!isSearching() && stillRewritten(results))
+			{
+				for (int i = 0; i < 4; i++)
+				{
+					Widget child = results.getChild(i);
+					if (child != null)
+					{
+						child.setHidden(true);
+						child.revalidate();
+					}
+				}
+			}
+			forgetNativeRow();
+		});
+	}
+
+	private void show(int itemId, String name, int attempt, long expectedVersion)
 	{
 		clientThread.invokeLater(() -> {
+			if (expectedVersion != version)
+			{
+				return;
+			}
 			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			forgetIfWidgetChanged(searchResults);
 			if (searchResults == null || searchResults.isHidden())
 			{
+				forgetNativeRow();
 				return;
 			}
 			Widget layer = suggestionLayer(searchResults);
 			if (isSearching())
 			{
+				forgetNativeRow();
 				hideOwnWidgets(layer);
 				return;
 			}
@@ -139,7 +178,7 @@ public class GeSearchSuggestion
 					// This runs the moment the chatbox state flips, before the
 					// client's own script has built the native row; creating
 					// our own row now would leave a duplicate once it does.
-					show(itemId, name, attempt + 1);
+					show(itemId, name, attempt + 1, expectedVersion);
 					return;
 				}
 			}
@@ -195,8 +234,10 @@ public class GeSearchSuggestion
 	{
 		clientThread.invokeLater(() -> {
 			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			forgetIfWidgetChanged(searchResults);
 			if (searchResults == null || searchResults.isHidden())
 			{
+				forgetNativeRow();
 				return;
 			}
 			Widget row = searchResults.getChild(0);
@@ -227,6 +268,29 @@ public class GeSearchSuggestion
 		return parent != null && parent.getType() == WidgetType.LAYER ? parent : null;
 	}
 
+	private void forgetIfWidgetChanged(@Nullable Widget results)
+	{
+		if (results != rewrittenResults)
+		{
+			forgetNativeRow();
+		}
+	}
+
+	private void forgetNativeRow()
+	{
+		rewrittenResults = null;
+		rewrittenRow = null;
+		rewrittenRowName = null;
+	}
+
+	private boolean stillRewritten(Widget results)
+	{
+		Widget row = results.getChild(0);
+		Widget label = results.getChild(1);
+		return results == rewrittenResults && row == rewrittenRow && row != null
+			&& rewrittenRowName.equals(row.getName()) && label != null && LABEL_TEXT.equals(label.getText());
+	}
+
 	/** Overwrites a native row in place. Returns false when the client has not built all of its children yet. */
 	private boolean updateNativeRow(Widget searchResults, int itemId, String name)
 	{
@@ -239,11 +303,18 @@ public class GeSearchSuggestion
 			return false;
 		}
 		label.setText(LABEL_TEXT);
+		row.setHidden(false);
+		label.setHidden(false);
+		itemName.setHidden(false);
+		icon.setHidden(false);
 		label.revalidate();
 		configureRow(row, itemId, name, 114, 0);
 		// Native rows use their name as the hover text, while our layer row's
 		// name also carries a private identity so it can be reused later.
 		row.setName(NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
+		rewrittenResults = searchResults;
+		rewrittenRow = row;
+		rewrittenRowName = row.getName();
 		itemName.setText(name);
 		itemName.revalidate();
 		icon.setItemId(itemId);

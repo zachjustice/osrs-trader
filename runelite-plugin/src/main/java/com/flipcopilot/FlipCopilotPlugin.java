@@ -1,14 +1,20 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.LiveShortlist;
+import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.LinkedDeviceHints;
 import com.flipcopilot.auth.PluginSession;
+import com.flipcopilot.auth.Scheduler;
+import com.flipcopilot.auth.ServerOrigin;
+import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.fill.ChatInput;
 import com.flipcopilot.fill.GeOfferConfirmer;
 import com.flipcopilot.fill.GeOfferTypeClicker;
@@ -34,6 +40,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -58,6 +65,7 @@ import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.events.VarClientStrChanged;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
@@ -174,6 +182,9 @@ public class FlipCopilotPlugin extends Plugin
 	private Client client;
 
 	@Inject
+	private ClientThread clientThread;
+
+	@Inject
 	private WidgetDumper widgetDumper;
 
 	@Inject
@@ -253,10 +264,23 @@ public class FlipCopilotPlugin extends Plugin
 	private OkHttpClient okHttpClient;
 
 	// The one owner of the website Account credential and its Linked device
-	// (auth/PluginSession). Nothing personal reads through it yet: the
-	// loopback calls above still run whatever the server-address setting says.
+	// (auth/PluginSession). With a Server address set, the Sidebar's
+	// Recommendations and the operator's Decisions go through it
+	// (PersonalRecommendations); the other loopback calls above still run
+	// whatever the server-address setting says, until later #11 tickets.
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
+	private PersonalRecommendations personal;
+
+	// What the Sidebar's recommendations currently belong to: LOCAL_BINDING in
+	// local mode, "origin|account|device" while an Account is bound, null when
+	// nothing is. A different value drops the showing session (another
+	// Account's numbers must never stay on screen). EDT-only.
+	private static final String LOCAL_BINDING = "local";
+	private String shownBinding = LOCAL_BINDING;
+	private boolean shownFirstSessionView;
+	private boolean sessionWasConnected;
+	private SessionView.Phase sessionPhase = SessionView.Phase.LOCAL;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -401,6 +425,9 @@ public class FlipCopilotPlugin extends Plugin
 	// fetchRecommendations (confined to the EDT -- see its own doc comment)
 	// can read it safely.
 	private volatile long currentGoldCount;
+	// False until the inventory read lands after a login: an authenticated
+	// poll never sends a guess for gold (see fetchPersonalRecommendations).
+	private volatile boolean goldKnown;
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
@@ -561,6 +588,7 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
 		startPluginSession();
+		clientThread.invokeLater(this::readCurrentInventory);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -616,9 +644,14 @@ public class FlipCopilotPlugin extends Plugin
 			"RuneLite", view -> {
 				if (panel != null)
 				{
-					panel.showSession(view);
+					onSessionView(view);
 				}
 			});
+		shownBinding = ServerOrigin.isLocalMode(config.serverOrigin()) ? LOCAL_BINDING : null;
+		shownFirstSessionView = false;
+		sessionWasConnected = false;
+		sessionPhase = SessionView.Phase.LOCAL;
+		startPersonalRecommendations();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -668,6 +701,131 @@ public class FlipCopilotPlugin extends Plugin
 			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
 		{
 			pluginSession.configure(event.getNewValue());
+		}
+	}
+
+	/** True with no Server address set: every call goes to the loopback `flip web`, exactly as before the Plugin session. */
+	private boolean localMode()
+	{
+		return ServerOrigin.isLocalMode(config.serverOrigin());
+	}
+
+	/**
+	 * Builds the authenticated Recommendations and Decisions path. Replies come
+	 * back on the EDT, where the session state they apply to lives, and are
+	 * already checked against the session, tier and generation by then.
+	 */
+	private void startPersonalRecommendations()
+	{
+		personal = new PersonalRecommendations(apiClient, pluginSession, SwingUtilities::invokeLater,
+			Scheduler.of(sessionExecutor), new PersonalRecommendations.Context()
+			{
+				@Override
+				public long generation()
+				{
+					return session.generation();
+				}
+
+				@Override
+				public int horizonMinutes()
+				{
+					return tradeHorizonTier.minutes();
+				}
+			}, new PersonalRecommendations.Listener()
+			{
+				@Override
+				public void onRecommendations(RecommendationSet set)
+				{
+					if (panel == null)
+					{
+						return;
+					}
+					panel.clearPersonalUnreachable();
+					panel.clearDecisionNotice();
+					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
+						set.getScoreGeneratedAtMs() / 1000.0);
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					if (panel != null)
+					{
+						panel.showPersonalUnreachable();
+					}
+				}
+
+				@Override
+				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
+				{
+					log.warn("decision {} was refused: {} ({})", decision.decisionId(), why.kind(), why.code());
+					if (panel != null)
+					{
+						panel.showDecisionNotice(why.kind() == TransportException.Kind.NOT_FOUND
+							? "The server does not know this suggestion."
+							: "The server refused this choice.");
+					}
+				}
+			});
+	}
+
+	/**
+	 * The Sidebar's Account changed, or the session moved between connected
+	 * and not: draws the connection card, and drops the showing session when the
+	 * recommendations on screen no longer belong to what is bound (another
+	 * Account, another Linked device or origin, a logout, a 401, or a return to
+	 * local mode). A Connect in progress changes nothing yet: the Account on
+	 * screen is only replaced once another one is bound. A session that
+	 * becomes connected asks for its first Recommendation. EDT-only.
+	 */
+	private void onSessionView(SessionView view)
+	{
+		panel.showSession(view);
+		sessionPhase = view.phase();
+		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
+		boolean wasConnected = sessionWasConnected;
+		sessionWasConnected = connected;
+		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING)
+		{
+			return;
+		}
+		String binding = bindingOf(view);
+		boolean first = !shownFirstSessionView;
+		boolean changed = !Objects.equals(binding, shownBinding);
+		shownFirstSessionView = true;
+		shownBinding = binding;
+		if (changed)
+		{
+			resetShownRecommendations();
+		}
+		if (changed || first)
+		{
+			renderCurrentCandidate();
+			if (changed)
+			{
+				showSuggestedSearchItem();
+			}
+			panel.setShortlistAge(lastGeneratedAt);
+			renderStaleness();
+		}
+		if ((connected && (changed || !wasConnected)) || (changed && LOCAL_BINDING.equals(binding)))
+		{
+			fetchRecommendations();
+		}
+	}
+
+	/** Who the recommendations belong to while {@code view} is showing; null when no one. Static so a test can read it. */
+	static String bindingOf(SessionView view)
+	{
+		switch (view.phase())
+		{
+			case LOCAL:
+				return LOCAL_BINDING;
+			case CONNECTED:
+			case PAUSED:
+				return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
+			default:
+				return null;
 		}
 	}
 
@@ -746,7 +904,30 @@ public class FlipCopilotPlugin extends Plugin
 		tradeHorizonTier = tier;
 		configManager.setConfiguration(FlipCopilotConfig.GROUP, "tradeHorizonTier", tier);
 
+		resetShownRecommendations();
+
+		renderCurrentCandidate();
+		showSuggestedSearchItem();
+		panel.setShortlistAge(lastGeneratedAt);
+		renderStaleness();
+		fetchRecommendations();
+	}
+
+	/**
+	 * Drops everything the showing session holds: the skip set and the pin, the
+	 * shortlist and its run, the viewing item's quote, and QuoteCache. It also
+	 * bumps the session generation and calls off every authenticated poll in
+	 * flight, so a reply asked under the old tier, Account or session is dropped
+	 * on arrival. Shared by a tier change and an Account change. EDT-only.
+	 */
+	private void resetShownRecommendations()
+	{
 		session.startNewSession();
+		geSearchSuggestion.clear();
+		if (personal != null)
+		{
+			personal.reset();
+		}
 		currentItems = Collections.emptyList();
 		currentRunId = null;
 		currentRemainingSlots = Integer.MAX_VALUE;
@@ -754,12 +935,11 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		quoteCache.clear();
-
-		renderCurrentCandidate();
-		showSuggestedSearchItem();
-		panel.setShortlistAge(lastGeneratedAt);
-		renderStaleness();
-		fetchRecommendations();
+		if (panel != null)
+		{
+			panel.clearPersonalUnreachable();
+			panel.clearDecisionNotice();
+		}
 	}
 
 	/**
@@ -796,8 +976,14 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = current;
+		if (current == GameState.LOGIN_SCREEN)
+		{
+			// The next login's coins are not these coins.
+			goldKnown = false;
+		}
 		if (isNewLogin(previous, current))
 		{
+			clientThread.invokeLater(this::readCurrentInventory);
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
 			SwingUtilities.invokeLater(this::handleLogin);
@@ -872,6 +1058,11 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchRecommendations()
 	{
+		if (!localMode())
+		{
+			fetchPersonalRecommendations();
+			return;
+		}
 		long gold = currentGoldCount;
 		Set<Integer> skip = session.skipIds();
 		Set<Integer> holding = standingBuyItemIds;
@@ -897,10 +1088,27 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
+	 * One authenticated poll: the live game state exactly as the Grand Exchange
+	 * and the inventory show it. Nothing is guessed: until the offers array and
+	 * the coin count have both been read since login, no poll goes out (the
+	 * read that completes them asks again, see refreshClientGeState and
+	 * onItemContainerChanged). Zero gold and zero free slots are real values
+	 * and are sent as they are. Nothing is sent unless an Account is connected.
+	 */
+	private void fetchPersonalRecommendations()
+	{
+		Integer freeSlots = clientFreeSlots;
+		if (personal == null || freeSlots == null || !goldKnown)
+		{
+			return;
+		}
+		personal.poll(currentGoldCount, freeSlots, session.skipIds(), standingBuyItemIds);
+	}
+
+	/**
 	 * Merges a GET /api/recommendations response into session (see
-	 * RecommendationSession.applyResponse for the merge rule -- Change 4:
-	 * the pinned item is never removed by a passing response) and renders
-	 * the result. EDT-only, like every other write of session's state.
+	 * RecommendationSession.applyResponse for the merge rule) and renders the
+	 * result. EDT-only, like every other write of session's state.
 	 */
 	private void applyRecommendations(long requestedGeneration, LiveShortlist response)
 	{
@@ -912,13 +1120,23 @@ public class FlipCopilotPlugin extends Plugin
 			// and the wrong run id, under the new tier's label.
 			return;
 		}
-		List<ShortlistItem> items = response.getItems();
-		currentItems = items;
 		currentRunId = response.getRunId();
-		currentRemainingSlots = response.getRemainingSlots();
-		lastGeneratedAt = response.getGeneratedAt();
+		applyShortlist(response.getItems(), null, response.getRemainingSlots(), response.getGeneratedAt());
+	}
 
-		RecommendationSession.Outcome outcome = session.applyResponse(items);
+	/**
+	 * The merge and render both transports share. {@code sourceId} is the saved
+	 * Recommendation an authenticated answer is (a Decision echoes it back),
+	 * null for the loopback answer.
+	 */
+	private void applyShortlist(List<ShortlistItem> items, @Nullable Long sourceId, int remainingSlots,
+		@Nullable Double generatedAt)
+	{
+		currentItems = items;
+		currentRemainingSlots = remainingSlots;
+		lastGeneratedAt = generatedAt;
+
+		RecommendationSession.Outcome outcome = session.applyResponse(items, sourceId);
 		if (outcome == RecommendationSession.Outcome.DROPPED)
 		{
 			// Change 4: never remove the card. Its last known numbers stay
@@ -947,6 +1165,11 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchPinnedItemQuote(int itemId)
 	{
+		if (!localMode())
+		{
+			// The authenticated Quote is a later ticket; the loopback one is not this Account's.
+			return;
+		}
 		final long requested = session.generation();
 		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
 		{
@@ -1061,12 +1284,39 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void reportDecision(@Nullable RecommendationSession.PendingDecision pending, String action)
 	{
+		if (pending != null && !localMode())
+		{
+			reportPersonalDecision(pending, action);
+			return;
+		}
 		Long runId = currentRunId;
 		if (pending == null || runId == null)
 		{
 			return;
 		}
 		decisionReporter.report(runId, pending, action);
+	}
+
+	/**
+	 * The Decision for a Plugin session: the Recommendation that showed the
+	 * numbers ({@code pending.sourceId}, not the newest one), and those numbers
+	 * as shown. Never sent without that Recommendation.
+	 */
+	private void reportPersonalDecision(RecommendationSession.PendingDecision pending, String action)
+	{
+		if (personal == null || pending.sourceId == null)
+		{
+			return;
+		}
+		try
+		{
+			personal.decide(new DecisionSubmission(pending.sourceId, pending.itemId, action, pending.buy,
+				pending.sell, pending.qty, pending.netUnit));
+		}
+		catch (IllegalArgumentException e)
+		{
+			log.warn("decision for item {} not sent: {}", pending.itemId, e.getMessage());
+		}
 	}
 
 	/**
@@ -1160,6 +1410,10 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		if (!goldKnown)
+		{
+			readCurrentInventory();
+		}
 		// Recomputed every tick purely to keep the `holding` query parameter
 		// fetchRecommendations sends accurate -- the server excludes held
 		// items itself now (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md
@@ -1296,8 +1550,15 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshClientGeState()
 	{
+		Integer before = clientFreeSlots;
 		standingBuyItemIds = collectStandingBuyItemIds();
 		clientFreeSlots = clientFreeSlotsFor(client.getGameState(), client.getGrandExchangeOffers());
+		if (before == null && clientFreeSlots != null && !localMode())
+		{
+			// The first complete read of the offers since login: the poll
+			// that was waiting for it can go out now.
+			SwingUtilities.invokeLater(this::fetchRecommendations);
+		}
 	}
 
 	private void resetClientGeState()
@@ -1371,6 +1632,13 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchViewingItemQuote(int itemId)
 	{
+		if (!localMode())
+		{
+			// The authenticated Quote is a later ticket; the loopback one is not this Account's.
+			viewingItemQuoteFailed = true;
+			SwingUtilities.invokeLater(this::renderCurrentCandidate);
+			return;
+		}
 		// The generation guard is NOT redundant with the viewingItemId
 		// check below. A trade-horizon switch clears viewingItemQuote but
 		// deliberately KEEPS viewingItemId -- the operator is still looking
@@ -1501,8 +1769,30 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return;
 		}
-		ItemContainer inventory = event.getItemContainer();
+		updateGold(event.getItemContainer());
+	}
+
+	private void readCurrentInventory()
+	{
+		if (client.getGameState() == GameState.LOGGED_IN)
+		{
+			ItemContainer inventory = client.getItemContainer(InventoryID.INVENTORY);
+			if (inventory != null)
+			{
+				updateGold(inventory);
+			}
+		}
+	}
+
+	private void updateGold(ItemContainer inventory)
+	{
+		boolean firstRead = !goldKnown;
 		currentGoldCount = inventory.count(COINS_ITEM_ID);
+		goldKnown = true;
+		if (firstRead && !localMode())
+		{
+			SwingUtilities.invokeLater(this::fetchRecommendations);
+		}
 	}
 
 	/**
@@ -1655,6 +1945,11 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (session.pinnedItemId() == RecommendationSession.NO_ITEM)
 		{
+			if (!localMode() && sessionPhase != SessionView.Phase.CONNECTED)
+			{
+				panel.showNotConnected();
+				return;
+			}
 			if (currentRemainingSlots <= 0)
 			{
 				panel.showAllSlotsFilled();
@@ -1684,6 +1979,11 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void shutDown()
 	{
+		if (personal != null)
+		{
+			personal.reset();
+			personal = null;
+		}
 		if (pluginSession != null)
 		{
 			pluginSession.shutdown();
@@ -1726,6 +2026,7 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuoteFailed = false;
 		resetClientGeState();
 		currentGoldCount = 0;
+		goldKnown = false;
 		statsLedger = StatsLedger.empty();
 		lastGameState = null;
 		panel = null;

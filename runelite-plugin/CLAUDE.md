@@ -107,7 +107,7 @@ because the operator may still be reading those numbers.
 
 Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
-client. `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
+client (also `offline-session`, `not-connected`, `decision-refused`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
 paints the connection card in each state.
 
 ## Behavior terms
@@ -157,7 +157,9 @@ polls `flip web` every 12 seconds for live recommendations.
 
 **Authenticated transport.** `FlipApiClient`'s `PluginCredential` overloads
 speak the authenticated contracts beside the loopback ones above, which
-the running plugin still uses until the login feature (#11) switches it:
+the running plugin uses for Recommendations and Decisions once a Server
+address is set (`PersonalRecommendations`, below); its other calls still use
+the loopback ones until later #11 tickets move them:
 
 - `fetchRecommendations(credential, RecommendationPoll, cb)` POSTs the strict
   body (`RecommendationRequest`: `gold`, `slots`, and `skip`, `holding`,
@@ -217,8 +219,9 @@ the invariants. Rules a change must keep:
 **Plugin session.** `auth/PluginSession` wraps `BrowserAuthorization` in the
 session lifecycle every personal API consumer will use. The **Server address**
 setting (`serverOrigin`) selects it: empty keeps the host/port local mode
-exactly as it was, and nothing personal reads through the session yet, so
-the loopback calls above run either way until later #11 tickets move them.
+exactly as it was. With an address set, only the Recommendations poll and
+Decisions go through the session (`PersonalRecommendations`, below); the other
+loopback calls above run either way until later #11 tickets move them.
 Rules a change must keep:
 
 - `ServerOrigin` is the only origin rule: https, or explicit http on
@@ -252,6 +255,46 @@ before clearing (no body, cookie or CSRF token, no redirect). Its answer never
 re-enables personal traffic; a failure only sets `LOGOUT_UNCONFIRMED`, and only
 while no later action has bumped the generation. The Linked device hint and
 durable queues stay, so the next Connect offers the same device.
+
+**Personal Recommendations and Decisions.** `PersonalRecommendations` is the
+only caller of `POST /api/recommendations` and `POST /api/decisions` with the
+session's bearer; `FlipCopilotPlugin` calls it when `serverOrigin` is set and
+keeps the loopback path when it is empty. `PersonalRecommendationsTest` drives
+it through `SessionHarness`. Rules a change must keep:
+
+- Each logical poll is a new `RecommendationPoll` (a fresh `Idempotency-Key`);
+  only a transport retry (network failure, 429, 503, 5xx, at most
+  `MAX_ATTEMPTS` sends) passes the same one again. A newer poll cancels the
+  older one's retry and its reply is dropped. A Decision retries the same
+  `DecisionSubmission`, so its `decision_id` survives; a 409 or 404 reaches
+  `Listener.onDecisionRefused` (the Sidebar's "Decision not saved" notice) and
+  is never sent again.
+- The poll sends what the game shows: inventory coins, free Slots, standing buy
+  item ids (`holding`), the session skip set and the selected tier. It waits
+  for the first complete Grand Exchange and coin read after login instead of
+  guessing; zero gold, zero free Slots and an empty Suggestion list are valid
+  and show the Message card (`showNoCandidates` / `showAllSlotsFilled`).
+- A Decision echoes the `recommendation_id` of the answer that showed the
+  numbers (`RecommendationSession.PendingDecision.sourceId`, kept per pin; a pin
+  that dropped out of the newest answer keeps its older one) and the buy,
+  sell, quantity and net values on the card.
+- A reply applies only if `PluginSession.isCurrent` (Account, Linked device,
+  origin), the plugin's session generation and the tier match, and no newer poll
+  exists. A Decision retry also needs `isCurrent`, so it never goes out under
+  another Account's bearer.
+- 401 goes to `reportUnauthorized` (Reconnect), 403 to `reportForbidden` (the
+  session pauses; nothing personal goes out until it resumes), 429 waits
+  `Retry-After`, and 503 or a network failure shows the Offline notice over the
+  last good card (`showPersonalUnreachable`).
+- A change of bound Account, Linked device or origin, or a logout or 401,
+  drops the showing session (`resetShownRecommendations`, driven by
+  `bindingOf`). A Connect in progress changes nothing until another Account
+  binds.
+- The pinned and viewing quotes are not fetched in a Plugin session yet: the
+  authenticated Quote is a later ticket and the loopback one is not the
+  Account's.
+- Nothing here reads the game client or touches a Grand Exchange prompt. Fill
+  and Focus stay direct-action-only (ADR-0004).
 
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
