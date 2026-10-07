@@ -27,9 +27,11 @@ import org.slf4j.LoggerFactory;
  * listener, call off the deadline and any exchange, and drop the verifier and
  * state before the next thing can run.
  *
- * <b>Secrets.</b> The verifier, state, code and token are never logged,
- * printed, stored in configuration, or written to a file. The only thing
- * persisted anywhere near this flow is the non-secret Linked device ID in
+ * <b>Secrets.</b> The verifier, code and token are never logged, printed,
+ * stored in configuration, or written to a file. This class never logs state
+ * either, but RuneLite's {@code LinkBrowser} logs the authorization URL it
+ * opens, so state and the challenge can appear in the RuneLite log. The only
+ * thing persisted anywhere near this flow is the non-secret Linked device ID in
  * {@link LinkedDeviceHints}, which this class reads and never writes: the
  * server may refuse a hint, and only the caller that verified identity with
  * {@code /api/me} may record one.

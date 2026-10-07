@@ -14,9 +14,13 @@
  * <li>One attempt at a time, each with its own id. Anything that arrives after
  * its attempt ended or was superseded finds another current attempt and does
  * nothing.</li>
- * <li>The verifier, state, code and bearer token are never logged, printed,
- * written to configuration or a file, or put in a status. The bearer lives in
- * {@code BrowserAuthorization} memory only and there is no fallback store.</li>
+ * <li>The verifier, code and bearer token are never logged, printed, written
+ * to configuration or a file, or put in a status, and neither is state outside
+ * the authorization URL. RuneLite's own {@code LinkBrowser} logs that URL, so
+ * state and the S256 challenge can reach the RuneLite log. That is accepted:
+ * state is a two-minute CSRF nonce and local logs are outside this threat
+ * model. The bearer lives in {@code BrowserAuthorization} memory only and
+ * there is no fallback store.</li>
  * <li>The exchange sends the five grant fields over HTTPS and nothing else: no
  * cookie, Account id, client secret or requested owner. It follows no
  * redirect.</li>

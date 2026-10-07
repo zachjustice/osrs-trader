@@ -203,7 +203,10 @@ the invariants. Rules a change must keep:
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint. This
   package reads it and never writes it; the caller that has verified identity
   against `/api/me` is the only writer (issue #196).
-- Never log or print a code, verifier, state or token. Tests drive the flow
+- Never log or print a code, verifier, state or token. The one accepted
+  exception is RuneLite's own `LinkBrowser` log line, which holds the
+  authorization URL and so its `state` and `code_challenge` (issue #99): state
+  is a two-minute CSRF nonce. Tests drive the flow
   with `AuthorizationHarness` (real listener, scripted scheduler, Browser,
   exchanger and clock) and never sleep.
 
