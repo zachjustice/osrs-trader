@@ -49,6 +49,10 @@ public final class SessionView
 		SIGNED_OUT,
 		/** The operator kept this installation's Linked device instead of a new one. */
 		DEVICE_KEPT,
+		/** The operator logged out; the server was asked to end the session. */
+		LOGGED_OUT,
+		/** The operator logged out, but the server never confirmed: its session may still be live. */
+		LOGOUT_UNCONFIRMED,
 	}
 
 	private final Phase phase;

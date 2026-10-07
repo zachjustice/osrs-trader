@@ -46,6 +46,8 @@ public final class ConnectionCard extends JPanel
 		void keepDevice();
 
 		void recheck();
+
+		void logout();
 	}
 
 	enum Action
@@ -55,6 +57,7 @@ public final class ConnectionCard extends JPanel
 		CANCEL("Cancel", "Stop this connection attempt."),
 		USE_NEW_DEVICE("Use new device", "Use the new device. Work you saved under the old device stays on this computer."),
 		KEEP_DEVICE("Keep old device", "Do not use the new device. Connect again later to try the old device."),
+		LOG_OUT("Log out", "Disconnect this RuneLite from your Account. Your saved work stays on this computer."),
 		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin.");
 
 		final String label;
@@ -109,15 +112,15 @@ public final class ConnectionCard extends JPanel
 			case FINISHING:
 				return content("Connecting", "Checking your Account with the server.", view, List.of(Action.CANCEL));
 			case CONNECTED:
-				return content("Connected", null, view, List.of());
+				return content("Connected", null, view, List.of(Action.LOG_OUT));
 			case DEVICE_CHANGED:
 				return content("New device",
 					"The server linked this RuneLite as a new device, not as device "
 						+ SessionView.shortDevice(view.previousDeviceId()) + ".",
-					view, List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE));
+					view, List.of(Action.USE_NEW_DEVICE, Action.KEEP_DEVICE, Action.LOG_OUT));
 			case PAUSED:
 				return content("Paused", pausedReason(view.accountStatus()), view,
-					List.of(Action.CHECK_AGAIN, Action.RECONNECT));
+					List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT));
 			case RECONNECT_REQUIRED:
 			default:
 				return content("Reconnect required", outcomeOr(view.outcome(), "Approve this RuneLite again to continue."),
@@ -171,6 +174,10 @@ public final class ConnectionCard extends JPanel
 				return "The server ended this connection.";
 			case DEVICE_KEPT:
 				return "This RuneLite kept its old device.";
+			case LOGGED_OUT:
+				return "You logged out.";
+			case LOGOUT_UNCONFIRMED:
+				return "You logged out here. The server session may still be live. End it under Sessions on the website.";
 			default:
 				return otherwise;
 		}
@@ -300,6 +307,9 @@ public final class ConnectionCard extends JPanel
 				break;
 			case CHECK_AGAIN:
 				actions.recheck();
+				break;
+			case LOG_OUT:
+				actions.logout();
 				break;
 		}
 	}

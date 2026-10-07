@@ -379,6 +379,7 @@ final class SessionHarness implements AutoCloseable
 				}
 			};
 		};
+		parts.ender = new OkHttpSessionLogout(http);
 		parts.work = work;
 		parts.ui = ui;
 		parts.scheduler = scheduler;

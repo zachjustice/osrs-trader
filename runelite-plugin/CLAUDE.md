@@ -243,8 +243,15 @@ Tests drive the whole flow with `SessionHarness`: a scripted loopback server
 for `/api/auth/token` and `/api/me`, the real listener and OkHttp calls, the
 device hint in a temporary file, and hand-run executors, scheduler, clock and
 Browser. `PluginSessionTest` holds the scenarios; `SessionRedactionTest`
-proves the bearer reaches no log, file, snapshot or `toString`. Log out is
-issue #197.
+proves the bearer reaches no log, file, snapshot or `toString`.
+
+Log out (`PluginSession.logout()`) bumps the generation and clears the
+credential and the Account from the Sidebar first; only then does
+`OkHttpSessionLogout` send `POST /api/auth/logout` with the bearer captured
+before clearing (no body, cookie or CSRF token, no redirect). Its answer never
+re-enables personal traffic; a failure only sets `LOGOUT_UNCONFIRMED`, and only
+while no later action has bumped the generation. The Linked device hint and
+durable queues stay, so the next Connect offers the same device.
 
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
