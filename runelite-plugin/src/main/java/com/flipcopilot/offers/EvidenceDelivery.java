@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -62,8 +63,11 @@ import org.slf4j.LoggerFactory;
  * waits on the network or the disk here. Queue reads and rewrites hold
  * {@link OfferObservationOutbox#LOCK}, which the recorder also holds across
  * an append and its sequence checkpoint, so an event appended while a batch
- * is in flight is neither lost nor sent twice in one pass. Statuses go out on
- * {@code ui}.
+ * is in flight is neither lost nor sent twice in one pass. The unresolved and
+ * dead-letter files are the deliverer's alone: an acknowledgement writes each
+ * as one list, outside the lock, and only the removal of resolved IDs takes it,
+ * so a large rejected batch never stalls the client thread's next append.
+ * Statuses go out on {@code ui}.
  */
 public final class EvidenceDelivery
 {
@@ -395,11 +399,9 @@ public final class EvidenceDelivery
 			+ "-byte batch limit";
 		try
 		{
-			synchronized (OfferObservationOutbox.LOCK)
-			{
-				outbox.appendDeadLetter(pass.partition.deadLetter, head, reason, clock.millis());
-				outbox.remove(pass.partition.outbox, Set.of(head.observation.eventId));
-			}
+			outbox.appendDeadLetters(pass.partition.deadLetter,
+				List.of(new OfferObservationOutbox.DeadLetter(head, reason, clock.millis())));
+			outbox.remove(pass.partition.outbox, Set.of(head.observation.eventId));
 		}
 		catch (IOException e)
 		{
@@ -471,63 +473,80 @@ public final class EvidenceDelivery
 			unresolved.put(event.eventId, event.reason);
 		}
 		Set<String> remove = new HashSet<>();
-		boolean storageFailed = false;
-		synchronized (OfferObservationOutbox.LOCK)
+		List<OfferObservationOutbox.UnresolvedRecord> keep = new ArrayList<>();
+		List<String> keepIds = new ArrayList<>();
+		for (String eventId : response.acknowledgedEventIds)
 		{
-			for (String eventId : response.acknowledgedEventIds)
+			OfferObservationOutbox.PendingEvent event = sent.get(eventId);
+			if (event == null)
 			{
-				OfferObservationOutbox.PendingEvent event = sent.get(eventId);
-				if (event == null)
-				{
-					continue;
-				}
-				String reason = unresolved.get(eventId);
-				if (reason != null)
-				{
-					try
-					{
-						outbox.appendUnresolved(pass.partition.unresolved, event, reason, now);
-					}
-					catch (IOException e)
-					{
-						log.warn("Failed to keep unresolved Offer observation {}; it stays queued: {}", eventId,
-							e.toString());
-						storageFailed = true;
-						continue;
-					}
-				}
+				continue;
+			}
+			String reason = unresolved.get(eventId);
+			if (reason == null)
+			{
 				remove.add(eventId);
+				continue;
 			}
-			for (OfferObservation.RejectedEvent rejected : response.rejectedEvents)
+			keep.add(new OfferObservationOutbox.UnresolvedRecord(event, reason, now));
+			keepIds.add(eventId);
+		}
+		List<OfferObservationOutbox.DeadLetter> letters = new ArrayList<>();
+		List<OfferObservation.RejectedEvent> letterEvents = new ArrayList<>();
+		for (OfferObservation.RejectedEvent rejected : response.rejectedEvents)
+		{
+			OfferObservationOutbox.PendingEvent event = sent.get(rejected.eventId);
+			if (event == null)
 			{
-				OfferObservationOutbox.PendingEvent event = sent.get(rejected.eventId);
-				if (event == null)
-				{
-					continue;
-				}
-				try
-				{
-					outbox.appendDeadLetter(pass.partition.deadLetter, event, rejected.reason, now);
-				}
-				catch (IOException e)
-				{
-					log.warn("Failed to dead-letter rejected Offer observation {}; it stays queued: {}",
-						rejected.eventId, e.toString());
-					storageFailed = true;
-					continue;
-				}
-				remove.add(rejected.eventId);
-				log.warn("Offer observation {} was permanently rejected: {}", rejected.eventId, rejected.reason);
+				continue;
 			}
+			letters.add(new OfferObservationOutbox.DeadLetter(event, rejected.reason, now));
+			letterEvents.add(rejected);
+		}
+		// The unresolved and dead-letter files are written by this thread alone, so
+		// their fsyncs run outside LOCK; the recorder never waits on them. Only the
+		// removal below takes it. A failed list write keeps all of that list's events.
+		boolean storageFailed = false;
+		if (!keep.isEmpty())
+		{
 			try
 			{
-				outbox.remove(pass.partition.outbox, remove);
+				outbox.appendUnresolved(pass.partition.unresolved, keep);
+				remove.addAll(keepIds);
 			}
 			catch (IOException e)
 			{
-				log.warn("Failed to remove acknowledged Offer observations; they stay queued: {}", e.toString());
-				return Outcome.STORAGE_FAILED;
+				log.warn("Failed to keep {} unresolved Offer observations; they stay queued: {}", keep.size(),
+					e.toString());
+				storageFailed = true;
 			}
+		}
+		if (!letters.isEmpty())
+		{
+			try
+			{
+				outbox.appendDeadLetters(pass.partition.deadLetter, letters);
+				for (OfferObservation.RejectedEvent rejected : letterEvents)
+				{
+					remove.add(rejected.eventId);
+					log.warn("Offer observation {} was permanently rejected: {}", rejected.eventId, rejected.reason);
+				}
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to dead-letter {} rejected Offer observations; they stay queued: {}",
+					letters.size(), e.toString());
+				storageFailed = true;
+			}
+		}
+		try
+		{
+			outbox.remove(pass.partition.outbox, remove);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to remove acknowledged Offer observations; they stay queued: {}", e.toString());
+			return Outcome.STORAGE_FAILED;
 		}
 		pass.resolvedAny |= !remove.isEmpty();
 		log.info("Offer observation batch: sent={}, offers={}, bytes={}, removed={}, unresolved={}, rejected={}",

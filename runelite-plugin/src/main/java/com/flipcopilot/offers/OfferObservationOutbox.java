@@ -28,6 +28,10 @@ import java.util.Set;
  * client thread performs durability-critical appends while a delivery thread,
  * through its own instance, reads batches and rewrites the queue without the
  * acknowledged events. An append can never land between that read and rewrite.
+ * The one exception is the unresolved and dead-letter files, which only a
+ * delivery thread writes: their list writes ({@link #appendUnresolved(Path,
+ * List)}, {@link #appendDeadLetters(Path, List)}) take no lock, so many fsyncs
+ * never hold up the recorder.
  */
 public class OfferObservationOutbox
 {
@@ -219,6 +223,39 @@ public class OfferObservationOutbox
 		}
 	}
 
+	/**
+	 * Keeps every record with one write and one force. Takes no {@link #LOCK}: the
+	 * unresolved file is written only by its partition's delivery thread, never by
+	 * the recorder, so a long list never holds up an append on the client thread.
+	 * A failure keeps nothing the caller may rely on; it keeps every event queued
+	 * and a retry may repeat records, which {@link #unresolvedEventIds} counts once.
+	 */
+	public void appendUnresolved(Path path, List<UnresolvedRecord> records) throws IOException
+	{
+		List<String> lines = new ArrayList<>(records.size());
+		for (UnresolvedRecord record : records)
+		{
+			lines.add(gson.toJson(record));
+		}
+		appendLines(path, lines);
+	}
+
+	/**
+	 * Writes every complete rejected event, each stamped with when this device gave
+	 * up on it, with one write and one force. Takes no {@link #LOCK}, for the same
+	 * reason as {@link #appendUnresolved(Path, List)}: only the delivery thread
+	 * writes the dead letter. A failure keeps every event queued.
+	 */
+	public void appendDeadLetters(Path path, List<DeadLetter> letters) throws IOException
+	{
+		List<String> lines = new ArrayList<>(letters.size());
+		for (DeadLetter letter : letters)
+		{
+			lines.add(gson.toJson(letter));
+		}
+		appendLines(path, lines);
+	}
+
 	/** The distinct event IDs kept as unresolved; a record repeated by a retry after a crash counts once. */
 	public Set<String> unresolvedEventIds(Path path) throws IOException
 	{
@@ -255,8 +292,22 @@ public class OfferObservationOutbox
 
 	private void appendLine(Path path, String json) throws IOException
 	{
+		appendLines(path, List.of(json));
+	}
+
+	private void appendLines(Path path, List<String> jsonLines) throws IOException
+	{
+		if (jsonLines.isEmpty())
+		{
+			return;
+		}
 		Files.createDirectories(path.getParent());
-		byte[] bytes = (json + "\n").getBytes(StandardCharsets.UTF_8);
+		StringBuilder text = new StringBuilder();
+		for (String json : jsonLines)
+		{
+			text.append(json).append('\n');
+		}
+		byte[] bytes = text.toString().getBytes(StandardCharsets.UTF_8);
 		try (FileChannel channel = FileChannel.open(path,
 			StandardOpenOption.CREATE, StandardOpenOption.APPEND, StandardOpenOption.WRITE))
 		{
@@ -410,6 +461,12 @@ public class OfferObservationOutbox
 		{
 			this.event = event;
 			this.reason = reason;
+		}
+
+		DeadLetter(PendingEvent event, String reason, long deadLetteredAtMs)
+		{
+			this(event, reason);
+			this.deadLetteredAtMs = deadLetteredAtMs;
 		}
 	}
 

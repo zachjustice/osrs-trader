@@ -365,6 +365,10 @@ server's real limits. Rules a change must keep:
 - Queue reads and rewrites hold `OfferObservationOutbox.LOCK`, which the
   recorder holds across an append and its sequence checkpoint, so an event
   appended while a batch is in flight is neither lost nor resent in that pass.
+  The unresolved and dead-letter files are written by the deliverer alone, each
+  acknowledgement's records as one list (one write, one force) outside the lock;
+  only removing resolved IDs takes it, so the client thread's next append never
+  waits on those fsyncs. A failed list write keeps all of that list's events.
 
 ## Thread rules
 

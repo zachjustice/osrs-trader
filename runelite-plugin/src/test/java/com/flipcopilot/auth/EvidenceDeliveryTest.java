@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -35,7 +36,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -43,6 +49,7 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -395,6 +402,76 @@ public class EvidenceDeliveryTest
 		assertEquals(Outcome.DELIVERED, pass().outcome());
 		assertTrue(queued().isEmpty());
 		assertEquals(1, Files.readAllLines(deadLetter).size());
+	}
+
+	@Test
+	public void aRecorderAppendDoesNotWaitForARejectedBatchBeingDeadLettered() throws Exception
+	{
+		recordOffers(1);
+		int rejectedCount = queued().size();
+		AtomicBoolean first = new AtomicBoolean(true);
+		h.server.respond(PATH, seen -> {
+			if (!first.getAndSet(false))
+			{
+				return new Reply(503, "{\"detail\":\"no\",\"code\":\"unavailable\"}");
+			}
+			Map<String, String> rejected = new HashMap<>();
+			eventIds(seen).forEach(id -> rejected.put(id, "sequence_reused"));
+			return answer(seen, List.of(), Map.of(), rejected);
+		});
+		// A named pipe holds the dead-letter write open until a reader arrives.
+		Path deadLetter = partition().resolve("offer-observations.dead-letter.jsonl");
+		boolean made;
+		try
+		{
+			made = new ProcessBuilder("mkfifo", deadLetter.toString()).start().waitFor() == 0;
+		}
+		catch (java.io.IOException e)
+		{
+			made = false;
+		}
+		Assume.assumeTrue("needs mkfifo", made);
+
+		AtomicReference<EvidenceDelivery.Status> ended = new AtomicReference<>();
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		Thread delivering = new Thread(() -> {
+			try
+			{
+				ended.set(pass());
+			}
+			catch (Throwable t)
+			{
+				failure.set(t);
+			}
+		});
+		delivering.setDaemon(true);
+		delivering.start();
+		long giveUp = System.nanoTime() + WAIT.toNanos();
+		while (Arrays.stream(delivering.getStackTrace()).noneMatch(f -> f.getMethodName().equals("appendLines")))
+		{
+			assertTrue("the dead-letter write never started", System.nanoTime() < giveUp && failure.get() == null);
+			Thread.sleep(5);
+		}
+
+		ExecutorService client = Executors.newSingleThreadExecutor();
+		try
+		{
+			Future<?> append = client.submit(() -> change(0, offer(GrandExchangeOfferState.BUYING, 600, 0, 10)));
+			append.get(10, TimeUnit.SECONDS);
+		}
+		finally
+		{
+			client.shutdown();
+		}
+
+		byte[] written = Files.readAllBytes(deadLetter);
+		delivering.join(WAIT.toMillis());
+		assertEquals(null, failure.get());
+		assertEquals(Outcome.RETRY, ended.get().outcome());
+		assertEquals("one write holds every rejected event", rejectedCount,
+			new String(written, StandardCharsets.UTF_8).split("\n").length);
+		assertEquals("only the appended event is left", 1, queued().size());
+		assertEquals(600, queued().get(0).parent.itemId);
 	}
 
 	@Test
