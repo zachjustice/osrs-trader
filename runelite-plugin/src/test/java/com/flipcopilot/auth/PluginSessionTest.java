@@ -212,6 +212,28 @@ public class PluginSessionTest
 		assertEquals("Bearer bearer-1", h.server.requests(OkHttpIdentityCheck.ME_PATH).get(1).authorization);
 	}
 
+	@Test
+	public void overlappingPersonalRepliesCannotApplyAfterA403ButA401StillSignsOut() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		SessionAuthorization forbidden = h.session.authorization();
+		SessionAuthorization successful = h.session.authorization();
+		SessionAuthorization unauthorized = h.session.authorization();
+
+		h.session.reportForbidden(forbidden);
+		h.settle();
+		assertEquals(Phase.PAUSED, h.last().phase());
+		assertFalse("the overlapping success must not apply", h.session.isCurrent(successful));
+		assertNull(h.session.authorization());
+
+		h.session.reportUnauthorized(unauthorized);
+		h.settle();
+		assertEquals("the overlapping 401 still clears the credential", Phase.RECONNECT_REQUIRED, h.last().phase());
+		assertEquals(Outcome.SIGNED_OUT, h.last().outcome());
+		assertNull(h.session.authorization());
+	}
+
 	// --- outcomes -------------------------------------------------------
 
 	@Test

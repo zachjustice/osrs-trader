@@ -16,6 +16,8 @@ import com.flipcopilot.ui.ConnectionCard.Content;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
 import org.junit.Test;
 
 /** What the Sidebar's session card says and offers in each state. */
@@ -129,6 +131,39 @@ public class ConnectionCardTest
 				String text = content.title + " " + (content.body == null ? "" : content.body);
 				assertTrue(phase + "/" + outcome + ": " + text, text.length() < 140);
 				assertFalse(text, text.matches(".*\\b(401|403|429|500|access_denied|invalid_grant|token)\\b.*"));
+			}
+		}
+	}
+
+	@Test
+	public void everyDisplayedBodyHasATooltipOnTheRenderedLabel()
+	{
+		ConnectionCard card = new ConnectionCard();
+		JLabel body = (JLabel) ((JPanel) card.getComponent(1)).getComponent(0);
+		for (Phase phase : Phase.values())
+		{
+			for (Outcome outcome : Outcome.values())
+			{
+				SessionView view = phase == Phase.INVALID_ORIGIN
+					? SessionViews.invalid("Use an https:// server address.")
+					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
+				if (phase == Phase.LOCAL || phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
+				{
+					view = SessionViews.of(phase, outcome);
+				}
+				Content content = ConnectionCard.describe(view);
+				card.show(view);
+				if (content.visible && content.body != null)
+				{
+					assertTrue(phase + "/" + outcome, body.isVisible());
+					assertEquals(phase + "/" + outcome,
+						PanelTheme.tooltip(ConnectionCard.escape(content.body)), body.getToolTipText());
+				}
+				else if (content.visible)
+				{
+					assertFalse(phase + "/" + outcome, body.isVisible());
+					assertNull(phase + "/" + outcome, body.getToolTipText());
+				}
 			}
 		}
 	}

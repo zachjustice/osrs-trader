@@ -525,7 +525,6 @@ public class FlipCopilotPanel extends PluginPanel
 		}
 	}
 
-	/** Labels the Skip button and the fill caption with their configured hotkeys; pass null for an unset keybind. */
 	/** Where the session card's buttons go. Each must hand its work off the EDT at once. */
 	public void setSessionActions(ConnectionCard.Actions actions)
 	{
@@ -541,6 +540,7 @@ public class FlipCopilotPanel extends PluginPanel
 		repaint();
 	}
 
+	/** Labels the Skip button and the fill caption with their configured hotkeys; pass null for an unset keybind. */
 	public void setHotkeys(@Nullable String skipKey, @Nullable String fillKey)
 	{
 		skipButton.setText(skipKey == null ? "Skip" : "Skip  " + skipKey);

@@ -31,7 +31,8 @@ public class ServerOriginTest
 			"javascript:alert(1)", "https://user@flip.example", "https://user:pw@flip.example",
 			"https://:pw@flip.example", "https://flip.example/?", "https://flip.example?q=1",
 			"https://flip.example/#", "https://flip.example#frag", "https://flip.example/prefix",
-			"https://flip.example//", "https://flip.example/./", "https://flip.example/%2F", "https://flip.example.",
+			"https://flip.example//", "https://flip.example/./", "https://flip.example/%2F",
+			"https://flip.example\\prefix", "https://flip.example.",
 			"https://flip example", "https://"})
 		{
 			try

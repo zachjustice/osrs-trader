@@ -36,6 +36,10 @@ public final class ServerOrigin
 	public static ServerOrigin parse(String raw)
 	{
 		String trimmed = raw == null ? "" : raw.trim();
+		if (trimmed.indexOf('\\') >= 0)
+		{
+			throw new IllegalArgumentException("Use only the scheme, host and port of the server address.");
+		}
 		int authority = trimmed.indexOf("://");
 		String scheme = authority < 0 ? "" : trimmed.substring(0, authority).toLowerCase(Locale.ROOT);
 		if (!scheme.equals("https") && !scheme.equals("http"))

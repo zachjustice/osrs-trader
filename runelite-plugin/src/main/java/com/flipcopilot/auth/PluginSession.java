@@ -222,12 +222,13 @@ public final class PluginSession
 		}
 	}
 
-	/** True while the session that issued {@code issued} is still the bound one. */
+	/** True while the session that issued {@code issued} is still connected and bound. */
 	public boolean isCurrent(SessionAuthorization issued)
 	{
 		synchronized (lock)
 		{
-			return issued != null && !shutDown && issued.generation() == generation && identity != null;
+			return issued != null && !shutDown && issued.generation() == generation
+				&& phase == SessionView.Phase.CONNECTED && identity != null;
 		}
 	}
 

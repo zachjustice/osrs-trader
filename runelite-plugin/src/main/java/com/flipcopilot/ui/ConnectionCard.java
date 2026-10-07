@@ -246,6 +246,7 @@ public final class ConnectionCard extends JPanel
 		}
 		title.setText(html(content.title));
 		body.setText(content.body == null ? "" : wrapped(content.body));
+		body.setToolTipText(content.body == null ? null : PanelTheme.tooltip(escape(content.body)));
 		body.setVisible(content.body != null);
 		account.setVisible(content.account != null);
 		device.setVisible(content.device != null);
