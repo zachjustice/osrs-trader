@@ -1,0 +1,482 @@
+package com.flipcopilot;
+
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.api.PersonalQuote;
+import com.flipcopilot.api.TransportException;
+import com.flipcopilot.auth.PluginSession;
+import com.flipcopilot.auth.SessionAuthorization;
+import java.io.IOException;
+import java.time.Clock;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import javax.annotation.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * The Account's on-demand Quotes over the Plugin session: {@code GET
+ * /api/quote/{item_id}} with the bearer {@link PluginSession} hands out. The
+ * Viewing item's Quote, the pinned item's reason and every in-game
+ * highlighter read through {@link #get}, which never blocks and never
+ * touches the game. Local mode (no Server address) never reaches this class.
+ *
+ * <b>Quota.</b> The server spends one allowance per Quote for an item its
+ * Snapshot does not hold: 30 a minute with burst 10 per Account. The plugin
+ * cannot tell which Quotes those are, so it stays inside the allowance for
+ * every one, in four ways:
+ * <ul>
+ * <li>A Quote is cached for {@link #TTL_MS} per item, horizon and live
+ * context (gold and free Slots), so a cache hit makes no call.</li>
+ * <li>Identical requests in flight are one call: a second {@link #get} for
+ * the same key waits for the first.</li>
+ * <li>Distinct items go out concurrently, but a local token bucket
+ * ({@link #BURST} tokens, one more every {@link #REFILL_MS}) caps the rate even
+ * when the live context changes under every item.</li>
+ * <li>A 429 suppresses every Quote call, for every item and every caller, for
+ * the server's {@code Retry-After}.</li>
+ * </ul>
+ * A request the bucket, the back-off or an earlier failure holds back is not
+ * queued: {@link #get} answers with the last good Quote and the next
+ * {@link #get} asks again once it may. A recurring view therefore refreshes at
+ * most once per {@link #TTL_MS}.
+ *
+ * <b>Last good.</b> While a Quote loads, is refused or has failed, {@link
+ * #get} keeps answering with the last good Quote for that item and horizon, so
+ * a 503 or a back-off never blanks a card. It returns null only when nothing
+ * good is known.
+ *
+ * <b>Isolation.</b> {@link #reset} drops the cache and every reply in flight
+ * (a tier change, or the Sidebar dropping its showing session). A change of
+ * bound Account, Linked device or origin seen by {@link #get} does the same.
+ * The shared Retry-After and token bucket belong to the origin and Account,
+ * so a Linked device change or a return to an earlier Account keeps its quota.
+ * A reply applies only if the epoch it was sent under and
+ * {@link PluginSession#isCurrent} still hold.
+ *
+ * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
+ * (Reconnect), 403 to {@link PluginSession#reportForbidden} (the session pauses,
+ * so {@link PluginSession#authorization} is null and no Quote goes out). 503, any
+ * other 5xx and a network failure keep the last good Quote, ask again after
+ * {@link #FAILURE_COOLDOWN_MS}, and call {@link Listener#onUnavailable} so the
+ * Sidebar shows the Offline notice. Any other refusal (an unknown item) is not
+ * asked again until the cache entry would have expired.
+ *
+ * <b>Threads.</b> {@link #get}, {@link #failed} and {@link #reset} are safe from
+ * any thread (the highlighters read on the client thread, the Sidebar on the
+ * EDT); all state is under one lock, and no call out runs while a reply
+ * waits for it. {@link Listener} calls run on the {@code ui} executor, after
+ * the state they report is in place. Nothing here reads the game client or
+ * touches a Grand Exchange prompt: a Quote only ever changes what the Sidebar
+ * and the highlighters show, and Fill and Focus stay direct-action-only
+ * (ADR-0004).
+ */
+public final class PersonalQuotes
+{
+	private static final Logger log = LoggerFactory.getLogger(PersonalQuotes.class);
+
+	/** How long a Quote answers without a new call. */
+	public static final long TTL_MS = 60_000;
+	/** The server's burst: this many Quotes may go out back to back. */
+	public static final int BURST = 10;
+	/** The server's rate, 30 a minute: one more token this often. */
+	public static final long REFILL_MS = 2_000;
+	/** After a 503, 5xx or network failure, the same Quote is not asked again for this long. */
+	public static final long FAILURE_COOLDOWN_MS = 15_000;
+	private static final long DEFAULT_RETRY_AFTER_SECONDS = 60;
+
+	/** Receives results on {@code ui}. */
+	public interface Listener
+	{
+		/** A reply was applied, or a call ended without one: draw again from {@link #get}. */
+		void onChanged();
+
+		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
+		void onUnavailable();
+
+		/** A successful Quote response makes the Quote transport available again. */
+		void onAvailable();
+	}
+
+	private final FlipApiClient api;
+	private final PluginSession session;
+	private final Executor ui;
+	private final Clock clock;
+	private final Listener listener;
+
+	private final Object lock = new Object();
+	private String binding;
+	/** Bumped by every reset; a reply sent under an older one is dropped. */
+	private long epoch;
+	private final Map<Key, Entry> entries = new HashMap<>();
+	private final Map<Slot, ItemQuote> lastGood = new HashMap<>();
+	private final Map<Key, Long> notBefore = new HashMap<>();
+	private final Set<Slot> failed = new HashSet<>();
+	private final Map<Key, Flight> inFlight = new HashMap<>();
+	private final Map<String, Quota> quotas = new HashMap<>();
+	private Quota quota;
+
+	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
+	{
+		this.api = api;
+		this.session = session;
+		this.ui = ui;
+		this.clock = clock;
+		this.listener = listener;
+	}
+
+	/**
+	 * The Quote for {@code itemId} under the live context, asking the server
+	 * when none is fresh and nothing holds the call back. Returns the fresh
+	 * Quote on a hit, else the last good one for this item and horizon, else
+	 * null. Null with no call as well when no Account is connected.
+	 */
+	@Nullable
+	public ItemQuote get(int itemId, int horizonMinutes, long gold, int slots)
+	{
+		SessionAuthorization auth = session.authorization();
+		if (auth == null)
+		{
+			return null;
+		}
+		Key key = new Key(itemId, horizonMinutes, gold, slots);
+		Slot slot = key.slot();
+		synchronized (lock)
+		{
+			bind(auth);
+			long now = clock.millis();
+			prune(now);
+			Entry hit = entries.get(key);
+			if (hit != null && now - hit.fetchedAtMs < TTL_MS)
+			{
+				return hit.quote;
+			}
+			ItemQuote fallback = lastGood.get(slot);
+			if (inFlight.containsKey(key) || now < quota.suppressedUntilMs || now < notBefore.getOrDefault(key, 0L)
+				|| !takeToken(now))
+			{
+				return fallback;
+			}
+			send(auth, key, now);
+			return fallback;
+		}
+	}
+
+	/** True when the last call for this item and horizon failed and no good Quote is known to show instead. */
+	public boolean failed(int itemId, int horizonMinutes)
+	{
+		Slot slot = new Slot(itemId, horizonMinutes);
+		synchronized (lock)
+		{
+			return failed.contains(slot) && !lastGood.containsKey(slot);
+		}
+	}
+
+	/** Drops every cached Quote and every reply in flight: a tier change, or the Sidebar's showing session ending. */
+	public void reset()
+	{
+		synchronized (lock)
+		{
+			dropCache();
+		}
+	}
+
+	// -- calls ----------------------------------------------------------------
+
+	private void send(SessionAuthorization auth, Key key, long now)
+	{
+		Flight flight = new Flight(epoch);
+		inFlight.put(key, flight);
+		try
+		{
+			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, key.gold, key.slots,
+				new FlipApiClient.PersonalQuoteCallback()
+				{
+					@Override
+					public void onSuccess(PersonalQuote quote)
+					{
+						received(auth, key, flight, quote);
+					}
+
+					@Override
+					public void onFailure(IOException e)
+					{
+						refused(auth, key, flight, e);
+					}
+				});
+		}
+		catch (IllegalArgumentException e)
+		{
+			// Gold or Slots outside what the server accepts: nothing to ask.
+			inFlight.remove(key);
+			notBefore.put(key, saturatingAdd(now, TTL_MS));
+			log.warn("personal quote not sent: {}", e.getMessage());
+		}
+	}
+
+	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote)
+	{
+		synchronized (lock)
+		{
+			if (!settle(key, flight, auth))
+			{
+				return;
+			}
+			ItemQuote item = ItemQuote.of(quote);
+			long now = clock.millis();
+			prune(now);
+			entries.put(key, new Entry(item, now));
+			lastGood.put(key.slot(), item);
+			failed.remove(key.slot());
+			notBefore.remove(key);
+		}
+		ui.execute(listener::onChanged);
+		ui.execute(listener::onAvailable);
+	}
+
+	private void refused(SessionAuthorization auth, Key key, Flight flight, IOException failure)
+	{
+		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
+		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
+		{
+			session.reportUnauthorized(auth);
+		}
+		else if (transport != null && transport.kind() == TransportException.Kind.SCOPE)
+		{
+			session.reportForbidden(auth);
+		}
+		boolean unreachable = false;
+		synchronized (lock)
+		{
+			if (!settle(key, flight, auth))
+			{
+				return;
+			}
+			long now = clock.millis();
+			if (transport == null)
+			{
+				unreachable = true;
+				holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
+			}
+			else
+			{
+				switch (transport.kind())
+				{
+					case RATE_LIMITED:
+						quota.suppressedUntilMs = Math.max(quota.suppressedUntilMs,
+							saturatingAdd(now, retryAfterMs(transport)));
+						break;
+					case UNAVAILABLE:
+					case SERVER:
+						unreachable = true;
+						holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
+						break;
+					case AUTHENTICATION:
+					case SCOPE:
+						// The session has stopped personal traffic; nothing more to ask.
+						break;
+					default:
+						log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
+						holdBack(key, saturatingAdd(now, TTL_MS));
+						break;
+				}
+			}
+		}
+		ui.execute(listener::onChanged);
+		if (unreachable)
+		{
+			ui.execute(listener::onUnavailable);
+		}
+	}
+
+	/** Ends a call's flight; false when its reply must be dropped (a reset, or the session moved on). */
+	private boolean settle(Key key, Flight flight, SessionAuthorization auth)
+	{
+		if (inFlight.get(key) != flight)
+		{
+			return false;
+		}
+		inFlight.remove(key);
+		return flight.epoch == epoch && session.isCurrent(auth);
+	}
+
+	private void holdBack(Key key, long untilMs)
+	{
+		notBefore.put(key, untilMs);
+		failed.add(key.slot());
+	}
+
+	private static long retryAfterMs(TransportException failure)
+	{
+		long seconds = failure.retryAfterSeconds() >= 0 ? failure.retryAfterSeconds() : DEFAULT_RETRY_AFTER_SECONDS;
+		return seconds > Long.MAX_VALUE / 1000 ? Long.MAX_VALUE : seconds * 1000;
+	}
+
+	private static long saturatingAdd(long start, long duration)
+	{
+		return duration > Long.MAX_VALUE - start ? Long.MAX_VALUE : start + duration;
+	}
+
+	// -- state ------------------------------------------------------------------
+
+	/** A new binding drops Quotes; the origin and Account retain their shared quota. */
+	private void bind(SessionAuthorization auth)
+	{
+		String now = auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+		if (Objects.equals(now, binding))
+		{
+			return;
+		}
+		boolean first = binding == null;
+		binding = now;
+		dropCache();
+		String account = auth.origin().url() + "|" + auth.identity().userId();
+		quota = quotas.computeIfAbsent(account, ignored -> new Quota(clock.millis()));
+		if (!first)
+		{
+			log.debug("personal quotes restarted for a new binding");
+		}
+	}
+
+	private void dropCache()
+	{
+		epoch++;
+		entries.clear();
+		lastGood.clear();
+		notBefore.clear();
+		failed.clear();
+		inFlight.clear();
+	}
+
+	private boolean takeToken(long now)
+	{
+		quota.tokens = Math.min(BURST, quota.tokens + (now - quota.tokensAtMs) / (double) REFILL_MS);
+		quota.tokensAtMs = now;
+		if (quota.tokens < 1)
+		{
+			return false;
+		}
+		quota.tokens -= 1;
+		return true;
+	}
+
+	/** Drops expired entries (the last good Quote of each item is kept apart), so a changing live context cannot grow the cache. */
+	private void prune(long now)
+	{
+		Iterator<Entry> it = entries.values().iterator();
+		while (it.hasNext())
+		{
+			if (now - it.next().fetchedAtMs >= TTL_MS)
+			{
+				it.remove();
+			}
+		}
+		notBefore.values().removeIf(until -> now >= until);
+	}
+
+	private static final class Quota
+	{
+		long suppressedUntilMs;
+		double tokens = BURST;
+		long tokensAtMs;
+
+		Quota(long now)
+		{
+			tokensAtMs = now;
+		}
+	}
+
+	// -- values -------------------------------------------------------------------
+
+	private static final class Slot
+	{
+		final int itemId;
+		final int horizonMinutes;
+
+		Slot(int itemId, int horizonMinutes)
+		{
+			this.itemId = itemId;
+			this.horizonMinutes = horizonMinutes;
+		}
+
+		@Override
+		public boolean equals(Object other)
+		{
+			return other instanceof Slot && ((Slot) other).itemId == itemId
+				&& ((Slot) other).horizonMinutes == horizonMinutes;
+		}
+
+		@Override
+		public int hashCode()
+		{
+			return Objects.hash(itemId, horizonMinutes);
+		}
+	}
+
+	/** One question: an item at a horizon under a gold and free-Slot context. The Account is the cache's binding. */
+	private static final class Key
+	{
+		final int itemId;
+		final int horizonMinutes;
+		final long gold;
+		final int slots;
+
+		Key(int itemId, int horizonMinutes, long gold, int slots)
+		{
+			this.itemId = itemId;
+			this.horizonMinutes = horizonMinutes;
+			this.gold = gold;
+			this.slots = slots;
+		}
+
+		Slot slot()
+		{
+			return new Slot(itemId, horizonMinutes);
+		}
+
+		@Override
+		public boolean equals(Object other)
+		{
+			if (!(other instanceof Key))
+			{
+				return false;
+			}
+			Key key = (Key) other;
+			return itemId == key.itemId && horizonMinutes == key.horizonMinutes && gold == key.gold
+				&& slots == key.slots;
+		}
+
+		@Override
+		public int hashCode()
+		{
+			return Objects.hash(itemId, horizonMinutes, gold, slots);
+		}
+	}
+
+	private static final class Entry
+	{
+		final ItemQuote quote;
+		final long fetchedAtMs;
+
+		Entry(ItemQuote quote, long fetchedAtMs)
+		{
+			this.quote = quote;
+			this.fetchedAtMs = fetchedAtMs;
+		}
+	}
+
+	private static final class Flight
+	{
+		final long epoch;
+
+		Flight(long epoch)
+		{
+			this.epoch = epoch;
+		}
+	}
+}

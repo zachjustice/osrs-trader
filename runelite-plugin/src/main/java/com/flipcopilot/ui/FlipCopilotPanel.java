@@ -102,7 +102,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 * evidence it is working.
 	 */
 	private final JLabel offlineNotice = new JLabel();
-	private boolean personalUnreachable;
+	private boolean recommendationsUnreachable;
+	private boolean quoteUnreachable;
 	private final JLabel decisionNotice = new JLabel();
 
 	/** The Plugin-session card and its holder, hidden in local mode. */
@@ -428,7 +429,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 */
 	public void showShortlistUnreachable()
 	{
-		personalUnreachable = false;
+		recommendationsUnreachable = false;
+		quoteUnreachable = false;
 		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
 			"The plugin cannot reach the flip server. Start the server with `flip web`. The numbers below get old."));
@@ -445,7 +447,19 @@ public class FlipCopilotPanel extends PluginPanel
 	 */
 	public void showPersonalUnreachable()
 	{
-		personalUnreachable = true;
+		recommendationsUnreachable = true;
+		showPersonalOfflineNotice();
+	}
+
+	/** A failed Quote keeps the shared notice visible until a Quote succeeds. */
+	public void showQuoteUnreachable()
+	{
+		quoteUnreachable = true;
+		showPersonalOfflineNotice();
+	}
+
+	private void showPersonalOfflineNotice()
+	{
 		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
 			"The Account server did not answer. The plugin will retry. The numbers below get old."));
@@ -456,10 +470,16 @@ public class FlipCopilotPanel extends PluginPanel
 		}
 	}
 
-	/** A current recommendation or a session reset ends the personal outage. */
+	/** A current recommendation or a session reset ends the Recommendations outage. */
 	public void clearPersonalUnreachable()
 	{
-		personalUnreachable = false;
+		recommendationsUnreachable = false;
+		setConnected(true);
+	}
+
+	public void clearQuoteUnreachable()
+	{
+		quoteUnreachable = false;
 		setConnected(true);
 	}
 
@@ -835,7 +855,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private void setConnected(boolean connected)
 	{
-		offlineNotice.setVisible(personalUnreachable || !connected);
+		offlineNotice.setVisible(recommendationsUnreachable || quoteUnreachable || !connected);
 	}
 
 	private void setIcon(int itemId)

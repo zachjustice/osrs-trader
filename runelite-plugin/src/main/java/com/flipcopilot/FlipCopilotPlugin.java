@@ -37,6 +37,7 @@ import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
+import java.time.Clock;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -271,6 +272,12 @@ public class FlipCopilotPlugin extends Plugin
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
 	private PersonalRecommendations personal;
+	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
+	// highlighters through QuoteCache); null until the session starts.
+	private PersonalQuotes personalQuotes;
+	// The pinned item whose Quote is being fetched because it dropped out of
+	// the newest answer; NO_ITEM once it is back in one or the pin moved.
+	private int personalPinQuoteItem = NO_ITEM;
 
 	// What the Sidebar's recommendations currently belong to: LOCAL_BINDING in
 	// local mode, "origin|account|device" while an Account is bound, null when
@@ -652,6 +659,7 @@ public class FlipCopilotPlugin extends Plugin
 		sessionWasConnected = false;
 		sessionPhase = SessionView.Phase.LOCAL;
 		startPersonalRecommendations();
+		startPersonalQuotes();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -767,6 +775,101 @@ public class FlipCopilotPlugin extends Plugin
 					}
 				}
 			});
+	}
+
+	/**
+	 * Builds the authenticated Quote path and routes {@link QuoteCache} through
+	 * it while a Server address is set. A reply redraws the Sidebar on the EDT.
+	 */
+	private void startPersonalQuotes()
+	{
+		personalQuotes = new PersonalQuotes(apiClient, pluginSession, SwingUtilities::invokeLater,
+			Clock.systemUTC(), new PersonalQuotes.Listener()
+			{
+				@Override
+				public void onChanged()
+				{
+					if (panel != null)
+					{
+						onPersonalQuoteChanged();
+					}
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					if (panel != null)
+					{
+						panel.showQuoteUnreachable();
+					}
+				}
+
+				@Override
+				public void onAvailable()
+				{
+					if (panel != null)
+					{
+						panel.clearQuoteUnreachable();
+					}
+				}
+			});
+		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
+		{
+			@Override
+			public boolean active()
+			{
+				return !localMode();
+			}
+
+			@Override
+			@Nullable
+			public ItemQuote quote(int itemId, int horizonMinutes)
+			{
+				return personalQuote(itemId, horizonMinutes);
+			}
+
+			@Override
+			public void clear()
+			{
+				PersonalQuotes quotes = personalQuotes;
+				if (quotes != null)
+				{
+					quotes.reset();
+				}
+			}
+		});
+	}
+
+	/**
+	 * The Account's Quote for {@code itemId} under what the game shows now
+	 * (coins and free Slots), asking the server when none is fresh. Null until
+	 * the first complete Grand Exchange and coin read after login, which are
+	 * never guessed, and until a Quote is known. Safe from the client thread
+	 * and the EDT: it only reads volatile fields and never blocks.
+	 */
+	@Nullable
+	private ItemQuote personalQuote(int itemId, int horizonMinutes)
+	{
+		PersonalQuotes quotes = personalQuotes;
+		Integer freeSlots = clientFreeSlots;
+		if (quotes == null || freeSlots == null || !goldKnown)
+		{
+			return null;
+		}
+		return quotes.get(itemId, horizonMinutes, currentGoldCount, freeSlots);
+	}
+
+	/** A Quote landed (or a call ended without one): redraw what depends on it. EDT-only. */
+	private void onPersonalQuoteChanged()
+	{
+		if (personalPinQuoteItem != NO_ITEM)
+		{
+			applyPersonalPinQuote(personalPinQuoteItem);
+		}
+		if (viewingItemId != NO_ITEM)
+		{
+			renderCurrentCandidate();
+		}
 	}
 
 	/**
@@ -934,10 +1037,12 @@ public class FlipCopilotPlugin extends Plugin
 		lastGeneratedAt = null;
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
+		personalPinQuoteItem = NO_ITEM;
 		quoteCache.clear();
 		if (panel != null)
 		{
 			panel.clearPersonalUnreachable();
+			panel.clearQuoteUnreachable();
 			panel.clearDecisionNotice();
 		}
 	}
@@ -1137,6 +1242,10 @@ public class FlipCopilotPlugin extends Plugin
 		lastGeneratedAt = generatedAt;
 
 		RecommendationSession.Outcome outcome = session.applyResponse(items, sourceId);
+		if (outcome != RecommendationSession.Outcome.DROPPED)
+		{
+			personalPinQuoteItem = NO_ITEM;
+		}
 		if (outcome == RecommendationSession.Outcome.DROPPED)
 		{
 			// Change 4: never remove the card. Its last known numbers stay
@@ -1167,7 +1276,7 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		if (!localMode())
 		{
-			// The authenticated Quote is a later ticket; the loopback one is not this Account's.
+			applyPersonalPinQuote(itemId);
 			return;
 		}
 		final long requested = session.generation();
@@ -1197,6 +1306,27 @@ public class FlipCopilotPlugin extends Plugin
 				// fetchViewingItemQuote's onFailure below).
 			}
 		});
+	}
+
+	/**
+	 * The pinned item's Quote over the Plugin session: the last good one at once
+	 * when it is known, and again whenever a call lands (onPersonalQuoteChanged).
+	 * Nothing is applied once the pin moved on. EDT-only.
+	 */
+	private void applyPersonalPinQuote(int itemId)
+	{
+		if (itemId != session.pinnedItemId())
+		{
+			personalPinQuoteItem = NO_ITEM;
+			return;
+		}
+		personalPinQuoteItem = itemId;
+		ItemQuote quote = personalQuote(itemId, tradeHorizonTier.minutes());
+		if (quote != null)
+		{
+			session.applyPinQuote(itemId, quote);
+			renderCurrentCandidate();
+		}
 	}
 
 	/**
@@ -1634,8 +1764,7 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		if (!localMode())
 		{
-			// The authenticated Quote is a later ticket; the loopback one is not this Account's.
-			viewingItemQuoteFailed = true;
+			refreshPersonalViewingQuote(itemId);
 			SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			return;
 		}
@@ -1686,6 +1815,32 @@ public class FlipCopilotPlugin extends Plugin
 				});
 			}
 		});
+	}
+
+	/**
+	 * Takes the Viewing item's Quote from the Plugin session: the fresh one, the
+	 * last good one while it refreshes or after a failure, or "failed" when
+	 * nothing good is known. Asking again is cheap: the session answers from its
+	 * 60-second cache, so each redraw may call this and a shown view still
+	 * refreshes at most once a minute. Safe from the client thread and the EDT.
+	 */
+	private void refreshPersonalViewingQuote(int itemId)
+	{
+		int horizon = tradeHorizonTier.minutes();
+		ItemQuote quote = personalQuote(itemId, horizon);
+		if (itemId != viewingItemId)
+		{
+			return;
+		}
+		if (quote != null)
+		{
+			viewingItemQuote = quote;
+			viewingItemQuoteFailed = false;
+		}
+		else if (personalQuotes != null && personalQuotes.failed(itemId, horizon))
+		{
+			viewingItemQuoteFailed = true;
+		}
 	}
 
 	/** buy/sell/qty for whatever's actually open in the offer screen right now, or null if neither a matched shortlist candidate nor a viewing quote has one. */
@@ -1925,6 +2080,10 @@ public class FlipCopilotPlugin extends Plugin
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
+			if (matched == null && !localMode())
+			{
+				refreshPersonalViewingQuote(viewingItemId);
+			}
 			if (matched != null)
 			{
 				panel.showViewingCandidate(matched);
@@ -1983,6 +2142,12 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			personal.reset();
 			personal = null;
+		}
+		quoteCache.setPersonalSource(null);
+		if (personalQuotes != null)
+		{
+			personalQuotes.reset();
+			personalQuotes = null;
 		}
 		if (pluginSession != null)
 		{

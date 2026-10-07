@@ -158,7 +158,7 @@ polls `flip web` every 12 seconds for live recommendations.
 **Authenticated transport.** `FlipApiClient`'s `PluginCredential` overloads
 speak the authenticated contracts beside the loopback ones above, which
 the running plugin uses for Recommendations and Decisions once a Server
-address is set (`PersonalRecommendations`, below); its other calls still use
+address is set (`PersonalRecommendations` and `PersonalQuotes`, below); its other calls still use
 the loopback ones until later #11 tickets move them:
 
 - `fetchRecommendations(credential, RecommendationPoll, cb)` POSTs the strict
@@ -219,9 +219,10 @@ the invariants. Rules a change must keep:
 **Plugin session.** `auth/PluginSession` wraps `BrowserAuthorization` in the
 session lifecycle every personal API consumer will use. The **Server address**
 setting (`serverOrigin`) selects it: empty keeps the host/port local mode
-exactly as it was. With an address set, only the Recommendations poll and
-Decisions go through the session (`PersonalRecommendations`, below); the other
-loopback calls above run either way until later #11 tickets move them.
+exactly as it was. With an address set, only the Recommendations poll,
+Decisions and Quotes go through the session (`PersonalRecommendations` and
+`PersonalQuotes`, below); the other loopback calls above run either way until
+later #11 tickets move them.
 Rules a change must keep:
 
 - `ServerOrigin` is the only origin rule: https, or explicit http on
@@ -290,11 +291,41 @@ it through `SessionHarness`. Rules a change must keep:
   drops the showing session (`resetShownRecommendations`, driven by
   `bindingOf`). A Connect in progress changes nothing until another Account
   binds.
-- The pinned and viewing quotes are not fetched in a Plugin session yet: the
-  authenticated Quote is a later ticket and the loopback one is not the
-  Account's.
+- The pinned and viewing quotes come from `PersonalQuotes` (below), never from
+  the loopback one, which is not the Account's.
 - Nothing here reads the game client or touches a Grand Exchange prompt. Fill
   and Focus stay direct-action-only (ADR-0004).
+
+**Personal Quotes.** `PersonalQuotes` is the only caller of `GET
+/api/quote/{item_id}` with the session's bearer. With a Server address set,
+`QuoteCache` (the in-game highlighters and the shifted-offer overlay) reads
+through it (`QuoteCache.PersonalSource`), and so do the Viewing item's and the
+pinned item's Quotes in `FlipCopilotPlugin`; with none set the loopback path
+is unchanged. `PersonalQuotesTest` drives it through `SessionHarness` with a
+hand-moved clock. Rules a change must keep:
+
+- The request carries `horizon`, `gold` and `slots` from the game (coins and
+  free Slots, never guessed: nothing goes out until the first complete read
+  after login) and the bearer. It never carries an owner.
+- A Quote is cached 60 seconds per item, horizon, gold and slots (the Account
+  is the cache's binding). A hit makes no call and identical requests in
+  flight are one call. Distinct items go out concurrently. A shown view asks on
+  every redraw and so refreshes at most once a minute.
+- The server's allowance is 30 a minute, burst 10, per Account, and the plugin
+  cannot tell which Quotes spend it. A local token bucket (`BURST`,
+  `REFILL_MS`) keeps a changing live context inside it; a request it holds
+  back is not queued, the next `get` asks again.
+- A 429 suppresses every Quote call, for every item, for `Retry-After` (60
+  seconds when absent). A 503, other 5xx or network failure keeps the last good
+  Quote for that item and horizon, waits `FAILURE_COOLDOWN_MS` and shows the
+  Offline notice; any other refusal (404) waits out the cache window. 401 goes
+  to `reportUnauthorized`, 403 to `reportForbidden` (no more Quotes until the
+  session resumes).
+- `reset()` (a tier change, or `resetShownRecommendations`) drops the cache and
+  every reply in flight. A change of Account, Linked device or origin seen by
+  `get` does the same and also forgets the back-off and the bucket. A reply
+  applies only under the epoch and `PluginSession.isCurrent` it was sent under.
+- A Quote never reads the game client or touches a Grand Exchange prompt.
 
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and

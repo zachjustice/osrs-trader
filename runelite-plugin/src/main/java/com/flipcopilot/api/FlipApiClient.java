@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.Dispatcher;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -37,6 +38,7 @@ import okhttp3.ResponseBody;
 public class FlipApiClient
 {
 	private final OkHttpClient httpClient;
+	private final OkHttpClient authenticatedClient;
 	private final Gson gson;
 	private final FlipCopilotConfig config;
 
@@ -44,6 +46,18 @@ public class FlipApiClient
 	public FlipApiClient(OkHttpClient httpClient, Gson gson, FlipCopilotConfig config)
 	{
 		this.httpClient = httpClient;
+		if (httpClient == null)
+		{
+			// Test doubles override the network methods and have no transport.
+			this.authenticatedClient = null;
+		}
+		else
+		{
+			Dispatcher authenticatedDispatcher = new Dispatcher();
+			authenticatedDispatcher.setMaxRequestsPerHost(8);
+			this.authenticatedClient = httpClient.newBuilder().dispatcher(authenticatedDispatcher)
+				.followRedirects(false).followSslRedirects(false).build();
+		}
 		this.gson = gson;
 		this.config = config;
 	}
@@ -494,9 +508,7 @@ public class FlipApiClient
 		{
 			builder.post(RequestBody.create(MediaType.get("application/json; charset=utf-8"), jsonBody));
 		}
-		OkHttpClient client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build();
-
-		client.newCall(builder.build()).enqueue(new Callback()
+		authenticatedClient.newCall(builder.build()).enqueue(new Callback()
 		{
 			@Override
 			public void onFailure(Call call, IOException e)
@@ -609,7 +621,11 @@ public class FlipApiClient
 		{
 			try
 			{
-				retryAfter = Math.max(0, Long.parseLong(header.trim()));
+				retryAfter = Long.parseLong(header.trim());
+				if (retryAfter < 0)
+				{
+					retryAfter = -1;
+				}
 			}
 			catch (NumberFormatException ignored)
 			{
