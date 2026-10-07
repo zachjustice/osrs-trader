@@ -57,6 +57,18 @@ public class OfferTrackerTest
 		return new FakeOffer(state, itemId, price, qtySold, qtyTotal);
 	}
 
+	// The array the client holds while logging in or just after a world hop,
+	// before it resends the Grand Exchange slots.
+	private static GrandExchangeOffer[] clearedSlots()
+	{
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+		for (int slot = 0; slot < offers.length; slot++)
+		{
+			offers[slot] = offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0);
+		}
+		return offers;
+	}
+
 	@Test
 	public void connectedCharacterRecordsCumulativeEvidenceAndDepartureWithoutLegacyWrites() throws Exception
 	{
@@ -212,10 +224,12 @@ public class OfferTrackerTest
 		assertEquals(1, new OfferObservationOutbox().readAll(outbox).size());
 		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
 			Files.readString(outbox.getParent().resolve("offers.json")), com.google.gson.JsonObject.class);
-		assertEquals(0, snapshot.getAsJsonObject("slot_occupants").size());
+		// An EMPTY login slot is a placeholder, so the occupant stays until the slot's real state arrives.
+		assertEquals(oldUuid, snapshot.getAsJsonObject("slot_occupants").get("0").getAsString());
 		assertEquals(oldUuid, snapshot.getAsJsonArray("offers").get(0).getAsJsonObject()
 			.getAsJsonObject("parent").get("uuid").getAsString());
 		assertFalse(snapshot.getAsJsonArray("offers").get(0).getAsJsonObject().get("departed").getAsBoolean());
+		assertFalse(snapshot.getAsJsonArray("offers").get(0).getAsJsonObject().has("unconfirmed"));
 
 		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
@@ -253,6 +267,89 @@ public class OfferTrackerTest
 		assertEquals(List.of("posted", "snapshot"), events.stream()
 			.map(e -> e.observation.kind).collect(java.util.stream.Collectors.toList()));
 		assertEquals("adopted", events.get(1).parent.origin);
+		assertFalse(oldUuid.equals(events.get(1).parent.uuid));
+	}
+
+	@Test
+	public void authenticatedRelogWithClearedLoginSlotsKeepsTheResentOfferUuid() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.characterLogin("Character A", clearedSlots());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
+
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		restarted.configureAuthenticated(root);
+		restarted.connected("https://example.com", "account-a", "device-a");
+		restarted.characterLogin("Character A", clearedSlots());
+		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
+		assertEquals(1, new OfferObservationOutbox().readAll(outbox).size());
+
+		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10), false);
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "fill_change"), events.stream()
+			.map(e -> e.observation.kind).collect(java.util.stream.Collectors.toList()));
+		assertEquals(uuid, events.get(1).parent.uuid);
+		assertEquals("posted", events.get(1).parent.origin);
+		assertEquals(1, events.get(1).observation.offerSeq);
+	}
+
+	@Test
+	public void authenticatedPollOfClearedSlotsAfterWorldHopRecordsNothing() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.characterLogin("Character A", clearedSlots());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
+
+		tracker.onClockTick(1_000L, clearedSlots());
+		assertEquals(1, new OfferObservationOutbox().readAll(outbox).size());
+
+		GrandExchangeOffer[] resent = clearedSlots();
+		resent[0] = offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10);
+		tracker.onClockTick(1_600L, resent);
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "fill_change"), events.stream()
+			.map(e -> e.observation.kind).collect(java.util.stream.Collectors.toList()));
+		assertEquals(uuid, events.get(1).parent.uuid);
+		assertEquals(1, events.get(1).observation.offerSeq);
+	}
+
+	@Test
+	public void authenticatedEmptyCallbackRetiresUnconfirmedOccupantWithoutDeparture() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.characterLogin("Character A", clearedSlots());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		String oldUuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
+
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		restarted.configureAuthenticated(root);
+		restarted.connected("https://example.com", "account-a", "device-a");
+		restarted.characterLogin("Character A", clearedSlots());
+		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertEquals(1, new OfferObservationOutbox().readAll(outbox).size());
+		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
+			Files.readString(outbox.getParent().resolve("offers.json")), com.google.gson.JsonObject.class);
+		assertEquals(0, snapshot.getAsJsonObject("slot_occupants").size());
+		assertFalse(snapshot.getAsJsonArray("offers").get(0).getAsJsonObject().get("departed").getAsBoolean());
+
+		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "posted"), events.stream()
+			.map(e -> e.observation.kind).collect(java.util.stream.Collectors.toList()));
+		assertEquals("posted", events.get(1).parent.origin);
 		assertFalse(oldUuid.equals(events.get(1).parent.uuid));
 	}
 

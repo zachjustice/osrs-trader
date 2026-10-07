@@ -30,6 +30,12 @@ import net.runelite.api.GrandExchangeOfferState;
  * chosen before opening a personal file. The JSONL event is the durable source
  * of each Offer's latest cumulative state and departure; sequence checkpoints
  * are recovered from those events after an interrupted write.
+ *
+ * <p>EMPTY is slot evidence only when a live offer callback delivers it. The
+ * client clears its slots while logging in or hopping and resends them over
+ * the next ticks, so an EMPTY login slot or polled slot says nothing about the
+ * Offer that was there. A recovered occupant the login did not show stays
+ * unconfirmed until the slot's first real state keeps or retires it.
  */
 final class PartitionedOfferEvidence
 {
@@ -189,24 +195,24 @@ final class PartitionedOfferEvidence
 		return true;
 	}
 
-	/** Login slots describe current occupancy, not a departure or placement observed live. */
+	/**
+	 * Login slots describe current occupancy, not a departure or placement
+	 * observed live. A missing or EMPTY login slot is usually a placeholder
+	 * the client has not refilled yet, so it leaves the recovered occupant
+	 * unconfirmed instead of dropping it.
+	 */
 	private void baselineSlots(GrandExchangeOffer[] offers)
 	{
-		if (offers == null)
-		{
-			slots.clear();
-			return;
-		}
 		slots.entrySet().removeIf(entry ->
 		{
 			int slot = entry.getKey();
-			GrandExchangeOffer offer = slot < offers.length ? offers[slot] : null;
-			if (offer == null || !activeOrTerminal(offer.getState()))
+			GrandExchangeOffer offer = offers != null && slot < offers.length ? offers[slot] : null;
+			if (offer == null || offer.getState() == GrandExchangeOfferState.EMPTY)
 			{
-				return true;
+				entry.getValue().unconfirmed = true;
+				return false;
 			}
-			KnownOffer known = entry.getValue();
-			return !known.matches(offer, offer.getState()) || (known.terminal && !terminal(offer.getState()));
+			return !activeOrTerminal(offer.getState()) || !entry.getValue().continuedBy(offer, offer.getState());
 		});
 	}
 
@@ -240,7 +246,27 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		GrandExchangeOfferState state = offer.getState();
+		if (state != GrandExchangeOfferState.EMPTY && !activeOrTerminal(state))
+		{
+			return;
+		}
 		KnownOffer old = slots.get(slot);
+		boolean retired = false;
+		if (old != null && old.unconfirmed)
+		{
+			if (state != GrandExchangeOfferState.EMPTY && old.continuedBy(offer, state))
+			{
+				old.unconfirmed = false;
+			}
+			else
+			{
+				// It may have left while nothing watched, so no departure
+				// is claimed for it.
+				slots.remove(slot);
+				old = null;
+				retired = true;
+			}
+		}
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			if (old != null && !old.departed)
@@ -252,16 +278,15 @@ final class PartitionedOfferEvidence
 				slots.remove(slot);
 				writeSnapshot();
 			}
+			else if (retired)
+			{
+				writeSnapshot();
+			}
 			seenEmpty.add(slot);
 			return;
 		}
-		if (!activeOrTerminal(state))
-		{
-			return;
-		}
 		boolean terminal = terminal(state);
-		boolean replacement = old != null && !old.departed
-			&& (!old.matches(offer, state) || (old.terminal && !terminal));
+		boolean replacement = old != null && !old.departed && !old.continuedBy(offer, state);
 		if (replacement)
 		{
 			record(old.parent, OfferObservation.KIND_DEPARTED, atMs);
@@ -271,7 +296,7 @@ final class PartitionedOfferEvidence
 		}
 		if (old == null || old.departed)
 		{
-			boolean posted = !adopted && !replacement && seenEmpty.remove(slot);
+			boolean posted = !adopted && !replacement && !retired && seenEmpty.remove(slot);
 			OfferObservation.ParentOffer parent = parent(UUID.randomUUID().toString(),
 				posted ? OfferObservation.ORIGIN_POSTED : OfferObservation.ORIGIN_ADOPTED,
 				posted ? atMs : null, slot, offer, state, atMs);
@@ -635,6 +660,8 @@ final class PartitionedOfferEvidence
 		@SerializedName("offer_seq")
 		long offerSeq;
 		final boolean terminal;
+		// Recovered at login but not shown by the login slot; never stored.
+		transient boolean unconfirmed;
 
 		KnownOffer(OfferObservation.ParentOffer parent, boolean departed, long offerSeq)
 		{
@@ -649,6 +676,12 @@ final class PartitionedOfferEvidence
 		{
 			return parent.itemId == offer.getItemId() && parent.buy == buy(state)
 				&& parent.price == offer.getPrice() && parent.qtyTotal == offer.getTotalQuantity();
+		}
+
+		/** The slot still holds this Offer: a terminal Offer never becomes active again. */
+		boolean continuedBy(GrandExchangeOffer offer, GrandExchangeOfferState state)
+		{
+			return matches(offer, state) && (!terminal || PartitionedOfferEvidence.terminal(state));
 		}
 
 		boolean sameCumulative(GrandExchangeOffer offer, GrandExchangeOfferState state)

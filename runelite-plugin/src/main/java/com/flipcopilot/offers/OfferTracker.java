@@ -745,7 +745,12 @@ public class OfferTracker
 			{
 				for (int slot = 0; slot < offers.length; slot++)
 				{
-					handleOfferChangeAt(slot, offers[slot], false, nowMs);
+					// A polled EMPTY may be the cleared array of a login or
+					// world hop; only a live callback reports a slot emptied.
+					if (offers[slot] != null && offers[slot].getState() != GrandExchangeOfferState.EMPTY)
+					{
+						handleOfferChangeAt(slot, offers[slot], false, nowMs);
+					}
 				}
 			}
 			return;
