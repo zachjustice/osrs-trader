@@ -114,6 +114,7 @@ func TestPluginLedgerRoutesRefuseBadCredentialsAndAmbiguity(t *testing.T) {
 		t.Fatal("no Browser session cookie after login")
 	}
 	for _, path := range []string{"/api/last-buy/5", "/api/flips"} {
+		var unknownTokenBody []byte
 		for name, authorization := range map[string]string{
 			"missing":   "",
 			"malformed": "Bearer short",
@@ -128,6 +129,9 @@ func TestPluginLedgerRoutesRefuseBadCredentialsAndAmbiguity(t *testing.T) {
 			if rr.Code != http.StatusUnauthorized || decode[errorBody](t, rr.Body.Bytes()).Code != "authentication_required" {
 				t.Errorf("%s %s = %d: %s, want the usual 401", path, name, rr.Code, rr.Body.String())
 			}
+			if name == "unknown" {
+				unknownTokenBody = rr.Body.Bytes()
+			}
 		}
 
 		req := pluginRequest(http.MethodGet, path, nil, token)
@@ -137,6 +141,20 @@ func TestPluginLedgerRoutesRefuseBadCredentialsAndAmbiguity(t *testing.T) {
 		if rr.Code != http.StatusBadRequest || decode[errorBody](t, rr.Body.Bytes()).Code != "ambiguous_credentials" {
 			t.Errorf("%s cookie+bearer = %d: %s, want 400 ambiguous_credentials", path, rr.Code, rr.Body.String())
 		}
+
+		// Expired token returns the same 401 as unknown.
+		expiredToken := issuePluginBearer(t, s, a, "trades:read")
+		if _, err := openJournalFile(t, s.journalPath).Exec(`UPDATE plugin_access_tokens SET expires_at_ms = created_at_ms WHERE user_id = ?`, string(ledgerOwnerA)); err != nil {
+			t.Fatal(err)
+		}
+		rr = getLedgerAsPlugin(s, expiredToken, path)
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("%s expired token = %d, want 401", path, rr.Code)
+		}
+		if string(rr.Body.Bytes()) != string(unknownTokenBody) {
+			t.Errorf("%s expired token body = %q, want %q (same as unknown)", path, rr.Body.String(), string(unknownTokenBody))
+		}
+		token = issuePluginBearer(t, s, a, "trades:read")
 
 		// Revocation takes effect on the very next request.
 		if _, err := openJournalFile(t, s.journalPath).Exec(`UPDATE plugin_sessions SET revoked_at_ms = 1 WHERE user_id = ?`, string(ledgerOwnerA)); err != nil {
