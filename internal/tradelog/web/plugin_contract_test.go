@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
 func pluginContractFixture(t *testing.T, name string) string {
@@ -167,6 +168,15 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
 		Rejected: stringp("history too sparse"), RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 11_000,
 	})
+	assertSameJSON(t, "last-buy-response.json", lastBuyResponse{ItemID: 554, LastBuyPrice: int64p(4)})
+	assertSameJSON(t, "last-buy-response-never-bought.json", lastBuyResponse{ItemID: 561})
+	buyPosted, buyDone := int64(1_787_273_000_000), int64(1_787_273_100_000)
+	assertSameJSON(t, "flips-response.json", matching.Summarize([]matching.MatchedLot{
+		{ItemID: 554, ItemName: "Fire rune", Qty: 1000, BuyPrice: 4, SellPrice: 7, BuyPostedAtMs: &buyPosted,
+			BuyCompletedAtMs: &buyDone, SellCompletedAtMs: 1_787_276_600_000, BuyUUID: "buy-1", SellUUID: "sell-1"},
+		{ItemID: 561, ItemName: "Nature rune", Qty: 10, BuyPrice: 100, SellPrice: 110,
+			SellCompletedAtMs: 1_787_276_700_000, BuyUUID: "buy-2", SellUUID: "sell-2"},
+	}))
 	assertSameJSON(t, "decision-response.json", decisionResponse{Recorded: true})
 	assertSameJSON(t, "error-response.json", errorBody{
 		Detail: "This Idempotency-Key already answered a different request; use a new key for new inputs.",

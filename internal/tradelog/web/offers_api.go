@@ -139,10 +139,11 @@ type lastBuyResponse struct {
 }
 
 // @Summary      Get the caller's last recorded buy price for an item
-// @Description  Verified Browser. Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.
 // @Tags         offers
 // @Produce      json
 // @Security     BrowserSession
+// @Security     PluginBearer
 // @Param        item_id  path      int  true  "Item id (positive integer)"
 // @Success      200      {object}  LastBuyDoc
 // @Failure      400      {object}  errorBody
@@ -356,7 +357,8 @@ func decodeOverrideBody(r *http.Request) (override *string, status int, detail s
 // a successful ledger response. Raw Handler tests inject a Principal without
 // sessionLoadMiddleware; they exercise handler behavior, not session lifecycle.
 func (s *Server) refreshLedgerSession(r *http.Request, w http.ResponseWriter) {
-	if !sessionLoaded(r.Context()) {
+	// A bearer request has no Browser session to advance.
+	if _, plugin := pluginAuthFromContext(r.Context()); plugin || !sessionLoaded(r.Context()) {
 		return
 	}
 	if err := s.commitSession(r.Context(), w); err != nil {
