@@ -21,6 +21,37 @@ public class OfferObservationOutboxTest
 	public TemporaryFolder tmp = new TemporaryFolder();
 
 	@Test
+	public void unsupportedWindowsDirectorySyncDoesNotFailAnOutboxWrite() throws Exception
+	{
+		Path directory = tmp.getRoot().toPath();
+		OfferObservationOutbox.forceDirectory(directory, true, path ->
+		{
+			throw new IOException("directory channels are unsupported");
+		});
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = directory.resolve("outbox.jsonl");
+		outbox.append(path, pending("after-directory-sync"));
+		assertEquals("after-directory-sync", outbox.readAll(path).get(0).observation.eventId);
+	}
+
+	@Test
+	public void directorySyncFailureStillSurfacesOnSupportedPlatforms() throws Exception
+	{
+		try
+		{
+			OfferObservationOutbox.forceDirectory(tmp.getRoot().toPath(), false, path ->
+			{
+				throw new IOException("disk failure");
+			});
+			fail("directory sync failure should remain visible");
+		}
+		catch (IOException expected)
+		{
+			assertEquals("disk failure", expected.getMessage());
+		}
+	}
+
+	@Test
 	public void incompleteFinalWriteIsDiscardedWhileTheDurablePrefixRemainsReplayable() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox();

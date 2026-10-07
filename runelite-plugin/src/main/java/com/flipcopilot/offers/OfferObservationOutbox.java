@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -236,6 +237,34 @@ public class OfferObservationOutbox
 	}
 
 	static void forceDirectory(Path directory) throws IOException
+	{
+		forceDirectory(directory, System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows"),
+			OfferObservationOutbox::forceDirectoryChannel);
+	}
+
+	@FunctionalInterface
+	interface DirectorySync
+	{
+		void force(Path directory) throws IOException;
+	}
+
+	/** Windows cannot open directories as FileChannels; file contents are still fsynced by callers. */
+	static void forceDirectory(Path directory, boolean windows, DirectorySync sync) throws IOException
+	{
+		try
+		{
+			sync.force(directory);
+		}
+		catch (IOException | UnsupportedOperationException e)
+		{
+			if (!windows)
+			{
+				throw e;
+			}
+		}
+	}
+
+	private static void forceDirectoryChannel(Path directory) throws IOException
 	{
 		try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ))
 		{

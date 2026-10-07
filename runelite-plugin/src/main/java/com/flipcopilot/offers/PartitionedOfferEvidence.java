@@ -183,16 +183,31 @@ final class PartitionedOfferEvidence
 		outboxPath = selectedOutbox;
 		sequencePath = selectedSequences;
 		snapshotPath = selectedSnapshot;
+		baselineSlots(offers);
 		writeSnapshot();
 		mismatch = false;
-		if (offers != null)
-		{
-			for (int slot = 0; slot < offers.length; slot++)
-			{
-				observe(slot, offers[slot], true, System.currentTimeMillis());
-			}
-		}
 		return true;
+	}
+
+	/** Login slots describe current occupancy, not a departure or placement observed live. */
+	private void baselineSlots(GrandExchangeOffer[] offers)
+	{
+		if (offers == null)
+		{
+			slots.clear();
+			return;
+		}
+		slots.entrySet().removeIf(entry ->
+		{
+			int slot = entry.getKey();
+			GrandExchangeOffer offer = slot < offers.length ? offers[slot] : null;
+			if (offer == null || !activeOrTerminal(offer.getState()))
+			{
+				return true;
+			}
+			KnownOffer known = entry.getValue();
+			return !known.matches(offer, offer.getState()) || (known.terminal && !terminal(offer.getState()));
+		});
 	}
 
 	void logout()
@@ -260,7 +275,17 @@ final class PartitionedOfferEvidence
 			OfferObservation.ParentOffer parent = parent(UUID.randomUUID().toString(),
 				posted ? OfferObservation.ORIGIN_POSTED : OfferObservation.ORIGIN_ADOPTED,
 				posted ? atMs : null, slot, offer, state, atMs);
-			record(parent, posted ? "posted" : terminal ? "terminal" : "snapshot", atMs);
+			if (posted && terminal)
+			{
+				GrandExchangeOfferState openState = buy(state)
+					? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
+				record(parent(parent.uuid, parent.origin, parent.postedAtMs, slot, offer, openState, atMs),
+					"posted", atMs);
+			}
+			else
+			{
+				record(parent, posted ? "posted" : terminal ? "terminal" : "snapshot", atMs);
+			}
 			if (posted && terminal)
 			{
 				record(parent, "terminal", atMs);
