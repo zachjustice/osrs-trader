@@ -152,6 +152,17 @@ sell side's.
 **Last buy price.** See `CONTEXT.md`. Used to compute the sell-side
 break-even price.
 
+With a Server address set, `LastBuyPriceCache` and the Stats card read
+through `PersonalPortfolio`: `GET /api/last-buy/{item_id}` and `GET /api/flips`
+(no query) with the session bearer and nothing that names an owner. Prices
+are cached until a reset or a buy the client saw complete; the Flips reply
+becomes the `StatsLedger`, so a Stats range still makes no request. An
+Account, Linked device or origin change clears both and drops replies in
+flight. 401 goes to Reconnect, 403 pauses, and 503, 429 or a network failure
+keep the last good display behind the Offline notice. `GET /api/tax-config`
+stays public: it carries no credential, even while connected. Local mode is
+unchanged.
+
 **Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin
 polls `flip web` every 12 seconds for live recommendations.
 

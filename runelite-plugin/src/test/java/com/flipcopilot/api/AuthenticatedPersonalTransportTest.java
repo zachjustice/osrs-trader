@@ -26,6 +26,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.OkHttpClient;
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
+import okhttp3.HttpUrl;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,6 +45,45 @@ import org.junit.Test;
  */
 public class AuthenticatedPersonalTransportTest
 {
+	@Test
+	public void personalAndPublicTaxReadsIgnoreAnInjectedCookieJar() throws Exception
+	{
+		Cookie cookie = new Cookie.Builder().name("session").value("browser-secret")
+			.hostOnlyDomain("127.0.0.1").path("/").build();
+		OkHttpClient withCookies = httpClient.newBuilder().cookieJar(new CookieJar()
+		{
+			@Override
+			public void saveFromResponse(HttpUrl url, List<Cookie> cookies)
+			{
+			}
+
+			@Override
+			public List<Cookie> loadForRequest(HttpUrl url)
+			{
+				return Collections.singletonList(cookie);
+			}
+		}).build();
+		FlipApiClient client = new FlipApiClient(withCookies, new Gson(), null);
+		reply(200, "{}");
+		reply(200, "{}");
+		CountDownLatch done = new CountDownLatch(2);
+		client.fetchTaxConfig(credential.url("/"), new FlipApiClient.TaxConfigCallback()
+		{
+			@Override public void onSuccess(TaxConfig value) { done.countDown(); }
+			@Override public void onFailure(IOException error) { done.countDown(); }
+		});
+		client.fetchFlips(credential, new FlipApiClient.FlipStatsCallback()
+		{
+			@Override public void onSuccess(FlipStats value) { done.countDown(); }
+			@Override public void onFailure(IOException error) { done.countDown(); }
+		});
+		assertTrue(done.await(10, TimeUnit.SECONDS));
+		assertEquals(2, seen.size());
+		for (Seen request : seen)
+		{
+			assertNull("personal transport must discard injected cookies", request.cookie);
+		}
+	}
 	private static final String FIXED_DECISION_ID = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 
 	/** One scripted server answer. */
