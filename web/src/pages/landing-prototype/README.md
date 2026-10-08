@@ -39,3 +39,14 @@ as the primary source; rewrite C when implementing the production landing page.
 Validation: production build and oxlint passed. Browser checks covered all
 three variants at 390, 768 and 1440 pixels, image loading, overflow, breakdowns,
 URL switching, keyboard switching and item selection. No runtime errors.
+
+C refinement: each opportunity includes thirteen hourly mock buy/sell points
+covering the last twelve hours. Teal dashed buy and gold solid sell lines share
+one price axis; pointer movement or the labeled slider exposes exact values.
+The latest points match the displayed offer prices. The chart sits beside the
+offer on wide screens and below it on mobile.
+
+Slides advance every seven seconds with a 650 ms fade/translation and a progress
+line. Mouse hover, keyboard focus, a hidden tab, or the Pause control suspends
+rotation. Reduced-motion preference disables automatic rotation and animation.
+The item picker remains available. These refinements await user review.
