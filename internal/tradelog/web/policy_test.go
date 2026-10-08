@@ -622,3 +622,28 @@ func assertSensitiveResponseHeaders(t *testing.T, rr *httptest.ResponseRecorder)
 		t.Errorf("Vary = %q, want %q", got, "Cookie, Authorization")
 	}
 }
+
+// TestAuthorizeShellKeepsSameOriginReferrer pins the /authorize page's
+// referrer policy. Its Approve and Deny buttons are plain form POSTs; under
+// no-referrer a browser sends them with "Origin: null" and no Referer, and
+// gorilla/csrf rejects every decision as csrf_invalid. The header and the
+// shell's meta tag (which overrides the header) must both say same-origin.
+func TestAuthorizeShellKeepsSameOriginReferrer(t *testing.T) {
+	s := securePageTestServer(t)
+	shell := `<!doctype html><meta name="referrer" content="no-referrer" /><div id="root"></div>`
+	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	s.serveAuthorizeShell(rr, secureRequest(http.MethodGet, "/authorize?request_id=x"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /authorize = %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Errorf("/authorize Referrer-Policy = %q, want same-origin", got)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `<meta name="referrer" content="same-origin"`) || strings.Contains(body, "no-referrer") {
+		t.Errorf("/authorize shell referrer meta not rewritten: %s", body)
+	}
+}

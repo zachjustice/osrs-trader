@@ -9,7 +9,8 @@ import net.runelite.api.GrandExchangeOfferState;
 
 /**
  * One genuine game login's reconciliation of the eight slots against the
- * server's Slot occupancy. Client-thread-only.
+ * server's Slot occupancy, or one Connect's made while already in the game.
+ * Client-thread-only.
  *
  * <p>It waits for two things. The game: a slot is initialized only by a live
  * offer callback while logged in, so the cleared array the client holds while

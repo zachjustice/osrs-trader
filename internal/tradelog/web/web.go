@@ -26,6 +26,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -674,9 +675,12 @@ func (s *Server) routes() {
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/login", "/register", "/verify-email", "/change-email/confirm", "/authorize",
+	case "/login", "/register", "/verify-email", "/change-email/confirm",
 		"/forgot-password", "/reset-password", "/reactivate":
 		w.Header().Set("Referrer-Policy", "no-referrer")
+	case "/authorize":
+		s.serveAuthorizeShell(w, r)
+		return
 	}
 	if r.URL.Path == "/login" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
@@ -688,6 +692,30 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	http.ServeFile(w, r, filepath.Join(s.webDist, "index.html"))
+}
+
+// serveAuthorizeShell serves the page shell for /authorize under
+// Referrer-Policy: same-origin instead of no-referrer. Its Approve and Deny
+// buttons are plain form POSTs, and under no-referrer a browser sends such a
+// POST with "Origin: null" and no Referer, which gorilla/csrf rejects as a
+// foreign origin. same-origin keeps the real Origin on those POSTs and still
+// sends nothing to another origin; the decision's 303 to the loopback callback
+// sets its own no-referrer. The shell's meta tag overrides the header, so it
+// is rewritten too.
+func (s *Server) serveAuthorizeShell(w http.ResponseWriter, r *http.Request) {
+	shell, err := os.ReadFile(filepath.Join(s.webDist, "index.html"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "This page does not exist.")
+		return
+	}
+	shell = bytes.Replace(shell,
+		[]byte(`<meta name="referrer" content="no-referrer"`),
+		[]byte(`<meta name="referrer" content="same-origin"`), 1)
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(shell)
+	}
 }
 
 // serveNotFoundShell answers an unknown page navigation (policy.go's

@@ -221,6 +221,56 @@ public class FlipCopilotPluginTest
 	// uses for both the Stats card's session start and the recommendations
 	// session reset, so covering it here covers both call sites at once. --
 
+	// -- inGame: a Connect made in one of these states gets no login
+	// transition afterwards, so recording has to start at the Connect. --
+
+	@Test
+	public void inGameCoversEveryStateAfterLoginBeforeTheLoginScreen()
+	{
+		assertTrue(FlipCopilotPlugin.inGame(GameState.LOGGED_IN));
+		assertTrue(FlipCopilotPlugin.inGame(GameState.HOPPING));
+		assertTrue(FlipCopilotPlugin.inGame(GameState.CONNECTION_LOST));
+		assertTrue(FlipCopilotPlugin.inGame(GameState.LOADING));
+		assertFalse(FlipCopilotPlugin.inGame(GameState.LOGIN_SCREEN));
+		assertFalse(FlipCopilotPlugin.inGame(GameState.LOGGING_IN));
+		assertFalse(FlipCopilotPlugin.inGame(null));
+	}
+
+	// -- judgedState: what onGameStateChanged keeps as `previous`. LOADING
+	// is skipped, so a login through LOADING still counts as a login. --
+
+	@Test
+	public void aLoginThroughLoadingIsANewLoginAndAHopIsNot()
+	{
+		assertTrue(newLoginAt(GameState.LOGIN_SCREEN, GameState.LOGGING_IN, GameState.LOADING, GameState.LOGGED_IN));
+		assertFalse(newLoginAt(GameState.LOGGED_IN, GameState.HOPPING, GameState.LOADING, GameState.LOGGED_IN));
+		assertFalse(newLoginAt(GameState.LOGGED_IN, GameState.LOADING, GameState.LOGGED_IN));
+	}
+
+	/** Feeds the states in order; true when the last one is judged a new login. */
+	private static boolean newLoginAt(GameState... states)
+	{
+		GameState last = null;
+		boolean login = false;
+		for (GameState state : states)
+		{
+			login = FlipCopilotPlugin.isNewLogin(last, state);
+			last = FlipCopilotPlugin.judgedState(last, state);
+		}
+		return login;
+	}
+
+	// -- characterIdentity: a Jagex account login has an empty username, so
+	// the account hash names the character or nothing would be recorded. --
+
+	@Test
+	public void characterIdentityPrefersTheAccountHash()
+	{
+		assertEquals("account:42", FlipCopilotPlugin.characterIdentity(42L, ""));
+		assertEquals("account:42", FlipCopilotPlugin.characterIdentity(42L, "Name"));
+		assertEquals("Name", FlipCopilotPlugin.characterIdentity(-1L, "Name"));
+	}
+
 	// -- bindingOf: what the Sidebar's recommendations belong to. A different
 	// value drops the showing session, so one Account's numbers never stay on
 	// screen under another. --
@@ -395,8 +445,8 @@ public class FlipCopilotPluginTest
 
 	/**
 	 * A world hop is LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN. The final
-	 * leg's `previous` is LOADING (sometimes observed as HOPPING itself, if
-	 * the hop event fires before LOADING lands) -- neither matches
+	 * leg's `previous` is HOPPING, since judgedState never keeps LOADING;
+	 * LOADING stays covered here as a defensive case. Neither matches
 	 * LOGIN_SCREEN/LOGGING_IN, so isNewLogin must say false for both, which
 	 * is what keeps a world hop from clearing the skip set.
 	 */

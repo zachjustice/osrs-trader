@@ -12,8 +12,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.eventbus.EventBus;
 import org.junit.Before;
 import org.junit.Rule;
@@ -77,6 +80,18 @@ public class OfferTrackerTest
 	 */
 	private static void login(OfferTracker tracker, String character, GrandExchangeOffer... live)
 	{
+		emptyServer(tracker);
+		tracker.characterLogin(character);
+		for (int slot = 0; slot < 8; slot++)
+		{
+			tracker.handleOfferChange(slot, slot < live.length && live[slot] != null ? live[slot]
+				: offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		}
+	}
+
+	/** A server whose Slot occupancy lists no Offer in any slot. */
+	private static void emptyServer(OfferTracker tracker)
+	{
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
 			view.slots = new ArrayList<>();
@@ -90,12 +105,6 @@ public class OfferTrackerTest
 			listener.onSlots(view);
 			return () -> { };
 		});
-		tracker.characterLogin(character);
-		for (int slot = 0; slot < 8; slot++)
-		{
-			tracker.handleOfferChange(slot, slot < live.length && live[slot] != null ? live[slot]
-				: offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
-		}
 	}
 
 	private static List<String> kinds(List<OfferObservationOutbox.PendingEvent> events)
@@ -142,6 +151,102 @@ public class OfferTrackerTest
 		assertEquals("device-a", events.get(0).deviceId);
 		assertFalse(Files.exists(tracker.livePath));
 		assertFalse(Files.exists(tracker.walPath));
+	}
+
+	@Test
+	public void connectedReportsOnlyANewIdentity()
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		assertTrue(tracker.connected("https://example.com", "account-a", "device-a"));
+		assertFalse(tracker.connected("https://example.com", "account-a", "device-a"));
+		assertTrue(tracker.connected("https://example.com", "account-b", "device-a"));
+	}
+
+	@Test
+	public void isRecordingFollowsTheConnectedLogin()
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		assertFalse(tracker.isRecording());
+		tracker.connected("https://example.com", "account-a", "device-a");
+		assertFalse("connected but not yet in the game", tracker.isRecording());
+		login(tracker, "Character A");
+		assertTrue(tracker.isRecording());
+		tracker.characterLogout();
+		assertFalse(tracker.isRecording());
+		login(tracker, "Character A");
+		tracker.disconnected();
+		assertFalse(tracker.isRecording());
+	}
+
+	private static void liveCallback(OfferTracker tracker, int slot, GrandExchangeOffer offer)
+	{
+		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
+		event.setSlot(slot);
+		event.setOffer(offer);
+		tracker.onGrandExchangeOfferChanged(event);
+	}
+
+	private static void gameState(OfferTracker tracker, GameState state)
+	{
+		GameStateChanged event = new GameStateChanged();
+		event.setGameState(state);
+		tracker.onGameStateChanged(event);
+	}
+
+	@Test
+	public void connectedInGameReconcilesFromTheLoginsLiveCallbacksWithoutAnotherChange() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		// The login's eight live callbacks arrive before any Connect.
+		for (int slot = 0; slot < 8; slot++)
+		{
+			liveCallback(tracker, slot, slot == 0 ? offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10)
+				: offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		}
+		tracker.connected("https://example.com", "account-a", "device-a");
+		emptyServer(tracker);
+
+		tracker.connectedInGame("Character A");
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10));
+
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath());
+		assertTrue(tracker.isRecording());
+		assertEquals(List.of("snapshot", "fill_change"), kinds(events));
+		assertEquals("adopted", events.get(0).parent.origin);
+		assertEquals(4, events.get(1).observation.qtyFilled.intValue());
+	}
+
+	@Test
+	public void connectedInGameAfterAHopWaitsForTheHopsLiveCallbacks() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		for (int slot = 0; slot < 8; slot++)
+		{
+			liveCallback(tracker, slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		}
+		gameState(tracker, GameState.HOPPING);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		emptyServer(tracker);
+
+		tracker.connectedInGame("Character A");
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+
+		assertTrue(new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath()).isEmpty());
+	}
+
+	@Test
+	public void connectedInGameDoesNotRestartARecordingLogin() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
+			throw new AssertionError("a recording login must not be reconciled again");
+		});
+
+		tracker.connectedInGame("Character A");
+
+		assertTrue(tracker.isRecording());
 	}
 
 	@Test
@@ -1528,6 +1633,31 @@ public class OfferTrackerTest
 		assertEquals(1, pending.size());
 		assertFalse(first.observation.eventId.equals(pending.get(0).observation.eventId));
 		assertEquals(1, pending.get(0).observation.offerSeq);
+	}
+
+	@Test
+	public void flushBeforeExitDeliversTheLocalOutboxWhileStillRegistered()
+	{
+		// RuneLite never stops plugins when its window closes, so unregister's
+		// flush does not run then; the plugin calls this on ClientShutdown.
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(1, pusher.shutdownFlushCount);
+		assertTrue(Files.exists(tracker.livePath));
+	}
+
+	@Test
+	public void flushBeforeExitLeavesAuthenticatedEvidenceQueued()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+
+		tracker.flushBeforeExit();
+
+		assertEquals(0, pusher.shutdownFlushCount);
 	}
 
 	@Test
