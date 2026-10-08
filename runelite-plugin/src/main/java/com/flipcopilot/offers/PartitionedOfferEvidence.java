@@ -314,6 +314,28 @@ final class PartitionedOfferEvidence
 		return true;
 	}
 
+	/** Finish a failed read's local continuation without changing its UUID or replaying its snapshot. */
+	void departListedExceptCurrent(int slot, List<OfferObservation.ParentOffer> listed, long atMs)
+		throws IOException
+	{
+		KnownOffer current = slots.get(slot);
+		String continuedUuid = current == null ? null : current.parent.uuid;
+		Set<String> seen = new HashSet<>();
+		for (OfferObservation.ParentOffer parent : listed)
+		{
+			KnownOffer known = allOffers.get(parent.uuid);
+			if (!seen.add(parent.uuid) || parent.uuid.equals(continuedUuid)
+				|| (known != null && known.departed))
+			{
+				continue;
+			}
+			record(parent, OfferObservation.KIND_DEPARTED, atMs, false);
+			allOffers.put(parent.uuid, new KnownOffer(known == null ? parent : known.parent, true,
+				highWater.get(parent.uuid)));
+		}
+		writeSnapshot();
+	}
+
 	void observe(int slot, GrandExchangeOffer offer, boolean adopted, long atMs) throws IOException
 	{
 		if (outboxPath == null || offer == null || !reconciledSlots.contains(slot))

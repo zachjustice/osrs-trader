@@ -389,6 +389,82 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void aRetriedReadDepartsOtherListedOccupantsOfALocallyContinuedSlot() throws Exception
+	{
+		device.login(slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 1, 10));
+		String local = device.recorded().get(0).parent.uuid;
+		device.logout();
+		int before = device.recorded().size();
+
+		device.h.server.script(SLOTS, UNAVAILABLE);
+		device.serverLists(Map.of(0, List.of(listed("other-device", "posted", 555, true, 7, 0, 10,
+			0, "BUYING", 1_600_000_000_000L, null, 0L))));
+		device.login(slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10))));
+		assertEquals(before + 1, device.recorded().size());
+		assertObservation(device.recorded().get(before), "snapshot", local, 1, 2, "BUYING");
+
+		device.retries.fireLast();
+		device.answerRead();
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals(before + 2, events.size());
+		assertObservation(events.get(before + 1), "departed", "other-device", 0, null, "BUYING");
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
+		assertObservation(device.recorded().get(before + 2), "fill_change", local, 2, 3, "BUYING");
+	}
+
+	@Test
+	public void aDelayedReadWaitsForFreshSlotsAfterAWorldHop() throws Exception
+	{
+		device.serverLists(Map.of(0, List.of(listed("server-offer", "posted", 554, true, 5, 4, 10,
+			0, "BUYING", 1_600_000_000_000L, null, 20L))));
+		device.tracker.characterLogin("Character A");
+		GrandExchangeOffer[] beforeHop = slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10)));
+		for (int slot = 0; slot < 8; slot++)
+		{
+			device.change(slot, beforeHop[slot]);
+		}
+		assertTrue(device.recorded().isEmpty());
+
+		device.gameState.set(GameState.HOPPING);
+		device.tracker.onGameStateChanged(gameState(GameState.HOPPING));
+		device.gameState.set(GameState.LOADING);
+		device.tracker.onGameStateChanged(gameState(GameState.LOADING));
+		device.answerRead();
+		assertTrue("the delayed read cannot use pre-hop snapshots", device.recorded().isEmpty());
+		device.gameState.set(GameState.LOGGED_IN);
+		device.tracker.onGameStateChanged(gameState(GameState.LOGGED_IN));
+		GrandExchangeOffer[] afterHop = slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10)));
+		for (int slot = 0; slot < 7; slot++)
+		{
+			device.change(slot, afterHop[slot]);
+		}
+		assertTrue("all eight fresh callbacks are required", device.recorded().isEmpty());
+		device.change(7, afterHop[7]);
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "server-offer", 0, 6, "BUYING");
+		assertEquals("a hop does not start a second read", 1, device.h.server.requests(SLOTS).size());
+	}
+
+	@Test
+	public void aMalformedSlotsResponseDefersDeparturesAndAdoptionUntilRetry() throws Exception
+	{
+		String valid = listed("server-offer", "posted", 554, true, 5, 2, 10,
+			0, "BUYING", 1_600_000_000_000L, null, 10L);
+		JsonObject malformed = gson.fromJson(valid, JsonObject.class);
+		malformed.remove("price");
+		device.h.server.script(SLOTS, new Reply(200, slotsBody(Map.of(0, List.of(gson.toJson(malformed))))));
+		device.serverLists(Map.of(0, List.of(valid)));
+		device.login(slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10))));
+		assertTrue("a malformed 200 is not an occupancy answer", device.recorded().isEmpty());
+
+		device.retries.fireLast();
+		device.answerRead();
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "server-offer", 0, 3, "BUYING");
+	}
+
+	@Test
 	public void deliveryStartsForThisPartitionAndTheReadDoesNotWaitForIt() throws Exception
 	{
 		device.login(slots(Map.of()));

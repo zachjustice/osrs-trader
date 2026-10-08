@@ -365,6 +365,10 @@ public class OfferTracker
 		}
 		try
 		{
+			if (client != null && client.getGameState() != GameState.LOGGED_IN)
+			{
+				pass.clearGameSnapshots();
+			}
 			step.run();
 			if (pass.complete())
 			{
@@ -664,6 +668,14 @@ public class OfferTracker
 	{
 		if (authenticatedMode)
 		{
+			if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)
+			{
+				SlotReconciliation pass = reconciliation;
+				if (pass != null)
+				{
+					pass.clearGameSnapshots();
+				}
+			}
 			if (event.getGameState() == GameState.LOGIN_SCREEN)
 			{
 				characterLogout();

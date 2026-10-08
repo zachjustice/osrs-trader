@@ -1,6 +1,7 @@
 package com.flipcopilot.offers;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import net.runelite.api.GrandExchangeOffer;
@@ -22,8 +23,9 @@ import net.runelite.api.GrandExchangeOfferState;
  * view could adopt an Offer another device already adopted, and two adopted
  * Offers never pair, so adoption and departures in the other slots wait for
  * a retried read to succeed. Those slots record nothing meanwhile; the
- * snapshot taken then is cumulative, so no fill is lost. A slot already
- * reconciled is not revisited.
+ * snapshot taken then is cumulative, so no fill is lost. A locally continued
+ * slot is not reconciled again, but a successful read still departs its other
+ * listed occupants.
  */
 final class SlotReconciliation
 {
@@ -38,6 +40,7 @@ final class SlotReconciliation
 
 	private final PartitionedOfferEvidence evidence;
 	private final GrandExchangeOffer[] latest = new GrandExchangeOffer[SLOTS];
+	private final boolean[] localContinuations = new boolean[SLOTS];
 	private OfferObservation.SlotsResponse view;
 	private boolean readFailed;
 
@@ -49,6 +52,10 @@ final class SlotReconciliation
 	/** True once every slot is reconciled; live callbacks then go straight to the recorder. */
 	boolean complete()
 	{
+		if (view == null)
+		{
+			return false;
+		}
 		for (int slot = 0; slot < SLOTS; slot++)
 		{
 			if (!evidence.reconciled(slot))
@@ -57,6 +64,12 @@ final class SlotReconciliation
 			}
 		}
 		return true;
+	}
+
+	/** A hop invalidates every pending game snapshot; the same server read remains usable. */
+	void clearGameSnapshots()
+	{
+		Arrays.fill(latest, null);
 	}
 
 	/** A live callback, while logged in, for a slot not yet reconciled. */
@@ -99,7 +112,17 @@ final class SlotReconciliation
 		{
 			if (!evidence.reconciled(slot))
 			{
-				evidence.reconcile(slot, latest[slot], view == null ? null : view.slots.get(slot).offers, atMs);
+				boolean reconciled = evidence.reconcile(slot, latest[slot],
+					view == null ? null : view.slots.get(slot).offers, atMs);
+				if (reconciled && view == null)
+				{
+					localContinuations[slot] = true;
+				}
+			}
+			else if (view != null && localContinuations[slot])
+			{
+				evidence.departListedExceptCurrent(slot, view.slots.get(slot).offers, atMs);
+				localContinuations[slot] = false;
 			}
 		}
 	}
