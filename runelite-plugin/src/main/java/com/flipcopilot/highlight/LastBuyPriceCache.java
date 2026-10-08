@@ -21,24 +21,74 @@ import net.runelite.client.callback.ClientThread;
  * cache write is done via `ClientThread.invokeLater`, so all access is
  * serialized onto the client thread -- matching the rest of this codebase's
  * convention that `Client`/`Widget` state is only ever touched there.
+ *
+ * With a Server address set, nothing here asks the loopback server: the price
+ * is the Account's, and {@link PersonalSource} (the Plugin session's
+ * {@code PersonalPortfolio}, which owns the cache, the bearer and the
+ * isolation between Accounts) answers instead.
  */
 @Singleton
 public class LastBuyPriceCache
 {
+	/** The Account's last buy prices over the Plugin session, used instead of the loopback server while {@link #active()}. */
+	public interface PersonalSource
+	{
+		/** True with a Server address set. */
+		boolean active();
+
+		/** The price, or null when there is none or it is not known yet. Never blocks. */
+		@Nullable
+		Long get(int itemId);
+
+		/** The client saw a buy complete at this price. */
+		void set(int itemId, long price);
+
+		/** Drops what it holds. */
+		void clear();
+	}
+
 	private final FlipApiClient apiClient;
 	private final ClientThread clientThread;
+	private volatile PersonalSource personal;
 
 	// Absence of a key means "never fetched"; a present key mapped to null
 	// means "fetched, and there's no buy on record" -- both render the same
 	// way (no highlight), but only the former should trigger a fetch.
 	private final Map<Integer, Long> priceByItem = new HashMap<>();
 	private final Set<Integer> pending = new HashSet<>();
+	/** Bumped by {@link #clear()}; a reply from an older generation is dropped. */
+	private long generation;
 
 	@Inject
 	public LastBuyPriceCache(FlipApiClient apiClient, ClientThread clientThread)
 	{
 		this.apiClient = apiClient;
 		this.clientThread = clientThread;
+	}
+
+	/** Routes prices through the Plugin session whenever {@code source} is active; null restores local mode only. */
+	public void setPersonalSource(@Nullable PersonalSource source)
+	{
+		personal = source;
+	}
+
+	/**
+	 * Drops every cached price and every fetch in flight (an Account, Linked
+	 * device or origin change). Safe from any thread; it hops to the client
+	 * thread for the local maps.
+	 */
+	public void clear()
+	{
+		PersonalSource source = personal;
+		if (source != null)
+		{
+			source.clear();
+		}
+		clientThread.invokeLater(() -> {
+			priceByItem.clear();
+			pending.clear();
+			generation++;
+		});
 	}
 
 	/**
@@ -50,18 +100,28 @@ public class LastBuyPriceCache
 	@Nullable
 	public Long get(int itemId)
 	{
+		PersonalSource source = personal;
+		if (source != null && source.active())
+		{
+			return source.get(itemId);
+		}
 		if (priceByItem.containsKey(itemId))
 		{
 			return priceByItem.get(itemId);
 		}
 		if (pending.add(itemId))
 		{
+			final long requested = generation;
 			apiClient.fetchLastBuyPrice(itemId, new FlipApiClient.LastBuyPriceCallback()
 			{
 				@Override
 				public void onSuccess(LastBuyPrice result)
 				{
 					clientThread.invokeLater(() -> {
+						if (requested != generation)
+						{
+							return;
+						}
 						priceByItem.put(itemId, result.getLastBuyPrice());
 						pending.remove(itemId);
 					});
@@ -70,7 +130,12 @@ public class LastBuyPriceCache
 				@Override
 				public void onFailure(IOException e)
 				{
-					clientThread.invokeLater(() -> pending.remove(itemId));
+					clientThread.invokeLater(() -> {
+						if (requested == generation)
+						{
+							pending.remove(itemId);
+						}
+					});
 				}
 			});
 		}
@@ -89,6 +154,12 @@ public class LastBuyPriceCache
 	 */
 	public void set(int itemId, long price)
 	{
+		PersonalSource source = personal;
+		if (source != null && source.active())
+		{
+			source.set(itemId, price);
+			return;
+		}
 		priceByItem.put(itemId, price);
 	}
 }

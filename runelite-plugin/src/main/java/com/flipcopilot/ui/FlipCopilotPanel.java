@@ -104,6 +104,7 @@ public class FlipCopilotPanel extends PluginPanel
 	private final JLabel offlineNotice = new JLabel();
 	private boolean recommendationsUnreachable;
 	private boolean quoteUnreachable;
+	private boolean portfolioUnreachable;
 	private final JLabel decisionNotice = new JLabel();
 	private final JLabel characterNotice = new JLabel("OFFER RECORDING PAUSED: DIFFERENT CHARACTER");
 	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
@@ -471,6 +472,19 @@ public class FlipCopilotPanel extends PluginPanel
 	{
 		quoteUnreachable = true;
 		showPersonalOfflineNotice();
+	}
+
+	/** A failed last-buy or Flips read keeps the shared notice visible until one succeeds. */
+	public void showPortfolioUnreachable()
+	{
+		portfolioUnreachable = true;
+		showPersonalOfflineNotice();
+	}
+
+	public void clearPortfolioUnreachable()
+	{
+		portfolioUnreachable = false;
+		setConnected(true);
 	}
 
 	private void showPersonalOfflineNotice()
@@ -886,7 +900,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private void setConnected(boolean connected)
 	{
-		offlineNotice.setVisible(recommendationsUnreachable || quoteUnreachable || !connected);
+		offlineNotice.setVisible(recommendationsUnreachable || quoteUnreachable || portfolioUnreachable || !connected);
 	}
 
 	private void setIcon(int itemId)

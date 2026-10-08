@@ -24,6 +24,7 @@ import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.fill.WidgetDumper;
 import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
+import com.flipcopilot.highlight.LastBuyPriceCache;
 import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
@@ -50,6 +51,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
@@ -201,6 +203,9 @@ public class FlipCopilotPlugin extends Plugin
 	private TaxConfigCache taxConfigCache;
 
 	@Inject
+	private LastBuyPriceCache lastBuyPriceCache;
+
+	@Inject
 	private SellOfferHighlighter sellOfferHighlighter;
 
 	@Inject
@@ -282,6 +287,10 @@ public class FlipCopilotPlugin extends Plugin
 	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
 	// highlighters through QuoteCache); null until the session starts.
 	private PersonalQuotes personalQuotes;
+	// The Account's last buy prices and Flips over the Plugin session (the
+	// highlighters through LastBuyPriceCache, the Stats card); null until the
+	// session starts.
+	private PersonalPortfolio personalPortfolio;
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -320,6 +329,9 @@ public class FlipCopilotPlugin extends Plugin
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
+	private final Object taxConfigLock = new Object();
+	private String taxConfigOrigin;
+	private long taxConfigGeneration;
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -672,6 +684,7 @@ public class FlipCopilotPlugin extends Plugin
 		startPersonalRecommendations();
 		startPersonalQuotes();
 		startEvidenceDelivery();
+		startPersonalPortfolio();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -766,6 +779,7 @@ public class FlipCopilotPlugin extends Plugin
 				offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 			}
 			pluginSession.configure(event.getNewValue());
+			fetchTaxConfig(event.getNewValue());
 		}
 	}
 
@@ -898,6 +912,77 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
+	 * Builds the authenticated Portfolio path and routes {@link LastBuyPriceCache}
+	 * and the Stats card through it while a Server address is set.
+	 */
+	private void startPersonalPortfolio()
+	{
+		personalPortfolio = new PersonalPortfolio(apiClient, pluginSession, SwingUtilities::invokeLater,
+			Clock.systemUTC(), Scheduler.of(sessionExecutor), new PersonalPortfolio.Listener()
+			{
+				@Override
+				public void onLedger()
+				{
+					renderStats();
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+					if (panel != null)
+					{
+						panel.showPortfolioUnreachable();
+					}
+				}
+
+				@Override
+				public void onAvailable()
+				{
+					if (panel != null)
+					{
+						panel.clearPortfolioUnreachable();
+					}
+				}
+			});
+		lastBuyPriceCache.setPersonalSource(new LastBuyPriceCache.PersonalSource()
+		{
+			@Override
+			public boolean active()
+			{
+				return !localMode();
+			}
+
+			@Override
+			@Nullable
+			public Long get(int itemId)
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				return portfolio == null ? null : portfolio.lastBuy(itemId);
+			}
+
+			@Override
+			public void set(int itemId, long price)
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				if (portfolio != null)
+				{
+					portfolio.setLastBuy(itemId, price);
+				}
+			}
+
+			@Override
+			public void clear()
+			{
+				PersonalPortfolio portfolio = personalPortfolio;
+				if (portfolio != null)
+				{
+					portfolio.reset();
+				}
+			}
+		});
+	}
+
+	/**
 	 * The Account's Quote for {@code itemId} under what the game shows now
 	 * (coins and free Slots), asking the server when none is fresh. Null until
 	 * the first complete Grand Exchange and coin read after login, which are
@@ -967,6 +1052,7 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			panel.showCharacterMismatch(false);
 			resetShownRecommendations();
+			resetPortfolio();
 		}
 		if (changed || first)
 		{
@@ -981,7 +1067,23 @@ public class FlipCopilotPlugin extends Plugin
 		if ((connected && (changed || !wasConnected)) || (changed && LOCAL_BINDING.equals(binding)))
 		{
 			fetchRecommendations();
+			fetchFlipStats();
 		}
+	}
+
+	/**
+	 * Drops the last buy prices and the Stats ledger of whatever was bound, and
+	 * every reply in flight for it, then redraws the card empty. EDT-only.
+	 */
+	private void resetPortfolio()
+	{
+		lastBuyPriceCache.clear();
+		statsLedger = StatsLedger.empty();
+		if (panel != null)
+		{
+			panel.clearPortfolioUnreachable();
+		}
+		renderStats();
 	}
 
 	/** Who the recommendations belong to while {@code view} is showing; null when no one. Static so a test can read it. */
@@ -1007,6 +1109,15 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchFlipStats()
 	{
+		if (!localMode())
+		{
+			PersonalPortfolio portfolio = personalPortfolio;
+			if (portfolio != null)
+			{
+				portfolio.refreshFlips();
+			}
+			return;
+		}
 		apiClient.fetchFlips(new FlipApiClient.FlipStatsCallback()
 		{
 			@Override
@@ -1122,12 +1233,14 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void renderStats()
 	{
-		StatsWindow window = statsWindow;
-		long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
-		StatsView view = statsLedger.slice(startMs);
 		SwingUtilities.invokeLater(() -> {
 			if (panel != null)
 			{
+				StatsWindow window = statsWindow;
+				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
+				PersonalPortfolio portfolio = personalPortfolio;
+				StatsLedger ledger = localMode() || portfolio == null ? statsLedger : portfolio.ledger();
+				StatsView view = ledger.slice(startMs);
 				panel.showStats(window, view);
 			}
 		});
@@ -1200,12 +1313,48 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void fetchTaxConfig()
 	{
-		apiClient.fetchTaxConfig(new FlipApiClient.TaxConfigCallback()
+		fetchTaxConfig(config::serverOrigin);
+	}
+
+	private void fetchTaxConfig(String rawOrigin)
+	{
+		fetchTaxConfig(() -> rawOrigin);
+	}
+
+	/**
+	 * Reads the origin under taxConfigLock: a poll that read origin A outside
+	 * the lock and then lost the race to a switch to B would otherwise put A
+	 * back and let A's reply replace B's rules.
+	 */
+	private void fetchTaxConfig(Supplier<String> originSource)
+	{
+		final String rawOrigin;
+		final String origin;
+		final long generation;
+		synchronized (taxConfigLock)
+		{
+			rawOrigin = originSource.get();
+			origin = ServerOrigin.isLocalMode(rawOrigin) ? LOCAL_BINDING : rawOrigin.trim();
+			if (!Objects.equals(origin, taxConfigOrigin))
+			{
+				taxConfigOrigin = origin;
+				taxConfigGeneration++;
+				taxConfigCache.set(null);
+			}
+			generation = taxConfigGeneration;
+		}
+		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
 			@Override
 			public void onSuccess(TaxConfig taxConfig)
 			{
-				taxConfigCache.set(taxConfig);
+				synchronized (taxConfigLock)
+				{
+					if (generation == taxConfigGeneration)
+					{
+						taxConfigCache.set(taxConfig);
+					}
+				}
 			}
 
 			@Override
@@ -1216,7 +1365,22 @@ public class FlipCopilotPlugin extends Plugin
 				// own cadence, so a second copy of that message would just
 				// be redundant.
 			}
-		});
+		};
+		if (LOCAL_BINDING.equals(origin))
+		{
+			apiClient.fetchTaxConfig(callback);
+			return;
+		}
+		// The rules are public: the configured origin is asked with no
+		// credential, even while a session is connected.
+		try
+		{
+			apiClient.fetchTaxConfig(ServerOrigin.parse(rawOrigin).url(), callback);
+		}
+		catch (IllegalArgumentException e)
+		{
+			log.debug("tax config not fetched: {}", e.getMessage());
+		}
 	}
 
 	/**
@@ -2216,6 +2380,12 @@ public class FlipCopilotPlugin extends Plugin
 			personal = null;
 		}
 		quoteCache.setPersonalSource(null);
+		lastBuyPriceCache.setPersonalSource(null);
+		if (personalPortfolio != null)
+		{
+			personalPortfolio.reset();
+			personalPortfolio = null;
+		}
 		if (personalQuotes != null)
 		{
 			personalQuotes.reset();
