@@ -9,7 +9,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -197,6 +202,44 @@ public class OfferObservationOutboxTest
 		assertEquals(null, reloaded.linkedDeviceId);
 		assertEquals(null, reloaded.parent.origin);
 		assertEquals(2, outbox.readAll(path).size());
+	}
+
+	@Test
+	public void unresolvedAndDeadLetterListsAreWrittenWhileTheRecorderHoldsTheLock() throws Exception
+	{
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path deadLetter = tmp.getRoot().toPath().resolve("partition").resolve("dead-letter.jsonl");
+		Path unresolved = deadLetter.resolveSibling("unresolved.jsonl");
+		int count = 500;
+		List<OfferObservationOutbox.DeadLetter> letters = new ArrayList<>();
+		List<OfferObservationOutbox.UnresolvedRecord> records = new ArrayList<>();
+		for (int i = 0; i < count; i++)
+		{
+			letters.add(new OfferObservationOutbox.DeadLetter(pending("rejected-" + i), "sequence_reused", 2_000));
+			records.add(new OfferObservationOutbox.UnresolvedRecord(pending("unresolved-" + i), "unknown_offer", 2_000));
+		}
+
+		ExecutorService delivery = Executors.newSingleThreadExecutor();
+		try
+		{
+			synchronized (OfferObservationOutbox.LOCK)
+			{
+				Future<?> written = delivery.submit(() -> {
+					outbox.appendDeadLetters(deadLetter, letters);
+					outbox.appendUnresolved(unresolved, records);
+					return null;
+				});
+				written.get(10, TimeUnit.SECONDS);
+			}
+		}
+		finally
+		{
+			delivery.shutdownNow();
+		}
+
+		assertEquals(count, Files.readAllLines(deadLetter, StandardCharsets.UTF_8).size());
+		assertEquals(count, Files.readAllLines(unresolved, StandardCharsets.UTF_8).size());
+		assertEquals(count, outbox.unresolvedEventIds(unresolved).size());
 	}
 
 	private static OfferObservationOutbox.PendingEvent pending(String eventID)

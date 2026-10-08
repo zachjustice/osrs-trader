@@ -107,7 +107,7 @@ because the operator may still be reading those numbers.
 
 Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
-client (also `offline-session`, `not-connected`, `decision-refused`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
+client (also `offline-session`, `not-connected`, `decision-refused`, `unresolved`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
 paints the connection card in each state.
 
 ## Behavior terms
@@ -345,6 +345,41 @@ times, not exact game-server fill times. Only a server acknowledgement
 removes an outbox event; a permanent rejection is written in full to the
 dead-letter JSONL first. See the root `CLAUDE.md` for the Offer History
 File and observation ledger.
+
+**Evidence delivery.** With a Server address set, `offers/EvidenceDelivery`
+drains each partition's queue (recorded by `PartitionedOfferEvidence`) to
+`POST /api/offer-observations` under that partition's own Linked device. It
+runs on every UTC five-minute boundary, when an identity connects, and on game
+logout, logged in to the game or not. `EvidenceDeliveryTest` drives it through
+`SessionHarness` with a real `OfferTracker`; `EvidenceBatchTest` holds the
+server's real limits. Rules a change must keep:
+
+- The partition comes from the live credential's Account and Linked device
+  only. Another Account's or device's partition is never read, sent, removed or
+  dead-lettered; it stays paused and intact until its own device connects.
+- A batch is a prefix of the queue within 1 MiB, 1,000 Parents and 5,000
+  Observations (`EvidenceBatch`), with one recorded Parent per Offer. Nothing
+  queued is edited: retries and new cuts send the same event IDs, Parents,
+  sequences and timestamps.
+- Only IDs a committed acknowledgement names leave the queue, and only while
+  `PluginSession.isCurrent` still holds for the session that sent the batch.
+  An unresolved event is kept in `offer-observations.unresolved.jsonl`
+  (`retained_not_counted`) before it leaves; nothing reads that file back into
+  Offer state, and the Sidebar only shows its count. A rejection, and a head
+  event too large to send alone, is written in full to the partition's dead
+  letter first. A failed write keeps the event queued.
+- 401 → `reportUnauthorized`, 403 → `reportForbidden`, 429 waits
+  `Retry-After`; 5xx, network failure, timeout, refused or malformed responses,
+  shutdown and a session change keep everything queued. A pass sends at most
+  `MAX_BATCHES_PER_PASS` batches within `PASS_BUDGET_MS`; game logout only
+  starts one, on the deliverer's own thread.
+- Queue reads and rewrites hold `OfferObservationOutbox.LOCK`, which the
+  recorder holds across an append and its sequence checkpoint, so an event
+  appended while a batch is in flight is neither lost nor resent in that pass.
+  The unresolved and dead-letter files are written by the deliverer alone, each
+  acknowledgement's records as one list (one write, one force) outside the lock;
+  only removing resolved IDs takes it, so the client thread's next append never
+  waits on those fsyncs. A failed list write keeps all of that list's events.
 
 ## Thread rules
 

@@ -166,6 +166,7 @@ public class OfferTracker
 	private volatile String[] connectedPartition;
 	private volatile String[] recordingPartition;
 	private volatile boolean authenticatedMode;
+	private volatile EvidenceDelivery evidenceDelivery;
 
 	@Inject
 	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
@@ -226,7 +227,20 @@ public class OfferTracker
 		}
 	}
 
-	/** The EDT publishes only the verified connected identity; disk I/O stays on the client thread. */
+	/**
+	 * Delivers each partition's evidence in authenticated mode: a newly
+	 * connected identity and every game logout start a pass. Null stops it.
+	 */
+	public void setEvidenceDelivery(EvidenceDelivery delivery)
+	{
+		evidenceDelivery = delivery;
+	}
+
+	/**
+	 * The EDT publishes only the verified connected identity; disk I/O stays on
+	 * the client thread. A newly connected identity starts delivering its own
+	 * partition at once, logged in to the game or not.
+	 */
 	public void connected(String origin, String userId, String deviceId)
 	{
 		String[] current = connectedPartition;
@@ -235,6 +249,7 @@ public class OfferTracker
 		{
 			recordingPartition = null;
 			connectedPartition = new String[]{origin, userId, deviceId};
+			deliverEvidence();
 		}
 	}
 
@@ -268,12 +283,27 @@ public class OfferTracker
 		}
 	}
 
+	/**
+	 * Game logout: recording stops, and nothing about the slots is recorded.
+	 * What was already seen is durable, since every append is fsynced before
+	 * its callback returns; a bounded delivery pass starts on its own thread.
+	 */
 	public void characterLogout()
 	{
 		if (authenticatedMode)
 		{
 			recordingPartition = null;
 			authenticatedEvidence.logout();
+			deliverEvidence();
+		}
+	}
+
+	private void deliverEvidence()
+	{
+		EvidenceDelivery delivery = evidenceDelivery;
+		if (authenticatedMode && delivery != null)
+		{
+			delivery.deliver();
 		}
 	}
 

@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import okhttp3.OkHttpClient;
 
@@ -66,11 +67,20 @@ final class SessionHarness implements AutoCloseable
 		final String body;
 		final Map<String, String> headers = new HashMap<>();
 		CountDownLatch hold;
+		/** Close the connection without answering, as a network failure or a lost response would. */
+		boolean drop;
 
 		Reply(int status, String body)
 		{
 			this.status = status;
 			this.body = body;
+		}
+
+		static Reply dropped()
+		{
+			Reply reply = new Reply(0, "");
+			reply.drop = true;
+			return reply;
 		}
 
 		Reply header(String name, String value)
@@ -88,6 +98,7 @@ final class SessionHarness implements AutoCloseable
 		final List<Seen> seen = new CopyOnWriteArrayList<>();
 		final Map<String, ConcurrentLinkedQueue<Reply>> scripts = new HashMap<>();
 		final Map<String, Reply> defaults = new HashMap<>();
+		final Map<String, Function<Seen, Reply>> responders = new HashMap<>();
 		final AtomicInteger tokens = new AtomicInteger();
 
 		ScriptedServer() throws IOException
@@ -122,7 +133,7 @@ final class SessionHarness implements AutoCloseable
 				{
 					seen.notifyAll();
 				}
-				Reply reply = next(request.path);
+				Reply reply = next(request);
 				if (reply.hold != null)
 				{
 					try
@@ -133,6 +144,11 @@ final class SessionHarness implements AutoCloseable
 					{
 						Thread.currentThread().interrupt();
 					}
+				}
+				if (reply.drop)
+				{
+					exchange.close();
+					return;
 				}
 				String text = reply.body.contains("{token}")
 					? reply.body.replace("{token}", "bearer-" + tokens.incrementAndGet()) : reply.body;
@@ -153,13 +169,20 @@ final class SessionHarness implements AutoCloseable
 			return "http://127.0.0.1:" + server.getAddress().getPort();
 		}
 
-		synchronized Reply next(String path)
+		/** A scripted reply first, then the path's responder, then its default. */
+		synchronized Reply next(Seen request)
 		{
+			String path = request.path;
 			ConcurrentLinkedQueue<Reply> queue = scripts.get(path);
 			Reply scripted = queue == null ? null : queue.poll();
 			if (scripted != null)
 			{
 				return scripted;
+			}
+			Function<Seen, Reply> responder = responders.get(path);
+			if (responder != null)
+			{
+				return responder.apply(request);
 			}
 			Reply fallback = defaults.get(path);
 			return fallback != null ? fallback : new Reply(404, "{\"detail\":\"not found\",\"code\":\"not_found\"}");
@@ -173,6 +196,12 @@ final class SessionHarness implements AutoCloseable
 		synchronized void byDefault(String path, Reply reply)
 		{
 			defaults.put(path, reply);
+		}
+
+		/** Answers each unscripted request to {@code path} from what it carried. */
+		synchronized void respond(String path, Function<Seen, Reply> responder)
+		{
+			responders.put(path, responder);
 		}
 
 		List<Seen> requests(String path)

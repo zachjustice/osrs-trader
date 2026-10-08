@@ -87,9 +87,10 @@ public class OfferPusher
 
 	/**
 	 * Switches delivery to the authenticated transport for one Linked device,
-	 * or back to the loopback transport with null. Nothing calls this until
-	 * the RuneLite login feature exists; queued events are unaffected either
-	 * way.
+	 * or back to the loopback transport with null. The running plugin never
+	 * calls this: with a Server address set, Offer evidence is recorded into
+	 * partitions that {@link EvidenceDelivery} drains. Queued events are
+	 * unaffected either way.
 	 */
 	public void useAuthenticatedTransport(PluginCredential credential)
 	{

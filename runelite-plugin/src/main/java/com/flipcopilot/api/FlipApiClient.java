@@ -383,8 +383,8 @@ public class FlipApiClient
 	// separate from the loopback calls above on purpose: the running plugin
 	// still talks to the unauthenticated localhost adapter for most calls;
 	// with a Server address set, PersonalRecommendations calls the
-	// recommendation and Decision methods below, and nothing else here is
-	// reached until the login feature hands OfferPusher a PluginCredential.
+	// recommendation and Decision methods below, PersonalQuotes the Quote one,
+	// and EvidenceDelivery POST /api/offer-observations.
 	//
 	// Every failure is an IOException, and a TransportException when the
 	// server answered, so a caller can only ever retry: no failure path

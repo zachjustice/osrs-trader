@@ -36,12 +36,22 @@ import net.runelite.api.GrandExchangeOfferState;
  * the next ticks, so an EMPTY login slot or polled slot says nothing about the
  * Offer that was there. A recovered occupant the login did not show stays
  * unconfirmed until the slot's first real state keeps or retires it.
+ *
+ * <p>{@link #select} and {@link Partition} are the exception to the client
+ * thread: {@link EvidenceDelivery} uses them on its own thread to find and
+ * drain a partition from the connected identity alone. They share the queue
+ * with this recorder only under {@link OfferObservationOutbox#LOCK}.
  */
 final class PartitionedOfferEvidence
 {
 	private static final int FORMAT_VERSION = 1;
+	private static final String MARKER_FILE = "character-binding.json";
+	private static final String OUTBOX_FILE = "offer-observations.outbox.jsonl";
+	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
+	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
+	private static final String UNRESOLVED_FILE = "offer-observations.unresolved.jsonl";
+	private static final Gson GSON = new Gson();
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
-	private final Gson gson = new Gson();
 	private final Path root;
 	private final IntFunction<String> itemName;
 	private Binding binding;
@@ -81,23 +91,15 @@ final class PartitionedOfferEvidence
 		// A name is local identity only. Neither the raw name nor its hash is
 		// placed on an HTTP request by this recorder.
 		String selectedCharacter = digest(character.trim().toLowerCase(Locale.ROOT));
-		Path accountDirectory = root.resolve(digest(binding.origin + "\n" + binding.userId + "\n" + binding.deviceId));
-		Path selectedOutbox = accountDirectory.resolve(selectedCharacter).resolve("offer-observations.outbox.jsonl");
-		Path selectedSequences = accountDirectory.resolve(selectedCharacter).resolve("offer-observation-sequences.json");
+		Path accountDirectory = accountDirectory(root, binding);
+		Path selectedOutbox = accountDirectory.resolve(selectedCharacter).resolve(OUTBOX_FILE);
+		Path selectedSequences = accountDirectory.resolve(selectedCharacter).resolve(SEQUENCES_FILE);
 		Path selectedSnapshot = accountDirectory.resolve(selectedCharacter).resolve("offers.json");
-		Path marker = accountDirectory.resolve("character-binding.json");
+		Path marker = accountDirectory.resolve(MARKER_FILE);
 		// All components, including character, are selected before this read.
 		if (Files.exists(marker))
 		{
-			Marker saved;
-			try
-			{
-				saved = gson.fromJson(Files.readString(marker), Marker.class);
-			}
-			catch (RuntimeException e)
-			{
-				throw new IOException("invalid character-binding metadata", e);
-			}
+			Marker saved = readMarker(marker);
 			if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
 				|| !selectedCharacter.equals(saved.characterBinding))
 			{
@@ -117,7 +119,7 @@ final class PartitionedOfferEvidence
 			OfferSnapshot saved;
 			try
 			{
-				saved = gson.fromJson(Files.readString(selectedSnapshot), OfferSnapshot.class);
+				saved = GSON.fromJson(Files.readString(selectedSnapshot), OfferSnapshot.class);
 			}
 			catch (RuntimeException e)
 			{
@@ -351,12 +353,29 @@ final class PartitionedOfferEvidence
 		pending.userId = binding.userId;
 		pending.deviceId = binding.deviceId;
 		pending.characterBinding = characterBinding;
-		outbox.append(outboxPath, pending);
-		highWater.put(parent.uuid, event.offerSeq);
-		writeSequenceCheckpoint(sequencePath, characterBinding);
+		// A delivery reads the queue under the same lock, so it never sees an
+		// event whose sequence is not yet in the checkpoint: an acknowledged
+		// event leaving the queue cannot take the only copy of its sequence.
+		synchronized (OfferObservationOutbox.LOCK)
+		{
+			outbox.append(outboxPath, pending);
+			highWater.put(parent.uuid, event.offerSeq);
+			writeSequenceCheckpoint(sequencePath, characterBinding);
+		}
 	}
 
 	private Map<String, Long> readSequenceCheckpoint(Path path, String selectedCharacter) throws IOException
+	{
+		return readSequenceCheckpoint(path, binding, selectedCharacter, false);
+	}
+
+	/**
+	 * A login may start from an unreadable checkpoint, because it merges the
+	 * pending events and Offer snapshot back in; {@code strict} callers have
+	 * only the queue and so must not replace one.
+	 */
+	private static Map<String, Long> readSequenceCheckpoint(Path path, Binding binding, String selectedCharacter,
+		boolean strict) throws IOException
 	{
 		if (!Files.exists(path))
 		{
@@ -365,16 +384,24 @@ final class PartitionedOfferEvidence
 		SequenceCheckpoint saved;
 		try
 		{
-			saved = gson.fromJson(Files.readString(path), SequenceCheckpoint.class);
+			saved = GSON.fromJson(Files.readString(path), SequenceCheckpoint.class);
 		}
 		catch (RuntimeException e)
 		{
+			if (strict)
+			{
+				throw new IOException("unreadable sequence checkpoint", e);
+			}
 			// The pending events and Offer snapshot still carry high-water
 			// marks if a checkpoint was interrupted or corrupted.
 			return new HashMap<>();
 		}
 		if (saved == null)
 		{
+			if (strict)
+			{
+				throw new IOException("empty sequence checkpoint");
+			}
 			return new HashMap<>();
 		}
 		if (saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
@@ -387,7 +414,102 @@ final class PartitionedOfferEvidence
 
 	private void writeSequenceCheckpoint(Path path, String selectedCharacter) throws IOException
 	{
-		writeAtomic(path, gson.toJson(new SequenceCheckpoint(binding, selectedCharacter, highWater)));
+		writeAtomic(path, GSON.toJson(new SequenceCheckpoint(binding, selectedCharacter, highWater)));
+	}
+
+	private static Path accountDirectory(Path root, Binding binding)
+	{
+		return root.resolve(digest(binding.origin + "\n" + binding.userId + "\n" + binding.deviceId));
+	}
+
+	private static Marker readMarker(Path marker) throws IOException
+	{
+		try
+		{
+			return GSON.fromJson(Files.readString(marker), Marker.class);
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException("invalid character-binding metadata", e);
+		}
+	}
+
+	/**
+	 * The partition recorded under one verified identity, chosen without a
+	 * game login: delivery needs only the Account and Linked device, and the
+	 * Account directory is bound to one character. Null when this identity
+	 * has recorded nothing. A marker stamped for another identity is an
+	 * error, so nothing in that directory is read or delivered.
+	 */
+	static Partition select(Path root, String origin, String userId, String deviceId) throws IOException
+	{
+		Binding binding = new Binding(ServerOrigin.parse(origin).toString(), userId, deviceId);
+		Path account = accountDirectory(root, binding);
+		Path marker = account.resolve(MARKER_FILE);
+		if (!Files.exists(marker))
+		{
+			return null;
+		}
+		Marker saved = readMarker(marker);
+		if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
+			|| saved.characterBinding == null || !saved.characterBinding.matches("[0-9a-f]{64}"))
+		{
+			throw new IOException("character-binding metadata has a different partition stamp");
+		}
+		return new Partition(binding, saved.characterBinding, account.resolve(saved.characterBinding));
+	}
+
+	/**
+	 * One partition's delivery files. Every method that touches the queue is
+	 * called with {@link OfferObservationOutbox#LOCK} held by the caller or
+	 * takes it itself.
+	 */
+	static final class Partition
+	{
+		private final Binding binding;
+		private final String characterBinding;
+		final Path outbox;
+		final Path deadLetter;
+		final Path unresolved;
+		private final Path sequences;
+
+		private Partition(Binding binding, String characterBinding, Path directory)
+		{
+			this.binding = binding;
+			this.characterBinding = characterBinding;
+			this.outbox = directory.resolve(OUTBOX_FILE);
+			this.sequences = directory.resolve(SEQUENCES_FILE);
+			this.deadLetter = directory.resolve(DEAD_LETTER_FILE);
+			this.unresolved = directory.resolve(UNRESOLVED_FILE);
+		}
+
+		/** True when {@code event} was recorded in exactly this partition. */
+		boolean owns(OfferObservationOutbox.PendingEvent event)
+		{
+			return event.formatVersion != null && event.formatVersion == FORMAT_VERSION && binding.matches(event)
+				&& characterBinding.equals(event.characterBinding) && event.parent != null
+				&& event.parent.uuid != null && event.parent.uuid.equals(event.observation.offerUuid);
+		}
+
+		/**
+		 * Makes sure the checkpoint covers every pending sequence before any
+		 * of them can be acknowledged and leave the queue. Only a crash between
+		 * an append and its checkpoint leaves a gap, and a game login would
+		 * repair it; this repairs it for delivery while logged out of the game.
+		 */
+		void coverSequences(List<OfferObservationOutbox.PendingEvent> pending) throws IOException
+		{
+			Map<String, Long> saved = readSequenceCheckpoint(sequences, binding, characterBinding, true);
+			Map<String, Long> covered = new HashMap<>(saved);
+			for (OfferObservationOutbox.PendingEvent event : pending)
+			{
+				covered.merge(event.observation.offerUuid, event.observation.offerSeq, Math::max);
+			}
+			if (!covered.equals(saved) || !Files.exists(sequences))
+			{
+				writeAtomic(sequences, GSON.toJson(new SequenceCheckpoint(binding, characterBinding, covered)));
+			}
+		}
 	}
 
 	private OfferObservation.ParentOffer parent(String uuid, String origin, Long postedAt,
@@ -431,7 +553,7 @@ final class PartitionedOfferEvidence
 	private void writeMarker(Path path, Marker marker) throws IOException
 	{
 		createDirectoryDurably(path.getParent());
-		writeAtomic(path, gson.toJson(marker));
+		writeAtomic(path, GSON.toJson(marker));
 	}
 
 	private static void createDirectoryDurably(Path directory) throws IOException
@@ -472,7 +594,7 @@ final class PartitionedOfferEvidence
 				occupants.put(slot.getKey(), slot.getValue().parent.uuid);
 			}
 		}
-		writeAtomic(snapshotPath, gson.toJson(new OfferSnapshot(binding, characterBinding,
+		writeAtomic(snapshotPath, GSON.toJson(new OfferSnapshot(binding, characterBinding,
 			new ArrayList<>(allOffers.values()), occupants)));
 	}
 
