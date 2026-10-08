@@ -16,7 +16,7 @@ const items = [
 const number = n => n.toLocaleString('en-US')
 const profit = i => (i.sell - Math.floor(i.sell * .02) - i.buy) * i.qty
 const names = { A: 'The exchange', B: 'Merchant’s notebook', C: 'One good flip' }
-const readVariant = () => { const v = new URLSearchParams(location.search).get('variant'); return names[v] ? v : 'A' }
+const readVariant = () => { const v = new URLSearchParams(location.search).get('variant'); return names[v] ? v : 'C' }
 function Icon({ item }) { return <span className="item-icon"><img src={item.image} alt="" /></span> }
 function Trend({ item }) { return <svg className="trend" viewBox="0 0 120 48" role="img" aria-label="Illustrative price trend"><polyline points={item.path} fill="none" stroke="currentColor" strokeWidth="2" /></svg> }
 function Figures({ item }) { return <dl className="figures"><div><dt>Buy at</dt><dd>{number(item.buy)} <small>gp</small></dd></div><div><dt>Sell at</dt><dd>{number(item.sell)} <small>gp</small></dd></div><div><dt>Quantity</dt><dd>{number(item.qty)}</dd></div></dl> }

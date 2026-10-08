@@ -9,7 +9,7 @@ Run from the repository root:
 npm --prefix web run prototype
 ```
 
-Open http://127.0.0.1:5173/?variant=A. Use the floating arrows or keyboard
+Open http://127.0.0.1:5173/ (defaults to the chosen variant C). Use the floating arrows or keyboard
 left/right arrows to cycle designs. URL variants survive reloads.
 
 - A: dark exchange board with expandable opportunity cards.
@@ -29,9 +29,12 @@ Item images are bundled from static.runelite.net/cache/item/icon/ (2440,
 11133, 12934, 560); Google Fonts provide DM Sans and Space Grotesk with fallbacks.
 
 Capture branch: prototype/landing-opportunities.
-Verdict: pending user review; no production design decision has been validated.
-No implementation issue was supplied. Keep this branch as the primary source
-when choosing or combining variants; rewrite the chosen design for production.
+Verdict: the user selected C, “One good flip,” on 2026-10-08.
+The chosen direction presents one opportunity with its potential profit,
+buy price, sell price and quantity, plus an item picker. The user did not
+specify a reason for the selection. C is now the default preview.
+No implementation issue was supplied. Keep the three variants on this branch
+as the primary source; rewrite C when implementing the production landing page.
 
 Validation: production build and oxlint passed. Browser checks covered all
 three variants at 390, 768 and 1440 pixels, image loading, overflow, breakdowns,
