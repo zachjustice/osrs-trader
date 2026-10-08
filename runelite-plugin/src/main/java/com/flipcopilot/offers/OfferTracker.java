@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -85,7 +86,10 @@ import net.runelite.client.game.ItemManager;
  * With a Server origin set, {@link PartitionedOfferEvidence} owns recording.
  * This tracker does not load, append, compact or drain its legacy files in
  * that mode. Recording starts only after a connected session and a genuine
- * game login select the complete local partition.
+ * game login select the complete local partition. That login, and nothing
+ * else (not a world hop, a connected identity or a delivery), starts a
+ * bounded delivery and then a {@link SlotReader} read, and each slot records
+ * live evidence once {@link SlotReconciliation} has reconciled it.
  *
  * Two-tier write model (avoids rewriting the entire account history on every
  * single parent event): every post/terminal parent update, including the one
@@ -167,6 +171,11 @@ public class OfferTracker
 	private volatile String[] recordingPartition;
 	private volatile boolean authenticatedMode;
 	private volatile EvidenceDelivery evidenceDelivery;
+	private volatile SlotReader slotReader;
+	// The login's slot read, cancelled by anything that ends that login's
+	// recording. The reconciliation itself is client-thread-only.
+	private volatile Scheduler.Cancellable slotRead;
+	private SlotReconciliation reconciliation;
 
 	@Inject
 	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
@@ -213,6 +222,7 @@ public class OfferTracker
 		}
 		connectedPartition = null;
 		recordingPartition = null;
+		cancelSlotRead();
 		authenticatedEvidence.logout();
 		authenticatedMode = false;
 		loadModel();
@@ -237,6 +247,16 @@ public class OfferTracker
 	}
 
 	/**
+	 * Reads the server's Slot occupancy for login reconciliation in
+	 * authenticated mode. Without one, a login continues only this device's
+	 * own Offers and adopts or departs nothing.
+	 */
+	public void setSlotReader(SlotReader reader)
+	{
+		slotReader = reader;
+	}
+
+	/**
 	 * The EDT publishes only the verified connected identity; disk I/O stays on
 	 * the client thread. A newly connected identity starts delivering its own
 	 * partition at once, logged in to the game or not.
@@ -249,6 +269,7 @@ public class OfferTracker
 		{
 			recordingPartition = null;
 			connectedPartition = new String[]{origin, userId, deviceId};
+			cancelSlotRead();
 			deliverEvidence();
 		}
 	}
@@ -257,11 +278,18 @@ public class OfferTracker
 	{
 		connectedPartition = null;
 		recordingPartition = null;
+		cancelSlotRead();
 	}
 
-	/** Called only for a real game login, never for a world hop. */
-	public void characterLogin(String character, GrandExchangeOffer[] offers)
+	/**
+	 * Called only for a real game login, never for a world hop. The slots
+	 * the client holds at this moment are loading placeholders, so none is
+	 * read: each slot is initialized by its first live callback.
+	 */
+	public void characterLogin(String character)
 	{
+		cancelSlotRead();
+		reconciliation = null;
 		if (!authenticatedMode || connectedPartition == null)
 		{
 			return;
@@ -270,9 +298,10 @@ public class OfferTracker
 		try
 		{
 			authenticatedEvidence.connected(selected[0], selected[1], selected[2]);
-			if (authenticatedEvidence.login(character, offers))
+			if (authenticatedEvidence.login(character))
 			{
 				recordingPartition = selected;
+				reconcileSlots(selected);
 			}
 		}
 		catch (IOException | IllegalArgumentException e)
@@ -284,6 +313,94 @@ public class OfferTracker
 	}
 
 	/**
+	 * Starts this login's reconciliation: a bounded delivery of the
+	 * partition's pending evidence that nothing waits on, then the slot
+	 * read, whose answer comes back on the client thread.
+	 */
+	private void reconcileSlots(String[] partition)
+	{
+		SlotReconciliation pass = new SlotReconciliation(authenticatedEvidence);
+		reconciliation = pass;
+		deliverEvidence();
+		SlotReader reader = slotReader;
+		if (reader == null)
+		{
+			applyReconciliation(pass, partition, () -> pass.slotsReadFailed(clock.getAsLong()));
+			return;
+		}
+		Scheduler.Cancellable read = reader.read(partition[0], partition[1], partition[2], new SlotReader.Listener()
+		{
+			@Override
+			public void onSlots(OfferObservation.SlotsResponse view)
+			{
+				applyReconciliation(pass, partition, () -> pass.slotsRead(view, clock.getAsLong()));
+			}
+
+			@Override
+			public void onFailure()
+			{
+				applyReconciliation(pass, partition, () -> pass.slotsReadFailed(clock.getAsLong()));
+			}
+		});
+		slotRead = read;
+		// The EDT changes the connected identity first and cancels second, so
+		// a change it made while this read started is seen here.
+		if (connectedPartition != partition)
+		{
+			cancelSlotRead();
+		}
+	}
+
+	private interface EvidenceStep
+	{
+		void run() throws IOException;
+	}
+
+	/** Client thread. Applies a step of {@code pass} only while its login is still the one recording. */
+	private void applyReconciliation(SlotReconciliation pass, String[] partition, EvidenceStep step)
+	{
+		if (reconciliation != pass || recordingPartition != partition || connectedPartition != partition)
+		{
+			return;
+		}
+		try
+		{
+			if (client != null && client.getGameState() != GameState.LOGGED_IN)
+			{
+				pass.clearGameSnapshots();
+			}
+			step.run();
+			if (pass.complete())
+			{
+				reconciliation = null;
+			}
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to persist reconciled Offer evidence: {}", e.toString());
+			stopRecording();
+		}
+	}
+
+	private void cancelSlotRead()
+	{
+		Scheduler.Cancellable read = slotRead;
+		slotRead = null;
+		if (read != null)
+		{
+			read.cancel();
+		}
+	}
+
+	private void stopRecording()
+	{
+		cancelSlotRead();
+		reconciliation = null;
+		recordingPartition = null;
+		authenticatedEvidence.logout();
+	}
+
+	/**
 	 * Game logout: recording stops, and nothing about the slots is recorded.
 	 * What was already seen is durable, since every append is fsynced before
 	 * its callback returns; a bounded delivery pass starts on its own thread.
@@ -292,8 +409,7 @@ public class OfferTracker
 	{
 		if (authenticatedMode)
 		{
-			recordingPartition = null;
-			authenticatedEvidence.logout();
+			stopRecording();
 			deliverEvidence();
 		}
 	}
@@ -426,7 +542,7 @@ public class OfferTracker
 		eventBus.unregister(this);
 		if (authenticatedMode)
 		{
-			authenticatedEvidence.logout();
+			stopRecording();
 			return;
 		}
 		// The only guaranteed checkpoint (register()'s crash-recovery
@@ -552,6 +668,14 @@ public class OfferTracker
 	{
 		if (authenticatedMode)
 		{
+			if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)
+			{
+				SlotReconciliation pass = reconciliation;
+				if (pass != null)
+				{
+					pass.clearGameSnapshots();
+				}
+			}
 			if (event.getGameState() == GameState.LOGIN_SCREEN)
 			{
 				characterLogout();
@@ -612,9 +736,21 @@ public class OfferTracker
 	{
 		if (authenticatedMode)
 		{
-			if (connectedPartition != null && connectedPartition == recordingPartition
+			// A callback while not logged in is a loading placeholder.
+			String[] partition = recordingPartition;
+			if (connectedPartition != null && connectedPartition == partition
 				&& (client == null || client.getGameState() == GameState.LOGGED_IN))
 			{
+				SlotReconciliation pass = reconciliation;
+				if (pass != null)
+				{
+					boolean wasReconciled = authenticatedEvidence.reconciled(slot);
+					applyReconciliation(pass, partition, () -> pass.offer(slot, offer, observedAtMs));
+					if (!wasReconciled || recordingPartition != partition)
+					{
+						return;
+					}
+				}
 				try
 				{
 					authenticatedEvidence.observe(slot, offer, adopted, observedAtMs);
@@ -622,8 +758,7 @@ public class OfferTracker
 				catch (IOException e)
 				{
 					log.warn("Failed to persist authenticated Offer evidence: {}", e.toString());
-					recordingPartition = null;
-					authenticatedEvidence.logout();
+					stopRecording();
 				}
 			}
 			return;

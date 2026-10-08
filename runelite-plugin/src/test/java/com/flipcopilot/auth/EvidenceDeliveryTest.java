@@ -18,6 +18,7 @@ import com.flipcopilot.offers.OfferHistoryWal;
 import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.offers.OfferObservationOutbox;
 import com.flipcopilot.offers.OfferTracker;
+import com.flipcopilot.offers.SlotReader;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -91,9 +92,10 @@ public class EvidenceDeliveryTest
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
 		tracker.configureAuthenticated(root);
 		tracker.setEvidenceDelivery(delivery);
+		tracker.setSlotReader(EvidenceDeliveryTest::serverListsNothing);
 		bindTracker();
 		assertEquals("a new identity delivers at once; nothing is recorded yet", Outcome.IDLE, nextStatus().outcome());
-		tracker.characterLogin("Character A", emptySlots());
+		login("Character A");
 	}
 
 	@After
@@ -285,12 +287,15 @@ public class EvidenceDeliveryTest
 
 		tracker.characterLogout();
 		nextStatus();
-		tracker.characterLogin("Character A", new GrandExchangeOffer[]{offer(GrandExchangeOfferState.BUYING, 554, 3, 10)});
+		login("Character A", offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 10));
-		OfferObservationOutbox.PendingEvent next = queued().get(0);
-		assertEquals("the recorder's own Offer continues", uuid, next.parent.uuid);
-		assertEquals(2, next.observation.offerSeq);
-		assertEquals("fill_change", next.observation.kind);
+		List<OfferObservationOutbox.PendingEvent> next = queued();
+		assertEquals("the recorder's own Offer continues", uuid, next.get(0).parent.uuid);
+		assertEquals("snapshot", next.get(0).observation.kind);
+		assertEquals(2, next.get(0).observation.offerSeq);
+		assertEquals(uuid, next.get(1).parent.uuid);
+		assertEquals(3, next.get(1).observation.offerSeq);
+		assertEquals("fill_change", next.get(1).observation.kind);
 	}
 
 	@Test
@@ -344,7 +349,7 @@ public class EvidenceDeliveryTest
 		assertEquals(1, gson.fromJson(Files.readString(checkpoint), JsonObject.class)
 			.getAsJsonObject("sequences").get(uuid).getAsLong());
 
-		tracker.characterLogin("Character A", new GrandExchangeOffer[]{offer(GrandExchangeOfferState.BUYING, 554, 2, 10)});
+		login("Character A", offer(GrandExchangeOfferState.BUYING, 554, 2, 10));
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
 		OfferObservationOutbox.PendingEvent next = queued().get(0);
 		assertEquals(uuid, next.parent.uuid);
@@ -355,7 +360,7 @@ public class EvidenceDeliveryTest
 		assertEquals("an unreadable checkpoint is never replaced from the queue alone", Outcome.STORAGE_FAILED,
 			nextStatus().outcome());
 		assertEquals("{not json", Files.readString(checkpoint));
-		assertEquals(1, queued().size());
+		assertEquals(2, queued().size());
 	}
 
 	// --- dead letter --------------------------------------------------------
@@ -710,7 +715,7 @@ public class EvidenceDeliveryTest
 		assertFalse(Files.exists(aOutbox.resolveSibling("offer-observations.dead-letter.jsonl")));
 		assertFalse(Files.exists(aOutbox.resolveSibling("offer-observations.unresolved.jsonl")));
 
-		tracker.characterLogin("Character B", emptySlots());
+		login("Character B");
 		recordOffers(1);
 		EvidenceDelivery.Status b = pass();
 		assertEquals(Outcome.DELIVERED, b.outcome());
@@ -753,6 +758,33 @@ public class EvidenceDeliveryTest
 	{
 		return new EvidenceDelivery(new FlipApiClient(h.http, new Gson(), null), h.session, root, h.work,
 			scheduler, h.ui, h.clock, limits, statuses::add);
+	}
+
+	/** A genuine game login whose slots then arrive (EMPTY past {@code live}); its delivery pass finds nothing queued. */
+	private void login(String character, GrandExchangeOffer... live) throws InterruptedException
+	{
+		tracker.characterLogin(character);
+		assertEquals("a login delivers before it reads the slots", Outcome.IDLE, nextStatus().outcome());
+		for (int slot = 0; slot < 8; slot++)
+		{
+			change(slot, slot < live.length ? live[slot] : offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+		}
+	}
+
+	private static Scheduler.Cancellable serverListsNothing(String origin, String userId, String deviceId,
+		SlotReader.Listener listener)
+	{
+		OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
+		view.slots = new ArrayList<>();
+		for (int slot = 0; slot < 8; slot++)
+		{
+			OfferObservation.SlotOccupancy occupancy = new OfferObservation.SlotOccupancy();
+			occupancy.slot = slot;
+			occupancy.offers = new ArrayList<>();
+			view.slots.add(occupancy);
+		}
+		listener.onSlots(view);
+		return () -> { };
 	}
 
 	private void bindTracker()
@@ -929,16 +961,6 @@ public class EvidenceDeliveryTest
 		Set<String> ids = new HashSet<>();
 		events.forEach(event -> ids.add(event.observation.eventId));
 		return ids;
-	}
-
-	private static GrandExchangeOffer[] emptySlots()
-	{
-		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
-		for (int slot = 0; slot < offers.length; slot++)
-		{
-			offers[slot] = offer(GrandExchangeOfferState.EMPTY, 0, 0, 0);
-		}
-		return offers;
 	}
 
 	private static GrandExchangeOffer offer(GrandExchangeOfferState state, int itemId, int sold, int total)

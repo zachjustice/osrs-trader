@@ -385,6 +385,21 @@ public class FlipApiClientTest
 			responseBody.set(invalid);
 			assertNotNull("invalid slots must fail: " + invalid, callSlots().failure);
 		}
+
+		String valid = slots.toString();
+		for (String[] edit : new String[][]{
+			{"\"item_id\":554,", ""}, {"\"is_buy\":true,", ""},
+			{"\"price\":5,", ""}, {"\"qty_total\":10,", ""},
+			{"\"item_id\":554", "\"item_id\":0"},
+			{"\"price\":5", "\"price\":-1"},
+			{"\"qty_filled\":1", "\"qty_filled\":11"},
+			{"\"is_buy\":true", "\"is_buy\":false"},
+			{"\"state\":\"BUYING\"", "\"state\":\"UNKNOWN\""}})
+		{
+			String invalid = valid.replace(edit[0], edit[1]);
+			responseBody.set(invalid);
+			assertNotNull("invalid Parent must fail: " + invalid, callSlots().failure);
+		}
 	}
 
 	@Test

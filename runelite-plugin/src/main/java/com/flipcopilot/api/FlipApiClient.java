@@ -10,6 +10,7 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -38,6 +39,10 @@ import okhttp3.ResponseBody;
  */
 public class FlipApiClient
 {
+	private static final long MAX_SAFE_INTEGER = (1L << 53) - 1;
+	private static final int MAX_PARENT_UUID_BYTES = 128;
+	private static final int MAX_ITEM_NAME_BYTES = 256;
+
 	private final OkHttpClient httpClient;
 	private final OkHttpClient authenticatedClient;
 	private final Gson gson;
@@ -384,7 +389,8 @@ public class FlipApiClient
 	// still talks to the unauthenticated localhost adapter for most calls;
 	// with a Server address set, PersonalRecommendations calls the
 	// recommendation and Decision methods below, PersonalQuotes the Quote one,
-	// and EvidenceDelivery POST /api/offer-observations.
+	// EvidenceDelivery POST /api/offer-observations, and SessionSlotReader
+	// GET /api/slots.
 	//
 	// Every failure is an IOException, and a TransportException when the
 	// server answered, so a caller can only ever retry: no failure path
@@ -787,22 +793,76 @@ public class FlipApiClient
 
 	private OfferObservation.SlotsResponse parseSlotsResponse(String body) throws TransportException
 	{
-		OfferObservation.SlotsResponse parsed = gson.fromJson(body, OfferObservation.SlotsResponse.class);
-		if (parsed == null || parsed.slots == null || parsed.slots.size() != 8)
+		JsonObject response = responseObject(body, "Invalid slots response");
+		JsonElement rawSlots = required(response, "slots");
+		if (!rawSlots.isJsonArray() || rawSlots.getAsJsonArray().size() != 8)
 		{
 			throw malformed("Invalid slots response");
 		}
-		for (int i = 0; i < parsed.slots.size(); i++)
+		for (int i = 0; i < 8; i++)
 		{
-			OfferObservation.SlotOccupancy entry = parsed.slots.get(i);
-			if (entry == null || entry.slot == null || entry.slot != i || entry.offers == null)
+			JsonElement rawEntry = rawSlots.getAsJsonArray().get(i);
+			if (!rawEntry.isJsonObject())
 			{
 				throw malformed("Invalid slots response entry " + i);
 			}
+			JsonObject entry = rawEntry.getAsJsonObject();
+			requireInt(entry, "slot");
+			JsonElement rawOffers = required(entry, "offers");
+			if (entry.get("slot").getAsInt() != i || !rawOffers.isJsonArray())
+			{
+				throw malformed("Invalid slots response entry " + i);
+			}
+			for (JsonElement rawParent : rawOffers.getAsJsonArray())
+			{
+				if (!rawParent.isJsonObject())
+				{
+					throw malformed("Invalid slots response Parent in slot " + i);
+				}
+				JsonObject parent = rawParent.getAsJsonObject();
+				requireString(parent, "uuid");
+				requireString(parent, "origin");
+				requireInt(parent, "item_id");
+				requireString(parent, "item_name");
+				requireBoolean(parent, "is_buy");
+				requireLong(parent, "price");
+				requireInt(parent, "qty_filled");
+				requireInt(parent, "qty_total");
+				requireInt(parent, "slot");
+				requireString(parent, "state");
+				requireNullableLong(parent, "completed_at_ms");
+				requireNullableLong(parent, "posted_at_ms");
+				if (parent.has("spent"))
+				{
+					requireNullableLong(parent, "spent");
+				}
+			}
+		}
+		OfferObservation.SlotsResponse parsed = gson.fromJson(body, OfferObservation.SlotsResponse.class);
+		for (int i = 0; i < parsed.slots.size(); i++)
+		{
+			OfferObservation.SlotOccupancy entry = parsed.slots.get(i);
 			for (OfferObservation.ParentOffer parent : entry.offers)
 			{
-				if (parent == null || parent.uuid == null || parent.uuid.isBlank()
-					|| parent.origin == null || parent.state == null || parent.slot == null || parent.slot != i)
+				boolean buyState = "BUYING".equals(parent.state) || "BOUGHT".equals(parent.state)
+					|| "CANCELLED_BUY".equals(parent.state);
+				boolean sellState = "SELLING".equals(parent.state) || "SOLD".equals(parent.state)
+					|| "CANCELLED_SELL".equals(parent.state);
+				if (parent.uuid.isBlank() || parent.uuid.getBytes(StandardCharsets.UTF_8).length > MAX_PARENT_UUID_BYTES
+					|| parent.itemName.isEmpty()
+					|| parent.itemName.getBytes(StandardCharsets.UTF_8).length > MAX_ITEM_NAME_BYTES
+					|| !(OfferObservation.ORIGIN_POSTED.equals(parent.origin)
+					|| OfferObservation.ORIGIN_ADOPTED.equals(parent.origin)
+					|| OfferObservation.ORIGIN_IMPORTED.equals(parent.origin))
+					|| parent.itemId <= 0 || parent.price < 0 || parent.price > MAX_SAFE_INTEGER
+					|| parent.qtyTotal <= 0
+					|| parent.qtyFilled < 0 || parent.qtyFilled > parent.qtyTotal
+					|| parent.slot != i || !(parent.buy ? buyState : sellState)
+					|| (parent.completedAtMs != null
+						&& (parent.completedAtMs < 0 || parent.completedAtMs > MAX_SAFE_INTEGER))
+					|| (parent.postedAtMs != null
+						&& (parent.postedAtMs < 0 || parent.postedAtMs > MAX_SAFE_INTEGER))
+					|| (parent.spent != null && (parent.spent < 0 || parent.spent > MAX_SAFE_INTEGER)))
 				{
 					throw malformed("Invalid slots response Parent in slot " + i);
 				}
