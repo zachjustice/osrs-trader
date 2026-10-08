@@ -10,7 +10,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "prototype": "vite --mode prototype --host 127.0.0.1"
   },
   "dependencies": {
     "react": "^19.2.8",
