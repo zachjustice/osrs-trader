@@ -414,6 +414,48 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void aLocalContinuationStillFeedsFreshCallbacksToThePendingPassAfterAHop() throws Exception
+	{
+		device.login(slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 1, 10));
+		String local = device.recorded().get(0).parent.uuid;
+		device.logout();
+		int before = device.recorded().size();
+
+		device.h.server.script(SLOTS, UNAVAILABLE);
+		device.serverLists(Map.of(
+			0, List.of(listed("other-device", "posted", 555, true, 7, 0, 10,
+				0, "BUYING", 1_600_000_000_000L, null, 0L)),
+			1, List.of(listed("departed-after-hop", "posted", 560, false, 3, 0, 9,
+				1, "SELLING", 1_600_000_000_000L, null, 0L))));
+		device.login(slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10))));
+		assertObservation(device.recorded().get(before), "snapshot", local, 1, 2, "BUYING");
+
+		device.gameState.set(GameState.HOPPING);
+		device.tracker.onGameStateChanged(gameState(GameState.HOPPING));
+		device.gameState.set(GameState.LOADING);
+		device.tracker.onGameStateChanged(gameState(GameState.LOADING));
+		device.retries.fireLast();
+		device.answerRead();
+		assertEquals(before + 1, device.recorded().size());
+
+		device.gameState.set(GameState.LOGGED_IN);
+		device.tracker.onGameStateChanged(gameState(GameState.LOGGED_IN));
+		GrandExchangeOffer[] afterHop = slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10)));
+		for (int slot = 0; slot < 7; slot++)
+		{
+			device.change(slot, afterHop[slot]);
+		}
+		assertEquals("the pass still awaits the eighth fresh callback", before + 2, device.recorded().size());
+		assertObservation(device.recorded().get(before + 1), "fill_change", local, 2, 3, "BUYING");
+		device.change(7, afterHop[7]);
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals(before + 4, events.size());
+		assertObservation(events.get(before + 2), "departed", "other-device", 0, null, "BUYING");
+		assertObservation(events.get(before + 3), "departed", "departed-after-hop", 0, null, "SELLING");
+	}
+
+	@Test
 	public void aDelayedReadWaitsForFreshSlotsAfterAWorldHop() throws Exception
 	{
 		device.serverLists(Map.of(0, List.of(listed("server-offer", "posted", 554, true, 5, 4, 10,
@@ -459,6 +501,50 @@ public class LoginReconciliationTest
 		assertTrue("a malformed 200 is not an occupancy answer", device.recorded().isEmpty());
 
 		device.retries.fireLast();
+		device.answerRead();
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "server-offer", 0, 3, "BUYING");
+	}
+
+	@Test
+	public void outOfBoundsParentsInSuccessfulSlotReadsWaitForAValidRetry() throws Exception
+	{
+		String valid = listed("server-offer", "posted", 554, true, 5, 2, 10,
+			0, "BUYING", 1_600_000_000_000L, null, 10L);
+		String[][] invalidFields = {
+			{"item_name", ""},
+			{"item_name", "é".repeat(129)},
+			{"uuid", "u".repeat(129)},
+			{"price", "9007199254740992"},
+			{"spent", "9007199254740992"},
+			{"posted_at_ms", "9007199254740992"},
+			{"completed_at_ms", "9007199254740992"}
+		};
+		for (String[] invalid : invalidFields)
+		{
+			JsonObject parent = gson.fromJson(valid, JsonObject.class);
+			if ("item_name".equals(invalid[0]) || "uuid".equals(invalid[0]))
+			{
+				parent.addProperty(invalid[0], invalid[1]);
+			}
+			else
+			{
+				parent.addProperty(invalid[0], Long.parseLong(invalid[1]));
+			}
+			device.h.server.script(SLOTS, new Reply(200, slotsBody(Map.of(0, List.of(gson.toJson(parent))))));
+		}
+		device.serverLists(Map.of(0, List.of(valid)));
+		device.tracker.characterLogin("Character A");
+		for (String[] invalid : invalidFields)
+		{
+			device.answerRead();
+			for (int slot = 0; slot < 8; slot++)
+			{
+				device.change(slot, slot == 0 ? offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10) : empty());
+			}
+			assertTrue(invalid[0] + " must wait for retry", device.recorded().isEmpty());
+			device.retries.fireLast();
+		}
 		device.answerRead();
 		assertEquals(1, device.recorded().size());
 		assertObservation(device.recorded().get(0), "snapshot", "server-offer", 0, 3, "BUYING");
@@ -1008,8 +1094,15 @@ public class LoginReconciliationTest
 			parents.forEach((uuid, parent) -> {
 				if (!departed.contains(uuid) && !parent.get("slot").isJsonNull())
 				{
+					// This harness has no RuneLite ItemManager. Serve a valid
+					// normalized Parent so slot reads exercise occupancy.
+					JsonObject listedParent = parent.deepCopy();
+					if (listedParent.get("item_name").getAsString().isEmpty())
+					{
+						listedParent.addProperty("item_name", "Item " + parent.get("item_id").getAsInt());
+					}
 					listed.computeIfAbsent(parent.get("slot").getAsInt(), k -> new ArrayList<>())
-						.add(new Gson().newBuilder().serializeNulls().create().toJson(parent));
+						.add(new Gson().newBuilder().serializeNulls().create().toJson(listedParent));
 				}
 			});
 			return new Reply(200, slotsBody(listed));

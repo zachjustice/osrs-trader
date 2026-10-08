@@ -10,6 +10,7 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -38,6 +39,10 @@ import okhttp3.ResponseBody;
  */
 public class FlipApiClient
 {
+	private static final long MAX_SAFE_INTEGER = (1L << 53) - 1;
+	private static final int MAX_PARENT_UUID_BYTES = 128;
+	private static final int MAX_ITEM_NAME_BYTES = 256;
+
 	private final OkHttpClient httpClient;
 	private final OkHttpClient authenticatedClient;
 	private final Gson gson;
@@ -843,15 +848,21 @@ public class FlipApiClient
 					|| "CANCELLED_BUY".equals(parent.state);
 				boolean sellState = "SELLING".equals(parent.state) || "SOLD".equals(parent.state)
 					|| "CANCELLED_SELL".equals(parent.state);
-				if (parent.uuid.isBlank() || !(OfferObservation.ORIGIN_POSTED.equals(parent.origin)
+				if (parent.uuid.isBlank() || parent.uuid.getBytes(StandardCharsets.UTF_8).length > MAX_PARENT_UUID_BYTES
+					|| parent.itemName.isEmpty()
+					|| parent.itemName.getBytes(StandardCharsets.UTF_8).length > MAX_ITEM_NAME_BYTES
+					|| !(OfferObservation.ORIGIN_POSTED.equals(parent.origin)
 					|| OfferObservation.ORIGIN_ADOPTED.equals(parent.origin)
 					|| OfferObservation.ORIGIN_IMPORTED.equals(parent.origin))
-					|| parent.itemId <= 0 || parent.price < 0 || parent.qtyTotal <= 0
+					|| parent.itemId <= 0 || parent.price < 0 || parent.price > MAX_SAFE_INTEGER
+					|| parent.qtyTotal <= 0
 					|| parent.qtyFilled < 0 || parent.qtyFilled > parent.qtyTotal
 					|| parent.slot != i || !(parent.buy ? buyState : sellState)
-					|| (parent.completedAtMs != null && parent.completedAtMs < 0)
-					|| (parent.postedAtMs != null && parent.postedAtMs < 0)
-					|| (parent.spent != null && parent.spent < 0))
+					|| (parent.completedAtMs != null
+						&& (parent.completedAtMs < 0 || parent.completedAtMs > MAX_SAFE_INTEGER))
+					|| (parent.postedAtMs != null
+						&& (parent.postedAtMs < 0 || parent.postedAtMs > MAX_SAFE_INTEGER))
+					|| (parent.spent != null && (parent.spent < 0 || parent.spent > MAX_SAFE_INTEGER)))
 				{
 					throw malformed("Invalid slots response Parent in slot " + i);
 				}

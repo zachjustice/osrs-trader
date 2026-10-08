@@ -742,10 +742,14 @@ public class OfferTracker
 				&& (client == null || client.getGameState() == GameState.LOGGED_IN))
 			{
 				SlotReconciliation pass = reconciliation;
-				if (pass != null && !authenticatedEvidence.reconciled(slot))
+				if (pass != null)
 				{
+					boolean wasReconciled = authenticatedEvidence.reconciled(slot);
 					applyReconciliation(pass, partition, () -> pass.offer(slot, offer, observedAtMs));
-					return;
+					if (!wasReconciled || recordingPartition != partition)
+					{
+						return;
+					}
 				}
 				try
 				{
