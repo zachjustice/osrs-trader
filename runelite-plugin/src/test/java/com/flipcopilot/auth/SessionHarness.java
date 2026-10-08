@@ -353,6 +353,8 @@ final class SessionHarness implements AutoCloseable
 	}
 
 	final ScriptedServer server;
+	/** False when another installation's harness owns the server and closes it. */
+	private final boolean ownsServer;
 	final QueueExecutor work = new QueueExecutor();
 	final QueueExecutor ui = new QueueExecutor();
 	final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
@@ -371,7 +373,23 @@ final class SessionHarness implements AutoCloseable
 
 	SessionHarness(Path hintFile) throws IOException
 	{
-		server = new ScriptedServer();
+		this(hintFile, new ScriptedServer(), true);
+	}
+
+	/**
+	 * Another installation of the Plugin on the same server: its own device
+	 * hint file, executors and session. {@code /api/me} answers whichever
+	 * device the server is scripted with when this one connects.
+	 */
+	SessionHarness(Path hintFile, ScriptedServer shared) throws IOException
+	{
+		this(hintFile, shared, false);
+	}
+
+	private SessionHarness(Path hintFile, ScriptedServer server, boolean ownsServer) throws IOException
+	{
+		this.server = server;
+		this.ownsServer = ownsServer;
 		storage = new FileStorage(hintFile);
 		hints = new LinkedDeviceHints(storage);
 		server.byDefault(OkHttpTokenExchange.TOKEN_PATH, new Reply(200,
@@ -534,7 +552,10 @@ final class SessionHarness implements AutoCloseable
 		{
 			session.shutdown();
 		}
-		server.close();
+		if (ownsServer)
+		{
+			server.close();
+		}
 		http.dispatcher().executorService().shutdownNow();
 		http.connectionPool().evictAll();
 	}

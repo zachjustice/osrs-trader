@@ -384,7 +384,8 @@ public class FlipApiClient
 	// still talks to the unauthenticated localhost adapter for most calls;
 	// with a Server address set, PersonalRecommendations calls the
 	// recommendation and Decision methods below, PersonalQuotes the Quote one,
-	// and EvidenceDelivery POST /api/offer-observations.
+	// EvidenceDelivery POST /api/offer-observations, and SessionSlotReader
+	// GET /api/slots.
 	//
 	// Every failure is an IOException, and a TransportException when the
 	// server answered, so a caller can only ever retry: no failure path

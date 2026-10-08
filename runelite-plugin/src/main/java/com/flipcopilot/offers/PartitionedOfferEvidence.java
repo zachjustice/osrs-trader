@@ -31,11 +31,13 @@ import net.runelite.api.GrandExchangeOfferState;
  * of each Offer's latest cumulative state and departure; sequence checkpoints
  * are recovered from those events after an interrupted write.
  *
- * <p>EMPTY is slot evidence only when a live offer callback delivers it. The
- * client clears its slots while logging in or hopping and resends them over
- * the next ticks, so an EMPTY login slot or polled slot says nothing about the
- * Offer that was there. A recovered occupant the login did not show stays
- * unconfirmed until the slot's first real state keeps or retires it.
+ * <p>A login records nothing until {@link SlotReconciliation} reconciles
+ * each slot ({@link #reconcile}): the game shows what is there, the server
+ * lists what it believes is there, and this device knows the Offers it
+ * recorded there. A slot records live evidence only once reconciled. EMPTY is
+ * slot evidence only when a live offer callback delivers it while logged in:
+ * the client clears its slots while logging in or hopping and resends them
+ * over the next ticks, so an EMPTY login or polled slot says nothing.
  *
  * <p>{@link #select} and {@link Partition} are the exception to the client
  * thread: {@link EvidenceDelivery} uses them on its own thread to find and
@@ -63,6 +65,7 @@ final class PartitionedOfferEvidence
 	private final Map<String, KnownOffer> allOffers = new HashMap<>();
 	private final Map<String, Long> highWater = new HashMap<>();
 	private final Set<Integer> seenEmpty = new HashSet<>();
+	private final Set<Integer> reconciledSlots = new HashSet<>();
 	private boolean mismatch;
 
 	PartitionedOfferEvidence(Path root, IntFunction<String> itemName)
@@ -81,7 +84,7 @@ final class PartitionedOfferEvidence
 		}
 	}
 
-	boolean login(String character, GrandExchangeOffer[] offers) throws IOException
+	boolean login(String character) throws IOException
 	{
 		logout();
 		if (binding == null || character == null || character.trim().isEmpty())
@@ -143,6 +146,8 @@ final class PartitionedOfferEvidence
 			{
 				throw new IOException("invalid authenticated Offer snapshot occupants");
 			}
+			// Occupancy is reconciled afresh at every login; the saved
+			// occupants are only checked against the Offers they name.
 			for (Map.Entry<Integer, String> occupant : saved.slotOccupants.entrySet())
 			{
 				KnownOffer known = allOffers.get(occupant.getValue());
@@ -150,7 +155,6 @@ final class PartitionedOfferEvidence
 				{
 					throw new IOException("invalid authenticated Offer snapshot occupant");
 				}
-				slots.put(occupant.getKey(), known);
 			}
 		}
 		List<OfferObservationOutbox.PendingEvent> pending = outbox.readAll(selectedOutbox);
@@ -166,21 +170,8 @@ final class PartitionedOfferEvidence
 			KnownOffer known = allOffers.get(event.parent.uuid);
 			if (event.parent.slot != null && (known == null || known.offerSeq < event.observation.offerSeq))
 			{
-				KnownOffer updated = new KnownOffer(event.parent,
-					OfferObservation.KIND_DEPARTED.equals(event.observation.kind), event.observation.offerSeq);
-				allOffers.put(event.parent.uuid, updated);
-				if (updated.departed)
-				{
-					KnownOffer occupant = slots.get(event.parent.slot);
-					if (occupant != null && occupant.parent.uuid.equals(event.parent.uuid))
-					{
-						slots.remove(event.parent.slot);
-					}
-				}
-				else
-				{
-					slots.put(event.parent.slot, updated);
-				}
+				allOffers.put(event.parent.uuid, new KnownOffer(event.parent,
+					OfferObservation.KIND_DEPARTED.equals(event.observation.kind), event.observation.offerSeq));
 			}
 		}
 		highWater.putAll(loadedSequences);
@@ -191,31 +182,9 @@ final class PartitionedOfferEvidence
 		outboxPath = selectedOutbox;
 		sequencePath = selectedSequences;
 		snapshotPath = selectedSnapshot;
-		baselineSlots(offers);
 		writeSnapshot();
 		mismatch = false;
 		return true;
-	}
-
-	/**
-	 * Login slots describe current occupancy, not a departure or placement
-	 * observed live. A missing or EMPTY login slot is usually a placeholder
-	 * the client has not refilled yet, so it leaves the recovered occupant
-	 * unconfirmed instead of dropping it.
-	 */
-	private void baselineSlots(GrandExchangeOffer[] offers)
-	{
-		slots.entrySet().removeIf(entry ->
-		{
-			int slot = entry.getKey();
-			GrandExchangeOffer offer = offers != null && slot < offers.length ? offers[slot] : null;
-			if (offer == null || offer.getState() == GrandExchangeOfferState.EMPTY)
-			{
-				entry.getValue().unconfirmed = true;
-				return false;
-			}
-			return !activeOrTerminal(offer.getState()) || !entry.getValue().continuedBy(offer, offer.getState());
-		});
 	}
 
 	void logout()
@@ -228,6 +197,7 @@ final class PartitionedOfferEvidence
 		allOffers.clear();
 		highWater.clear();
 		seenEmpty.clear();
+		reconciledSlots.clear();
 		mismatch = false;
 	}
 
@@ -241,9 +211,112 @@ final class PartitionedOfferEvidence
 		return outboxPath;
 	}
 
+	/** True once {@code slot} has been reconciled since the login; only then does it record live evidence. */
+	boolean reconciled(int slot)
+	{
+		return reconciledSlots.contains(slot);
+	}
+
+	/**
+	 * Reconciles one initialized slot at login and returns whether it is
+	 * done. {@code listed} is the server's occupants of the slot, or null when
+	 * the slot read has not succeeded.
+	 *
+	 * <p>An occupied slot continues, in order of precedence: the compatible
+	 * listed Offer with the furthest progress; otherwise this device's own
+	 * non-departed compatible Offer with the furthest progress; otherwise a
+	 * new UUID with {@code origin=adopted}. Either way a {@code snapshot}
+	 * records what the game shows, in this device's own sequence for that
+	 * Offer, keeping the candidate's origin, posted time and completion time;
+	 * a completion nobody saw gets no time. Every listed or local Offer in the
+	 * slot that was not continued gets a {@code departed} observation with no
+	 * cumulative fields, so an empty slot departs all of them; an Offer this
+	 * device already recorded departing is neither continued nor departed
+	 * again. Without {@code listed}, only a local continuation (and the
+	 * departure of the slot's other local Offers) happens; anything else
+	 * returns false and records nothing.
+	 */
+	boolean reconcile(int slot, GrandExchangeOffer game, List<OfferObservation.ParentOffer> listed, long atMs)
+		throws IOException
+	{
+		if (outboxPath == null || reconciledSlots.contains(slot))
+		{
+			return reconciledSlots.contains(slot);
+		}
+		GrandExchangeOfferState state = game.getState();
+		boolean occupied = state != GrandExchangeOfferState.EMPTY && activeOrTerminal(state);
+		List<OfferObservation.ParentOffer> listedHere = new ArrayList<>();
+		Set<String> listedUuids = new HashSet<>();
+		if (listed != null)
+		{
+			for (OfferObservation.ParentOffer parent : listed)
+			{
+				KnownOffer known = allOffers.get(parent.uuid);
+				if (listedUuids.add(parent.uuid) && (known == null || !known.departed))
+				{
+					listedHere.add(parent);
+				}
+			}
+		}
+		List<OfferObservation.ParentOffer> local = new ArrayList<>();
+		for (KnownOffer known : allOffers.values())
+		{
+			if (!known.departed && known.parent.slot != null && known.parent.slot == slot
+				&& !listedUuids.contains(known.parent.uuid))
+			{
+				local.add(known.parent);
+			}
+		}
+		local.sort(java.util.Comparator.comparing(parent -> parent.uuid));
+		OfferObservation.ParentOffer continued = null;
+		if (occupied)
+		{
+			continued = SlotReconciliation.furthestCompatible(slot, game, listedHere);
+			if (continued == null)
+			{
+				continued = SlotReconciliation.furthestCompatible(slot, game, local);
+			}
+		}
+		if (continued == null && listed == null)
+		{
+			return false;
+		}
+		List<OfferObservation.ParentOffer> gone = new ArrayList<>(listedHere);
+		gone.addAll(local);
+		for (OfferObservation.ParentOffer parent : gone)
+		{
+			if (continued == null || !continued.uuid.equals(parent.uuid))
+			{
+				record(parent, OfferObservation.KIND_DEPARTED, atMs, false);
+				KnownOffer known = allOffers.get(parent.uuid);
+				allOffers.put(parent.uuid, new KnownOffer(known == null ? parent : known.parent, true,
+					highWater.get(parent.uuid)));
+			}
+		}
+		slots.remove(slot);
+		if (occupied)
+		{
+			OfferObservation.ParentOffer parent = continued != null
+				? parent(continued.uuid, continued.origin, continued.postedAtMs, slot, game, state, atMs)
+				: parent(UUID.randomUUID().toString(), OfferObservation.ORIGIN_ADOPTED, null, slot, game, state, atMs);
+			parent.completedAtMs = continued != null ? continued.completedAtMs : null;
+			record(parent, "snapshot", atMs, true);
+			KnownOffer occupant = new KnownOffer(parent, false, highWater.get(parent.uuid));
+			slots.put(slot, occupant);
+			allOffers.put(parent.uuid, occupant);
+		}
+		else
+		{
+			seenEmpty.add(slot);
+		}
+		reconciledSlots.add(slot);
+		writeSnapshot();
+		return true;
+	}
+
 	void observe(int slot, GrandExchangeOffer offer, boolean adopted, long atMs) throws IOException
 	{
-		if (outboxPath == null || offer == null)
+		if (outboxPath == null || offer == null || !reconciledSlots.contains(slot))
 		{
 			return;
 		}
@@ -253,35 +326,17 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		KnownOffer old = slots.get(slot);
-		boolean retired = false;
-		if (old != null && old.unconfirmed)
-		{
-			if (state != GrandExchangeOfferState.EMPTY && old.continuedBy(offer, state))
-			{
-				old.unconfirmed = false;
-			}
-			else
-			{
-				// It may have left while nothing watched, so no departure
-				// is claimed for it.
-				slots.remove(slot);
-				old = null;
-				retired = true;
-			}
-		}
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			if (old != null && !old.departed)
 			{
-				record(old.parent, OfferObservation.KIND_DEPARTED, atMs);
+				// Collection seen live: the departure carries the final
+				// cumulative state.
+				record(old.parent, OfferObservation.KIND_DEPARTED, atMs, true);
 				old.departed = true;
 				old.offerSeq = highWater.get(old.parent.uuid);
 				allOffers.put(old.parent.uuid, old);
 				slots.remove(slot);
-				writeSnapshot();
-			}
-			else if (retired)
-			{
 				writeSnapshot();
 			}
 			seenEmpty.add(slot);
@@ -291,14 +346,14 @@ final class PartitionedOfferEvidence
 		boolean replacement = old != null && !old.departed && !old.continuedBy(offer, state);
 		if (replacement)
 		{
-			record(old.parent, OfferObservation.KIND_DEPARTED, atMs);
+			record(old.parent, OfferObservation.KIND_DEPARTED, atMs, true);
 			old.departed = true;
 			old.offerSeq = highWater.get(old.parent.uuid);
 			allOffers.put(old.parent.uuid, old);
 		}
 		if (old == null || old.departed)
 		{
-			boolean posted = !adopted && !replacement && !retired && seenEmpty.remove(slot);
+			boolean posted = !adopted && !replacement && seenEmpty.remove(slot);
 			OfferObservation.ParentOffer parent = parent(UUID.randomUUID().toString(),
 				posted ? OfferObservation.ORIGIN_POSTED : OfferObservation.ORIGIN_ADOPTED,
 				posted ? atMs : null, slot, offer, state, atMs);
@@ -307,15 +362,15 @@ final class PartitionedOfferEvidence
 				GrandExchangeOfferState openState = buy(state)
 					? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
 				record(parent(parent.uuid, parent.origin, parent.postedAtMs, slot, offer, openState, atMs),
-					"posted", atMs);
+					"posted", atMs, true);
 			}
 			else
 			{
-				record(parent, posted ? "posted" : terminal ? "terminal" : "snapshot", atMs);
+				record(parent, posted ? "posted" : terminal ? "terminal" : "snapshot", atMs, true);
 			}
 			if (posted && terminal)
 			{
-				record(parent, "terminal", atMs);
+				record(parent, "terminal", atMs, true);
 			}
 			KnownOffer fresh = new KnownOffer(parent, false, highWater.get(parent.uuid));
 			slots.put(slot, fresh);
@@ -329,14 +384,19 @@ final class PartitionedOfferEvidence
 		}
 		OfferObservation.ParentOffer parent = parent(old.parent.uuid, old.parent.origin,
 			old.parent.postedAtMs, slot, offer, state, atMs);
-		record(parent, terminal ? "terminal" : "fill_change", atMs);
+		record(parent, terminal ? "terminal" : "fill_change", atMs, true);
 		KnownOffer updated = new KnownOffer(parent, false, highWater.get(parent.uuid));
 		slots.put(slot, updated);
 		allOffers.put(parent.uuid, updated);
 		writeSnapshot();
 	}
 
-	private void record(OfferObservation.ParentOffer parent, String kind, long atMs) throws IOException
+	/**
+	 * Appends one observation of {@code parent}. Without {@code cumulative}
+	 * (a departure inferred from absence) it carries no fill or spend.
+	 */
+	private void record(OfferObservation.ParentOffer parent, String kind, long atMs, boolean cumulative)
+		throws IOException
 	{
 		OfferObservation.Event event = new OfferObservation.Event();
 		event.eventId = UUID.randomUUID().toString();
@@ -344,8 +404,8 @@ final class PartitionedOfferEvidence
 		event.offerSeq = highWater.getOrDefault(parent.uuid, -1L) + 1;
 		event.observedAtMs = atMs;
 		event.kind = kind;
-		event.qtyFilled = parent.qtyFilled;
-		event.spent = parent.spent;
+		event.qtyFilled = cumulative ? parent.qtyFilled : null;
+		event.spent = cumulative ? parent.spent : null;
 		event.state = parent.state;
 		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event, binding.deviceId);
 		pending.formatVersion = FORMAT_VERSION;
@@ -782,8 +842,6 @@ final class PartitionedOfferEvidence
 		@SerializedName("offer_seq")
 		long offerSeq;
 		final boolean terminal;
-		// Recovered at login but not shown by the login slot; never stored.
-		transient boolean unconfirmed;
 
 		KnownOffer(OfferObservation.ParentOffer parent, boolean departed, long offerSeq)
 		{

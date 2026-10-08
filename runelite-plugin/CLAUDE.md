@@ -381,6 +381,39 @@ server's real limits. Rules a change must keep:
   only removing resolved IDs takes it, so the client thread's next append never
   waits on those fsyncs. A failed list write keeps all of that list's events.
 
+**Login reconciliation.** On every genuine game login for the bound
+character (never a world hop, a connected identity or a delivery), the Offer
+Tracker starts a delivery pass for the partition without waiting on it, then
+reads `GET /api/slots` through `offers/SessionSlotReader`, and
+`offers/SlotReconciliation` reconciles the eight slots against it.
+`LoginReconciliationTest` holds the scenarios, including two installations on
+one scripted server. Rules a change must keep:
+
+- A slot is initialized only by a live offer callback while logged in. The
+  array the client holds at login and EMPTY callbacks while loading or hopping
+  are placeholders, not empty slots. Nothing is recorded until all eight are
+  initialized and the read has answered; an unreconciled slot records nothing.
+- A candidate is compatible when slot, item, side, typed price and total
+  quantity match and the game's fill, spend and state do not regress it.
+  An occupied slot continues the furthest-progressed compatible listed Offer,
+  else this device's own non-departed one, else a new UUID with
+  `origin=adopted`, and records a `snapshot` in this device's own sequence for
+  that Offer (0 when it has none). Terminal but uncollected Offers occupy
+  their slot.
+- Every listed or local Offer in the slot that was not continued gets a
+  `departed` observation with no `qty_filled` or `spent`; an empty slot
+  departs them all. Reconciliation never infers a fill, outcome, cancellation,
+  collection or completion time, never merges UUIDs, and never touches the game
+  client beyond its game state.
+- A failed read continues compatible local Offers only; adoption and
+  departures in the other slots wait, and `SessionSlotReader` retries in the
+  background (`FIRST_RETRY_MS` doubling to `MAX_RETRY_MS`, or `Retry-After`)
+  until a read succeeds, then those slots reconcile against what the game
+  shows then. 401 goes to Reconnect and stops the retries.
+- Game-state reads and slot snapshots run on the client thread; the read and
+  its retries run off it and answer on it. Logout, a disconnect or an identity
+  change cancels the read, and a late answer for an ended login does nothing.
+
 ## Thread rules
 
 The game runs its own events on one thread: the client thread. RuneLite

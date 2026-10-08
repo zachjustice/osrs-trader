@@ -31,6 +31,7 @@ import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.EvidenceDelivery;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.offers.OfferHistoryFile;
+import com.flipcopilot.offers.SessionSlotReader;
 import com.flipcopilot.ui.ConnectionCard;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
@@ -736,8 +737,10 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Delivers each partition's Offer evidence under its own Linked device:
 	 * on every UTC five-minute boundary, when an identity connects, and on
-	 * game logout (both through the Offer Tracker). Local mode never has a
-	 * connected session, so nothing is read or sent there.
+	 * game login and logout (through the Offer Tracker). A genuine game login
+	 * also reads the server's slots for reconciliation; the read and its
+	 * retries run off the client thread and answer on it. Local mode never
+	 * has a connected session, so nothing is read or sent there.
 	 */
 	private void startEvidenceDelivery()
 	{
@@ -750,6 +753,8 @@ public class FlipCopilotPlugin extends Plugin
 			evidenceExecutor, Scheduler.of(evidenceExecutor), SwingUtilities::invokeLater, Clock.systemUTC(),
 			EvidenceDelivery.Limits.SERVER, this::onEvidenceStatus);
 		offerTracker.setEvidenceDelivery(evidenceDelivery);
+		offerTracker.setSlotReader(new SessionSlotReader(apiClient, pluginSession, clientThread::invokeLater,
+			Scheduler.of(evidenceExecutor)));
 		evidenceDelivery.start();
 	}
 
@@ -1270,7 +1275,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (isNewLogin(previous, current))
 		{
-			offerTracker.characterLogin(client.getUsername(), client.getGrandExchangeOffers());
+			offerTracker.characterLogin(client.getUsername());
 			boolean mismatch = offerTracker.characterMismatch();
 			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(mismatch));
 			clientThread.invokeLater(this::readCurrentInventory);
@@ -2392,6 +2397,7 @@ public class FlipCopilotPlugin extends Plugin
 			personalQuotes = null;
 		}
 		offerTracker.setEvidenceDelivery(null);
+		offerTracker.setSlotReader(null);
 		if (evidenceDelivery != null)
 		{
 			// Queued evidence stays on disk; a reply still in flight is dropped
