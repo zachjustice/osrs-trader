@@ -22,12 +22,13 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -36,9 +37,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,7 +47,6 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import org.junit.After;
-import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -409,31 +406,52 @@ public class EvidenceDeliveryTest
 	{
 		recordOffers(1);
 		int rejectedCount = queued().size();
+		Path deadLetter = partition().resolve("offer-observations.dead-letter.jsonl");
+		Field lockField = OfferObservationOutbox.class.getDeclaredField("LOCK");
+		lockField.setAccessible(true);
+		Object lock = lockField.get(null);
+		CountDownLatch held = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		// A stand-in recorder takes LOCK after the batch is read and before the
+		// acknowledgement is applied, and appends while it still holds it.
+		Thread recorder = new Thread(() -> {
+			try
+			{
+				synchronized (lock)
+				{
+					held.countDown();
+					assertTrue(release.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+					change(0, offer(GrandExchangeOfferState.BUYING, 600, 0, 10));
+				}
+			}
+			catch (Throwable t)
+			{
+				failure.set(t);
+			}
+		});
+		recorder.setDaemon(true);
 		AtomicBoolean first = new AtomicBoolean(true);
 		h.server.respond(PATH, seen -> {
 			if (!first.getAndSet(false))
 			{
 				return new Reply(503, "{\"detail\":\"no\",\"code\":\"unavailable\"}");
 			}
+			recorder.start();
+			try
+			{
+				assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+			}
+			catch (InterruptedException e)
+			{
+				throw new AssertionError(e);
+			}
 			Map<String, String> rejected = new HashMap<>();
 			eventIds(seen).forEach(id -> rejected.put(id, "sequence_reused"));
 			return answer(seen, List.of(), Map.of(), rejected);
 		});
-		// A named pipe holds the dead-letter write open until a reader arrives.
-		Path deadLetter = partition().resolve("offer-observations.dead-letter.jsonl");
-		boolean made;
-		try
-		{
-			made = new ProcessBuilder("mkfifo", deadLetter.toString()).start().waitFor() == 0;
-		}
-		catch (java.io.IOException e)
-		{
-			made = false;
-		}
-		Assume.assumeTrue("needs mkfifo", made);
 
 		AtomicReference<EvidenceDelivery.Status> ended = new AtomicReference<>();
-		AtomicReference<Throwable> failure = new AtomicReference<>();
 		Thread delivering = new Thread(() -> {
 			try
 			{
@@ -446,32 +464,32 @@ public class EvidenceDeliveryTest
 		});
 		delivering.setDaemon(true);
 		delivering.start();
+		// Every rejected event reaches the dead letter while LOCK is held elsewhere.
 		long giveUp = System.nanoTime() + WAIT.toNanos();
-		while (Arrays.stream(delivering.getStackTrace()).noneMatch(f -> f.getMethodName().equals("appendLines")))
+		while (completeLines(deadLetter) < rejectedCount)
 		{
-			assertTrue("the dead-letter write never started", System.nanoTime() < giveUp && failure.get() == null);
+			assertTrue("the dead-letter write waited for LOCK", System.nanoTime() < giveUp && failure.get() == null);
 			Thread.sleep(5);
 		}
-
-		ExecutorService client = Executors.newSingleThreadExecutor();
-		try
-		{
-			Future<?> append = client.submit(() -> change(0, offer(GrandExchangeOfferState.BUYING, 600, 0, 10)));
-			append.get(10, TimeUnit.SECONDS);
-		}
-		finally
-		{
-			client.shutdown();
-		}
-
-		byte[] written = Files.readAllBytes(deadLetter);
+		assertEquals("one write holds every rejected event", rejectedCount, completeLines(deadLetter));
+		release.countDown();
+		recorder.join(WAIT.toMillis());
 		delivering.join(WAIT.toMillis());
-		assertEquals(null, failure.get());
+
+		assertNull(failure.get());
 		assertEquals(Outcome.RETRY, ended.get().outcome());
-		assertEquals("one write holds every rejected event", rejectedCount,
-			new String(written, StandardCharsets.UTF_8).split("\n").length);
 		assertEquals("only the appended event is left", 1, queued().size());
 		assertEquals(600, queued().get(0).parent.itemId);
+	}
+
+	private static int completeLines(Path path) throws IOException
+	{
+		if (!Files.exists(path))
+		{
+			return 0;
+		}
+		String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+		return (int) text.chars().filter(c -> c == '\n').count();
 	}
 
 	@Test
