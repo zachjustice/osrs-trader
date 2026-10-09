@@ -852,6 +852,7 @@ definitions:
         - access_denied
         - slow_down
         - server_error
+        - temporarily_unavailable
         type: string
       error_description:
         type: string
@@ -1071,6 +1072,7 @@ definitions:
         type: string
       expires_in:
         example: 43200
+        minimum: 1
         type: integer
       refresh_token:
         type: string
@@ -1081,8 +1083,6 @@ definitions:
         - Bearer
         type: string
     required:
-    - access_token
-    - expires_in
     - refresh_token
     - scope
     - token_type
@@ -1837,17 +1837,28 @@ paths:
         it creates no session and moves the session''s idle deadline to the earlier
         of 30 days from now and 90 days after Browser approval. A consumed refresh
         credential presented with a different refresh_request_id revokes its whole
-        session. Both grants return access_token, its remaining lifetime in expires_in
-        (never beyond the session), scope and refresh_token. A parameter of the other
-        grant or a repeated parameter is rejected and an unrecognized one is ignored.
-        This endpoint accepts no browser cookie, no bearer header, no query parameter,
-        no JSON body, no client secret or other client authentication, no scope, no
-        device id and no owner id. An attempted Basic or Bearer client authentication
-        receives a matching WWW-Authenticate challenge. Every failure of either grant
-        (replay or reuse, unknown or malformed values, a wrong verifier or redirect,
-        an expired code or session, a revoked session or device and an ineligible
-        Account) returns the same sanitized invalid_grant and issues nothing. Responses
-        use the OAuth error schema and are Cache-Control: no-store.'
+        session. Repeating a consumed refresh credential with its ORIGINAL refresh_request_id
+        recovers the same access_token and refresh_token, without minting anything
+        or moving any deadline, while that refresh_token is still unused, the session,
+        Linked device and Account are still eligible and the original refresh is less
+        than 24 hours old; any other repeat of the original request revokes the whole
+        session and returns invalid_grant. Both grants return access_token, its remaining
+        lifetime in expires_in (never beyond the session), scope and refresh_token,
+        except that a recovery whose access_token has under one second left omits
+        access_token and expires_in: the client saves the refresh_token and rotates
+        it again before calling GET /api/me. A parameter of the other grant or a repeated
+        parameter is rejected and an unrecognized one is ignored. This endpoint accepts
+        no browser cookie, no bearer header, no query parameter, no JSON body, no
+        client secret or other client authentication, no scope, no device id and no
+        owner id. An attempted Basic or Bearer client authentication receives a matching
+        WWW-Authenticate challenge. Every failure of either grant (replay or reuse,
+        unknown or malformed values, a wrong verifier or redirect, an expired code
+        or session, a revoked session or device and an ineligible Account) returns
+        the same sanitized invalid_grant and issues nothing. A refresh the server
+        cannot encrypt or decrypt right now (an unavailable recovery key) returns
+        503 temporarily_unavailable with Retry-After and changes nothing; retry with
+        the same values. Responses use the OAuth error schema and are Cache-Control:
+        no-store.'
       parameters:
       - description: authorization_code or refresh_token
         in: formData
@@ -1916,6 +1927,10 @@ paths:
             $ref: '#/definitions/web.oauthErrorBody'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "503":
+          description: Service Unavailable
           schema:
             $ref: '#/definitions/web.oauthErrorBody'
       summary: Exchange a PKCE authorization code, or rotate a refresh credential,

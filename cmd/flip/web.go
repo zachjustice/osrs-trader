@@ -109,6 +109,9 @@ func runWeb(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	if err := tlweb.CheckRecoveryKeyLocation(secCfg, journal.DefaultJournalPath); err != nil {
+		return err
+	}
 
 	// Mail is optional at startup and mandatory per route: a deployment
 	// that sets no FLIP_MAIL_* variable at all runs normally and answers

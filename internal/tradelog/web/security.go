@@ -26,7 +26,10 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strings"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // SecurityConfig is every deployment/transport setting a real `flip web`
@@ -77,6 +80,16 @@ type SecurityConfig struct {
 	// explicit: it means "trust nobody", i.e. every request is treated as
 	// direct regardless of what it claims. See resolveOrigin/resolveClientAddr.
 	TrustedProxies []netip.Prefix
+
+	// RecoveryKeys is the versioned keyring that encrypts each Plugin refresh
+	// rotation's recovery result (ADR 0012, issue #233). In production it is
+	// the private file named by FLIP_WEB_REFRESH_RECOVERY_KEY_FILE, which must
+	// live outside the journal's directory so journal.db and its backups
+	// never hold the key (CheckRecoveryKeyLocation). Nil makes every refresh
+	// answer 503 rather than issue an unrecoverable rotation.
+	RecoveryKeys auth.RecoveryKeys
+	// RecoveryKeyFile is that file's path; it is not secret.
+	RecoveryKeyFile string
 }
 
 // SecurityConfigError is a fail-closed startup error: which setting is
@@ -102,6 +115,7 @@ const (
 	envCookieHashKey  = "FLIP_WEB_COOKIE_HASH_KEY"
 	envCSRFKey        = "FLIP_WEB_CSRF_KEY"
 	envTrustedProxies = "FLIP_WEB_TRUSTED_PROXIES"
+	envRecoveryKeys   = "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE"
 )
 
 // securityKeyLen is the required decoded length, in bytes, of
@@ -161,7 +175,41 @@ func LoadSecurityConfig(get func(string) string) (SecurityConfig, error) {
 		return SecurityConfig{}, &SecurityConfigError{envTrustedProxies, err.Error()}
 	}
 
+	cfg.RecoveryKeyFile = strings.TrimSpace(get(envRecoveryKeys))
+	if cfg.RecoveryKeyFile == "" {
+		return SecurityConfig{}, &SecurityConfigError{envRecoveryKeys,
+			"required, the absolute path of a private (chmod 600) file of \"<version> <64 hex characters>\" lines, outside the journal directory"}
+	}
+	keys, err := auth.LoadRecoveryKeyFile(cfg.RecoveryKeyFile)
+	if err != nil {
+		return SecurityConfig{}, &SecurityConfigError{envRecoveryKeys, err.Error()}
+	}
+	cfg.RecoveryKeys = keys
+
 	return cfg, nil
+}
+
+// CheckRecoveryKeyLocation fails closed when the recovery key file sits in
+// or below the journal's directory. That directory is what holds journal.db
+// and its upgrade backups, and a key copied along with them would let the
+// copy decrypt recovery results.
+func CheckRecoveryKeyLocation(cfg SecurityConfig, journalPath string) error {
+	journalDir, err := filepath.Abs(filepath.Dir(journalPath))
+	if err != nil {
+		return &SecurityConfigError{envRecoveryKeys, "the journal directory cannot be resolved"}
+	}
+	if resolved, err := filepath.EvalSymlinks(journalDir); err == nil {
+		journalDir = resolved
+	}
+	keyPath := cfg.RecoveryKeyFile
+	if resolved, err := filepath.EvalSymlinks(keyPath); err == nil {
+		keyPath = resolved
+	}
+	rel, err := filepath.Rel(journalDir, keyPath)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return &SecurityConfigError{envRecoveryKeys, "must be outside the journal directory and its backups"}
+	}
+	return nil
 }
 
 // decodeSecurityKey requires exactly securityKeyLen bytes of lowercase- or

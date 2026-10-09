@@ -28,14 +28,25 @@ func validSecurityEnv(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	certFile, keyFile := writeTestCert(t, dir)
 	return map[string]string{
-		"FLIP_WEB_ADDR":            "127.0.0.1:8443",
-		"FLIP_WEB_ORIGIN":          "https://flip.example.com",
-		"FLIP_WEB_TLS_CERT_FILE":   certFile,
-		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
-		"FLIP_WEB_COOKIE_HASH_KEY": hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
-		"FLIP_WEB_CSRF_KEY":        hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
-		"FLIP_WEB_TRUSTED_PROXIES": "",
+		"FLIP_WEB_ADDR":                      "127.0.0.1:8443",
+		"FLIP_WEB_ORIGIN":                    "https://flip.example.com",
+		"FLIP_WEB_TLS_CERT_FILE":             certFile,
+		"FLIP_WEB_TLS_KEY_FILE":              keyFile,
+		"FLIP_WEB_COOKIE_HASH_KEY":           hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
+		"FLIP_WEB_CSRF_KEY":                  hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
+		"FLIP_WEB_TRUSTED_PROXIES":           "",
+		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": writeRecoveryKeyFile(t, dir, "1 "+hex.EncodeToString(bytes.Repeat([]byte{0x33}, 32))+"\n"),
 	}
+}
+
+// writeRecoveryKeyFile writes a private recovery key file under dir.
+func writeRecoveryKeyFile(t *testing.T, dir, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, "recovery.keys")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func getenvFromMap(env map[string]string) func(string) string {
@@ -66,7 +77,7 @@ func TestLoadSecurityConfigAcceptsACompleteValidEnvironment(t *testing.T) {
 func TestLoadSecurityConfigFailsClosedOnEachMissingSetting(t *testing.T) {
 	for _, name := range []string{
 		"FLIP_WEB_ADDR", "FLIP_WEB_ORIGIN", "FLIP_WEB_TLS_CERT_FILE", "FLIP_WEB_TLS_KEY_FILE",
-		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY",
+		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE",
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := validSecurityEnv(t, t.TempDir())
@@ -97,6 +108,59 @@ func TestLoadSecurityConfigNeverLeaksKeyMaterial(t *testing.T) {
 	if strings.Contains(err.Error(), secretValue) {
 		t.Errorf("error echoed the offending key value: %v", err)
 	}
+}
+
+// TestLoadSecurityConfigValidatesTheRecoveryKeyFile pins issue #233's
+// deployment rules for the refresh recovery key: an absolute, private,
+// well-formed file, never echoed, and never inside the journal directory.
+func TestLoadSecurityConfigValidatesTheRecoveryKeyFile(t *testing.T) {
+	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x44}, 32))
+	for name, setup := range map[string]func(dir string) string{
+		"missing file":   func(dir string) string { return filepath.Join(dir, "absent.keys") },
+		"relative path":  func(string) string { return "recovery.keys" },
+		"malformed line": func(dir string) string { return writeRecoveryKeyFile(t, dir, "1 "+keyHex[:20]+"\n") },
+		"no key":         func(dir string) string { return writeRecoveryKeyFile(t, dir, "# empty\n") },
+		"duplicate version": func(dir string) string {
+			return writeRecoveryKeyFile(t, dir, "1 "+keyHex+"\n1 "+keyHex+"\n")
+		},
+		"readable by others": func(dir string) string {
+			path := writeRecoveryKeyFile(t, dir, "1 "+keyHex+"\n")
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			env := validSecurityEnv(t, dir)
+			env["FLIP_WEB_REFRESH_RECOVERY_KEY_FILE"] = setup(t.TempDir())
+			_, err := LoadSecurityConfig(getenvFromMap(env))
+			if err == nil {
+				t.Fatal("LoadSecurityConfig accepted the key file")
+			}
+			if !strings.Contains(err.Error(), "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE") || strings.Contains(err.Error(), keyHex[:16]) {
+				t.Errorf("error = %v, want it to name the setting and never the key", err)
+			}
+		})
+	}
+
+	t.Run("journal directory", func(t *testing.T) {
+		dir := t.TempDir()
+		env := validSecurityEnv(t, dir)
+		cfg, err := LoadSecurityConfig(getenvFromMap(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckRecoveryKeyLocation(cfg, filepath.Join(t.TempDir(), "journal.db")); err != nil {
+			t.Errorf("key file outside the journal directory refused: %v", err)
+		}
+		for _, journalPath := range []string{filepath.Join(dir, "journal.db"), filepath.Join(filepath.Dir(dir), "journal.db")} {
+			if err := CheckRecoveryKeyLocation(cfg, journalPath); err == nil {
+				t.Errorf("key file under the journal directory of %s accepted", journalPath)
+			}
+		}
+	})
 }
 
 func TestLoadSecurityConfigRejectsMalformedOrigin(t *testing.T) {

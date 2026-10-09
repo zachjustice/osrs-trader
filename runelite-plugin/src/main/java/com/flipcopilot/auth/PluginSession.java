@@ -42,9 +42,13 @@ import org.slf4j.LoggerFactory;
  * the session starts, or the origin changes to one with a saved connection, it
  * renews that connection with one refresh and binds only if {@code /api/me}
  * names the saved Linked device ({@link SessionView.Phase#RESUMING}). A
- * definitive refusal or a different device removes the saved state; no answer
- * keeps it ({@link SessionView.Phase#UNREACHABLE}). Shutdown keeps it; Log out
- * removes the state this process installed before ending the server session.
+ * definitive refusal or a different device removes the saved state; no answer,
+ * or a failed read or write of the file, keeps it
+ * ({@link SessionView.Phase#UNREACHABLE}), and checking again resumes an
+ * interrupted refresh under its saved request. A refusal of that resumed
+ * request ends in {@link SessionView.Outcome#RECOVERY_EXPIRED}. Shutdown keeps
+ * it; Log out removes the state this process installed before ending the
+ * server session.
  *
  * <b>Exits.</b> Expiry, a 401 and an origin change drop the credential without
  * retrying; restart resumes a saved connection, and anything else needs
@@ -438,7 +442,8 @@ public final class PluginSession
 					verify();
 					break;
 				case REJECTED:
-					signOut(SessionView.Outcome.SIGNED_OUT);
+					// A refused resumed operation is one whose 24-hour recovery has passed.
+					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_EXPIRED : SessionView.Outcome.SIGNED_OUT);
 					break;
 				case UNAVAILABLE:
 					phase = SessionView.Phase.UNREACHABLE;
@@ -447,7 +452,11 @@ public final class PluginSession
 				case STORAGE:
 					storageFailure = result.failure;
 					outcome = SessionView.Outcome.STORAGE_FAILED;
-					phase = SessionView.Phase.RECONNECT_REQUIRED;
+					// A failed read or write kept the file as it was, pending request
+					// included, so checking again may still recover. Other storage
+					// failures need the operator, then Reconnect.
+					phase = result.failure == ConnectionStore.Failure.IO
+						? SessionView.Phase.UNREACHABLE : SessionView.Phase.RECONNECT_REQUIRED;
 					publish();
 					break;
 				default:

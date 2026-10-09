@@ -79,6 +79,7 @@ malformed one. Names below were checked against the code.
 | `FLIP_WEB_TLS_CERT_FILE` / `FLIP_WEB_TLS_KEY_FILE` | `~/.flip-tls/server.pem` / `server.key` (PEM; must be a matching pair) |
 | `FLIP_WEB_COOKIE_HASH_KEY`, `FLIP_WEB_CSRF_KEY` | 64 hex characters each, e.g. `openssl rand -hex 32` |
 | `FLIP_WEB_TRUSTED_PROXIES` | optional; leave unset when RuneLite connects directly |
+| `FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` | absolute path of a private (`chmod 600`) key file **outside** the journal's `data/` directory, e.g. `~/.flip-tls/recovery.keys`; see below |
 
 Mail is optional at startup, but with none set the mail-dependent Account
 routes answer 503. Setting any `FLIP_MAIL_*` variable requires all of
@@ -93,14 +94,35 @@ reference is the doc comments in `internal/mail/config.go`,
 and of any file under version control.
 
 ```sh
+( umask 077 && echo "1 $(openssl rand -hex 32)" > ~/.flip-tls/recovery.keys )   # once; see below
 export FLIP_WEB_ADDR=127.0.0.1:8443 FLIP_WEB_ORIGIN=https://localhost:8443 \
   FLIP_WEB_TLS_CERT_FILE=$HOME/.flip-tls/server.pem \
   FLIP_WEB_TLS_KEY_FILE=$HOME/.flip-tls/server.key \
   FLIP_WEB_COOKIE_HASH_KEY=$(openssl rand -hex 32) \
-  FLIP_WEB_CSRF_KEY=$(openssl rand -hex 32)   # generate once and store; new keys invalidate sessions
+  FLIP_WEB_CSRF_KEY=$(openssl rand -hex 32) \
+  FLIP_WEB_REFRESH_RECOVERY_KEY_FILE=$HOME/.flip-tls/recovery.keys   # generate the keys once and store; new keys invalidate sessions
 bin/flip web
 # Serving on 127.0.0.1:8443
 ```
+
+**The refresh recovery key.** When the server rotates a Plugin's saved
+connection, it keeps the new credentials for 24 hours, encrypted, so a Plugin
+that lost the answer (a timeout, a crash, a closed RuneLite) can fetch them
+again without Browser approval. The key file holds one line per key version,
+`<version> <64 hex characters>`; `#` comments and blank lines are allowed. The
+highest version encrypts; every listed version decrypts. Keep the file out of
+the journal directory and out of whatever backs the journal up: a journal copy
+plus this key could decrypt those 24-hour results. `flip web` refuses to start
+if the file is missing, malformed, readable by group or others, or inside the
+journal directory, and it rereads the file on every refresh, so no restart is
+needed to rotate.
+
+To rotate, append a higher version, e.g.
+`echo "2 $(openssl rand -hex 32)" >> ~/.flip-tls/recovery.keys`, and keep the
+old line for at least 24 hours before deleting it. Removing a version earlier,
+replacing a version's key, or an unreadable file makes refreshes that need it
+answer `503 temporarily_unavailable`; the Plugin keeps its saved connection
+and retries, and nothing is revoked. Restore the file and they recover.
 
 Check the port is yours first (`lsof -nP -iTCP:8443 -sTCP:LISTEN`): another
 process already listening makes the server fail to bind, and a client may then
@@ -222,6 +244,15 @@ only, no path or credentials, and plain `http` is accepted only for
 re-reads it. Confirm the browser-trust check in step 4 has passed, then use the
 Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID` is the old plain-HTTP loopback
 bridge; do not set it for this path.
+
+After the first approval, closing and reopening RuneLite reconnects silently
+for up to 30 days without use (90 days at most after the approval). One case is
+shorter: if a renewal reached the server but its answer was lost (a timeout,
+a crash, RuneLite closed mid-renewal), the Plugin can finish it for only 24
+hours. After that the connection card says **Reconnect required** with "An
+interrupted renewal can be finished only within 24 hours", and one Browser
+approval reconnects. **Server not reachable** means the saved connection is
+kept: check again once the server answers.
 
 ## 6. Verify and diagnose
 

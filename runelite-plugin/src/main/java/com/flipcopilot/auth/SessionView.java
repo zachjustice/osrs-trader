@@ -22,8 +22,9 @@ public final class SessionView
 		/** A saved connection is being renewed and checked with {@code /api/me}; no Browser is involved. */
 		RESUMING,
 		/**
-		 * A saved connection is kept, but the server gave no usable answer or another RuneLite held it;
-		 * checking again retries without the Browser.
+		 * A saved connection is kept, but the server gave no usable answer, another RuneLite held it,
+		 * or the file could not be read or written; checking again retries without the Browser, and
+		 * resumes an interrupted renewal under its saved request.
 		 */
 		UNREACHABLE,
 		/** Bound to {@link #accountName()} and {@link #deviceId()}; personal requests may run. */
@@ -62,6 +63,11 @@ public final class SessionView
 		LOGOUT_UNCONFIRMED,
 		/** The connection could not be saved or read privately; {@link #storageProblem()} says why. */
 		STORAGE_FAILED,
+		/**
+		 * An interrupted renewal was retried after the server stopped recovering it
+		 * (24 hours after it was sent, or once revoked): the saved connection is gone.
+		 */
+		RECOVERY_EXPIRED,
 	}
 
 	private final Phase phase;

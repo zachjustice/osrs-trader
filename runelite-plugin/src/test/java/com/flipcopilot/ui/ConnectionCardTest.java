@@ -70,6 +70,25 @@ public class ConnectionCardTest
 	}
 
 	@Test
+	public void anExpiredRecoveryIsToldApartFromATemporaryFailure()
+	{
+		Content expired = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.RECOVERY_EXPIRED));
+		assertEquals("Reconnect required", expired.title);
+		assertTrue(expired.body, expired.body.contains("24 hours"));
+		assertEquals(List.of(Action.RECONNECT), expired.actions);
+
+		Content unreachable = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
+		assertFalse(unreachable.body.contains("24 hours"));
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), unreachable.actions);
+
+		String problem = "The saved connection could not be read or written.";
+		Content storage = ConnectionCard.describe(SessionViews.storageFailed(Phase.UNREACHABLE, problem));
+		assertTrue(storage.body, storage.body.startsWith(problem) && storage.body.contains("kept"));
+		assertEquals("a failed write keeps the connection to check again",
+			List.of(Action.CHECK_AGAIN, Action.RECONNECT), storage.actions);
+	}
+
+	@Test
 	public void aStorageFailureSaysWhatToDo()
 	{
 		String problem = "The connections folder is not private to you. Delete it, then reconnect.";

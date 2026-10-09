@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -107,6 +108,9 @@ func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
 		"missing cookie hash key": {"FLIP_WEB_COOKIE_HASH_KEY": ""},
 		"missing tls cert":        {"FLIP_WEB_TLS_CERT_FILE": ""},
 		"malformed trusted proxy": {"FLIP_WEB_TRUSTED_PROXIES": "not-an-address"},
+		"missing recovery key":    {"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": ""},
+		"absent recovery key":     {"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": filepath.Join(dir, "absent.keys")},
+		"relative recovery key":   {"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": "recovery.keys"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -116,6 +120,43 @@ func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
 				base[k] = v
 			}
 			assertWebFailsClosed(t, w, base)
+		})
+	}
+}
+
+// TestWebFailsClosedOnAnUnsafeRecoveryKeyFile covers the refresh recovery
+// key's own deployment rules (issue #233): a malformed or group-readable file,
+// or one inside the journal's directory with journal.db and its backups,
+// stops startup before anything binds, and the error never echoes the key.
+func TestWebFailsClosedOnAnUnsafeRecoveryKeyFile(t *testing.T) {
+	for name, place := range map[string]func(t *testing.T, w *harness.Workdir) string{
+		"malformed": func(t *testing.T, w *harness.Workdir) string {
+			return harness.WriteRecoveryKeyFile(t, t.TempDir(), "1 abcd\n")
+		},
+		"readable by others": func(t *testing.T, w *harness.Workdir) string {
+			path := harness.WriteRecoveryKeyFile(t, t.TempDir(), harness.RecoveryKeyLine(1, 0x44))
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		},
+		"beside the journal": func(t *testing.T, w *harness.Workdir) string {
+			dir := filepath.Dir(w.JournalPath())
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return harness.WriteRecoveryKeyFile(t, dir, harness.RecoveryKeyLine(1, 0x44))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			w.WriteConfig(t, harness.Config{})
+			env := selfContainedValidWebEnv(t, t.TempDir())
+			env["FLIP_WEB_REFRESH_RECOVERY_KEY_FILE"] = place(t, w)
+			res := assertWebFailsClosed(t, w, env)
+			if !contains(res.Stderr, "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE") || contains(res.Stderr+res.Stdout, "4444444444") {
+				t.Errorf("stderr does not name the key setting, or echoes the key:\n%s", res.Stderr)
+			}
 		})
 	}
 }

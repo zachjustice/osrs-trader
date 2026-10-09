@@ -142,6 +142,14 @@ enters only through the run-once `cmd/import-offer-history`.
   the server runs and mail-dependent routes answer 503; a partial setting
   fails startup like a malformed one. Nothing skips certificate
   verification; `FLIP_MAIL_SMTP_CA_FILE` adds roots instead.
+- **`FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` is the Plugin refresh recovery key**
+  (ADR 0012, issue #233): a private file of `<version> <64 hex>` lines that
+  encrypts each refresh rotation's result for its 24-hour recovery window. It
+  must live outside the journal directory and its backups (`flip web` refuses
+  otherwise) and is reread on every refresh. The highest version seals; retain
+  an older version for 24 hours after adding a newer one. A missing, removed or
+  replaced version is a retryable 503, never `invalid_grant`. Deployment and
+  rotation steps are in [`local-https-runelite.md`](local-https-runelite.md#3-configure-and-start-flip-web).
 - **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
 - **`FLIP_WEB_LOCAL_USER_ID` is temporary.** It serves the shipped Plugin over
   plain loopback HTTP with frozen route copies (`insecure_local_*.go`) and

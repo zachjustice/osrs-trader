@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // runWebIn executes `flip web` with args, from dir as the working directory,
@@ -56,7 +58,7 @@ func clearWebSecurityEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"FLIP_WEB_ADDR", "FLIP_WEB_ORIGIN", "FLIP_WEB_TLS_CERT_FILE", "FLIP_WEB_TLS_KEY_FILE",
-		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_TRUSTED_PROXIES",
+		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_TRUSTED_PROXIES", "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE",
 		localWebUserEnv,
 	} {
 		t.Setenv(name, "")
@@ -167,6 +169,7 @@ func TestWebStartsServesPublicRoutesAndShutsDownCleanly(t *testing.T) {
 	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
 	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
 	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+	t.Setenv("FLIP_WEB_REFRESH_RECOVERY_KEY_FILE", writeRecoveryKeyFile(t, t.TempDir()))
 	// The scheduler's first market tick starts with the server; a closed
 	// local port keeps it offline, and shutdown must not wait for it.
 	t.Setenv("FLIP_API_BASE", "http://127.0.0.1:1")
@@ -276,6 +279,41 @@ func bytes32(marker byte) []byte {
 
 // FLIP_MARKET_TICK_SECONDS is a test seam: only a positive whole number of
 // seconds replaces the default cadence, and nothing it holds fails startup.
+// writeRecoveryKeyFile writes a private, one-version refresh recovery key
+// file into dir, which must not be the journal's directory.
+func writeRecoveryKeyFile(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "recovery.keys")
+	if err := os.WriteFile(path, []byte("1 "+hex.EncodeToString(bytes32(0x33))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestWebRefusesARecoveryKeyBesideTheJournal pins that the key encrypting
+// refresh recovery results never sits with journal.db and its backups.
+func TestWebRefusesARecoveryKeyBesideTheJournal(t *testing.T) {
+	dir := t.TempDir()
+	addr := freeLoopbackAddr(t)
+	certFile, keyFile := writeSelfSignedCert(t, dir, "127.0.0.1")
+	journalDir := filepath.Join(dir, filepath.Dir(journal.DefaultJournalPath))
+	if err := os.MkdirAll(journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_WEB_ADDR", addr)
+	t.Setenv("FLIP_WEB_ORIGIN", "https://"+addr)
+	t.Setenv("FLIP_WEB_TLS_CERT_FILE", certFile)
+	t.Setenv("FLIP_WEB_TLS_KEY_FILE", keyFile)
+	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
+	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
+	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+	t.Setenv("FLIP_WEB_REFRESH_RECOVERY_KEY_FILE", writeRecoveryKeyFile(t, journalDir))
+	err := runWebIn(t, context.Background(), dir)
+	if err == nil || !strings.Contains(err.Error(), "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE") {
+		t.Fatalf("flip web with the key beside the journal = %v, want a fail-closed error naming the setting", err)
+	}
+}
+
 func TestMarketTickSeam(t *testing.T) {
 	for value, want := range map[string]time.Duration{
 		"":    0,

@@ -21,6 +21,12 @@ import okhttp3.ResponseBody;
  * {@link #CALL_TIMEOUT}, because the saved connection stays locked while it
  * runs, and it is sent once: OkHttp's silent retry after a lost connection is
  * off, so every resend is an explicit later attempt under the saved request ID.
+ *
+ * A 200 is either the full credential answer or, for a recovered refresh whose
+ * access credential had expired (issue #233), exactly {@code token_type},
+ * {@code scope} and {@code refresh_token} with neither {@code access_token} nor
+ * {@code expires_in}: {@link Outcome.Kind#REFRESH_ONLY}. Any other body,
+ * including half of that pair, is unusable and keeps the pending request.
  */
 public final class OkHttpTokenRefresh implements TokenRefresher
 {
@@ -60,7 +66,12 @@ public final class OkHttpTokenRefresh implements TokenRefresher
 			if (response.code() == 200)
 			{
 				AccessToken token = OkHttpTokenExchange.parse(text, true);
-				return token == null ? Outcome.unavailable() : Outcome.issued(token);
+				if (token != null)
+				{
+					return Outcome.issued(token);
+				}
+				String refreshOnly = OkHttpTokenExchange.parseRefreshOnly(text);
+				return refreshOnly == null ? Outcome.unavailable() : Outcome.refreshOnly(refreshOnly);
 			}
 			if (response.code() == 400 && isInvalidGrant(text))
 			{

@@ -446,6 +446,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	15: seedV15Rows,
 	16: seedV16Rows,
 	17: seedV17Rows,
+	18: seedV18Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -508,6 +509,18 @@ func seedV17Rows(t *testing.T, db *sql.DB) {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)
 		}
+	}
+}
+
+// seedV18Rows is the v17 rows plus the encrypted recovery result of the
+// rotation that consumed r1 and issued r2.
+func seedV18Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV17Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO plugin_refresh_recoveries
+		(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
+		VALUES ('r1', 'u1', 's1', 'r2', 31, 31, 32, 1, 'check', x'00')`); err != nil {
+		t.Fatalf("seed plugin refresh recovery: %v", err)
 	}
 }
 

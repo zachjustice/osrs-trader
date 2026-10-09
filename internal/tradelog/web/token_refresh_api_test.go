@@ -10,12 +10,16 @@ package web
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
@@ -247,5 +251,131 @@ func TestRefreshGrantHasItsOwnRateLimit(t *testing.T) {
 	rr := postToken(t, s, tokenForm(strings.Repeat("A", 43), "http://127.0.0.1:49152/callback", testTokenVerifier).Encode(), nil)
 	if rr.Code == http.StatusTooManyRequests {
 		t.Fatal("exhausting the refresh budget limited the code exchange")
+	}
+}
+
+// setNowMs freezes the server clock (internal/clock's FLIP_NOW seam).
+func setNowMs(t *testing.T, ms int64) {
+	t.Helper()
+	t.Setenv("FLIP_NOW", strconv.FormatFloat(float64(ms)/1000, 'f', 3, 64))
+}
+
+func TestRefreshGrantRetryRecoversTheSamePair(t *testing.T) {
+	start := time.Now().UnixMilli()
+	setNowMs(t, start)
+	s, client := previewServer(t)
+	first := connectedPlugin(t, s, client)
+	id := newRefreshRequestID(t)
+	setNowMs(t, start+1_000)
+	rr := postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d: %s", rr.Code, rr.Body.String())
+	}
+	lost := decode[tokenResponse](t, rr.Body.Bytes())
+
+	setNowMs(t, start+2*60*60*1000)
+	rr = postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("retry = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr.Header().Get("Cache-Control") != "no-store" {
+		t.Error("recovery response is cacheable")
+	}
+	recovered := decode[tokenResponse](t, rr.Body.Bytes())
+	if recovered.AccessToken != lost.AccessToken || recovered.RefreshToken != lost.RefreshToken || recovered.Scope != lost.Scope {
+		t.Fatal("retry did not recover the same pair")
+	}
+	// The remaining lifetime is recalculated, never extended.
+	if want := lost.ExpiresIn - 2*60*60 + 1; recovered.ExpiresIn != want {
+		t.Errorf("recovered expires_in = %d, want the remaining %d", recovered.ExpiresIn, want)
+	}
+	if me := meWithBearer(t, s, recovered.AccessToken); me.Code != http.StatusOK {
+		t.Fatalf("GET /api/me with the recovered bearer = %d", me.Code)
+	}
+}
+
+func TestRefreshGrantRecoveryOfAnExpiredAccessCredentialCarriesOnlyTheRefreshCredential(t *testing.T) {
+	start := time.Now().UnixMilli()
+	setNowMs(t, start)
+	s, client := previewServer(t)
+	first := connectedPlugin(t, s, client)
+	id := newRefreshRequestID(t)
+	rr := postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d: %s", rr.Code, rr.Body.String())
+	}
+	lost := decode[tokenResponse](t, rr.Body.Bytes())
+
+	setNowMs(t, start+lost.ExpiresIn*1000)
+	rr = postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("retry after access expiry = %d: %s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := body["access_token"]; has {
+		t.Error("an expired recovered access credential was advertised")
+	}
+	if _, has := body["expires_in"]; has {
+		t.Error("expires_in present without an access credential")
+	}
+	if body["refresh_token"] != lost.RefreshToken || body["token_type"] != "Bearer" || body["scope"] != lost.Scope || len(body) != 3 {
+		t.Fatalf("access-less recovery = %v, want exactly token_type, scope and the same refresh_token", body)
+	}
+	// The client rotates the recovered refresh credential again.
+	rr = postToken(t, s, refreshForm(lost.RefreshToken, newRefreshRequestID(t)).Encode(), nil)
+	if rr.Code != http.StatusOK || decode[tokenResponse](t, rr.Body.Bytes()).AccessToken == "" {
+		t.Fatalf("rotation after an access-less recovery = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestRefreshGrantStaleRetryRevokesBehindTheSanitizedRefusal(t *testing.T) {
+	start := time.Now().UnixMilli()
+	setNowMs(t, start)
+	s, client := previewServer(t)
+	first := connectedPlugin(t, s, client)
+	id := newRefreshRequestID(t)
+	rr := postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d: %s", rr.Code, rr.Body.String())
+	}
+	lost := decode[tokenResponse](t, rr.Body.Bytes())
+
+	setNowMs(t, start+24*60*60*1000)
+	assertOAuthInvalidGrant(t, postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil))
+	assertOAuthInvalidGrant(t, postToken(t, s, refreshForm(lost.RefreshToken, newRefreshRequestID(t)).Encode(), nil))
+}
+
+func TestRefreshGrantWithAnUnavailableKeyIsRetryable(t *testing.T) {
+	s, client := previewServer(t)
+	first := connectedPlugin(t, s, client)
+	id := newRefreshRequestID(t)
+	rr := postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d: %s", rr.Code, rr.Body.String())
+	}
+	lost := decode[tokenResponse](t, rr.Body.Bytes())
+
+	keys := s.security.RecoveryKeys
+	s.security.RecoveryKeys = auth.StaticRecoveryKeys{}
+	for name, form := range map[string]url.Values{
+		"recovery": refreshForm(first.RefreshToken, id),
+		"rotation": refreshForm(lost.RefreshToken, newRefreshRequestID(t)),
+	} {
+		rr := postToken(t, s, form.Encode(), nil)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s without its key = %d, want 503: %s", name, rr.Code, rr.Body.String())
+		}
+		got := decode[oauthErrorBody](t, rr.Body.Bytes())
+		if got.Error != "temporarily_unavailable" || rr.Header().Get("Retry-After") == "" || rr.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s without its key = %+v (Retry-After %q), want a retryable temporarily_unavailable", name, got, rr.Header().Get("Retry-After"))
+		}
+	}
+	s.security.RecoveryKeys = keys
+	rr = postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
+	if rr.Code != http.StatusOK || decode[tokenResponse](t, rr.Body.Bytes()).RefreshToken != lost.RefreshToken {
+		t.Fatalf("recovery once the key is back = %d: %s", rr.Code, rr.Body.String())
 	}
 }

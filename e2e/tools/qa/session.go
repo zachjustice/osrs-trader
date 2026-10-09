@@ -83,11 +83,14 @@ type session struct {
 	// every link in a captured message points back here, which is what makes
 	// a captured link clickable.
 	BaseURL string
-	// Dir, JournalPath, CertFile and KeyFile are the disposable state.
-	Dir         string
-	JournalPath string
-	CertFile    string
-	KeyFile     string
+	// Dir, JournalPath, CertFile, KeyFile and RecoveryKeyFile are the
+	// disposable state. RecoveryKeyFile is the refresh recovery key, a
+	// private file beside the certificate and outside the journal directory.
+	Dir             string
+	JournalPath     string
+	CertFile        string
+	KeyFile         string
+	RecoveryKeyFile string
 	// FlipBin and WebDist are what is actually being tested.
 	FlipBin string
 	WebDist string
@@ -247,21 +250,30 @@ func startSession(opts options) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
+	recoveryKey, err := randomHexKey()
+	if err != nil {
+		return nil, err
+	}
+	recoveryKeyFile := filepath.Join(dir, "recovery.keys")
+	if err := os.WriteFile(recoveryKeyFile, []byte("1 "+recoveryKey+"\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("write the refresh recovery key: %w", err)
+	}
 
 	s := &session{
-		BaseURL:       "https://" + addr,
-		Dir:           dir,
-		JournalPath:   journalPath,
-		CertFile:      certFile,
-		KeyFile:       keyFile,
-		FlipBin:       bin,
-		WebDist:       webDist,
-		Mail:          mail,
-		Plugin:        plugin,
-		cookieHashKey: cookieHashKey,
-		csrfKey:       csrfKey,
-		serverOut:     &hermetic.LockedBuffer{},
-		removeDir:     removeDir,
+		BaseURL:         "https://" + addr,
+		Dir:             dir,
+		JournalPath:     journalPath,
+		CertFile:        certFile,
+		KeyFile:         keyFile,
+		RecoveryKeyFile: recoveryKeyFile,
+		FlipBin:         bin,
+		WebDist:         webDist,
+		Mail:            mail,
+		Plugin:          plugin,
+		cookieHashKey:   cookieHashKey,
+		csrfKey:         csrfKey,
+		serverOut:       &hermetic.LockedBuffer{},
+		removeDir:       removeDir,
 	}
 
 	probe, err := s.newClient()
@@ -309,15 +321,16 @@ func startSession(opts options) (*session, error) {
 // configuration instead of this session's.
 func (s *session) serverEnv(addr string) []string {
 	env := map[string]string{
-		"FLIP_WEB_ADDR":            addr,
-		"FLIP_WEB_ORIGIN":          s.BaseURL,
-		"FLIP_WEB_TLS_CERT_FILE":   s.CertFile,
-		"FLIP_WEB_TLS_KEY_FILE":    s.KeyFile,
-		"FLIP_WEB_COOKIE_HASH_KEY": s.cookieHashKey,
-		"FLIP_WEB_CSRF_KEY":        s.csrfKey,
-		"FLIP_WEB_TRUSTED_PROXIES": "",
-		"FLIP_WEB_LOCAL_USER_ID":   "",
-		"FLIP_NOW":                 "",
+		"FLIP_WEB_ADDR":                      addr,
+		"FLIP_WEB_ORIGIN":                    s.BaseURL,
+		"FLIP_WEB_TLS_CERT_FILE":             s.CertFile,
+		"FLIP_WEB_TLS_KEY_FILE":              s.KeyFile,
+		"FLIP_WEB_COOKIE_HASH_KEY":           s.cookieHashKey,
+		"FLIP_WEB_CSRF_KEY":                  s.csrfKey,
+		"FLIP_WEB_TRUSTED_PROXIES":           "",
+		"FLIP_WEB_LOCAL_USER_ID":             "",
+		"FLIP_NOW":                           "",
+		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": s.RecoveryKeyFile,
 	}
 	for key, value := range s.Mail.MailEnv(s.BaseURL) {
 		env[key] = value
@@ -451,7 +464,8 @@ func freePortOn(host string) (string, error) {
 }
 
 // randomHexKey returns a fresh 32-byte key, hex-encoded as
-// FLIP_WEB_COOKIE_HASH_KEY and FLIP_WEB_CSRF_KEY require. Generating one per
+// FLIP_WEB_COOKIE_HASH_KEY, FLIP_WEB_CSRF_KEY and a refresh recovery key line
+// require. Generating one per
 // session rather than reusing a fixture keeps a QA run's cookies worthless
 // outside it.
 func randomHexKey() (string, error) {

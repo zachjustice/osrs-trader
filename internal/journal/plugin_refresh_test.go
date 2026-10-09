@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -39,10 +40,17 @@ func newRequestID(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
+// testRecoveryKeys is the deployment keyring every test refresh seals with.
+var testRecoveryKeys = func() auth.StaticRecoveryKeys {
+	key, err := auth.NewRecoveryKey(1, bytes.Repeat([]byte{0x51}, auth.RecoveryKeyBytes))
+	if err != nil {
+		panic(err)
+	}
+	return auth.StaticRecoveryKeys{key}
+}()
+
 func refreshAt(j *Journal, token auth.PluginRefreshToken, requestID string, nowMs int64) (IssuedPluginSession, error) {
-	return j.PluginCredentials().Refresh(context.Background(), RefreshPluginSession{
-		RefreshToken: string(token), RequestID: requestID, ClientID: PluginClientID, NowMs: nowMs,
-	})
+	return refreshWithKeys(j, testRecoveryKeys, token, requestID, nowMs)
 }
 
 func mustRefresh(t *testing.T, j *Journal, token auth.PluginRefreshToken, nowMs int64) IssuedPluginSession {
@@ -177,34 +185,6 @@ func TestRefreshReuseWithAnotherRequestRevokesTheFamily(t *testing.T) {
 		EventTypePluginTokenRefresh).Scan(&outcome); err != nil || outcome != "reuse_revoked" {
 		t.Errorf("last refresh event = %q, %v, want reuse_revoked", outcome, err)
 	}
-}
-
-func TestRefreshRepeatOfTheSameRequestMintsNothingAndRevokesNothing(t *testing.T) {
-	ctx := context.Background()
-	j := newTestJournal(t)
-	verifiedPluginAccount(t, j, "alice")
-	first := connectedPluginSession(t, j, 1_000)
-	id := newRequestID(t)
-	second, err := refreshAt(j, first.RefreshToken, id, 2_000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := refreshAt(j, first.RefreshToken, id, 2_001); !errors.Is(err, ErrInvalidPluginRefresh) {
-		t.Fatalf("repeat = %v, want ErrInvalidPluginRefresh until recovery exists", err)
-	}
-	if n := refreshRows(t, j, `SELECT count(*) FROM plugin_refresh_tokens`); n != 2 {
-		t.Errorf("refresh digests = %d after a repeat, want the original and one successor", n)
-	}
-	if n := refreshRows(t, j, `SELECT count(*) FROM plugin_access_tokens`); n != 2 {
-		t.Errorf("access digests = %d after a repeat, want 2", n)
-	}
-	if _, revokedAt, _ := sessionState(t, j, first.Session.ID); revokedAt.Valid {
-		t.Fatal("a repeat of the same request revoked the family")
-	}
-	if _, err := j.PluginCredentials().Authenticate(ctx, string(second.AccessToken), 2_002); err != nil {
-		t.Errorf("successor access after a repeat = %v", err)
-	}
-	mustRefresh(t, j, second.RefreshToken, 2_003)
 }
 
 func TestRefreshRefusesMalformedAndUnknownCredentialsWithoutWriting(t *testing.T) {
@@ -360,7 +340,7 @@ func TestConcurrentRefreshesLeaveAtMostOneSuccessor(t *testing.T) {
 				defer wg.Done()
 				<-start
 				_, err := other.PluginCredentials().Refresh(ctx, RefreshPluginSession{
-					RefreshToken: string(issued.RefreshToken), RequestID: id, ClientID: PluginClientID, NowMs: 2_000})
+					RefreshToken: string(issued.RefreshToken), RequestID: id, ClientID: PluginClientID, NowMs: 2_000, Keys: testRecoveryKeys})
 				results <- err
 			}()
 		}
@@ -392,9 +372,10 @@ func TestConcurrentRefreshesLeaveAtMostOneSuccessor(t *testing.T) {
 		}
 	})
 	t.Run("same request id", func(t *testing.T) {
+		// One racer rotates; every other one recovers its result.
 		wins, j, issued := run(t, true)
-		if wins != 1 {
-			t.Fatalf("successful rotations = %d, want exactly 1", wins)
+		if wins != racers {
+			t.Fatalf("successful answers = %d, want all %d: one rotation and its recoveries", wins, racers)
 		}
 		if n := refreshRows(t, j, `SELECT count(*) FROM plugin_refresh_tokens WHERE consumed_at_ms IS NULL`); n != 1 {
 			t.Fatalf("live successors = %d, want 1", n)
@@ -427,7 +408,7 @@ func TestConcurrentRefreshAndRevocationCannotUndoTheRevocation(t *testing.T) {
 			defer wg.Done()
 			<-start
 			refreshed, refreshErr = other.PluginCredentials().Refresh(ctx, RefreshPluginSession{
-				RefreshToken: string(issued.RefreshToken), RequestID: newRequestID(t), ClientID: PluginClientID, NowMs: 2_000})
+				RefreshToken: string(issued.RefreshToken), RequestID: newRequestID(t), ClientID: PluginClientID, NowMs: 2_000, Keys: testRecoveryKeys})
 		}()
 		go func() {
 			defer wg.Done()
@@ -460,7 +441,7 @@ func TestConcurrentRefreshAndRevocationCannotUndoTheRevocation(t *testing.T) {
 }
 
 func TestRefreshWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
-	for _, stage := range []string{"refresh_consume", "refresh_session", "refresh_access", "refresh_successor", "refresh_event", "refresh_reuse"} {
+	for _, stage := range []string{"refresh_cleanup", "refresh_consume", "refresh_session", "refresh_access", "refresh_successor", "refresh_recovery", "refresh_event", "refresh_reuse"} {
 		t.Run(stage, func(t *testing.T) {
 			j := newTestJournal(t)
 			verifiedPluginAccount(t, j, "alice")
