@@ -20,7 +20,7 @@ are marked *operator step*.
 The hostname must be identical in the certificate's subject alternative name
 (SAN), `FLIP_WEB_ORIGIN`, `FLIP_MAIL_ORIGIN` and the Plugin's Server address.
 The examples use `localhost` and port `8443`; a custom name (for example
-`flip.home.arg`) also needs an `/etc/hosts` entry or DNS. An IP address works
+`flip.home.lan`) also needs an `/etc/hosts` entry or DNS. An IP address works
 only if it is in the SAN as `IP:`.
 
 ## 2. Generate the CA and server certificate
