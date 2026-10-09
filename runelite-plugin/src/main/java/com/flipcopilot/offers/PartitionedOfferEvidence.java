@@ -45,10 +45,13 @@ import net.runelite.api.GrandExchangeOfferState;
  * hash. The first key bound under an Account and Linked device is saved in the
  * partition's marker; a later login with another key is a {@link #mismatch}
  * and binds nothing. A partition bound by username before the account-hash
- * change therefore mismatches the hash key. That is safe and deliberate: its
- * marker, queue, sequences and snapshot are never read, rewritten, migrated,
- * relabeled or assigned to another character, and the old key still opens
- * them. Explicit rebinding is #206's. {@code OfferTrackerTest} pins this.
+ * change therefore mismatches the hash key. That is safe and deliberate: the
+ * rejected recording login does not rewrite, migrate, relabel or assign that
+ * evidence to another character. Delivery remains separate: a connected
+ * original Account and Linked device can read, checkpoint and drain its
+ * already queued evidence under that binding. The old key still opens the
+ * partition. Explicit rebinding is #206's. {@code OfferTrackerTest} pins
+ * this.
  *
  * <p>{@link #select} and {@link Partition} are the exception to the client
  * thread: {@link EvidenceDelivery} uses them on its own thread to find and

@@ -418,10 +418,11 @@ binding). Rules a change must keep:
   username (a Jagex login has none). The partition holds a hash of that key
   beside the Account and Linked device, so a store bound by username before
   the account-hash change reports a mismatch (`characterMismatch`) under the
-  hash key. The mismatch is safe: nothing is recorded, and the old evidence,
-  binding and queue stay as they were. Nothing is migrated, relabeled or
-  assigned to another character. Rebinding is a later, explicit workflow
-  (#206).
+  hash key. The rejected recording login is safe: nothing is recorded, and it
+  does not migrate, relabel or assign the old evidence to another character.
+  Normal delivery remains separate: the original Account and Linked device can
+  read, checkpoint and drain its already queued evidence under that binding.
+  Rebinding is a later, explicit workflow (#206).
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.
   An occupied slot continues the furthest-progressed compatible listed Offer,
