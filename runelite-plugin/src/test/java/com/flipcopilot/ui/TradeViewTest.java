@@ -46,17 +46,34 @@ public class TradeViewTest
 		assertEquals(Long.valueOf(120L), TradeView.of(quoted(100L), 120L).breakEvenBasis);
 	}
 
-	// Fully sold: break-even is hidden, but "Last buy" still shows.
+	// Fully sold, or never bought: there is no cost basis to break even on, so
+	// break-even is worked out from the buy price on the card, the one the
+	// operator is about to place. "Last buy" still shows the server's price.
 	@Test
-	public void breakEvenBasisIsHiddenOnceTheBoughtQuantityIsFullySold()
+	public void breakEvenBasisIsTheCardsBuyPriceWhenNothingIsHeld()
 	{
-		TradeView fromShortlist = TradeView.of(shortlisted(100L), null);
-		assertNull(fromShortlist.breakEvenBasis);
+		TradeView fromShortlist = TradeView.of(planned(95L, 100L), null);
+		assertEquals(Long.valueOf(95L), fromShortlist.breakEvenBasis);
 		assertEquals(Long.valueOf(100L), fromShortlist.lastBuyPrice);
 
-		TradeView fromQuote = TradeView.of(quoted(100L), null);
-		assertNull(fromQuote.breakEvenBasis);
+		TradeView fromQuote = TradeView.of(plannedQuote(95L, 100L), null);
+		assertEquals(Long.valueOf(95L), fromQuote.breakEvenBasis);
 		assertEquals(Long.valueOf(100L), fromQuote.lastBuyPrice);
+	}
+
+	// Held beats the card's price: a sell is broken even against what was paid.
+	@Test
+	public void breakEvenBasisPrefersTheHeldBuyOverTheCardsBuyPrice()
+	{
+		assertEquals(Long.valueOf(120L), TradeView.of(planned(95L, 100L), 120L).breakEvenBasis);
+	}
+
+	// No held buy and no plan (only an on-demand quote can lack one): nothing
+	// to break even on.
+	@Test
+	public void breakEvenBasisIsAbsentWithoutAHeldBuyOrAPlan()
+	{
+		assertNull(TradeView.of(quoted(100L), null).breakEvenBasis);
 	}
 
 	private ShortlistItem shortlisted(Long lastBuy)
@@ -67,5 +84,17 @@ public class TradeViewTest
 	private ItemQuote quoted(Long lastBuy)
 	{
 		return gson.fromJson("{\"item_id\":554,\"last_buy_price\":" + lastBuy + "}", ItemQuote.class);
+	}
+
+	private ShortlistItem planned(long buy, long lastBuy)
+	{
+		return gson.fromJson("{\"item_id\":554,\"buy\":" + buy + ",\"last_buy_price\":" + lastBuy + "}",
+			ShortlistItem.class);
+	}
+
+	private ItemQuote plannedQuote(long buy, long lastBuy)
+	{
+		return gson.fromJson("{\"item_id\":554,\"buy\":" + buy + ",\"last_buy_price\":" + lastBuy + "}",
+			ItemQuote.class);
 	}
 }

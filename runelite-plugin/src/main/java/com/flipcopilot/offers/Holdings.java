@@ -6,99 +6,143 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * Which items the operator still holds an unsold part of a GE buy of, and
- * the price of that buy, worked out from their own offer history -- never
- * from market prices. The Sidebar shows break-even only for these items
- * (issue #151): once a buy is fully sold, a break-even against it is noise
- * that stretches the Spread Rail.
+ * the price of that buy, from their own offers.
  *
- * Per item, the offers are walked in time order as a running balance:
- * filled buy units add to it and filled sell units take from it. The balance
- * never goes below zero, because a sale of units the operator did not buy on
- * the GE (loot) is not part of a flip and must not cancel a later buy. An
- * item is held while its balance is above zero, and its price is the last
- * buy in that walk that filled at least one unit. A buy cancelled with
- * nothing filled is not a cost basis, so it never sets the price.
+ * Break-even is worked out from this price while an item is held (issue
+ * #151). Once the buy is fully sold, an old break-even only stretches the
+ * Spread Rail, so the card uses its own buy price instead.
  *
- * The price is local on purpose. The server's last buy price learns of a
- * new buy only when the observation outbox next drains, so a break-even
- * against it would briefly come back at the old, far-off price after a
- * re-buy -- the same staleness LastBuyPriceCache avoids by taking the price
- * from the client.
+ * The price is local, not the server's last buy price: the server learns of
+ * a new buy only when the outbox next drains, so after a re-buy it would
+ * briefly bring back the old, far-off price.
  *
- * An offer's time is when it finished, falling back to when it was posted,
- * then to zero. An offer still unfinished in a GE slot counts as the latest
- * one: its fills are happening now. An unfinished record that is not in a
- * slot (a row the class doc of OfferTracker calls frozen, or one that ended
- * while the plugin was off) keeps its own time instead, so a later sell
- * still clears it. When a buy and a sell of one item fill at the same time
- * this order is approximate, which can only err toward still showing
- * break-even while a buy is open.
+ * Units are a running balance per item, clamped at zero. A sale of units the
+ * operator never bought on the GE (loot) is not part of a flip and must not
+ * cancel a later buy. A buy that filled nothing is not a cost basis.
  *
- * Pure on purpose: {@link OfferTracker} calls it on the client thread and
- * publishes the result for the EDT.
+ * Offers are ordered by when they finished, else when they were posted. An
+ * offer still filling in a slot counts as the latest, because its fills are
+ * happening now; an unfinished record in no slot keeps its own time, so a
+ * later sell still clears it. Ties put sells before buys, so a tie can only
+ * err toward still showing break-even while a buy is open, never hide it.
+ *
+ * Both offer stores feed the same walk through {@link Fill}, because only
+ * one of them records at a time (the legacy file locally, the partition's
+ * evidence with a Server address) and the rule must not differ between them.
+ *
+ * Pure: {@link OfferTracker} calls it on the client thread and publishes the
+ * result for the EDT.
  */
 final class Holdings
 {
+	private static final Comparator<Fill> WALK_ORDER = Comparator
+		.comparing((Fill fill) -> fill.live)
+		.thenComparingLong(fill -> fill.settledMs)
+		.thenComparing(fill -> fill.buy)
+		.thenComparingLong(fill -> fill.postedMs)
+		.thenComparing(fill -> fill.uuid, Comparator.nullsFirst(Comparator.<String>naturalOrder()));
+
 	private Holdings()
 	{
 	}
 
+	/** What the walk needs of one offer, whichever store recorded it. */
+	static final class Fill
+	{
+		final int itemId;
+		@Nullable
+		final String uuid;
+		final boolean buy;
+		final long price;
+		final int filled;
+		/** Still filling in a GE slot, so the latest thing that happened. */
+		final boolean live;
+		final long settledMs;
+		final long postedMs;
+
+		private Fill(int itemId, @Nullable String uuid, boolean buy, long price, int filled, boolean live,
+			long settledMs, long postedMs)
+		{
+			this.itemId = itemId;
+			this.uuid = uuid;
+			this.buy = buy;
+			this.price = price;
+			this.filled = filled;
+			this.live = live;
+			this.settledMs = settledMs;
+			this.postedMs = postedMs;
+		}
+
+		static Fill of(int itemId, @Nullable String uuid, boolean buy, long price, int filled, boolean live,
+			@Nullable Long completedAtMs, @Nullable Long postedAtMs)
+		{
+			long posted = postedAtMs != null ? postedAtMs : 0;
+			return new Fill(itemId, uuid, buy, price, filled, live,
+				completedAtMs != null ? completedAtMs : posted, posted);
+		}
+	}
+
 	/**
 	 * @param liveFilled the current cumulative fill of each offer still in a
-	 *                   GE slot, by uuid. The compact history only records an
+	 *                   GE slot, by uuid. The legacy history records only an
 	 *                   offer's post and its end, so without this a buy that
 	 *                   is partly filled would count as zero.
 	 * @return the held items' buy prices, by item id; an item not held is absent.
 	 */
 	static Map<Integer, Long> heldBuyPrices(OfferHistoryFile.PluginJson model, Map<String, Integer> liveFilled)
 	{
-		Map<Integer, Long> held = new HashMap<>();
+		List<Fill> fills = new ArrayList<>();
 		for (OfferHistoryFile.TradeEntry entry : model.trades)
 		{
-			List<OfferHistoryFile.OfferRecord> offers = new ArrayList<>(entry.h.offers);
-			// List.sort is stable, so offers with the same time keep the order
-			// the tracker first saw them in.
-			offers.sort(Comparator.comparingLong(offer -> orderMs(offer, liveFilled)));
+			for (OfferHistoryFile.OfferRecord offer : entry.h.offers)
+			{
+				boolean live = liveFilled.containsKey(offer.uuid) && !OfferTracker.isTerminalState(offer.state);
+				fills.add(Fill.of(entry.id, offer.uuid, offer.buy, offer.price,
+					Math.max(offer.qtyFilled, liveFilled.getOrDefault(offer.uuid, 0)), live,
+					offer.completedAtMs, offer.tradeStartedAt));
+			}
+		}
+		return heldBuyPrices(fills);
+	}
+
+	static Map<Integer, Long> heldBuyPrices(List<Fill> all)
+	{
+		Map<Integer, List<Fill>> byItem = new HashMap<>();
+		for (Fill fill : all)
+		{
+			if (fill.filled > 0)
+			{
+				byItem.computeIfAbsent(fill.itemId, id -> new ArrayList<>()).add(fill);
+			}
+		}
+		Map<Integer, Long> held = new HashMap<>();
+		for (Map.Entry<Integer, List<Fill>> entry : byItem.entrySet())
+		{
+			List<Fill> fills = entry.getValue();
+			fills.sort(WALK_ORDER);
 			long balance = 0;
 			Long buyPrice = null;
-			for (OfferHistoryFile.OfferRecord offer : offers)
+			for (Fill fill : fills)
 			{
-				long filled = Math.max(offer.qtyFilled, liveFilled.getOrDefault(offer.uuid, 0));
-				if (filled == 0)
+				if (fill.buy)
 				{
-					continue;
-				}
-				if (offer.buy)
-				{
-					balance += filled;
-					buyPrice = offer.price;
+					balance += fill.filled;
+					buyPrice = fill.price;
 				}
 				else
 				{
-					balance = Math.max(0, balance - filled);
+					balance = Math.max(0, balance - fill.filled);
 				}
 			}
 			if (balance > 0)
 			{
-				held.put(entry.id, buyPrice);
+				held.put(entry.getKey(), buyPrice);
 			}
 		}
 		return Collections.unmodifiableMap(held);
-	}
-
-	private static long orderMs(OfferHistoryFile.OfferRecord offer, Map<String, Integer> liveFilled)
-	{
-		if (liveFilled.containsKey(offer.uuid) && !OfferTracker.isTerminalState(offer.state))
-		{
-			return Long.MAX_VALUE;
-		}
-		if (offer.completedAtMs != null)
-		{
-			return offer.completedAtMs;
-		}
-		return offer.tradeStartedAt != null ? offer.tradeStartedAt : 0;
 	}
 }

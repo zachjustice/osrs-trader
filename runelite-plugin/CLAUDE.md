@@ -81,15 +81,15 @@ marks the break-even price. The rail paints a legend below itself that
 names each tick it drew, and only the ticks it drew. The rail's axis spans
 only the marks it draws (`SpreadRail.range`).
 
-The trade card shows break-even -- the gold tick and the "Break-even" row
--- only while the operator still holds an unsold part of what they bought
-(`OfferTracker.heldBuyPrice`, worked out in `offers/Holdings.java` from the
-operator's own offer history, never from market prices). Break-even's
-basis is that client-side buy price, not the server's `last_buy_price`,
-which learns of a new buy only at the next observation drain. After a full
-sell both hide, so an old, far-off break-even cannot squash the rail; the
-"Last buy" row stays and still shows the server's price. The in-game
-highlighters below are unaffected.
+Break-even on the trade card is worked out from the operator's held buy
+price (`offers/Holdings.java`), else from the card's own buy price. Held wins
+because a sell is judged against what was paid; the client's price, not the
+server's `last_buy_price`, because the server learns of a new buy late. The
+fallback keeps a buying card informative, and after a full sell it keeps an
+old, far-off break-even from stretching the rail. A card showing the fallback
+is a recommendation the operator never used, so nothing treats it as their
+profit: the in-game highlighters colour only against `LastBuyPriceCache` and
+draw nothing without a last buy.
 
 **Help text.** Every label, value, and section header in the Sidebar carries
 a tooltip. Write each tooltip in ASD-STE100 Simplified Technical English:

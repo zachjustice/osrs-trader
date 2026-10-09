@@ -48,12 +48,11 @@ class TradeView
 	@Nullable
 	final Long lastSellPrice;
 	/**
-	 * The buy price the break-even row and the rail's gold tick are worked
-	 * out from: the operator's last buy while they still hold part of what
-	 * they bought, and null once it is fully sold (or never bought). It
-	 * comes from the client's own offers, not from {@link #lastBuyPrice}:
-	 * the server learns of a new buy late. Only break-even hides after a
-	 * full sell; {@link #lastBuyPrice} stays.
+	 * The buy price break-even is worked out from. A held buy wins, because a
+	 * sell is judged against what the operator paid. Without one the card's own
+	 * buy price stands in, so a buying card still shows where it would break
+	 * even. It comes from the client's offers, not {@link #lastBuyPrice}, which
+	 * the server learns of late.
 	 */
 	@Nullable
 	final Long breakEvenBasis;
@@ -67,7 +66,7 @@ class TradeView
 	private TradeView(int itemId, String name, @Nullable Integer buy, @Nullable Integer sell, @Nullable Integer qty,
 		@Nullable Double netUnit, @Nullable Double eProfit, @Nullable Double score,
 		@Nullable Integer instaBuy, @Nullable Integer instaSell,
-		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice, @Nullable Long heldBuyPrice,
+		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice, @Nullable Long breakEvenBasis,
 		@Nullable Integer fullQty, long remainingBuyLimit, @Nullable String rejected)
 	{
 		this.itemId = itemId;
@@ -82,10 +81,20 @@ class TradeView
 		this.instaSell = instaSell;
 		this.lastBuyPrice = lastBuyPrice;
 		this.lastSellPrice = lastSellPrice;
-		this.breakEvenBasis = heldBuyPrice;
+		this.breakEvenBasis = breakEvenBasis;
 		this.fullQty = fullQty;
 		this.remainingBuyLimit = remainingBuyLimit;
 		this.rejected = rejected;
+	}
+
+	@Nullable
+	private static Long breakEvenBasis(@Nullable Long heldBuyPrice, @Nullable Integer cardBuyPrice)
+	{
+		if (heldBuyPrice != null)
+		{
+			return heldBuyPrice;
+		}
+		return cardBuyPrice == null ? null : Long.valueOf(cardBuyPrice);
 	}
 
 	/**
@@ -97,7 +106,8 @@ class TradeView
 	{
 		return new TradeView(item.getItemId(), item.getName(), item.getBuy(), item.getSell(), item.getQty(),
 			item.getNetUnit(), item.getEProfit(), item.getScore(),
-			item.getInstaBuy(), item.getInstaSell(), item.getLastBuyPrice(), item.getLastSellPrice(), heldBuyPrice,
+			item.getInstaBuy(), item.getInstaSell(), item.getLastBuyPrice(), item.getLastSellPrice(),
+			breakEvenBasis(heldBuyPrice, item.getBuy()),
 			item.getFullQty(), item.getRemainingBuyLimit(), null);
 	}
 
@@ -113,7 +123,8 @@ class TradeView
 	{
 		return new TradeView(quote.getItemId(), quote.getName(), quote.getBuy(), quote.getSell(), quote.getQty(),
 			quote.getNetUnit(), quote.getEProfit(), quote.getScore(),
-			quote.getInstaBuy(), quote.getInstaSell(), quote.getLastBuyPrice(), quote.getLastSellPrice(), heldBuyPrice,
+			quote.getInstaBuy(), quote.getInstaSell(), quote.getLastBuyPrice(), quote.getLastSellPrice(),
+			breakEvenBasis(heldBuyPrice, quote.getBuy()),
 			quote.getFullQty(), quote.getRemainingBuyLimit(), quote.getRejected());
 	}
 }

@@ -352,6 +352,7 @@ public class OfferTracker
 			{
 				recordingPartition = selected;
 				log.info("Authenticated Offer evidence started; reconciling slots");
+				refreshHoldings();
 				reconcileSlots(selected);
 			}
 			else
@@ -430,6 +431,7 @@ public class OfferTracker
 			{
 				reconciliation = null;
 			}
+			refreshHoldings();
 		}
 		catch (IOException e)
 		{
@@ -454,6 +456,7 @@ public class OfferTracker
 		reconciliation = null;
 		recordingPartition = null;
 		authenticatedEvidence.logout();
+		refreshHoldings();
 	}
 
 	/**
@@ -501,12 +504,16 @@ public class OfferTracker
 		return heldBuyPrices.get(itemId);
 	}
 
-	/**
-	 * Recomputes {@link #heldBuyPrices} from the whole history. It walks every
-	 * recorded offer, which is cheap next to the GE events that trigger it.
-	 */
+	/** Cheap enough to redo from the whole history on every GE event, which is what keeps it from going stale. */
 	private void refreshHoldings()
 	{
+		if (authenticatedMode)
+		{
+			// Authenticated recording never writes the legacy model, so the
+			// partition's evidence is the only history (empty when logged out).
+			heldBuyPrices = Holdings.heldBuyPrices(authenticatedEvidence.fills());
+			return;
+		}
 		Map<String, Integer> liveFilled = new HashMap<>();
 		for (TrackedOffer t : tracked.values())
 		{
@@ -816,7 +823,14 @@ public class OfferTracker
 		handleOfferChangeAt(slot, offer, adopted, clock.getAsLong());
 	}
 
+	// recordOfferChange has early returns; holdings must refresh after all of them.
 	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
+	{
+		recordOfferChange(slot, offer, adopted, observedAtMs);
+		refreshHoldings();
+	}
+
+	private void recordOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
 	{
 		if (authenticatedMode)
 		{
@@ -848,7 +862,6 @@ public class OfferTracker
 			return;
 		}
 		applyOfferChange(slot, offer, adopted, observedAtMs);
-		refreshHoldings();
 	}
 
 	private void applyOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)

@@ -153,6 +153,29 @@ public class OfferTrackerTest
 		assertFalse(Files.exists(tracker.walPath));
 	}
 
+	// Regression: break-even vanished for an item being sold once the Plugin
+	// session recorded into the authenticated partition, because Holdings read
+	// only the legacy trades.json model that mode never writes.
+	@Test
+	public void heldBuyPrice_isKnownFromTheAuthenticatedPartition() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertNull(tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 0, 10), false);
+		assertEquals("still held while the sell is unfilled", Long.valueOf(5), tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		assertNull("fully sold", tracker.heldBuyPrice(554));
+	}
+
 	@Test
 	public void connectedReportsOnlyANewIdentity()
 	{
