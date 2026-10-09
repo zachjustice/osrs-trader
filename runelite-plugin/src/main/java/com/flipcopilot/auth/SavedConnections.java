@@ -73,19 +73,29 @@ final class SavedConnections
 		final ConnectionStore.Failure failure;
 		/** On {@link Kind#REJECTED}: the refused request was an interrupted operation resumed by its saved ID. */
 		final boolean interrupted;
+		final long retryAfterSeconds;
+		final boolean protocol;
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure)
 		{
-			this(kind, token, deviceId, failure, false);
+			this(kind, token, deviceId, failure, false, -1, false);
 		}
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure, boolean interrupted)
+		{
+			this(kind, token, deviceId, failure, interrupted, -1, false);
+		}
+
+		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure,
+			boolean interrupted, long retryAfterSeconds, boolean protocol)
 		{
 			this.kind = kind;
 			this.token = token;
 			this.deviceId = deviceId;
 			this.failure = failure;
 			this.interrupted = interrupted;
+			this.retryAfterSeconds = retryAfterSeconds;
+			this.protocol = protocol;
 		}
 
 		@Override
@@ -184,7 +194,8 @@ final class SavedConnections
 							forgetRevision(origin);
 							return new Resume(Resume.Kind.REJECTED, null, null, null, interrupted);
 						default:
-							return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+							return new Resume(Resume.Kind.UNAVAILABLE, null, null, null, false,
+								outcome.retryAfterSeconds, outcome.protocol);
 					}
 				}
 			});

@@ -158,7 +158,7 @@ through `PersonalPortfolio`: `GET /api/last-buy/{item_id}` and `GET /api/flips`
 are cached until a reset or a buy the client saw complete; the Flips reply
 becomes the `StatsLedger`, so a Stats range still makes no request. An
 Account, Linked device or origin change clears both and drops replies in
-flight. 401 goes to Reconnect, 403 pauses, and 503, 429 or a network failure
+  flight. A current 401 renews the connection, 403 pauses, and 503, 429 or a network failure
 keep the last good display behind the Offline notice. `GET /api/tax-config`
 stays public: it carries no credential, even while connected. Local mode is
 unchanged.
@@ -236,8 +236,8 @@ the invariants. Rules a change must keep:
   possible), distinct from `SIGNED_OUT`. An ordinary saved connection resumes for
   30 days of idleness; interrupted recovery lasts up to 24 hours and can end
   earlier on revocation.
-  Multi-process lifecycle, proactive renewal and refresh-only logout belong to
-  #234-#236.
+  In-process renewal before expiry, after sleep and on a current 401 is in
+  `PluginSession`; refresh-only logout belongs to #236.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
   `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
   `/api/me` verified the device, is the only writer.
@@ -268,8 +268,14 @@ Rules a change must keep:
   Use new device or Keep old device.
 - A personal request takes its bearer from `authorization()` (null unless
   `CONNECTED`), reports a 401 with `reportUnauthorized` and a 403 with
-  `reportForbidden`, and applies its reply only if `isCurrent`. A 401 or expiry
-  ends in Reconnect (startup tries the saved connection first), and nothing retries.
+  `reportForbidden`, and applies its reply only if `isCurrent`. A minute before
+  expiry, on first use after sleep, and on a current 401, the session pauses
+  personal traffic and renews through `SavedConnections`. Concurrent calls
+  share that operation; a stale 401 cannot sign out its successor. An unusable
+  answer keeps the saved credential and pending request ID and retries with
+  bounded jittered backoff, honoring `Retry-After`. A new bearer is bound only
+  after `/api/me` verifies the original Account and Linked device. A
+  definitive `invalid_grant` or mismatched identity requires Reconnect.
 - Every async exit carries its attempt or generation. Operator actions and
   Browser statuses run on the session's own background thread (never a
   direct executor: statuses arrive under the authorization lock); Sidebar
@@ -315,11 +321,11 @@ it through `SessionHarness`. Rules a change must keep:
   origin), the plugin's session generation and the tier match, and no newer poll
   exists. A Decision retry also needs `isCurrent`, so it never goes out under
   another Account's bearer.
-- 401 goes to `reportUnauthorized` (Reconnect), 403 to `reportForbidden` (the
+- 401 goes to `reportUnauthorized` (silent renewal), 403 to `reportForbidden` (the
   session pauses; nothing personal goes out until it resumes), 429 waits
   `Retry-After`, and 503 or a network failure shows the Offline notice over the
   last good card (`showPersonalUnreachable`).
-- A change of bound Account, Linked device or origin, or a logout or 401,
+- A change of bound Account, Linked device or origin, or a logout,
   drops the showing session (`resetShownRecommendations`, driven by
   `bindingOf`). A Connect in progress changes nothing until another Account
   binds.
@@ -460,7 +466,8 @@ binding). Rules a change must keep:
   departures in the other slots wait, and `SessionSlotReader` retries in the
   background (`FIRST_RETRY_MS` doubling to `MAX_RETRY_MS`, or `Retry-After`)
   until a read succeeds, then those slots reconcile against what the game
-  shows then. 401 goes to Reconnect and stops the retries.
+  shows then. A current 401 starts session renewal and stops that read's
+  retries; binding the verified successor starts a new read.
 - Game-state reads and slot snapshots run on the client thread; the read and
   its retries run off it and answer on it. Logout, a disconnect or an identity
   change cancels the read, and a late answer for an ended login does nothing.

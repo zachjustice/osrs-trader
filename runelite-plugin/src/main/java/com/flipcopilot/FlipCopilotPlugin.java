@@ -1060,6 +1060,10 @@ public class FlipCopilotPlugin extends Plugin
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
 		boolean wasConnected = sessionWasConnected;
 		sessionWasConnected = connected;
+		if (connected && personal != null)
+		{
+			personal.resumePending();
+		}
 		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING
 			|| view.phase() == SessionView.Phase.RESUMING)
 		{

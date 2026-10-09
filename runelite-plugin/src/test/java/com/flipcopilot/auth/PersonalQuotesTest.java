@@ -494,19 +494,19 @@ public class PersonalQuotesTest
 	}
 
 	@Test
-	public void a401MovesTheSessionToReconnectAndNothingMoreGoesOut() throws Exception
+	public void a401RenewsAndTheNextQuoteUsesTheSuccessor() throws Exception
 	{
 		h.server.script(path(555), reply(555, 401));
 		script(556, 200);
 
 		quotes.get(555, HORIZON, GOLD, SLOTS);
 		h.untilRequested(path(555), 1);
-		awaitUi(() -> !h.views.isEmpty() && h.last().phase() == Phase.RECONNECT_REQUIRED);
+		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
 
 		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS));
-		h.settle();
-		assertEquals(0, h.server.requests(path(556)).size());
-		assertEquals("no retry", 1, h.server.requests(path(555)).size());
+		h.untilRequested(path(556), 1);
+		assertEquals("Bearer bearer-2", h.server.requests(path(556)).get(0).authorization);
+		assertEquals("no duplicate quote", 1, h.server.requests(path(555)).size());
 	}
 
 	@Test

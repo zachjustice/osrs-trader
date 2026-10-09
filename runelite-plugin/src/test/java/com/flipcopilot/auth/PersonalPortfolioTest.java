@@ -234,13 +234,16 @@ public class PersonalPortfolioTest
 	// --- failures -------------------------------------------------------------
 
 	@Test
-	public void a401MovesTheSessionToReconnect() throws Exception
+	public void a401RenewsTheSession() throws Exception
 	{
 		h.server.script(FLIPS, new Reply(401, String.format(ERROR_JSON, "unauthorized")));
 
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 1);
-		h.until(Phase.RECONNECT_REQUIRED);
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
 	}
 
 	@Test

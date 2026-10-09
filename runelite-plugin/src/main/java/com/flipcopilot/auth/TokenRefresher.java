@@ -39,17 +39,28 @@ interface TokenRefresher
 		final AccessToken token;
 		/** On {@link Kind#REFRESH_ONLY} only: the replacement refresh credential. */
 		final String refreshToken;
+		/** Retry-After on an unavailable response, in seconds; -1 when absent. */
+		final long retryAfterSeconds;
+		/** A successful HTTP response whose body cannot be used. */
+		final boolean protocol;
 
-		private Outcome(Kind kind, AccessToken token, String refreshToken)
+		private Outcome(Kind kind, AccessToken token, String refreshToken, long retryAfterSeconds)
+		{
+			this(kind, token, refreshToken, retryAfterSeconds, false);
+		}
+
+		private Outcome(Kind kind, AccessToken token, String refreshToken, long retryAfterSeconds, boolean protocol)
 		{
 			this.kind = kind;
 			this.token = token;
 			this.refreshToken = refreshToken;
+			this.retryAfterSeconds = retryAfterSeconds;
+			this.protocol = protocol;
 		}
 
 		private Outcome(Kind kind, AccessToken token)
 		{
-			this(kind, token, null);
+			this(kind, token, null, -1);
 		}
 
 		static Outcome issued(AccessToken token)
@@ -59,7 +70,7 @@ interface TokenRefresher
 
 		static Outcome refreshOnly(String refreshToken)
 		{
-			return new Outcome(Kind.REFRESH_ONLY, null, refreshToken);
+			return new Outcome(Kind.REFRESH_ONLY, null, refreshToken, -1);
 		}
 
 		static Outcome rejected()
@@ -70,6 +81,16 @@ interface TokenRefresher
 		static Outcome unavailable()
 		{
 			return new Outcome(Kind.UNAVAILABLE, null);
+		}
+
+		static Outcome unavailable(long retryAfterSeconds)
+		{
+			return new Outcome(Kind.UNAVAILABLE, null, null, retryAfterSeconds);
+		}
+
+		static Outcome unusableSuccess()
+		{
+			return new Outcome(Kind.UNAVAILABLE, null, null, -1, true);
 		}
 
 		@Override

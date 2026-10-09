@@ -68,6 +68,8 @@ public final class SessionView
 		 * possible, whether its maximum window ended or access was revoked sooner.
 		 */
 		RECOVERY_INTERRUPTED,
+		/** A renewed bearer received an unusable identity answer; the saved connection is kept. */
+		PROTOCOL_FAILED,
 	}
 
 	private final Phase phase;

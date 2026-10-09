@@ -10,6 +10,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleSupplier;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,9 +52,13 @@ import org.slf4j.LoggerFactory;
  * it; Log out removes the state this process installed before ending the
  * server session.
  *
- * <b>Exits.</b> Expiry, a 401 and an origin change drop the credential without
- * retrying; restart resumes a saved connection, and anything else needs
- * another Browser approval.
+ * <b>Continuity.</b> A minute before expiry, after sleep, or on a current
+ * bearer's 401, personal work pauses while the saved connection rotates under
+ * its durable request ID and filesystem lock. One in-process renewal serves
+ * concurrent callers. Unavailable answers keep the file and retry with bounded
+ * jittered backoff; Retry-After is a minimum delay. A new bearer is used only
+ * after /api/me verifies the original Account and Linked device. A late 401
+ * cannot affect the successor. An origin change still drops the binding.
  *
  * <b>Threads.</b> Operator actions and Browser statuses run on the
  * {@code work} executor, which must be a background thread and never the
@@ -65,6 +71,8 @@ import org.slf4j.LoggerFactory;
 public final class PluginSession
 {
 	private static final Logger log = LoggerFactory.getLogger(PluginSession.class);
+	private static final long RENEW_EARLY_MS = 60_000;
+	private static final long MAX_RETRY_MS = 300_000;
 
 	/** Receives every Sidebar snapshot, on the {@code ui} executor. */
 	public interface Listener
@@ -82,6 +90,7 @@ public final class PluginSession
 		Executor ui;
 		Scheduler scheduler;
 		Clock clock = Clock.systemUTC();
+		DoubleSupplier jitter = () -> ThreadLocalRandom.current().nextDouble();
 		LinkedDeviceHints hints;
 		/** The saved-connection operations; they block, so they run on {@code storage} only. */
 		SavedConnections connections;
@@ -112,6 +121,12 @@ public final class PluginSession
 	private PluginIdentity rechecking;
 	private Scheduler.Cancellable identityCall;
 	private Scheduler.Cancellable expiry;
+	private Scheduler.Cancellable retry;
+	private int failures;
+	/** Prevent a just-refreshed bearer that also gets 401 from driving a renewal loop. */
+	private long last401RenewalAtMs = Long.MIN_VALUE;
+	/** Identity already verified for this connection, kept while renewal is unavailable. */
+	private PluginIdentity renewalIdentity;
 	private boolean shutDown;
 	/** The generation Log out left behind; a failed server call speaks only while it is still current. */
 	private long loggedOutGeneration = -1;
@@ -277,6 +292,8 @@ public final class PluginSession
 			attempt = 0;
 			shutdownGeneration = generation;
 			clearCredential();
+			resetRenewal();
+			last401RenewalAtMs = Long.MIN_VALUE;
 			generation++;
 		}
 		authorization.shutdown();
@@ -306,19 +323,29 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			return issued != null && issued.issuedBy(this) && !shutDown && issued.generation() == generation
+			return issued != null && issued.issuedBy(this) && !shutDown && !expireIfDue()
+				&& issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
 		}
 	}
 
-	/** A personal request got 401: drop the credential and ask for Reconnect. Never retried. */
+	/** A current bearer got 401: renew its saved family once; a late 401 is ignored. */
 	public void reportUnauthorized(SessionAuthorization issued)
 	{
 		synchronized (lock)
 		{
 			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation && token != null)
 			{
-				signOut(SessionView.Outcome.SIGNED_OUT);
+				long now = parts.clock.millis();
+				if (last401RenewalAtMs != Long.MIN_VALUE && now >= last401RenewalAtMs
+					&& now - last401RenewalAtMs < RENEW_EARLY_MS)
+				{
+					forgetSaved();
+					signOut(SessionView.Outcome.SIGNED_OUT);
+					return;
+				}
+				last401RenewalAtMs = now;
+				startRenewal();
 			}
 		}
 	}
@@ -372,6 +399,8 @@ public final class PluginSession
 			attempt = 0;
 			authorization.logout();
 			clearCredential();
+			resetRenewal();
+			last401RenewalAtMs = Long.MIN_VALUE;
 			generation++;
 			origin = next;
 			originError = error;
@@ -395,6 +424,7 @@ public final class PluginSession
 	private void startResume()
 	{
 		ServerOrigin target = origin;
+		retry = cancel(retry);
 		clearCredential();
 		generation++;
 		long asked = generation;
@@ -405,6 +435,68 @@ public final class PluginSession
 			SavedConnections.Resume result = parts.connections.resume(target);
 			onWork(() -> resumed(asked, target, result));
 		});
+	}
+
+	/** Stop personal work immediately, then use the same locked, durable operation as startup recovery. */
+	private void startRenewal()
+	{
+		if ((phase != SessionView.Phase.CONNECTED && phase != SessionView.Phase.PAUSED) || token == null)
+		{
+			return;
+		}
+		renewalIdentity = identity;
+		startResume();
+	}
+
+	private void scheduleRetry(long retryAfterSeconds)
+	{
+		retry = cancel(retry);
+		failures = Math.min(failures + 1, 20);
+		long base = Math.min(MAX_RETRY_MS, 1000L << Math.min(failures - 1, 8));
+		long jittered = Math.min(MAX_RETRY_MS, base + (long) (base * parts.jitter.getAsDouble()));
+		long serverDelay = retryAfterSeconds < 0 ? 0 : Math.min(Long.MAX_VALUE / 1000, retryAfterSeconds) * 1000;
+		long delay = Math.max(jittered, serverDelay);
+		long asked = generation;
+		retry = parts.scheduler.schedule(() -> parts.work.execute(() -> {
+			synchronized (lock)
+			{
+				if (!shutDown && asked == generation && phase == SessionView.Phase.UNREACHABLE)
+				{
+					startResume();
+				}
+			}
+		}), Duration.ofMillis(delay));
+	}
+
+	private void resetRenewal()
+	{
+		renewalIdentity = null;
+		retry = cancel(retry);
+		failures = 0;
+	}
+
+	private void forgetSaved()
+	{
+		if (parts.connections != null)
+		{
+			ServerOrigin target = origin;
+			parts.storage.execute(() -> parts.connections.forget(target));
+		}
+	}
+
+	private void unreachable(SessionView.Outcome why)
+	{
+		unreachable(why, -1);
+	}
+
+	private void unreachable(SessionView.Outcome why, long retryAfterSeconds)
+	{
+		clearCredential();
+		generation++;
+		outcome = why;
+		phase = SessionView.Phase.UNREACHABLE;
+		publish();
+		scheduleRetry(retryAfterSeconds);
 	}
 
 	/**
@@ -446,8 +538,10 @@ public final class PluginSession
 					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_INTERRUPTED : SessionView.Outcome.SIGNED_OUT);
 					break;
 				case UNAVAILABLE:
+					outcome = result.protocol ? SessionView.Outcome.PROTOCOL_FAILED : SessionView.Outcome.NONE;
 					phase = SessionView.Phase.UNREACHABLE;
 					publish();
+					scheduleRetry(result.retryAfterSeconds);
 					break;
 				case STORAGE:
 					storageFailure = result.failure;
@@ -458,6 +552,10 @@ public final class PluginSession
 					phase = result.failure == ConnectionStore.Failure.IO
 						? SessionView.Phase.UNREACHABLE : SessionView.Phase.RECONNECT_REQUIRED;
 					publish();
+					if (phase == SessionView.Phase.UNREACHABLE)
+					{
+						scheduleRetry(-1);
+					}
 					break;
 				default:
 					phase = restingPhase();
@@ -480,6 +578,8 @@ public final class PluginSession
 			attempt = 0;
 			authorization.logout();
 			clearCredential();
+			resetRenewal();
+			last401RenewalAtMs = Long.MIN_VALUE;
 			generation++;
 			loggedOutGeneration = generation;
 			outcome = SessionView.Outcome.LOGGED_OUT;
@@ -551,6 +651,8 @@ public final class PluginSession
 				return;
 			}
 			clearCredential();
+			resetRenewal();
+			last401RenewalAtMs = Long.MIN_VALUE;
 			generation++;
 			offeredHint = parts.hints.hint(hintKey());
 			outcome = SessionView.Outcome.NONE;
@@ -652,18 +754,24 @@ public final class PluginSession
 			@Override
 			public void onIdentity(PluginIdentity answer)
 			{
-				parts.work.execute(() -> identified(asked, answer, null));
+				parts.work.execute(() -> identified(asked, answer, null, -1));
 			}
 
 			@Override
 			public void onFailure(IdentityReader.Failure failure)
 			{
-				parts.work.execute(() -> identified(asked, null, failure));
+				onFailure(failure, -1);
+			}
+
+			@Override
+			public void onFailure(IdentityReader.Failure failure, long retryAfterSeconds)
+			{
+				parts.work.execute(() -> identified(asked, null, failure, retryAfterSeconds));
 			}
 		});
 	}
 
-	private void identified(long asked, PluginIdentity answer, IdentityReader.Failure failure)
+	private void identified(long asked, PluginIdentity answer, IdentityReader.Failure failure, long retryAfterSeconds)
 	{
 		synchronized (lock)
 		{
@@ -677,7 +785,7 @@ public final class PluginSession
 			rechecking = null;
 			if (savedDevice != null)
 			{
-				resumedIdentity(answer, failure);
+				resumedIdentity(answer, failure, retryAfterSeconds);
 				return;
 			}
 			if (failure == IdentityReader.Failure.UNAUTHORIZED)
@@ -726,34 +834,33 @@ public final class PluginSession
 	}
 
 	/** Binds a resumed credential only to the Linked device the saved connection verified. */
-	private void resumedIdentity(PluginIdentity answer, IdentityReader.Failure failure)
+	private void resumedIdentity(PluginIdentity answer, IdentityReader.Failure failure, long retryAfterSeconds)
 	{
 		String expected = savedDevice;
 		savedDevice = null;
 		if (failure == IdentityReader.Failure.UNAUTHORIZED)
 		{
+			forgetSaved();
 			signOut(SessionView.Outcome.SIGNED_OUT);
 			return;
 		}
 		if (failure == IdentityReader.Failure.MALFORMED)
 		{
-			log.debug("plugin session refused an incomplete identity");
-			signOut(SessionView.Outcome.IDENTITY_REJECTED);
+			// The replacement refresh credential was saved; a bad /api/me answer
+			// does not invalidate it. Retry the identity check with a new access token.
+			unreachable(SessionView.Outcome.PROTOCOL_FAILED);
 			return;
 		}
 		if (failure != null)
 		{
-			clearCredential();
-			generation++;
-			phase = SessionView.Phase.UNREACHABLE;
-			publish();
+			unreachable(SessionView.Outcome.NONE, retryAfterSeconds);
 			return;
 		}
-		if (!expected.equals(answer.deviceId()))
+		if (!expected.equals(answer.deviceId()) || (renewalIdentity != null
+			&& !renewalIdentity.userId().equals(answer.userId())))
 		{
 			log.debug("plugin session: the saved connection answered for another device");
-			ServerOrigin mismatched = origin;
-			parts.storage.execute(() -> parts.connections.forget(mismatched));
+			forgetSaved();
 			signOut(SessionView.Outcome.IDENTITY_REJECTED);
 			return;
 		}
@@ -772,8 +879,9 @@ public final class PluginSession
 		outcome = SessionView.Outcome.NONE;
 		phase = verified.status() == PluginIdentity.AccountStatus.ACTIVE
 			? SessionView.Phase.CONNECTED : SessionView.Phase.PAUSED;
+		resetRenewal();
 		expiry = cancel(expiry);
-		long left = Math.max(0, tokenExpiresAtMs - parts.clock.millis());
+		long left = Math.max(0, tokenExpiresAtMs - parts.clock.millis() - RENEW_EARLY_MS);
 		expiry = parts.scheduler.schedule(() -> parts.work.execute(this::expireOnTimer), Duration.ofMillis(left));
 		log.debug("plugin session bound: {} ({})", verified, phase);
 		String refresh = unsavedRefresh;
@@ -829,17 +937,24 @@ public final class PluginSession
 		{
 			if (!shutDown)
 			{
-				expireIfDue();
+				if ((phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED)
+					&& parts.clock.millis() >= tokenExpiresAtMs - RENEW_EARLY_MS)
+				{
+					last401RenewalAtMs = Long.MIN_VALUE;
+					startRenewal();
+				}
 			}
 		}
 	}
 
-	/** Signs out when the held credential has reached its lifetime; true when there is none left. */
+	/** Starts renewal after sleep if scheduled work did not run; true while work must pause. */
 	private boolean expireIfDue()
 	{
-		if (token != null && parts.clock.millis() >= tokenExpiresAtMs)
+		if (token != null && parts.clock.millis() >= tokenExpiresAtMs - RENEW_EARLY_MS
+			&& (phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED))
 		{
-			signOut(SessionView.Outcome.EXPIRED);
+			last401RenewalAtMs = Long.MIN_VALUE;
+			startRenewal();
 			return true;
 		}
 		return token == null;
@@ -849,6 +964,7 @@ public final class PluginSession
 	private void signOut(SessionView.Outcome why)
 	{
 		clearCredential();
+		resetRenewal();
 		generation++;
 		outcome = why;
 		phase = SessionView.Phase.RECONNECT_REQUIRED;
@@ -861,6 +977,7 @@ public final class PluginSession
 	{
 		attempt = 0;
 		clearCredential();
+		resetRenewal();
 		generation++;
 		outcome = why;
 		phase = restingPhase();

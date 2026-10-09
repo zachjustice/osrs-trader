@@ -10,6 +10,7 @@ import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
+import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,7 +43,9 @@ import org.slf4j.LoggerFactory;
  * with Account B's bearer.
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
- * (Reconnect, never retried), 403 to {@link PluginSession#reportForbidden}
+ * (silent renewal); a Decision rejected by that bearer is retried under the
+ * verified successor with its original ID and only for the same binding.
+ * 403 goes to {@link PluginSession#reportForbidden}
  * (the session pauses, so nothing personal goes out until it resumes), 429
  * waits for {@code Retry-After}, and 503 or a network failure calls
  * {@link Listener#onUnavailable} so the Sidebar keeps its last good display
@@ -102,6 +105,26 @@ public final class PersonalRecommendations
 	private long pollCooldownVersion;
 	private Runnable pendingPoll;
 	private final List<Runnable> pendingDecisions = new ArrayList<>();
+	private final List<PendingDecision> pendingRenewalDecisions = new ArrayList<>();
+
+	private static final class PendingDecision
+	{
+		final SessionAuthorization original;
+		final DecisionSubmission decision;
+		final long generation;
+		final int horizonMinutes;
+		final int nextAttempt;
+
+		PendingDecision(SessionAuthorization original, DecisionSubmission decision, long generation,
+			int horizonMinutes, int nextAttempt)
+		{
+			this.original = original;
+			this.decision = decision;
+			this.generation = generation;
+			this.horizonMinutes = horizonMinutes;
+			this.nextAttempt = nextAttempt;
+		}
+	}
 
 	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Context context, Listener listener)
@@ -169,6 +192,28 @@ public final class PersonalRecommendations
 			return;
 		}
 		sendDecision(auth, decision, context.generation(), context.horizonMinutes(), 1);
+	}
+
+	/** Called on the UI thread after the same Account and device have been verified again. */
+	public void resumePending()
+	{
+		SessionAuthorization current = session.authorization();
+		if (current == null)
+		{
+			return;
+		}
+		List<PendingDecision> ready = new ArrayList<>(pendingRenewalDecisions);
+		pendingRenewalDecisions.clear();
+		for (PendingDecision pending : ready)
+		{
+			if (pending.original.origin().equals(current.origin())
+				&& pending.original.identity().userId().equals(current.identity().userId())
+				&& pending.original.identity().deviceId().equals(current.identity().deviceId())
+				&& pending.generation == context.generation() && pending.horizonMinutes == context.horizonMinutes())
+			{
+				sendDecision(current, pending.decision, pending.generation, pending.horizonMinutes, pending.nextAttempt);
+			}
+		}
 	}
 
 	// -- recommendations ------------------------------------------------------
@@ -292,6 +337,17 @@ public final class PersonalRecommendations
 		int horizonMinutes, int attempt, IOException failure)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
+		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
+		{
+			session.reportUnauthorized(auth);
+			SessionView.Phase phase = session.view().phase();
+			if (attempt < MAX_ATTEMPTS && (phase == SessionView.Phase.RESUMING
+				|| phase == SessionView.Phase.UNREACHABLE))
+			{
+				pendingRenewalDecisions.add(new PendingDecision(auth, decision, generation, horizonMinutes, attempt + 1));
+			}
+			return;
+		}
 		if (!currentDecision(auth, generation, horizonMinutes) || reportRefusal(auth, transport))
 		{
 			return;

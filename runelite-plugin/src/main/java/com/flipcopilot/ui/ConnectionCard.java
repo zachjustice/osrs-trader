@@ -114,15 +114,21 @@ public final class ConnectionCard extends JPanel
 			case RESUMING:
 				return content("Reconnecting", "Renewing the saved connection with the server.", view, List.of());
 			case UNREACHABLE:
+				if (view.outcome() == SessionView.Outcome.PROTOCOL_FAILED)
+				{
+					return content("Connection response not usable",
+						"The server returned an incomplete connection response. The saved connection is kept. Check the server, then try again.",
+						view, List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
+				}
 				if (view.outcome() == SessionView.Outcome.STORAGE_FAILED)
 				{
 					return content("Saved connection not available",
 						storageProblem(view) + " It is kept. Check again.", view,
-						List.of(Action.CHECK_AGAIN, Action.RECONNECT));
+						List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
 				}
-				return content("Server not reachable",
-					"The saved connection is kept. Check again when the server is reachable.", view,
-					List.of(Action.CHECK_AGAIN, Action.RECONNECT));
+				return content("Connection waiting",
+					"The saved connection is kept. The plugin will try again. You can also check again now.", view,
+					List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
 			case CONNECTED:
 				return content("Connected", view.outcome() == SessionView.Outcome.STORAGE_FAILED
 					? "Connected until RuneLite closes. " + storageProblem(view) : null, view, List.of(Action.LOG_OUT));

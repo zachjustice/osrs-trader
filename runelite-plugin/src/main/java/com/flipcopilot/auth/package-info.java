@@ -37,11 +37,13 @@
  * ({@code SavedConnections}/{@code ConnectionStore}: POSIX 0700/0600 or a
  * Windows ACL, a sibling lock, atomic replacement). Startup and an origin
  * change resume through one locked refresh and bind only if {@code /api/me}
- * names the saved device. Expiry, a 401 and an origin change still drop the
- * in-memory credential. Shutdown keeps the file; Log out removes this
- * process's revision and revokes using the held access credential.
- * Multi-process lifecycle, proactive renewal and refresh-only logout are owned
- * by #234-#236.</li>
+ * names the saved device. Expiry and a current 401 pause personal traffic and
+ * renew under the same persisted operation; a late 401 cannot remove a newer
+ * bearer. Unavailable answers keep the saved credential and pending ID and
+ * retry with bounded jittered backoff and Retry-After. Renewal verifies the
+ * original Account and device again. Shutdown keeps the file; Log out removes
+ * this process's revision and revokes using the held access credential.
+ * Refresh-only logout is owned by #236.</li>
  * <li>An interrupted refresh is recovered, not repeated: a pending
  * {@code refresh_request_id} on disk is resent unchanged until the server
  * answers definitively, and the server returns the same successor for 24

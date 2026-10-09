@@ -71,11 +71,23 @@ public final class OkHttpTokenRefresh implements TokenRefresher
 					return Outcome.issued(token);
 				}
 				String refreshOnly = OkHttpTokenExchange.parseRefreshOnly(text);
-				return refreshOnly == null ? Outcome.unavailable() : Outcome.refreshOnly(refreshOnly);
+				return refreshOnly == null ? Outcome.unusableSuccess() : Outcome.refreshOnly(refreshOnly);
 			}
 			if (response.code() == 400 && isInvalidGrant(text))
 			{
 				return Outcome.rejected();
+			}
+			String retryAfter = response.header("Retry-After");
+			if (retryAfter != null)
+			{
+				try
+				{
+					return Outcome.unavailable(Math.max(-1, Long.parseLong(retryAfter.trim())));
+				}
+				catch (RuntimeException ignored)
+				{
+					// A missing or malformed header uses the normal backoff.
+				}
 			}
 			return Outcome.unavailable();
 		}

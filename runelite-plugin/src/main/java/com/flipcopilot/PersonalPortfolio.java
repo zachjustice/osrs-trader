@@ -264,6 +264,16 @@ public final class PersonalPortfolio
 
 	private void lastBuyRefused(SessionAuthorization auth, long sent, int itemId, IOException failure)
 	{
+		if (isSessionStop(failure))
+		{
+			synchronized (lock)
+			{
+				if (settle(auth, sent))
+				{
+					lastBuysInFlight.remove(itemId);
+				}
+			}
+		}
 		report(auth, failure);
 		boolean unreachable;
 		synchronized (lock)
@@ -355,6 +365,13 @@ public final class PersonalPortfolio
 
 	private void flipsRefused(SessionAuthorization auth, long sent, IOException failure)
 	{
+		if (isSessionStop(failure))
+		{
+			synchronized (lock)
+			{
+				settleFlips(auth, sent);
+			}
+		}
 		report(auth, failure);
 		boolean unreachable;
 		synchronized (lock)

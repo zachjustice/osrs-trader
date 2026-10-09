@@ -299,19 +299,19 @@ public class PersonalRecommendationsTest
 	}
 
 	@Test
-	public void a401MovesTheSessionToReconnectWithoutRetrying() throws Exception
+	public void a401RenewsAndTheNextPollUsesTheSuccessor() throws Exception
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
 
 		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
-		untilPhase(Phase.RECONNECT_REQUIRED);
+		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
 
-		assertEquals(0, retryTimers());
+		assertEquals(1, h.refreshes.get());
 		assertTrue(applied.isEmpty());
 		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
-		h.settle();
-		assertEquals("signed out: no further personal traffic", 1, h.server.requests(RECOMMENDATIONS).size());
+		h.untilRequested(RECOMMENDATIONS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(RECOMMENDATIONS).get(1).authorization);
 	}
 
 	// --- Decisions --------------------------------------------------------
@@ -358,7 +358,7 @@ public class PersonalRecommendationsTest
 	}
 
 	@Test
-	public void aDecision403PausesAndA401SignsOut() throws Exception
+	public void aDecision403PausesAndA401Renews() throws Exception
 	{
 		h.server.script(DECISIONS, new Reply(403, String.format(ERROR_JSON, "insufficient_scope")));
 		feed.decide(decision("d1", 42));
@@ -371,8 +371,25 @@ public class PersonalRecommendationsTest
 		h.until(Phase.CONNECTED);
 		h.server.script(DECISIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
 		feed.decide(decision("d2", 42));
-		untilPhase(Phase.RECONNECT_REQUIRED);
-		assertEquals(0, retryTimers());
+		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
+	}
+
+	@Test
+	public void aDecisionRejectedByExpiredAccessRetriesOnceWithTheSameIdAfterRenewal() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("renewed", 42));
+		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
+		feed.resumePending();
+		h.untilRequested(DECISIONS, 2);
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertEquals(sent.get(0).body, sent.get(1).body);
+		assertEquals("Bearer bearer-1", sent.get(0).authorization);
+		assertEquals("Bearer bearer-2", sent.get(1).authorization);
+		feed.resumePending();
+		h.settle();
+		assertEquals(2, h.server.requests(DECISIONS).size());
 	}
 
 	// --- generations and Account isolation --------------------------------
