@@ -787,8 +787,9 @@ public final class PluginSession
 	 * The server half of one Log out. It starts only once the Sidebar shows the
 	 * logout and the saved credential is off disk, whichever comes last: with
 	 * the removed refresh credential when there was one, else with the bearer
-	 * this process held. Nothing is kept for a later attempt. A failure, or a
-	 * credential left on disk with no confirmed revocation, only reports
+	 * this process held. Nothing is kept for a later attempt. Failed shared
+	 * removal or no credential to send reports unconfirmed, even if a fallback
+	 * bearer request succeeds. A failed revocation only reports
 	 * {@link SessionView.Outcome#LOGOUT_UNCONFIRMED} while that logout is current.
 	 */
 	private final class RemoteLogout
@@ -853,6 +854,10 @@ public final class PluginSession
 		{
 			String refresh = removed == null ? null : removed.refreshToken;
 			boolean kept = removed != null && removed.result == SavedConnections.Result.FAILED;
+			if (kept || (refresh == null && held == null))
+			{
+				onWork(() -> logoutUnconfirmed(asked));
+			}
 			SessionEnder.Result answer = new SessionEnder.Result()
 			{
 				@Override
@@ -873,10 +878,6 @@ public final class PluginSession
 			else if (held != null)
 			{
 				parts.ender.end(target, held, answer);
-			}
-			else if (kept)
-			{
-				onWork(() -> logoutUnconfirmed(asked));
 			}
 		}
 	}

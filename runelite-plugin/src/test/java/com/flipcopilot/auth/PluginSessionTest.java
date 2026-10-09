@@ -531,7 +531,7 @@ public class PluginSessionTest
 		h.connect();
 
 		h.session.logout();
-		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
+		h.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED);
 
 		assertEquals(Phase.DISCONNECTED, h.last().phase());
 		assertEquals(0, h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());

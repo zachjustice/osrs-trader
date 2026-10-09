@@ -386,7 +386,7 @@ public class ConnectionStoreTest
 	}
 
 	@Test
-	public void anUnreadableTombstoneCountsAsNoneButAWiderOneIsRefused() throws Exception
+	public void anUnreadableTombstoneFailsClosedAndAWiderOneIsRefused() throws Exception
 	{
 		ConnectionStore store = new ConnectionStore(dir);
 		store.locked(origin, WAIT, file -> {
@@ -395,10 +395,18 @@ public class ConnectionStoreTest
 		});
 		Files.write(tombstoneFile(), "{\"format\":1,\"origin\":\"https://other.example\",\"logout_revision\":3}"
 			.getBytes(StandardCharsets.UTF_8));
-		assertNull(store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
-		assertNull(store.peekLogout(origin));
+		expect(ConnectionStore.Failure.CORRUPT, ConnectionStore.Locked::logoutRevision);
+		try
+		{
+			store.peekLogout(origin);
+			fail("expected corrupt tombstone");
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			assertEquals(ConnectionStore.Failure.CORRUPT, e.failure());
+		}
 		Files.write(tombstoneFile(), "not json".getBytes(StandardCharsets.UTF_8));
-		assertNull(store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
+		expect(ConnectionStore.Failure.CORRUPT, ConnectionStore.Locked::logoutRevision);
 
 		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
 		Files.setPosixFilePermissions(tombstoneFile(), PosixFilePermissions.fromString("rw-r--r--"));

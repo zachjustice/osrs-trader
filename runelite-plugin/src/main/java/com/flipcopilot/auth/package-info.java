@@ -99,11 +99,13 @@
  * an interrupted refresh -- revokes its family with
  * {@code POST /api/auth/revoke}, which needs no access credential; with
  * nothing saved, the captured bearer goes to {@code POST /api/auth/logout}
- * instead. No credential is kept to retry later. A failure shows
+ * instead. No credential is kept to retry later. Failed shared removal, no
+ * credential to send, or a failed server request shows
  * {@code LOGOUT_UNCONFIRMED} (revoke the Linked device on the website) but
  * never restores personal access.</li>
  * <li>Every process remembers the tombstone it last saw under the lock. A
- * different one means another process logged out: {@code authorization()}
+ * different one means another process logged out; an unreadable tombstone
+ * also blocks personal work. In either case, {@code authorization()}
  * returns null and the session logs out before any further personal request,
  * binding refuses, and a resume reports it before sending a refresh. A
  * request already in flight may finish, but its reply is no longer current.

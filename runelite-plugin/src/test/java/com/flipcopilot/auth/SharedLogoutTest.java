@@ -13,6 +13,8 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Outcome;
 import com.flipcopilot.auth.SessionView.Phase;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -207,6 +209,37 @@ public class SharedLogoutTest
 		assertEquals("Bearer bearer-1", a.server.requests(OkHttpSessionLogout.LOGOUT_PATH).get(0).authorization);
 	}
 
+	@Test
+	public void failedRemovalAfterPeerReplacesFamilyIsUnconfirmedDespiteSuccessfulBearerLogout() throws Exception
+	{
+		bothConnected();
+		b.connectAndApprove(Phase.CONNECTED);
+		String newerFamily = familyOf(saved().refreshToken());
+		a.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(204, ""));
+		a.faults = stage -> {
+			if ("lock".equals(stage))
+			{
+				throw new java.io.IOException("injected lock failure");
+			}
+		};
+
+		a.session.logout();
+		a.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		assertEquals(Outcome.LOGOUT_UNCONFIRMED, a.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED).outcome());
+		assertEquals(newerFamily, familyOf(saved().refreshToken()));
+		assertFalse(a.server.revokedFamilies.contains(newerFamily));
+	}
+
+	@Test
+	public void logoutWithoutSavedCredentialOrBearerIsUnconfirmed() throws Exception
+	{
+		a.start();
+		a.session.logout();
+		assertEquals(Outcome.LOGOUT_UNCONFIRMED, a.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED).outcome());
+		assertEquals(0, a.logoutStarts.get());
+		assertEquals(0, a.revokeStarts.get());
+	}
+
 	// -- two processes ---------------------------------------------------------
 
 	@Test
@@ -230,6 +263,23 @@ public class SharedLogoutTest
 		assertEquals("nothing refreshed", sent, refreshes().size());
 		assertTrue(a.server.revokedFamilies.contains(family));
 		assertNull(saved());
+	}
+
+	@Test
+	public void unreadablePeerTombstoneStopsPersonalWork() throws Exception
+	{
+		bothConnected();
+		long revision = saved().revision();
+		Path tombstone = a.connectionsDir.resolve(ConnectionStore.key(ServerOrigin.parse(a.origin())) + ".logout.json");
+		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+			file.writeLogout(revision + 1);
+			return null;
+		});
+		Files.write(tombstone, "not json".getBytes(StandardCharsets.UTF_8));
+
+		assertNull(b.session.authorization());
+		b.settle();
+		assertEquals(Outcome.LOGGED_OUT, b.last().outcome());
 	}
 
 	@Test
@@ -430,6 +480,29 @@ public class SharedLogoutTest
 		assertNull(a.session.authorization());
 		assertNull("the ended connection is removed", saved());
 		assertEquals(sent, refreshes().size());
+	}
+
+	@Test
+	public void malformedTombstoneAfterCrashCannotRefreshRetainedCredential() throws Exception
+	{
+		a.start();
+		a.connectAndApprove(Phase.CONNECTED);
+		a.session.shutdown();
+		a.settle();
+		long revision = saved().revision();
+		Path tombstone = a.connectionsDir.resolve(ConnectionStore.key(ServerOrigin.parse(a.origin())) + ".logout.json");
+		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+			file.writeLogout(revision + 1);
+			return null;
+		});
+		Files.write(tombstone, "not json".getBytes(StandardCharsets.UTF_8));
+		int sent = refreshes().size();
+
+		a.start();
+
+		assertNull(a.session.authorization());
+		assertEquals(sent, refreshes().size());
+		assertEquals(Outcome.STORAGE_FAILED, a.last().outcome());
 	}
 
 	@Test

@@ -513,11 +513,21 @@ final class SavedConnections
 	 * True when another process logged out of {@code origin} since this one last
 	 * looked under the lock. Reads the non-secret tombstone without the lock and
 	 * never blocks on another process, so a personal request can ask before it
-	 * starts. False before this process has looked at all.
+	 * starts. An unreadable tombstone blocks personal work as if a peer had
+	 * logged out. False before this process has looked at all when no tombstone
+	 * is present.
 	 */
 	boolean loggedOutSince(ServerOrigin origin)
 	{
-		Long now = store.peekLogout(origin);
+		Long now;
+		try
+		{
+			now = store.peekLogout(origin);
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			return true;
+		}
 		synchronized (this)
 		{
 			return now != null && seenLogout.containsKey(origin) && !now.equals(seenLogout.get(origin));

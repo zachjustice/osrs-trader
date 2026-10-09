@@ -13,6 +13,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -154,10 +155,10 @@ final class ConnectionStore
 	 * the tombstone is replaced atomically and holds no secret, so this sees one
 	 * whole version or none. A personal request asks it before starting, from
 	 * any thread, so it costs one file-attribute read and rereads the file only
-	 * when that changed. Null when there is none or it cannot be read; it never
-	 * throws.
+	 * when that changed. Null only when there is no tombstone. A present but
+	 * unreadable tombstone is a storage failure, never permission for personal work.
 	 */
-	Long peekLogout(ServerOrigin origin)
+	Long peekLogout(ServerOrigin origin) throws StoreException
 	{
 		Path file = directory.resolve(key(origin) + LOGOUT_SUFFIX);
 		try
@@ -165,7 +166,7 @@ final class ConnectionStore
 			BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, NO_FOLLOW);
 			if (!attributes.isRegularFile() || attributes.size() > MAX_FILE_BYTES)
 			{
-				return null;
+				throw new StoreException(Failure.CORRUPT);
 			}
 			List<Object> version = Arrays.asList(attributes.fileKey(), attributes.lastModifiedTime(),
 				attributes.size(), origin);
@@ -175,12 +176,20 @@ final class ConnectionStore
 				return last.revision;
 			}
 			Long revision = parseLogout(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), origin.toString());
+			if (revision == null)
+			{
+				throw new StoreException(Failure.CORRUPT);
+			}
 			peeked.put(file, new Peeked(version, revision));
 			return revision;
 		}
-		catch (IOException | RuntimeException e)
+		catch (NoSuchFileException e)
 		{
 			return null;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			throw new StoreException(Failure.IO);
 		}
 	}
 
@@ -465,23 +474,31 @@ final class ConnectionStore
 		}
 
 		/**
-		 * The revision Log out recorded, or null when there is none. An unreadable
-		 * tombstone counts as none: it holds no secret, and the next Log out
-		 * replaces it. A link or wider permissions is still refused.
+		 * The revision Log out recorded, or null when there is none. A present
+		 * malformed tombstone fails closed. A link or wider permissions is refused.
 		 */
 		Long logoutRevision() throws StoreException
 		{
 			Path tombstone = directory.resolve(key + LOGOUT_SUFFIX);
 			try
 			{
-				if (!Files.exists(tombstone, NO_FOLLOW))
+				try
+				{
+					Files.readAttributes(tombstone, BasicFileAttributes.class, NO_FOLLOW);
+				}
+				catch (NoSuchFileException e)
 				{
 					return null;
 				}
 				policy.checkFile(tombstone);
 				byte[] bytes = Files.readAllBytes(tombstone);
-				return bytes.length > MAX_FILE_BYTES ? null
+				Long revision = bytes.length > MAX_FILE_BYTES ? null
 					: parseLogout(new String(bytes, StandardCharsets.UTF_8), origin.toString());
+				if (revision == null)
+				{
+					throw new StoreException(Failure.CORRUPT);
+				}
+				return revision;
 			}
 			catch (IOException e)
 			{
