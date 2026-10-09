@@ -67,7 +67,7 @@ printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
 
 # Local HTTPS + RuneLite JVM trust setup: docs/local-https-runelite.md
 
-# Temporary localhost bridge for the current unauthenticated RuneLite plugin.
+# Temporary localhost bridge for older unauthenticated RuneLite clients.
 # Setting this variable bypasses auth, restores the legacy GET recommendation
 # route and scheduler, and serves plain HTTP on 127.0.0.1:8000. Unset it to
 # return to the normal HTTPS/authenticated server. FLIP_WEB_ADDR may override

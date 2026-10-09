@@ -113,7 +113,7 @@ func (e environment) describe(w io.Writer) {
 	fmt.Fprintf(w, "       --data-urlencode redirect_uri=%s \\\n", e.Plugin.RedirectURI)
 	fmt.Fprintf(w, "       --data-urlencode code_verifier=%s \\\n", e.Plugin.CodeVerifier)
 	fmt.Fprintf(w, "       %s\n\n", e.BaseURL+"/api/auth/token")
-	fmt.Fprintf(w, "     The 12-hour credential it returns authenticates a Plugin request:\n")
+	fmt.Fprintf(w, "     The one-hour credential it returns authenticates a Plugin request:\n")
 	fmt.Fprintf(w, "     curl --cacert %s -H 'Authorization: Bearer <token>' %s\n", e.CertFile, e.BaseURL+"/api/me")
 
 	fmt.Fprintf(w, "\nKnow before you start\n\n")

@@ -447,6 +447,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	16: seedV16Rows,
 	17: seedV17Rows,
 	18: seedV18Rows,
+	19: seedV19Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -521,6 +522,14 @@ func seedV18Rows(t *testing.T, db *sql.DB) {
 		(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
 		VALUES ('r1', 'u1', 's1', 'r2', 31, 31, 32, 1, 'check', x'00')`); err != nil {
 		t.Fatalf("seed plugin refresh recovery: %v", err)
+	}
+}
+
+func seedV19Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV18Rows(t, db)
+	if _, err := db.Exec(`UPDATE plugin_sessions SET client_id = 'flip-runelite-persistent' WHERE session_id = 's1'`); err != nil {
+		t.Fatalf("seed persistent Plugin capability: %v", err)
 	}
 }
 

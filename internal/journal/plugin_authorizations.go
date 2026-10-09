@@ -29,14 +29,17 @@ func (j *Journal) PluginAuthorizations() *PluginAuthorizations {
 }
 
 const (
-	PluginClientID     = "flip-runelite"
-	PluginDefaultScope = "recommendations:read trades:read offers:write decisions:write"
-	pluginRequestTTL   = int64(30 * 60 * 1000)
-	pluginCodeTTL      = int64(2 * 60 * 1000)
+	PluginClientID = "flip-runelite"
+	// New builds opt into persistent renewal and one-hour access. The old
+	// public ID remains accepted so installed memory-only builds keep 12 hours.
+	PluginPersistentClientID = "flip-runelite-persistent"
+	PluginDefaultScope       = "recommendations:read trades:read offers:write decisions:write"
+	pluginRequestTTL         = int64(30 * 60 * 1000)
+	pluginCodeTTL            = int64(2 * 60 * 1000)
 
-	// pluginAccessTTL is the first release's 12-hour credential lifetime,
-	// kept until the lifecycle series is complete (ADR 0012, #237).
-	pluginAccessTTL = int64(12 * 60 * 60 * 1000)
+	// Installed clients retain their original 12-hour access lifetime.
+	pluginAccessTTL           = int64(12 * 60 * 60 * 1000)
+	pluginPersistentAccessTTL = int64(60 * 60 * 1000)
 	// pluginRefreshIdleTTL and pluginSessionAbsoluteTTL are ADR 0012's
 	// product choices: a session ends 30 days after its last rotation and
 	// 90 days after Browser approval, whichever is first. expires_at_ms on
@@ -51,6 +54,10 @@ const (
 	// gets; a backlog beyond this batch drains across later calls instead.
 	pluginAuthorizationCleanupBatch = 256
 )
+
+func ValidPluginClientID(id string) bool {
+	return id == PluginClientID || id == PluginPersistentClientID
+}
 
 // The four fixed Plugin scopes, exported so a bearer-authenticated route
 // (issue #93's middleware) can name the one it requires without restating
@@ -241,7 +248,7 @@ func validSavedPluginRedirect(raw string) bool {
 // this call is trying to insert.
 func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthorization) (PluginAuthorization, error) {
 	scope, err := CanonicalPluginScope(req.Scope)
-	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validS256Challenge(req.CodeChallenge) ||
+	if err != nil || !ValidPluginClientID(req.ClientID) || req.RedirectURI == "" || !validS256Challenge(req.CodeChallenge) ||
 		req.State == "" || strings.TrimSpace(req.DeviceName) == "" || req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginRequestTTL {
 		return PluginAuthorization{}, ErrInvalidPluginAuthorization
 	}
@@ -411,7 +418,7 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 			return fmt.Errorf("journal: read plugin authorization: %w", err)
 		}
 		canonical, scopeErr := CanonicalPluginScope(a.Scope)
-		if a.ClientID != PluginClientID || !validSavedPluginRedirect(a.RedirectURI) || !validS256Challenge(a.CodeChallenge) || scopeErr != nil || canonical != a.Scope {
+		if !ValidPluginClientID(a.ClientID) || !validSavedPluginRedirect(a.RedirectURI) || !validS256Challenge(a.CodeChallenge) || scopeErr != nil || canonical != a.Scope {
 			return ErrPluginAuthorizationClosed
 		}
 		var eligible int
@@ -603,10 +610,9 @@ func recordPluginDecisionEvent(ctx context.Context, conn *sql.Conn, requestID st
 	return recordPluginAuthorizationEvent(ctx, conn, EventTypePluginAuthorizationDecision, requestID, userID, deviceID, outcome, nowMs)
 }
 
-// PluginAccessTTLSeconds is the whole-second Plugin access lifetime, for the
-// token endpoint's `expires_in` example. The handler states the lifetime the
-// journal actually stored, which a session near its own end shortens.
-const PluginAccessTTLSeconds = pluginAccessTTL / 1000
+// PluginAccessTTLSeconds is the new persistent Plugin's access lifetime. The
+// token endpoint reports the actual family lifetime, capped by session expiry.
+const PluginAccessTTLSeconds = pluginPersistentAccessTTL / 1000
 
 // RedeemPluginCode is the exact saved binding the token endpoint submits.
 // The verifier is never persisted and must be supplied by the Plugin.
@@ -668,7 +674,7 @@ type RedeemPluginCode struct {
 // credential-bearing result can describe a rolled-back write.
 func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCode) (IssuedPluginSession, error) {
 	code, err := auth.ParseAuthorizationCode(req.Code)
-	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validPKCEVerifier(req.CodeVerifier) ||
+	if err != nil || !ValidPluginClientID(req.ClientID) || req.RedirectURI == "" || !validPKCEVerifier(req.CodeVerifier) ||
 		req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginSessionAbsoluteTTL {
 		return IssuedPluginSession{}, ErrInvalidPluginCode
 	}
@@ -724,13 +730,13 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			return err
 		}
 		issued.Session = PluginSession{ID: id.String(), UserID: auth.UserID(userID), DeviceID: deviceID,
-			Scope: scope, CreatedAtMs: req.NowMs, ExpiresAtMs: pluginIdleDeadline(req.NowMs, req.NowMs)}
+			ClientID: req.ClientID, Scope: scope, CreatedAtMs: req.NowMs, ExpiresAtMs: pluginIdleDeadline(req.NowMs, req.NowMs)}
 		issued.AccessToken = access
-		issued.AccessExpiresAtMs = pluginAccessDeadline(req.NowMs, issued.Session.ExpiresAtMs)
+		issued.AccessExpiresAtMs = pluginAccessDeadline(req.NowMs, issued.Session.ExpiresAtMs, req.ClientID)
 		issued.RefreshToken = refresh
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_sessions
-			(session_id, user_id, device_id, scope, created_at_ms, last_seen_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
-			VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`, issued.Session.ID, userID, deviceID, scope,
+			(session_id, user_id, device_id, client_id, scope, created_at_ms, last_seen_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
+			VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`, issued.Session.ID, userID, deviceID, req.ClientID, scope,
 			req.NowMs, issued.Session.ExpiresAtMs); err != nil {
 			return fmt.Errorf("journal: create PKCE plugin session: %w", err)
 		}

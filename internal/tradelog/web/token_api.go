@@ -19,8 +19,8 @@ package web
 //     here to protect (api.md: "Token acquisition endpoints using
 //     form-encoded public-client grants do not accept browser cookies and do
 //     not use cookie identity").
-//   - It does not authenticate the client. `flip-runelite` is a fixed PUBLIC
-//     client id, not a secret, and a public client that shipped a secret
+//   - It does not authenticate the client. Both accepted IDs are PUBLIC
+//     capability names, not secrets, and a public client that shipped a secret
 //     inside a RuneLite plugin jar would be handing it to every user. An
 //     `Authorization` header -- the channel a confidential client would use
 //     -- is answered 401 `invalid_client` exactly as RFC 6749 §5.2 requires
@@ -167,7 +167,7 @@ type oauthErrorBody struct {
 type tokenResponse struct {
 	AccessToken  string `json:"access_token,omitempty"`
 	TokenType    string `json:"token_type" binding:"required" enums:"Bearer"`
-	ExpiresIn    int64  `json:"expires_in,omitempty" example:"43200" minimum:"1"`
+	ExpiresIn    int64  `json:"expires_in,omitempty" example:"3600" minimum:"1"`
 	Scope        string `json:"scope" binding:"required"`
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
@@ -178,12 +178,12 @@ const (
 )
 
 // @Summary      Exchange a PKCE authorization code, or rotate a refresh credential, for Plugin credentials
-// @Description  Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Repeating a consumed refresh credential with its ORIGINAL refresh_request_id recovers the same access_token and refresh_token, without minting anything or moving any deadline, while that refresh_token is still unused, the session, Linked device and Account are still eligible and the original refresh is less than 24 hours old; any other repeat of the original request revokes the whole session and returns invalid_grant. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token, except that a recovery whose access_token has under one second left omits access_token and expires_in: the client saves the refresh_token and rotates it again before calling GET /api/me. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. A refresh the server cannot encrypt or decrypt right now (an unavailable recovery key) returns 503 temporarily_unavailable with Retry-After and changes nothing; retry with the same values. Responses use the OAuth error schema and are Cache-Control: no-store.
+// @Description  Public, form-encoded public-client grant with two grant types, for public client IDs flip-runelite (legacy 12-hour access) and flip-runelite-persistent (one-hour access). The client ID is bound at approval and fixes access lifetime for the family; upgrading a Plugin preserves its existing family lifetime. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Repeating a consumed refresh credential with its ORIGINAL refresh_request_id recovers the same access_token and refresh_token, without minting anything or moving any deadline, while that refresh_token is still unused, the session, Linked device and Account are still eligible and the original refresh is less than 24 hours old; any other repeat of the original request revokes the whole session and returns invalid_grant. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token, except that a recovery whose access_token has under one second left omits access_token and expires_in: the client saves the refresh_token and rotates it again before calling GET /api/me. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. A refresh the server cannot encrypt or decrypt right now (an unavailable recovery key) returns 503 temporarily_unavailable with Retry-After and changes nothing; retry with the same values. Responses use the OAuth error schema and are Cache-Control: no-store.
 // @Tags         auth
 // @Accept       x-www-form-urlencoded
 // @Produce      json
 // @Param        grant_type          formData  string  true   "authorization_code or refresh_token"
-// @Param        client_id           formData  string  true   "must be the fixed public client id flip-runelite"
+// @Param        client_id           formData  string  true   "flip-runelite or flip-runelite-persistent"
 // @Param        code                formData  string  false  "authorization_code only: the code delivered to the loopback callback"
 // @Param        redirect_uri        formData  string  false  "authorization_code only: the exact redirect_uri the authorization request used"
 // @Param        code_verifier       formData  string  false  "authorization_code only: the PKCE verifier, 43-128 unreserved characters"
@@ -252,7 +252,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 			"Only the authorization_code and refresh_token grants are supported.")
 		return
 	}
-	if form.Get("client_id") != journal.PluginClientID {
+	if !journal.ValidPluginClientID(form.Get("client_id")) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_id is not recognized.")
 		return
 	}
@@ -310,7 +310,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		issued, err = j.PluginCredentials().Refresh(r.Context(), journal.RefreshPluginSession{
 			RefreshToken: form.Get("refresh_token"),
 			RequestID:    form.Get("refresh_request_id"),
-			ClientID:     journal.PluginClientID,
+			ClientID:     form.Get("client_id"),
 			NowMs:        now,
 			Keys:         s.security.RecoveryKeys,
 		})
@@ -320,7 +320,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		// journal.RedeemPluginCode.
 		issued, err = j.PluginCredentials().ExchangeCode(r.Context(), journal.RedeemPluginCode{
 			Code:         form.Get("code"),
-			ClientID:     journal.PluginClientID,
+			ClientID:     form.Get("client_id"),
 			RedirectURI:  form.Get("redirect_uri"),
 			CodeVerifier: form.Get("code_verifier"),
 			NowMs:        now,

@@ -490,13 +490,15 @@ final class SessionHarness implements AutoCloseable
 	final AuthorizationHarness.FakeBrowser browser = new AuthorizationHarness.FakeBrowser();
 	final FileStorage hintStorage;
 	final LinkedDeviceHints hints;
-	final OkHttpClient http = new OkHttpClient();
+	final OkHttpClient http;
+	private final String externalOrigin;
 	final List<SessionView> views = new CopyOnWriteArrayList<>();
 	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
 	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
 	final AtomicInteger logoutStarts = new AtomicInteger();
 	/** Every family revocation the session started with a refresh credential. */
 	final AtomicInteger revokeStarts = new AtomicInteger();
+	final AtomicInteger revokeEnds = new AtomicInteger();
 	/** When true, the identity read cannot be called off, as if its reply won the race with a cancel. */
 	volatile boolean identityIgnoresCancel;
 	PluginSession session;
@@ -520,6 +522,8 @@ final class SessionHarness implements AutoCloseable
 	{
 		this.server = server;
 		this.ownsServer = ownsServer;
+		this.externalOrigin = null;
+		this.http = new OkHttpClient();
 		hintStorage = new FileStorage(hintFile);
 		hints = new LinkedDeviceHints(hintStorage);
 		String name = hintFile.getFileName().toString();
@@ -528,6 +532,20 @@ final class SessionHarness implements AutoCloseable
 		server.respond(OkHttpTokenExchange.TOKEN_PATH, server::token);
 		server.respond(OkHttpTokenRevocation.REVOKE_PATH, server::revoke);
 		server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A)));
+	}
+
+	/** Drive the same session machinery against a separately managed compiled server. */
+	SessionHarness(Path hintFile, String origin, OkHttpClient http)
+	{
+		this.server = null;
+		this.ownsServer = false;
+		this.externalOrigin = origin;
+		this.http = http;
+		hintStorage = new FileStorage(hintFile);
+		hints = new LinkedDeviceHints(hintStorage);
+		String name = hintFile.getFileName().toString();
+		connectionsDir = hintFile.resolveSibling(name.substring(0, name.lastIndexOf('.') < 0 ? name.length()
+			: name.lastIndexOf('.')) + ".connections");
 	}
 
 	static String me(String userId, String displayName, String status, String deviceId)
@@ -539,7 +557,7 @@ final class SessionHarness implements AutoCloseable
 
 	String origin()
 	{
-		return server.origin();
+		return externalOrigin == null ? server.origin() : externalOrigin;
 	}
 
 	/** Builds a session (as a fresh Plugin start would) and applies {@code origin} as the setting. */
@@ -571,7 +589,19 @@ final class SessionHarness implements AutoCloseable
 		OkHttpTokenRevocation revocation = new OkHttpTokenRevocation(http);
 		parts.revoker = (o, credential, result) -> {
 			revokeStarts.incrementAndGet();
-			return revocation.revoke(o, credential, result);
+			return revocation.revoke(o, credential, new SessionEnder.Result()
+			{
+				@Override public void onEnded()
+				{
+					revokeEnds.incrementAndGet();
+					result.onEnded();
+				}
+				@Override public void onUnconfirmed()
+				{
+					revokeEnds.incrementAndGet();
+					result.onUnconfirmed();
+				}
+			});
 		};
 		parts.work = work;
 		parts.ui = ui;
@@ -717,7 +747,7 @@ final class SessionHarness implements AutoCloseable
 		{
 			session.shutdown();
 		}
-		if (ownsServer)
+		if (ownsServer && server != null)
 		{
 			server.close();
 		}

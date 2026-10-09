@@ -1,6 +1,6 @@
 /**
- * The Plugin session: Browser authorization for the fixed public client
- * {@code flip-runelite} (Authorization Code + S256 PKCE through the external
+ * The Plugin session: Browser authorization for the persistent public client
+ * {@code flip-runelite-persistent} (Authorization Code + S256 PKCE through the external
  * Browser and one short-lived numeric-loopback callback), then the binding of
  * its credential to the Account and Linked device {@code GET /api/me} names.
  * {@link com.flipcopilot.auth.PluginSession} is the entry point and the one

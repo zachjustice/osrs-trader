@@ -38,10 +38,10 @@ import (
 const pluginRevokeTokenTypeHint = "refresh_token"
 
 // @Summary      Log out a Plugin connection with its refresh credential
-// @Description  Public, form-encoded RFC 7009 revocation for the fixed public client_id flip-runelite, for a Plugin that holds no access credential. token is a refresh credential of the connection: the current one or any consumed predecessor, including one whose refresh committed on the server but whose answer the Plugin never received. It revokes only the family that credential belongs to, ending every access and refresh credential of that Plugin session for every RuneLite process sharing it; the Linked device stays. It names no owner and cannot select another family, issue a credential or extend anything, and it serializes with refresh and recovery, so a concurrent refresh cannot undo it. Every well-formed request receives the same empty 200 whether the credential was current, consumed, unknown, malformed or already revoked. token_type_hint is optional and may only be refresh_token. This endpoint accepts no browser cookie, no Authorization header, no query parameter, no JSON body, no client secret, no scope, no device id and no owner id. Responses use the OAuth error schema and are Cache-Control: no-store.
+// @Description  Public, form-encoded RFC 7009 revocation for public client IDs flip-runelite and flip-runelite-persistent, for a Plugin that holds no access credential. token is a refresh credential of the connection: the current one or any consumed predecessor, including one whose refresh committed on the server but whose answer the Plugin never received. It revokes only the family that credential belongs to, ending every access and refresh credential of that Plugin session for every RuneLite process sharing it; the Linked device stays. It names no owner and cannot select another family, issue a credential or extend anything, and it serializes with refresh and recovery, so a concurrent refresh cannot undo it. Every well-formed request receives the same empty 200 whether the credential was current, consumed, unknown, malformed or already revoked. token_type_hint is optional and may only be refresh_token. This endpoint accepts no browser cookie, no Authorization header, no query parameter, no JSON body, no client secret, no scope, no device id and no owner id. Responses use the OAuth error schema and are Cache-Control: no-store.
 // @Tags         auth
 // @Accept       x-www-form-urlencoded
-// @Param        client_id        formData  string  true   "must be the fixed public client id flip-runelite"
+// @Param        client_id        formData  string  true   "flip-runelite or flip-runelite-persistent"
 // @Param        token            formData  string  true   "the refresh credential: current or a consumed predecessor"
 // @Param        token_type_hint  formData  string  false  "optional; refresh_token is the only accepted value"
 // @Success      200  "revoked, or nothing to revoke"
@@ -80,7 +80,7 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if form.Get("client_id") != journal.PluginClientID {
+	if !journal.ValidPluginClientID(form.Get("client_id")) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_id is not recognized.")
 		return
 	}
@@ -113,7 +113,7 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := j.PluginCredentials().RevokeByRefresh(r.Context(), journal.RevokePluginRefreshFamily{
 		RefreshToken: form.Get("token"),
-		ClientID:     journal.PluginClientID,
+		ClientID:     form.Get("client_id"),
 		NowMs:        nowMS(),
 	}); err != nil {
 		// Deliberately not the wrapped error, as in handleTokenExchange.

@@ -30,6 +30,9 @@ jobs:
               - 'cmd/**'
               - 'internal/**'
               - 'e2e/**'
+              # A Plugin-only change still needs the e2e compiled-server Plugin
+              # integration, which only this job runs.
+              - 'runelite-plugin/**'
               - 'web/**'
               - 'go.mod'
               - 'go.sum'
@@ -62,6 +65,17 @@ jobs:
           cache-dependency-path: |
             go.sum
             e2e/go.sum
+
+      - name: Set up JDK for compiled-server Plugin integration
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Set up Gradle for compiled-server Plugin integration
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          build-root-directory: runelite-plugin
 
       - name: Set up Node for compiled-server page tests
         uses: actions/setup-node@v5

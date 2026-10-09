@@ -106,10 +106,11 @@ var (
 	// route, keyed by trusted client address for the same reason. It is its
 	// own registry so routine refreshes and bounded retries from installations
 	// behind one address cannot spend the Connect budget, and the reverse.
-	// A Plugin refreshes on startup and, later in the series, about once an
-	// access lifetime; a few retries of an interrupted one fit inside the burst.
+	// Twenty sessions may share one Account and many Accounts may sit behind
+	// one address. A burst covers concurrent hourly renewals plus one bounded
+	// recovery retry per client while the sustained rate still bounds writes.
 	tokenRefreshLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		Rate: rate.Every(3 * time.Second), Burst: 64,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// tokenRevokeLimiterConfig bounds POST /api/auth/revoke (issue #236),
