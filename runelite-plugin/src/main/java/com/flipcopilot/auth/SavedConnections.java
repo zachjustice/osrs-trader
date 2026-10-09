@@ -33,9 +33,18 @@ import java.util.function.BooleanSupplier;
  * {@link Resume#interrupted}, so the Sidebar can explain that recovery is no
  * longer possible without assuming why the server refused it.
  *
- * <b>Revisions.</b> This object remembers the revision it last read or wrote
- * per origin. {@link #forget} deletes only that revision, so a file another
- * process replaced since is left alone.
+ * <b>Revisions and other processes</b> (issue #234). Every RuneLite of one
+ * installation shares this file, and each operation rereads it after taking
+ * the lock instead of trusting anything it read before. This object
+ * remembers the revision it last read or wrote per origin; {@link #forget}
+ * deletes only that revision, so a file another process replaced since is
+ * left alone. A Connect reads its baseline revision ({@link #revision}) when
+ * it begins, the Browser approval runs with no lock held, and {@link #save}
+ * installs the new credential only if the file still holds that baseline:
+ * a connection another process saved or rotated in between is newer and is
+ * never overwritten ({@link Result#OBSOLETE}). A connection saved where none
+ * is starts at a random revision, so a file removed and saved again never
+ * repeats a revision a peer still remembers.
  *
  * Every method blocks on the file system and network: call it from a
  * background executor, never the Sidebar or client thread. Nothing here logs.
@@ -102,6 +111,11 @@ final class SavedConnections
 		DONE,
 		/** {@link #save}: the session no longer wanted it. {@link #forget}: a newer revision is not this process's. */
 		SKIPPED,
+		/**
+		 * {@link #save}: the file no longer holds the Connect's baseline; another
+		 * process saved or rotated a connection since, and nothing was written.
+		 */
+		OBSOLETE,
 		/** The store refused or failed; see the session's outcome. */
 		FAILED,
 	}
@@ -200,12 +214,37 @@ final class SavedConnections
 	}
 
 	/**
-	 * Saves the credential a Connect received for the verified {@code deviceId},
-	 * replacing whatever was saved for {@code origin}, but only if
-	 * {@code stillWanted} holds once the lock is held: a Log out or another
-	 * Connect in between means this credential must not be installed.
+	 * The revision saved for {@code origin} now: a Connect's baseline, read
+	 * under the lock before its Browser approval and passed to {@link #save}.
+	 * Null when nothing readable is saved or the file could not be read, which
+	 * {@link #save} treats as "no connection to keep".
 	 */
-	Result save(ServerOrigin origin, String deviceId, String refreshToken, BooleanSupplier stillWanted)
+	Long revision(ServerOrigin origin)
+	{
+		try
+		{
+			return store.locked(origin, lockWait, file -> {
+				SavedConnection current = file.read();
+				return current == null ? null : current.revision();
+			});
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * Saves the credential a Connect received for the verified {@code deviceId},
+	 * but only if {@code stillWanted} holds once the lock is held (a Log out or
+	 * another Connect in between means this credential must not be installed)
+	 * and the file still holds {@code baseline}, the revision {@link #revision}
+	 * read when the Connect began. Nothing saved, or an unreadable file, is
+	 * replaced whatever the baseline was: no connection can be lost by it.
+	 * Anything else is a newer connection and is left as it is
+	 * ({@link Result#OBSOLETE}).
+	 */
+	Result save(ServerOrigin origin, Long baseline, String deviceId, String refreshToken, BooleanSupplier stillWanted)
 	{
 		try
 		{
@@ -214,11 +253,10 @@ final class SavedConnections
 				{
 					return Result.SKIPPED;
 				}
-				long revision = 1;
+				SavedConnection current = null;
 				try
 				{
-					SavedConnection current = file.read();
-					revision = current == null ? 1 : current.revision() + 1;
+					current = file.read();
 				}
 				catch (ConnectionStore.StoreException e)
 				{
@@ -227,6 +265,11 @@ final class SavedConnections
 						throw e;
 					}
 				}
+				if (current != null && (baseline == null || current.revision() != baseline))
+				{
+					return Result.OBSOLETE;
+				}
+				long revision = current == null ? freshRevision() : current.revision() + 1;
 				file.write(new SavedConnection(origin.toString(), deviceId, refreshToken, revision, null));
 				remember(origin, revision);
 				return Result.DONE;
@@ -282,6 +325,16 @@ final class SavedConnections
 			lastFailure = e.failure();
 			return Result.FAILED;
 		}
+	}
+
+	/**
+	 * A random first revision in [1, 2^40]: far below where a revision stops
+	 * being exact in JSON, and unlikely to repeat one a peer remembers from a
+	 * file that was removed since.
+	 */
+	private long freshRevision()
+	{
+		return 1 + (random.nextLong() >>> 24);
 	}
 
 	private String newRequestId()

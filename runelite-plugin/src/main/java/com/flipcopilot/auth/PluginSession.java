@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,9 +37,10 @@ import org.slf4j.LoggerFactory;
  * attempt or generation it began under and does nothing once that is no
  * longer current, so a late success after cancel or reconnect is ignored.
  *
- * <b>Saved connection.</b> After a Browser authorization binds, the refresh
- * credential it carried is saved privately per origin
- * ({@link SavedConnections}); the access credential never leaves memory. When
+ * <b>Saved connection.</b> Once {@code /api/me} verified a Browser
+ * authorization, the refresh credential it carried is saved privately per
+ * origin ({@link SavedConnections}) before the session binds; the access
+ * credential never leaves memory. When
  * the session starts, or the origin changes to one with a saved connection, it
  * renews that connection with one refresh and binds only if {@code /api/me}
  * names the saved Linked device ({@link SessionView.Phase#RESUMING}). A
@@ -49,6 +51,18 @@ import org.slf4j.LoggerFactory;
  * request ends in {@link SessionView.Outcome#RECOVERY_INTERRUPTED}. Shutdown keeps
  * it; Log out removes the state this process installed before ending the
  * server session.
+ *
+ * <b>Other RuneLite processes</b> (issue #234) share the saved connection of
+ * one installation, each with its own in-memory access credential; a peer's
+ * refresh never ends this one. Connect reads the saved revision on the
+ * storage executor when it begins and holds no lock while the Browser is
+ * open. Its credential is saved only if that revision is still current; if
+ * another process saved or rotated a connection meanwhile, the approval is
+ * obsolete: its own unused server session is ended with its own access
+ * credential (never touching the newer family) and the session resumes the
+ * newer connection instead. A saved connection answering for another device
+ * is removed only if it is still the revision this process resumed; a newer
+ * one is resumed in turn.
  *
  * <b>Exits.</b> Expiry, a 401 and an origin change drop the credential without
  * retrying; restart resumes a saved connection, and anything else needs
@@ -65,6 +79,20 @@ import org.slf4j.LoggerFactory;
 public final class PluginSession
 {
 	private static final Logger log = LoggerFactory.getLogger(PluginSession.class);
+	/** Answers for ending an obsolete Connect's unused server session, which nothing waits on. */
+	private static final SessionEnder.Result IGNORED = new SessionEnder.Result()
+	{
+		@Override
+		public void onEnded()
+		{
+		}
+
+		@Override
+		public void onUnconfirmed()
+		{
+			// It expires on its own; nothing on this side refers to it.
+		}
+	};
 
 	/** Receives every Sidebar snapshot, on the {@code ui} executor. */
 	public interface Listener
@@ -119,6 +147,11 @@ public final class PluginSession
 	private long shutdownGeneration = -1;
 	/** The refresh credential of a Browser authorization awaiting its binding; saved, then dropped. */
 	private String unsavedRefresh;
+	/**
+	 * The saved revision the running Connect began from, filled in on the
+	 * storage executor before its save can run there; null inside means none.
+	 */
+	private AtomicReference<Long> connectBaseline = new AtomicReference<>();
 	/** The saved Linked device a resumed credential must match; null outside resume. */
 	private String savedDevice;
 	/** Why the saved connection is unusable, for {@link SessionView.Outcome#STORAGE_FAILED}. */
@@ -202,7 +235,7 @@ public final class PluginSession
 			{
 				if (!shutDown && phase == SessionView.Phase.DEVICE_CHANGED)
 				{
-					bind(identity);
+					complete(identity);
 				}
 			}
 		});
@@ -555,6 +588,7 @@ public final class PluginSession
 			offeredHint = parts.hints.hint(hintKey());
 			outcome = SessionView.Outcome.NONE;
 			phase = SessionView.Phase.AWAITING_BROWSER;
+			readBaseline();
 			try
 			{
 				attempt = authorization.connect(origin.url().toString());
@@ -570,6 +604,23 @@ public final class PluginSession
 			}
 			publish();
 		}
+	}
+
+	/**
+	 * Reads the revision this Connect starts from on the storage executor, which
+	 * runs one operation at a time in order, so it is known before this
+	 * Connect's save runs there. The Browser approval holds no lock.
+	 */
+	private void readBaseline()
+	{
+		AtomicReference<Long> baseline = new AtomicReference<>();
+		connectBaseline = baseline;
+		if (parts.connections == null)
+		{
+			return;
+		}
+		ServerOrigin target = origin;
+		parts.storage.execute(() -> baseline.set(parts.connections.revision(target)));
 	}
 
 	private void cancelAttempt()
@@ -721,7 +772,7 @@ public final class PluginSession
 				publish();
 				return;
 			}
-			bind(answer);
+			complete(answer);
 		}
 	}
 
@@ -753,11 +804,53 @@ public final class PluginSession
 		{
 			log.debug("plugin session: the saved connection answered for another device");
 			ServerOrigin mismatched = origin;
-			parts.storage.execute(() -> parts.connections.forget(mismatched));
 			signOut(SessionView.Outcome.IDENTITY_REJECTED);
+			long asked = generation;
+			// Removes only the revision this process resumed. Another process
+			// replaced it if that is skipped, so the newer state is read instead.
+			parts.storage.execute(() -> {
+				if (parts.connections.forget(mismatched) == SavedConnections.Result.SKIPPED)
+				{
+					onWork(() -> reread(asked, mismatched));
+				}
+			});
 			return;
 		}
 		bind(answer);
+	}
+
+	/** Resumes the saved connection again, unless anything happened since {@code asked}. */
+	private void reread(long asked, ServerOrigin target)
+	{
+		synchronized (lock)
+		{
+			if (!shutDown && asked == generation && target.equals(origin))
+			{
+				startResume();
+			}
+		}
+	}
+
+	/**
+	 * A verified Browser authorization: its refresh credential is saved first,
+	 * then the session binds. Without a credential to save (or without saved
+	 * connections) it binds at once.
+	 */
+	private void complete(PluginIdentity verified)
+	{
+		String refresh = unsavedRefresh;
+		unsavedRefresh = null;
+		if (refresh == null || parts.connections == null)
+		{
+			bind(verified);
+			return;
+		}
+		if (phase != SessionView.Phase.FINISHING)
+		{
+			phase = SessionView.Phase.FINISHING;
+			publish();
+		}
+		save(verified, refresh);
 	}
 
 	private void bind(PluginIdentity verified)
@@ -776,50 +869,70 @@ public final class PluginSession
 		long left = Math.max(0, tokenExpiresAtMs - parts.clock.millis());
 		expiry = parts.scheduler.schedule(() -> parts.work.execute(this::expireOnTimer), Duration.ofMillis(left));
 		log.debug("plugin session bound: {} ({})", verified, phase);
-		String refresh = unsavedRefresh;
-		unsavedRefresh = null;
-		if (refresh != null && parts.connections != null)
-		{
-			save(verified.deviceId(), refresh);
-		}
 		publish();
 	}
 
 	/**
-	 * Saves a Connect's refresh credential for the verified device, unless a Log
-	 * out, another Connect or an origin change happened before the store's lock
-	 * was held. Shutdown right after binding still saves it.
+	 * Saves a Connect's refresh credential for the verified device on the
+	 * storage executor, unless a Log out, another Connect or an origin change
+	 * happened before the store's lock was held, or another process saved a
+	 * newer connection since this Connect began. Shutdown while saving still
+	 * saves it. The session binds only when the answer comes back.
 	 */
-	private void save(String deviceId, String refresh)
+	private void save(PluginIdentity verified, String refresh)
 	{
 		ServerOrigin target = origin;
 		long asked = generation;
+		AccessToken held = token;
+		AtomicReference<Long> baseline = connectBaseline;
 		parts.storage.execute(() -> {
-			SavedConnections.Result result = parts.connections.save(target, deviceId, refresh, () -> {
-				synchronized (lock)
-				{
-					return shutDown ? asked == shutdownGeneration : asked == generation;
-				}
-			});
-			if (result == SavedConnections.Result.FAILED)
+			SavedConnections.Result result = parts.connections.save(target, baseline.get(), verified.deviceId(),
+				refresh, () -> {
+					synchronized (lock)
+					{
+						return shutDown ? asked == shutdownGeneration : asked == generation;
+					}
+				});
+			if (result == SavedConnections.Result.OBSOLETE)
 			{
-				ConnectionStore.Failure why = parts.connections.lastFailure();
-				onWork(() -> saveFailed(asked, why));
+				// The approval created a server session nothing will use. End it with
+				// its own credential, which can only end its own family.
+				parts.ender.end(target, held, IGNORED);
 			}
+			ConnectionStore.Failure why = result == SavedConnections.Result.FAILED
+				? parts.connections.lastFailure() : null;
+			onWork(() -> saved(asked, target, verified, result, why));
 		});
 	}
 
-	private void saveFailed(long asked, ConnectionStore.Failure why)
+	private void saved(long asked, ServerOrigin target, PluginIdentity verified, SavedConnections.Result result,
+		ConnectionStore.Failure why)
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation)
+			if (shutDown || asked != generation || !target.equals(origin) || phase != SessionView.Phase.FINISHING)
 			{
 				return;
 			}
-			storageFailure = why;
-			outcome = SessionView.Outcome.STORAGE_FAILED;
-			publish();
+			switch (result)
+			{
+				case DONE:
+					bind(verified);
+					break;
+				case FAILED:
+					// The connection works for this run; only the next start needs Connect again.
+					bind(verified);
+					storageFailure = why;
+					outcome = SessionView.Outcome.STORAGE_FAILED;
+					publish();
+					break;
+				case OBSOLETE:
+					log.debug("plugin session: another RuneLite saved a newer connection; resuming it");
+					startResume();
+					break;
+				default:
+					break;
+			}
 		}
 	}
 

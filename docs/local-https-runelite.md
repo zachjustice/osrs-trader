@@ -254,6 +254,10 @@ interrupted renewal can be finished only within 24 hours", and one Browser
 approval reconnects. **Server not reachable** means the saved connection is
 kept: check again once the server answers.
 
+A second RuneLite started from the same RuneLite folder shares that connection:
+it reconnects silently on start, with no second approval and no new Linked
+device, and neither client signs the other out by renewing.
+
 ## 6. Verify and diagnose
 
 Run these from the shell first; they exercise the same certificate the Plugin

@@ -104,7 +104,13 @@ final class ConnectionStore
 		T run(Locked file) throws StoreException;
 	}
 
-	/** Test seam: throws at a named stage of a write to simulate a crash or a full disk. */
+	/**
+	 * Test seam: throws (or halts the process) at a named stage to simulate a
+	 * crash, a full disk or a failed lock: {@code lock} once the lock file is
+	 * open and before the operating-system lock is taken, {@code temp} and
+	 * {@code move} inside a write, {@code replaced} once a write is durable and
+	 * the lock is still held, and {@code delete}.
+	 */
 	interface Faults
 	{
 		Faults NONE = stage -> {
@@ -164,6 +170,8 @@ final class ConnectionStore
 		}
 		try (FileChannel channel = openLock(policy, lockPath))
 		{
+			// A lock the file system cannot take is a failure, never permission to go on unlocked.
+			faults.at("lock");
 			FileLock lock = acquire(channel, deadline);
 			try
 			{
@@ -382,6 +390,7 @@ final class ConnectionStore
 				faults.at("move");
 				Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				syncDirectory();
+				faults.at("replaced");
 			}
 			catch (AtomicMoveNotSupportedException e)
 			{
