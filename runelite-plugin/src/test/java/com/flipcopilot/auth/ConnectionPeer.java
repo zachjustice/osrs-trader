@@ -107,7 +107,7 @@ public final class ConnectionPeer
 			case "resume-then-resume":
 				say(describe(connections.resume(origin)));
 				in.readLine();
-				say("SINCE " + connections.loggedOutSince(origin));
+				say("SINCE " + connections.loggedOutSince(origin).loggedOut);
 				say(describe(connections.resume(origin)));
 				break;
 			case "logout":

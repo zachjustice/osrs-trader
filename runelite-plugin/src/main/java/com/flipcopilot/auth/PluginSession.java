@@ -63,8 +63,10 @@ import org.slf4j.LoggerFactory;
  * instead. No credential is kept for a later attempt: a failure leaves this
  * process logged out and reports {@link SessionView.Outcome#LOGOUT_UNCONFIRMED}.
  * Another process observes the tombstone before its next personal request
- * ({@link #authorization()}), binding or refresh, and logs out too; a request
- * already in flight may finish. A Connect begun before the logout installs
+ * ({@link #authorization()}), binding or refresh, and logs out too. If the
+ * tombstone cannot be read, personal work stops with a storage failure,
+ * without claiming logout or remote revocation. A request already in flight
+ * may finish. A Connect begun before the logout installs
  * nothing and ends its own server session; one begun after it connects.
  *
  * <b>Other RuneLite processes</b> (issue #234) share the saved connection of
@@ -197,8 +199,8 @@ public final class PluginSession
 	private Long connectBaseline;
 	/** The saved Linked device a resumed credential must match; null outside resume. */
 	private String savedDevice;
-	/** Why the saved connection is unusable, for {@link SessionView.Outcome#STORAGE_FAILED}. */
-	private ConnectionStore.Failure storageFailure;
+	/** Fixed operator-facing explanation for {@link SessionView.Outcome#STORAGE_FAILED}. */
+	private String storageProblem;
 	/** The storage executor this session made for itself, shut down with it; null in tests. */
 	private final ExecutorService ownedStorage;
 
@@ -690,7 +692,7 @@ public final class PluginSession
 					scheduleRetry(result.retryAfterSeconds);
 					break;
 				case STORAGE:
-					storageFailure = result.failure;
+					storageProblem = result.failure.message();
 					outcome = SessionView.Outcome.STORAGE_FAILED;
 					// A failed read or write kept the file as it was, pending request
 					// included, so checking again may still recover. Other storage
@@ -753,14 +755,19 @@ public final class PluginSession
 	}
 
 	/**
-	 * Another RuneLite of this installation logged out since this one last
-	 * looked: stop here as a Log out would, without the store (the peer removed
-	 * the credential already). The held bearer is offered to the server too, in
-	 * case the peer could not reach it; nothing waits on its answer.
+	 * A peer logout or unreadable logout record stops personal work and invalidates
+	 * callbacks. A confirmed peer logout offers the held bearer to the server;
+	 * a storage failure leaves the shared credential untouched and reports the
+	 * unreadable state without making a remote revocation claim.
 	 */
 	private boolean loggedOutElsewhere()
 	{
-		if (parts.connections == null || origin == null || !parts.connections.loggedOutSince(origin))
+		if (parts.connections == null || origin == null)
+		{
+			return false;
+		}
+		SavedConnections.LogoutCheck check = parts.connections.loggedOutSince(origin);
+		if (!check.loggedOut && check.failure == null)
 		{
 			return false;
 		}
@@ -772,11 +779,15 @@ public final class PluginSession
 		resetRenewal();
 		resetUnauthorized();
 		generation++;
-		outcome = SessionView.Outcome.LOGGED_OUT;
+		outcome = check.failure == null ? SessionView.Outcome.LOGGED_OUT : SessionView.Outcome.STORAGE_FAILED;
+		if (check.failure != null)
+		{
+			storageProblem = "The shared logout record cannot be read safely. The saved connection may still be active. Check the connections folder, then reconnect.";
+		}
 		phase = restingPhase();
-		log.debug("plugin session: another RuneLite logged out");
+		log.debug("plugin session: {}", check.failure == null ? "another RuneLite logged out" : "shared logout record unreadable");
 		publish();
-		if (held != null)
+		if (check.failure == null && held != null)
 		{
 			onWork(() -> parts.ender.end(heldOrigin, held, IGNORED));
 		}
@@ -1284,7 +1295,7 @@ public final class PluginSession
 				case FAILED:
 					// The connection works for this run; only the next start needs Connect again.
 					bind(verified);
-					storageFailure = why;
+					storageProblem = why == null ? null : why.message();
 					outcome = SessionView.Outcome.STORAGE_FAILED;
 					publish();
 					break;
@@ -1410,7 +1421,7 @@ public final class PluginSession
 			showsIdentity ? identity : renewing ? renewalIdentity : null,
 			phase == SessionView.Phase.DEVICE_CHANGED ? offeredHint : null,
 			generation,
-			outcome == SessionView.Outcome.STORAGE_FAILED && storageFailure != null ? storageFailure.message() : null);
+			outcome == SessionView.Outcome.STORAGE_FAILED ? storageProblem : null);
 	}
 
 	@Override

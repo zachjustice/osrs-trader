@@ -266,20 +266,27 @@ public class SharedLogoutTest
 	}
 
 	@Test
-	public void unreadablePeerTombstoneStopsPersonalWork() throws Exception
+	public void unreadableTombstoneWithoutLogoutStopsWorkWithoutClaimingRevocation() throws Exception
 	{
 		bothConnected();
-		long revision = saved().revision();
+		SessionAuthorization inFlight = b.session.authorization();
+		assertNotNull(inFlight);
+		String credential = saved().refreshToken();
+		b.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, Reply.dropped());
 		Path tombstone = a.connectionsDir.resolve(ConnectionStore.key(ServerOrigin.parse(a.origin())) + ".logout.json");
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
-			file.writeLogout(revision + 1);
-			return null;
-		});
 		Files.write(tombstone, "not json".getBytes(StandardCharsets.UTF_8));
 
 		assertNull(b.session.authorization());
+		assertFalse("a reply in flight is no longer current", b.session.isCurrent(inFlight));
 		b.settle();
-		assertEquals(Outcome.LOGGED_OUT, b.last().outcome());
+		assertEquals(Outcome.STORAGE_FAILED, b.last().outcome());
+		assertNotEquals(Phase.CONNECTED, b.last().phase());
+		assertNull(b.last().accountName());
+		assertTrue(b.last().storageProblem().contains("logout record"));
+		assertFalse(b.last().storageProblem().contains("logged out"));
+		assertEquals("storage failure must not send a bearer logout", 0, b.logoutStarts.get());
+		assertEquals(0, b.revokeStarts.get());
+		assertEquals("the shared refresh credential is still saved", credential, saved().refreshToken());
 	}
 
 	@Test

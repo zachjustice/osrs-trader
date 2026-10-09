@@ -178,6 +178,19 @@ final class SavedConnections
 		}
 	}
 
+	/** Result of the unlocked logout-tombstone check before personal work. */
+	static final class LogoutCheck
+	{
+		final boolean loggedOut;
+		final ConnectionStore.Failure failure;
+
+		LogoutCheck(boolean loggedOut, ConnectionStore.Failure failure)
+		{
+			this.loggedOut = loggedOut;
+			this.failure = failure;
+		}
+	}
+
 	/** A save's result and the exact revision it installed, if any. */
 	static final class Save
 	{
@@ -513,11 +526,10 @@ final class SavedConnections
 	 * True when another process logged out of {@code origin} since this one last
 	 * looked under the lock. Reads the non-secret tombstone without the lock and
 	 * never blocks on another process, so a personal request can ask before it
-	 * starts. An unreadable tombstone blocks personal work as if a peer had
-	 * logged out. False before this process has looked at all when no tombstone
-	 * is present.
+	 * starts. An unreadable tombstone returns a storage failure, which also
+	 * blocks personal work but does not establish that a peer logged out.
 	 */
-	boolean loggedOutSince(ServerOrigin origin)
+	LogoutCheck loggedOutSince(ServerOrigin origin)
 	{
 		Long now;
 		try
@@ -526,11 +538,12 @@ final class SavedConnections
 		}
 		catch (ConnectionStore.StoreException e)
 		{
-			return true;
+			return new LogoutCheck(false, e.failure());
 		}
 		synchronized (this)
 		{
-			return now != null && seenLogout.containsKey(origin) && !now.equals(seenLogout.get(origin));
+			return new LogoutCheck(now != null && seenLogout.containsKey(origin)
+				&& !now.equals(seenLogout.get(origin)), null);
 		}
 	}
 

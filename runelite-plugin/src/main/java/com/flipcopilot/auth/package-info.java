@@ -105,9 +105,10 @@
  * never restores personal access.</li>
  * <li>Every process remembers the tombstone it last saw under the lock. A
  * different one means another process logged out; an unreadable tombstone
- * also blocks personal work. In either case, {@code authorization()}
- * returns null and the session logs out before any further personal request,
- * binding refuses, and a resume reports it before sending a refresh. A
+ * also blocks personal work, with a storage failure rather than a logout
+ * claim or a bearer logout request. In either case, {@code authorization()}
+ * returns null before any further personal request, binding refuses, and a
+ * resume reports it before sending a refresh. A
  * request already in flight may finish, but its reply is no longer current.
  * A saved connection at or below the tombstone was ended by a logout that
  * stopped before removing it, and is removed unrefreshed. A Connect whose
