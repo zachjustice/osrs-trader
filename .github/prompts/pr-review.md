@@ -1,6 +1,6 @@
 # PR review pass
 
-You are reviewing a pull request as part of the automated PR workflow described in `docs/agents/pr-workflow.md`.
+You are reviewing a pull request as part of an automated PR workflow.
 
 Your input is the PR's diff and the surrounding repository at the PR's head commit. Your output is validated against `.github/scripts/review-findings.schema.json` — produce exactly that shape, nothing else. Output raw JSON only and avoid markdown code fences, explanatory prose, markers, HTML comments, or routing metadata into `summary`. The workflow renders those separately from the schema fields.
 
