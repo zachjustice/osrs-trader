@@ -524,6 +524,70 @@ func seedV18Rows(t *testing.T, db *sql.DB) {
 	}
 }
 
+func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
+	for _, path := range []string{"fresh", "upgraded from v17"} {
+		t.Run(path, func(t *testing.T) {
+			journalPath := filepath.Join(t.TempDir(), "journal.db")
+			var j *Journal
+			if path == "fresh" {
+				var err error
+				j, err = Open(journalPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedV17Rows(t, j.db)
+			} else {
+				_, golden := readGolden(t, 17)
+				old, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := old.Exec(golden); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := old.Exec("PRAGMA user_version = 17"); err != nil {
+					t.Fatal(err)
+				}
+				seedV17Rows(t, old)
+				if err := old.Close(); err != nil {
+					t.Fatal(err)
+				}
+				j, err = Open(journalPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer j.Close()
+			for _, stmt := range []string{
+				`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms) VALUES ('u2', 'b@example.com', 'b@example.com', 'Bob', 'active', 'user', 1, 1)`,
+				`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d2', 'u2', 'Laptop', 2)`,
+				`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms) VALUES ('s2', 'u2', 'd2', 'trades:read', 30, 31)`,
+				`INSERT INTO plugin_refresh_tokens (token_hash, user_id, session_id, created_at_ms, consumed_at_ms, consumed_request_hash) VALUES ('c2', 'u2', 's2', 30, 31, 'q2'), ('n2', 'u2', 's2', 31, NULL, NULL)`,
+			} {
+				if _, err := j.db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, tc := range []struct{ name, consumed, successor string }{
+				{"consumed token", "c2", "r2"},
+				{"successor token", "r1", "n2"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					_, err := j.db.Exec(`INSERT INTO plugin_refresh_recoveries
+						(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
+						VALUES (?, 'u1', 's1', ?, 31, 31, 32, 1, 'check', x'00')`, tc.consumed, tc.successor)
+					if err == nil {
+						t.Fatal("cross-Account token reference was accepted")
+					}
+					if !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+						t.Fatalf("cross-Account reference failed for the wrong reason: %v", err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func seedRowsNamed(t *testing.T, db *sql.DB, table, idCol string) {
 	t.Helper()
 	rename := strings.NewReplacer("runs", table, "run_id", idCol).Replace

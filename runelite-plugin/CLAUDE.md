@@ -232,9 +232,10 @@ the invariants. Rules a change must keep:
   `access_token`/`expires_in` (`TokenRefresher.Outcome.Kind.REFRESH_ONLY`) is
   saved like a full one, then rotated once more under a fresh ID before
   `/api/me`; `SavedConnections.MAX_SENDS` bounds this. `invalid_grant` for a
-  resumed pending ID is `Outcome.RECOVERY_EXPIRED` ("finished only within 24
-  hours"), distinct from `SIGNED_OUT`. An ordinary saved connection resumes for
-  30 days of idleness; an interrupted one has only the 24 hours.
+  resumed pending ID is `Outcome.RECOVERY_INTERRUPTED` (recovery is no longer
+  possible), distinct from `SIGNED_OUT`. An ordinary saved connection resumes for
+  30 days of idleness; interrupted recovery lasts up to 24 hours and can end
+  earlier on revocation.
   Multi-process lifecycle, proactive renewal and refresh-only logout belong to
   #234-#236.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.

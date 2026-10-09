@@ -30,8 +30,8 @@ import java.util.function.BooleanSupplier;
  * it is saved with the pending ID cleared, exactly as a full answer would be,
  * and one more rotation under a fresh, durably saved ID follows inside the
  * same lock. A refusal of a resumed pending operation is reported as
- * {@link Resume#interrupted}, so the Sidebar can say that the recovery window
- * has passed rather than that the server ended the connection.
+ * {@link Resume#interrupted}, so the Sidebar can explain that recovery is no
+ * longer possible without assuming why the server refused it.
  *
  * <b>Revisions.</b> This object remembers the revision it last read or wrote
  * per origin. {@link #forget} deletes only that revision, so a file another

@@ -689,6 +689,9 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
 
 CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
     ON plugin_refresh_tokens (session_id) WHERE consumed_at_ms IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
+    ON plugin_refresh_tokens (user_id, token_hash);
 ` + pluginRecoverySchema
 
 // pluginRecoverySchema holds the encrypted result of each committed refresh
@@ -712,17 +715,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
 //     recovery recalculates the remaining lifetime from it and never moves it.
 const pluginRecoverySchema = `
 CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
-    consumed_hash        TEXT NOT NULL PRIMARY KEY REFERENCES plugin_refresh_tokens(token_hash) ON DELETE CASCADE,
+    consumed_hash        TEXT NOT NULL PRIMARY KEY,
     user_id              TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     session_id           TEXT NOT NULL,
-    successor_hash       TEXT NOT NULL UNIQUE REFERENCES plugin_refresh_tokens(token_hash) ON DELETE CASCADE,
+    successor_hash       TEXT NOT NULL UNIQUE,
     access_expires_at_ms INTEGER NOT NULL CHECK (access_expires_at_ms >= 0),
     created_at_ms        INTEGER NOT NULL CHECK (created_at_ms >= 0),
     expires_at_ms        INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms),
     key_version          INTEGER NOT NULL CHECK (key_version > 0),
     key_check            TEXT NOT NULL,
     ciphertext           BLOB NOT NULL,
-    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_expiry

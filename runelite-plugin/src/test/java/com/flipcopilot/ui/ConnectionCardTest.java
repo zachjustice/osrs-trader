@@ -70,12 +70,14 @@ public class ConnectionCardTest
 	}
 
 	@Test
-	public void anExpiredRecoveryIsToldApartFromATemporaryFailure()
+	public void anInterruptedRecoveryRefusalIsToldApartFromATemporaryFailure()
 	{
-		Content expired = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.RECOVERY_EXPIRED));
-		assertEquals("Reconnect required", expired.title);
-		assertTrue(expired.body, expired.body.contains("24 hours"));
-		assertEquals(List.of(Action.RECONNECT), expired.actions);
+		Content refused = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.RECOVERY_INTERRUPTED));
+		assertEquals("Reconnect required", refused.title);
+		assertTrue(refused.body, refused.body.contains("no longer possible"));
+		assertTrue(refused.body, refused.body.contains("up to 24 hours"));
+		assertFalse(refused.body, refused.body.contains("time has passed"));
+		assertEquals(List.of(Action.RECONNECT), refused.actions);
 
 		Content unreachable = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
 		assertFalse(unreachable.body.contains("24 hours"));

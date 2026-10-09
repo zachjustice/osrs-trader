@@ -218,7 +218,8 @@ final class SessionHarness implements AutoCloseable
 				{
 					String reused = presented == null ? null : consumedRefresh.get(presented);
 					String[] recovery = presented == null ? null : recoveries.get(presented);
-					if (reused != null && recovery != null && recovery[0].equals(requestId) && !recoveryWindowOver
+					if (reused != null && !revokedFamilies.contains(reused) && recovery != null
+						&& recovery[0].equals(requestId) && !recoveryWindowOver
 						&& recovery[1].equals(liveRefresh.get(reused)))
 					{
 						return new Reply(200, recoveredAccessExpired

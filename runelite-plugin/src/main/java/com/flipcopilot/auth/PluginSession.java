@@ -46,7 +46,7 @@ import org.slf4j.LoggerFactory;
  * or a failed read or write of the file, keeps it
  * ({@link SessionView.Phase#UNREACHABLE}), and checking again resumes an
  * interrupted refresh under its saved request. A refusal of that resumed
- * request ends in {@link SessionView.Outcome#RECOVERY_EXPIRED}. Shutdown keeps
+ * request ends in {@link SessionView.Outcome#RECOVERY_INTERRUPTED}. Shutdown keeps
  * it; Log out removes the state this process installed before ending the
  * server session.
  *
@@ -442,8 +442,8 @@ public final class PluginSession
 					verify();
 					break;
 				case REJECTED:
-					// A refused resumed operation is one whose 24-hour recovery has passed.
-					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_EXPIRED : SessionView.Outcome.SIGNED_OUT);
+					// The server also refuses recovery when the family is revoked before its deadline.
+					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_INTERRUPTED : SessionView.Outcome.SIGNED_OUT);
 					break;
 				case UNAVAILABLE:
 					phase = SessionView.Phase.UNREACHABLE;

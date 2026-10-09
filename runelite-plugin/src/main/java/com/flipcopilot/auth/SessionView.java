@@ -64,10 +64,10 @@ public final class SessionView
 		/** The connection could not be saved or read privately; {@link #storageProblem()} says why. */
 		STORAGE_FAILED,
 		/**
-		 * An interrupted renewal was retried after the server stopped recovering it
-		 * (24 hours after it was sent, or once revoked): the saved connection is gone.
+		 * The server refused a resumed interrupted renewal; recovery is no longer
+		 * possible, whether its maximum window ended or access was revoked sooner.
 		 */
-		RECOVERY_EXPIRED,
+		RECOVERY_INTERRUPTED,
 	}
 
 	private final Phase phase;

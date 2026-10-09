@@ -593,9 +593,33 @@ public class SavedConnectionSessionTest
 		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
 		h.session.recheck();
 		SessionView view = h.until(Phase.RECONNECT_REQUIRED);
-		assertEquals(Outcome.RECOVERY_EXPIRED, view.outcome());
+		assertEquals(Outcome.RECOVERY_INTERRUPTED, view.outcome());
 		assertNull(h.saved(h.origin()));
 		assertEquals("the device hint stays for Reconnect", DEVICE_A, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void aRevokedFamilyRefusesRecoveryBeforeTheWindowEnds() throws Exception
+	{
+		connectAndRestart();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+		SavedConnection pending = h.saved(h.origin());
+		assertNotNull(pending.pendingRequestId());
+		assertFalse(h.server.recoveryWindowOver);
+		String family = h.server.consumedRefresh.get(pending.refreshToken());
+		assertNotNull(family);
+		h.server.revokedFamilies.add(family);
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
+		h.session.recheck();
+		SessionView view = h.until(Phase.RECONNECT_REQUIRED);
+		assertEquals(Outcome.RECOVERY_INTERRUPTED, view.outcome());
+		assertNull(h.saved(h.origin()));
+		assertEquals(DEVICE_A, h.hintFor(h.origin()));
 	}
 
 	@Test

@@ -49,8 +49,8 @@
  * answer, a 429, a 5xx and a failed local read or write keep the credential
  * and its pending ID. A recovered answer without an access credential is
  * saved, then rotated once more under a fresh ID before {@code /api/me}.
- * {@code invalid_grant} for a resumed pending operation is reported as the
- * 24-hour recovery window having passed.</li>
+ * {@code invalid_grant} for a resumed pending operation is reported as
+ * recovery no longer being possible; the window lasts at most 24 hours.</li>
  * <li>A personal request gets its bearer only from
  * {@link com.flipcopilot.auth.PluginSession#authorization()}, only for the
  * configured origin, and no request carrying it follows a redirect. The
