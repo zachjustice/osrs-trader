@@ -50,8 +50,24 @@ import org.slf4j.LoggerFactory;
  * ({@link SessionView.Phase#UNREACHABLE}), and checking again resumes an
  * interrupted refresh under its saved request. A refusal of that resumed
  * request ends in {@link SessionView.Outcome#RECOVERY_INTERRUPTED}. Shutdown keeps
- * it; Log out removes the state this process installed before ending the
- * server session.
+ * it.
+ *
+ * <b>Log out</b> (issue #236) stops personal work and drops every callback
+ * at once, then, under the shared lock and behind any refresh of this or
+ * another process, records a logout tombstone and removes the saved
+ * credential ({@link SavedConnections#logout}). Once the Sidebar shows the
+ * logout and the file is gone, the removed refresh credential revokes its
+ * family on the server ({@link FamilyRevoker}) -- with no live access
+ * credential, and even when it is the consumed predecessor of a refresh whose
+ * answer never arrived; with nothing saved, the held bearer ends its session
+ * instead. No credential is kept for a later attempt: a failure leaves this
+ * process logged out and reports {@link SessionView.Outcome#LOGOUT_UNCONFIRMED}.
+ * Another process observes the tombstone before its next personal request
+ * ({@link #authorization()}), binding or refresh, and logs out too. If the
+ * tombstone cannot be read, personal work stops with a storage failure,
+ * without claiming logout or remote revocation. A request already in flight
+ * may finish. A Connect begun before the logout installs
+ * nothing and ends its own server session; one begun after it connects.
  *
  * <b>Other RuneLite processes</b> (issue #234) share the saved connection of
  * one installation, each with its own in-memory access credential; a peer's
@@ -124,6 +140,8 @@ public final class PluginSession
 		BrowserAuthorization.Parts authorization = new BrowserAuthorization.Parts();
 		IdentityReader identity;
 		SessionEnder ender;
+		/** Revokes a removed refresh credential's family on Log out; null falls back to {@link #ender}. */
+		FamilyRevoker revoker;
 		Executor work;
 		Executor ui;
 		Scheduler scheduler;
@@ -181,8 +199,8 @@ public final class PluginSession
 	private Long connectBaseline;
 	/** The saved Linked device a resumed credential must match; null outside resume. */
 	private String savedDevice;
-	/** Why the saved connection is unusable, for {@link SessionView.Outcome#STORAGE_FAILED}. */
-	private ConnectionStore.Failure storageFailure;
+	/** Fixed operator-facing explanation for {@link SessionView.Outcome#STORAGE_FAILED}. */
+	private String storageProblem;
 	/** The storage executor this session made for itself, shut down with it; null in tests. */
 	private final ExecutorService ownedStorage;
 
@@ -204,6 +222,7 @@ public final class PluginSession
 		Parts parts = new Parts();
 		parts.identity = new OkHttpIdentityCheck(http);
 		parts.ender = new OkHttpSessionLogout(http);
+		parts.revoker = new OkHttpTokenRevocation(http);
 		parts.work = work;
 		parts.ui = ui;
 		parts.scheduler = Scheduler.of(work);
@@ -318,9 +337,11 @@ public final class PluginSession
 
 	/**
 	 * Log out: everything personal stops and the credential and Account leave the
-	 * Sidebar before any network call. Then, best effort, the server session is
-	 * ended with the bearer held until now. The server's answer never re-enables
-	 * personal traffic; a failure only tells the operator the session may live on.
+	 * Sidebar before any file or network work. Then the saved connection is
+	 * removed for every RuneLite of this installation and its family revoked on
+	 * the server with the removed refresh credential (or, with nothing saved, the
+	 * bearer held until now). The server's answer never re-enables personal
+	 * traffic; a failure only tells the operator remote revocation is unconfirmed.
 	 * The remembered Linked device stays, so the next Connect offers the same hint.
 	 */
 	public void logout()
@@ -362,7 +383,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || expireIfDue() || phase != SessionView.Phase.CONNECTED)
+			if (shutDown || expireIfDue() || phase != SessionView.Phase.CONNECTED || loggedOutElsewhere())
 			{
 				return null;
 			}
@@ -375,7 +396,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			return issued != null && issued.issuedBy(this) && !shutDown && !expireIfDue()
+			return issued != null && issued.issuedBy(this) && !shutDown && !loggedOutElsewhere() && !expireIfDue()
 				&& issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
 		}
@@ -390,7 +411,8 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation && token != null)
+			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation
+				&& !loggedOutElsewhere() && token != null)
 			{
 				long now = parts.clock.millis();
 				if (last401RenewalAtMs != Long.MIN_VALUE && now >= last401RenewalAtMs
@@ -411,7 +433,7 @@ public final class PluginSession
 		synchronized (lock)
 		{
 			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation
-				&& phase == SessionView.Phase.CONNECTED)
+				&& !loggedOutElsewhere() && phase == SessionView.Phase.CONNECTED)
 			{
 				phase = SessionView.Phase.PAUSED;
 				publish();
@@ -653,6 +675,11 @@ public final class PluginSession
 					savedDevice = result.deviceId;
 					verify();
 					break;
+				case LOGGED_OUT:
+					log.debug("plugin session: another RuneLite logged out");
+					resetUnauthorized();
+					endWith(SessionView.Outcome.LOGGED_OUT);
+					break;
 				case REJECTED:
 					// The server also refuses recovery when the family is revoked before its deadline.
 					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_INTERRUPTED : SessionView.Outcome.SIGNED_OUT);
@@ -665,7 +692,7 @@ public final class PluginSession
 					scheduleRetry(result.retryAfterSeconds);
 					break;
 				case STORAGE:
-					storageFailure = result.failure;
+					storageProblem = result.failure.message();
 					outcome = SessionView.Outcome.STORAGE_FAILED;
 					// A failed read or write kept the file as it was, pending request
 					// included, so checking again may still recover. Other storage
@@ -706,47 +733,164 @@ public final class PluginSession
 			outcome = SessionView.Outcome.LOGGED_OUT;
 			phase = restingPhase();
 			log.debug("plugin session logged out");
-			long asked = generation;
+			RemoteLogout remote = new RemoteLogout(heldOrigin, held, generation);
 			if (parts.connections != null)
 			{
-				// Queued behind any save or refresh of this process, so the revision
-				// it removes is the newest one this process installed. The executor
-				// drains this deletion even if RuneLite shuts down immediately.
-				parts.storage.execute(() -> {
-					if (parts.connections.forget(heldOrigin) == SavedConnections.Result.FAILED)
-					{
-						onWork(() -> logoutUnconfirmed(asked));
-					}
-				});
+				// Queued behind any save or refresh of this process, and it waits for
+				// another process's under the shared lock, so the credential it removes
+				// is the newest one. The executor drains it even if RuneLite shuts down
+				// immediately.
+				parts.storage.execute(() -> remote.removed(parts.connections.logout(heldOrigin)));
 			}
-			if (held == null)
+			else
 			{
-				publish();
-				return;
+				remote.removed(null);
 			}
 			SessionView loggedOut = snapshot();
 			parts.ui.execute(() -> {
 				listener.onChange(loggedOut);
-				parts.work.execute(() -> endRemoteSession(heldOrigin, held, asked));
+				remote.shown();
 			});
 		}
 	}
 
-	private void endRemoteSession(ServerOrigin heldOrigin, AccessToken held, long asked)
+	/**
+	 * A peer logout or unreadable logout record stops personal work and invalidates
+	 * callbacks. A confirmed peer logout offers the held bearer to the server;
+	 * a storage failure leaves the shared credential untouched and reports the
+	 * unreadable state without making a remote revocation claim.
+	 */
+	private boolean loggedOutElsewhere()
 	{
-		parts.ender.end(heldOrigin, held, new SessionEnder.Result()
+		if (parts.connections == null || origin == null)
 		{
-			@Override
-			public void onEnded()
-			{
-			}
+			return false;
+		}
+		SavedConnections.LogoutCheck check = parts.connections.loggedOutSince(origin);
+		if (!check.loggedOut && check.failure == null)
+		{
+			return false;
+		}
+		AccessToken held = token;
+		ServerOrigin heldOrigin = origin;
+		attempt = 0;
+		authorization.logout();
+		clearCredential();
+		resetRenewal();
+		resetUnauthorized();
+		generation++;
+		outcome = check.failure == null ? SessionView.Outcome.LOGGED_OUT : SessionView.Outcome.STORAGE_FAILED;
+		if (check.failure != null)
+		{
+			storageProblem = "The shared logout record cannot be read safely. The saved connection may still be active. Check the connections folder, then reconnect.";
+		}
+		phase = restingPhase();
+		log.debug("plugin session: {}", check.failure == null ? "another RuneLite logged out" : "shared logout record unreadable");
+		publish();
+		if (check.failure == null && held != null)
+		{
+			onWork(() -> parts.ender.end(heldOrigin, held, IGNORED));
+		}
+		return true;
+	}
 
-			@Override
-			public void onUnconfirmed()
+	/**
+	 * The server half of one Log out. It starts only once the Sidebar shows the
+	 * logout and the saved credential is off disk, whichever comes last: with
+	 * the removed refresh credential when there was one, else with the bearer
+	 * this process held. Nothing is kept for a later attempt. Failed shared
+	 * removal or no credential to send reports unconfirmed, even if a fallback
+	 * bearer request succeeds. A failed revocation only reports
+	 * {@link SessionView.Outcome#LOGOUT_UNCONFIRMED} while that logout is current.
+	 */
+	private final class RemoteLogout
+	{
+		private final ServerOrigin target;
+		private final AccessToken held;
+		private final long asked;
+		private boolean shown;
+		private boolean done;
+		private SavedConnections.Logout removed;
+
+		RemoteLogout(ServerOrigin target, AccessToken held, long asked)
+		{
+			this.target = target;
+			this.held = held;
+			this.asked = asked;
+		}
+
+		void shown()
+		{
+			boolean ready;
+			synchronized (this)
 			{
-				parts.work.execute(() -> logoutUnconfirmed(asked));
+				shown = true;
+				ready = done;
 			}
-		});
+			if (ready)
+			{
+				dispatch();
+			}
+		}
+
+		void removed(SavedConnections.Logout result)
+		{
+			boolean ready;
+			synchronized (this)
+			{
+				done = true;
+				removed = result;
+				ready = shown;
+			}
+			if (ready)
+			{
+				dispatch();
+			}
+		}
+
+		/** On the work executor; after shutdown it still goes out, since nothing else holds the credential. */
+		private void dispatch()
+		{
+			try
+			{
+				parts.work.execute(this::send);
+			}
+			catch (RejectedExecutionException e)
+			{
+				send();
+			}
+		}
+
+		private void send()
+		{
+			String refresh = removed == null ? null : removed.refreshToken;
+			boolean kept = removed != null && removed.result == SavedConnections.Result.FAILED;
+			if (kept || (refresh == null && held == null))
+			{
+				onWork(() -> logoutUnconfirmed(asked));
+			}
+			SessionEnder.Result answer = new SessionEnder.Result()
+			{
+				@Override
+				public void onEnded()
+				{
+				}
+
+				@Override
+				public void onUnconfirmed()
+				{
+					onWork(() -> logoutUnconfirmed(asked));
+				}
+			};
+			if (refresh != null && parts.revoker != null)
+			{
+				parts.revoker.revoke(target, refresh, answer);
+			}
+			else if (held != null)
+			{
+				parts.ender.end(target, held, answer);
+			}
+		}
 	}
 
 	private void logoutUnconfirmed(long asked)
@@ -1063,6 +1207,10 @@ public final class PluginSession
 
 	private void bind(PluginIdentity verified)
 	{
+		if (loggedOutElsewhere())
+		{
+			return;
+		}
 		if (!verified.deviceId().equals(parts.hints.hint(hintKey())))
 		{
 			parts.hints.remember(hintKey(), verified.deviceId());
@@ -1085,8 +1233,9 @@ public final class PluginSession
 	 * Saves a Connect's refresh credential for the verified device on the
 	 * storage executor, unless a Log out, another Connect or an origin change
 	 * happened before the store's lock was held, or another process saved a
-	 * newer connection since this Connect began. Shutdown while saving still
-	 * saves it. The session binds only when the answer comes back.
+	 * newer connection or logged out since this Connect began. A credential not
+	 * saved ends its own server session. Shutdown while saving still saves it.
+	 * The session binds only when the answer comes back.
 	 */
 	private void save(PluginIdentity verified, String refresh)
 	{
@@ -1098,11 +1247,14 @@ public final class PluginSession
 			SavedConnections.Save saved = parts.connections.save(target, baseline, verified.deviceId(),
 				refresh, () -> saveStillWanted(asked, target));
 			SavedConnections.Result result = saved.result;
+			boolean unused = result == SavedConnections.Result.OBSOLETE || result == SavedConnections.Result.LOGGED_OUT
+				|| result == SavedConnections.Result.SKIPPED;
 			if (saved.revision != null && !saveStillWanted(asked, target))
 			{
 				parts.connections.forgetIfRevision(target, saved.revision);
+				unused = true;
 			}
-			if (result == SavedConnections.Result.OBSOLETE)
+			if (unused)
 			{
 				// The approval created a server session nothing will use. End it with
 				// its own credential, which can only end its own family.
@@ -1143,13 +1295,17 @@ public final class PluginSession
 				case FAILED:
 					// The connection works for this run; only the next start needs Connect again.
 					bind(verified);
-					storageFailure = why;
+					storageProblem = why == null ? null : why.message();
 					outcome = SessionView.Outcome.STORAGE_FAILED;
 					publish();
 					break;
 				case OBSOLETE:
 					log.debug("plugin session: another RuneLite saved a newer connection; resuming it");
 					startResume();
+					break;
+				case LOGGED_OUT:
+					log.debug("plugin session: another RuneLite logged out after this Connect began");
+					endWith(SessionView.Outcome.LOGGED_OUT);
 					break;
 				default:
 					break;
@@ -1265,7 +1421,7 @@ public final class PluginSession
 			showsIdentity ? identity : renewing ? renewalIdentity : null,
 			phase == SessionView.Phase.DEVICE_CHANGED ? offeredHint : null,
 			generation,
-			outcome == SessionView.Outcome.STORAGE_FAILED && storageFailure != null ? storageFailure.message() : null);
+			outcome == SessionView.Outcome.STORAGE_FAILED ? storageProblem : null);
 	}
 
 	@Override

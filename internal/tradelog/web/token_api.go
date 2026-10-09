@@ -147,7 +147,7 @@ var pluginTokenRefusedParams = []string{
 // library error, submitted value, code, verifier, redirect query, device
 // label, Account id, or device id can reach it.
 type oauthErrorBody struct {
-	Error            string `json:"error" binding:"required" enums:"invalid_request,invalid_client,invalid_grant,unsupported_grant_type,access_denied,slow_down,server_error,temporarily_unavailable"`
+	Error            string `json:"error" binding:"required" enums:"invalid_request,invalid_client,invalid_grant,unsupported_grant_type,unsupported_token_type,access_denied,slow_down,server_error,temporarily_unavailable"`
 	ErrorDescription string `json:"error_description,omitempty"`
 }
 
@@ -463,13 +463,14 @@ func tokenAuthenticationChallenge(authorization string) string {
 	}
 }
 
-// isTokenExchangeRequest identifies the registered token endpoint rather
-// than merely matching its URL path. Middleware uses it for denials that run
-// before the handler, so a wrong method keeps the ordinary package error
-// contract instead of being mistaken for a token exchange.
+// isTokenExchangeRequest identifies the registered OAuth endpoints -- the
+// token exchange and refresh-credential revocation (token_revoke_api.go) --
+// rather than merely matching a URL path. Middleware uses it for denials that
+// run before the handler, so a wrong method keeps the ordinary package error
+// contract instead of being mistaken for one of them.
 func (s *Server) isTokenExchangeRequest(r *http.Request) bool {
 	_, pattern := s.mux.Handler(r)
-	return pattern == "POST /api/auth/token"
+	return pattern == "POST /api/auth/token" || pattern == "POST /api/auth/revoke"
 }
 
 // writeTokenMiddlewareError preserves the OAuth error contract when outer

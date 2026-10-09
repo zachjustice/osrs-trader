@@ -21,11 +21,16 @@ import okhttp3.OkHttpClient;
  * ConnectionPeer &lt;dir&gt; &lt;origin&gt; resume [options]
  * ConnectionPeer &lt;dir&gt; &lt;origin&gt; connect &lt;deviceId&gt; &lt;refresh&gt; [options]
  * ConnectionPeer &lt;dir&gt; &lt;origin&gt; resume-then-forget [options]
+ * ConnectionPeer &lt;dir&gt; &lt;origin&gt; resume-then-resume [options]
+ * ConnectionPeer &lt;dir&gt; &lt;origin&gt; logout [options]
  * </pre>
  *
- * {@code connect} prints its baseline revision and {@code resume-then-forget}
- * its resume, then each waits for one line on standard input before
- * finishing, so the test can let another process act in between. Options:
+ * {@code connect} prints its baseline revision, and {@code resume-then-forget}
+ * and {@code resume-then-resume} their first resume, then each waits for one
+ * line on standard input before finishing, so the test can let another
+ * process act in between; {@code resume-then-resume} then prints whether it
+ * sees a logout ({@code SINCE}) and resumes again. {@code logout} prints
+ * {@code LOGOUT <result> <removed credential or none>}. Options:
  * {@code --halt=<stage>#<n>} ends the process abruptly
  * ({@link Runtime#halt}, as a crash or kill would: no cleanup, the
  * operating system releases the lock) at the n-th time it reaches a
@@ -98,6 +103,17 @@ public final class ConnectionPeer
 				say("BASELINE " + baseline);
 				in.readLine();
 				say("SAVE " + connections.save(origin, baseline, args[3], args[4], () -> true).result);
+				break;
+			case "resume-then-resume":
+				say(describe(connections.resume(origin)));
+				in.readLine();
+				say("SINCE " + connections.loggedOutSince(origin).loggedOut);
+				say(describe(connections.resume(origin)));
+				break;
+			case "logout":
+				say("STARTED");
+				SavedConnections.Logout logout = connections.logout(origin);
+				say("LOGOUT " + logout.result + " " + (logout.refreshToken == null ? "none" : logout.refreshToken));
 				break;
 			case "resume-then-forget":
 				say(describe(connections.resume(origin)));

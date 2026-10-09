@@ -385,20 +385,17 @@ public class PluginSessionTest
 	// --- log out --------------------------------------------------------
 
 	@Test
-	public void onlineLogoutClearsLocallyThenPostsTheCapturedBearerWithoutCsrfOrCookie() throws Exception
+	public void onlineLogoutClearsLocallyThenRevokesTheSavedFamilyWithoutBearerCsrfOrCookie() throws Exception
 	{
-		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(200, "{}"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		SessionAuthorization auth = h.session.authorization();
 		long before = h.last().generation();
+		String saved = h.saved(h.origin()).refreshToken();
 
 		h.session.logout();
 		h.work.runAll();
 
-		assertEquals("HTTP must wait for Sidebar delivery", 0, h.logoutStarts.get());
-		assertEquals("no logout request while Sidebar still shows the Account", 0,
-			h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());
 		assertNull(h.session.authorization());
 		assertFalse(h.session.isCurrent(auth));
 		assertTrue(h.session.view().generation() > before);
@@ -408,18 +405,26 @@ public class PluginSessionTest
 		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
 		assertNull(h.last().accountName());
 		h.work.runAll();
-		assertEquals(1, h.logoutStarts.get());
+		assertEquals("nothing goes out before the credential is off disk", 0, h.revokeStarts.get());
+		assertEquals(0, h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).size());
 
-		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
-		Seen logout = h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).get(0);
-		assertEquals("POST", logout.method);
-		assertEquals("Bearer bearer-1", logout.authorization);
-		assertNull(logout.query);
-		assertNull(logout.cookie);
-		assertNull(logout.csrfToken);
-		assertEquals("", logout.body);
+		h.storage.runAll();
+		h.work.runAll();
+		assertEquals(1, h.revokeStarts.get());
+		assertNull("the saved credential is gone", h.saved(h.origin()));
+		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
+		Seen revoke = h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).get(0);
+		assertEquals("POST", revoke.method);
+		assertEquals(java.util.Map.of("client_id", "flip-runelite", "token", saved, "token_type_hint", "refresh_token"),
+			revoke.form);
+		assertNull("the refresh credential is the only credential", revoke.authorization);
+		assertNull(revoke.query);
+		assertNull(revoke.cookie);
+		assertNull(revoke.csrfToken);
 		h.settle();
 		assertEquals(Outcome.LOGGED_OUT, h.last().outcome());
+		assertEquals("the bearer is not sent as well", 0, h.logoutStarts.get());
+		assertTrue("the shared family is revoked", h.server.liveRefresh.isEmpty());
 		assertEquals(DEVICE_A, h.hintFor(h.origin()));
 	}
 
@@ -440,7 +445,7 @@ public class PluginSessionTest
 	@Test
 	public void aRefusedLogoutIsUnconfirmedButNeverReenablesTraffic() throws Exception
 	{
-		h.server.byDefault(OkHttpSessionLogout.LOGOUT_PATH, new Reply(500, "{}"));
+		h.server.script(OkHttpTokenRevocation.REVOKE_PATH, new Reply(500, "{}"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 
@@ -456,12 +461,12 @@ public class PluginSessionTest
 		CountDownLatch hold = new CountDownLatch(1);
 		Reply slow = new Reply(500, "{}");
 		slow.hold = hold;
-		h.server.script(OkHttpSessionLogout.LOGOUT_PATH, slow);
+		h.server.script(OkHttpTokenRevocation.REVOKE_PATH, slow);
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 
 		h.session.logout();
-		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 		h.connect();
 		hold.countDown();
 		int views = h.views.size();
@@ -510,7 +515,7 @@ public class PluginSessionTest
 		h.connectAndApprove(Phase.CONNECTED);
 		h.session.logout();
 		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
-		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 
 		h.connectAndApprove(Phase.CONNECTED);
 
@@ -526,7 +531,7 @@ public class PluginSessionTest
 		h.connect();
 
 		h.session.logout();
-		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
+		h.until(v -> v.outcome() == Outcome.LOGOUT_UNCONFIRMED);
 
 		assertEquals(Phase.DISCONNECTED, h.last().phase());
 		assertEquals(0, h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).size());

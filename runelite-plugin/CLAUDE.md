@@ -223,7 +223,7 @@ the invariants. Rules a change must keep:
   `refresh_request_id` live in one private file per origin
   (`SavedConnections`/`ConnectionStore`). Startup and an origin change resume
   through one locked refresh and bind only if `/api/me` names the saved
-  device; shutdown keeps the file, Log out removes this process's revision.
+  device; shutdown keeps the file, Log out removes it for the installation.
 - An interrupted refresh is recovered, never re-sent under a new ID (#233). A
   pending `refresh_request_id` on disk is resumed as is after a timeout, lost
   answer, failed replacement write or restart; the server returns the same
@@ -239,7 +239,7 @@ the invariants. Rules a change must keep:
   30 days of idleness; interrupted recovery lasts up to 24 hours and can end
   earlier on revocation.
   In-process renewal before expiry, after sleep and on a current 401 is in
-  `PluginSession`; refresh-only logout belongs to #236.
+  `PluginSession`; Log out is below.
 - Every RuneLite process of one installation shares the saved connection (#234),
   each with its own in-memory access credential; a peer's refresh never ends
   another's, and a new process joins by refresh, never another approval or
@@ -254,8 +254,8 @@ the invariants. Rules a change must keep:
   credential and the session resumes the newer connection. A device-mismatch
   cleanup removes only the revision it resumed and rereads a newer one. A
   connection saved where none is starts at a random revision, so a removed and
-  recreated file never repeats one a peer remembers. Logout tombstones belong
-  to #236. `SharedConnectionTest` drives two sessions over one installation;
+  recreated file never repeats one a peer remembers. `SharedConnectionTest`
+  drives two sessions over one installation;
   `CrossProcessConnectionTest` runs real JVMs (`ConnectionPeer`) through
   simultaneous starts, deaths at each persistence boundary, delayed answers,
   late approvals, stale cleanup and failed locks; `PrivateStorageTest` holds the
@@ -319,13 +319,37 @@ device hint in a temporary file, and hand-run executors, scheduler, clock and
 Browser. `PluginSessionTest` holds the scenarios; `SessionRedactionTest`
 proves the bearer reaches no log, file, snapshot or `toString`.
 
-Log out (`PluginSession.logout()`) bumps the generation and clears the
-credential and the Account from the Sidebar first; only then does
-`OkHttpSessionLogout` send `POST /api/auth/logout` with the bearer captured
-before clearing (no body, cookie or CSRF token, no redirect). Its answer never
-re-enables personal traffic; a failure only sets `LOGOUT_UNCONFIRMED`, and only
-while no later action has bumped the generation. The Linked device hint and
-durable queues stay, so the next Connect offers the same device.
+Log out (`PluginSession.logout()`, #236) is installation-wide. It bumps the
+generation and clears the credential and the Account from the Sidebar first.
+On the storage executor, under the shared lock (waiting out a peer's refresh,
+up to `SavedConnections.LOGOUT_LOCK_ATTEMPTS` lock waits),
+`SavedConnections.logout` durably writes the non-secret logout tombstone
+(`<key>.logout.json`, a revision above every earlier one), then removes the
+saved credential whatever its revision. Once the Sidebar shows the logout,
+`OkHttpTokenRevocation` sends that credential to `POST /api/auth/revoke`
+(`client_id`, `token`, `token_type_hint=refresh_token`; no bearer, cookie or
+redirect), which ends its family without an access credential, even when it
+is the consumed predecessor of an interrupted refresh. With nothing saved,
+`OkHttpSessionLogout` sends the captured bearer to `POST /api/auth/logout`
+instead. No credential is kept to retry. The answer never re-enables personal
+traffic; a failure only sets `LOGOUT_UNCONFIRMED` ("revoke this Linked device
+under Devices on the website"), and only while no later action has bumped the
+generation. The Linked device hint and durable queues stay, so the next Connect
+offers the same device.
+
+Other processes compare the tombstone with the one they last saw under the
+lock (`SavedConnections.loggedOutSince`, an unlocked read cached by file
+attributes): `authorization()` returns null and logs that process out before
+any further personal request, binding refuses, and a resume reports
+`Resume.Kind.LOGGED_OUT` before sending anything. A request already in flight
+may finish; its reply is no longer current. A Connect whose baseline predates
+the tombstone saves nothing (`Result.LOGGED_OUT`) and ends its own server
+session; one begun after it saves above the tombstone. A saved connection at or
+below the tombstone (a logout that died before removing it) is removed
+unrefreshed. `SharedLogoutTest` drives two sessions through expired and missing
+access, interrupted refresh, a peer's refresh holding the lock, stale and later
+Connects, offline logout and restarts; `CrossProcessConnectionTest` repeats the
+lock, observation, stale Connect and crash cases across real JVMs.
 
 **Personal Recommendations and Decisions.** `PersonalRecommendations` is the
 only caller of `POST /api/recommendations` and `POST /api/decisions` with the

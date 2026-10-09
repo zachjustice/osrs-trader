@@ -499,6 +499,11 @@ func (s *Server) routes() {
 	// form-encoded public-client grants do not accept browser cookies and do
 	// not use cookie identity").
 	s.register("POST /api/auth/token", PolicyPublic, s.handleTokenExchange)
+	// Issue #236's refresh-credential logout (token_revoke_api.go). Public and
+	// without CSRF for the same reasons: the refresh credential in the body is
+	// the only credential, a cookie or Authorization header is refused, and it
+	// can end only the family that credential belongs to.
+	s.register("POST /api/auth/revoke", PolicyPublic, s.handleTokenRevoke)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the

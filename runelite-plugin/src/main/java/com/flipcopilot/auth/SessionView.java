@@ -61,9 +61,16 @@ public final class SessionView
 		SIGNED_OUT,
 		/** The operator kept this installation's Linked device instead of a new one. */
 		DEVICE_KEPT,
-		/** The operator logged out; the server was asked to end the session. */
+		/**
+		 * The operator logged out, here or in another RuneLite of this installation;
+		 * the server was asked to end the connection.
+		 */
 		LOGGED_OUT,
-		/** The operator logged out, but the server never confirmed: its session may still be live. */
+		/**
+		 * The operator logged out locally, but the server never confirmed remote
+		 * revocation: copied credentials may still work until the Linked device is
+		 * revoked on the website.
+		 */
 		LOGOUT_UNCONFIRMED,
 		/** The connection could not be saved or read privately; {@link #storageProblem()} says why. */
 		STORAGE_FAILED,

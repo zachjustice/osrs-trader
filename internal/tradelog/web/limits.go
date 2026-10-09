@@ -112,6 +112,16 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// tokenRevokeLimiterConfig bounds POST /api/auth/revoke (issue #236),
+	// keyed by trusted client address: like the grants, the presented refresh
+	// credential is the only identity the request has. A Plugin sends one
+	// revocation per Log out; the burst leaves room for several installations
+	// behind one address, and its own registry keeps logout from spending the
+	// refresh or Connect budgets, or the reverse.
+	tokenRevokeLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
 	// step 06's Offer upload budgets (issue #120): 12/min with burst 4 per
 	// Linked device, and 60/min per Account, both shared by POST /api/offers
@@ -194,6 +204,7 @@ type limiters struct {
 	previewAddress *ratelimit.Registry
 	tokenExchange  *ratelimit.Registry
 	tokenRefresh   *ratelimit.Registry
+	tokenRevoke    *ratelimit.Registry
 	uploadDevice   *ratelimit.Registry
 	uploadAccount  *ratelimit.Registry
 	prefsWrite     *ratelimit.Registry
@@ -214,6 +225,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		previewAddress: ratelimit.NewRegistry(previewAddressLimiterConfig),
 		tokenExchange:  ratelimit.NewRegistry(tokenExchangeLimiterConfig),
 		tokenRefresh:   ratelimit.NewRegistry(tokenRefreshLimiterConfig),
+		tokenRevoke:    ratelimit.NewRegistry(tokenRevokeLimiterConfig),
 		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
 		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),

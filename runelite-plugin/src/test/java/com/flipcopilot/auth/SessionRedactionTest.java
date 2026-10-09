@@ -164,6 +164,39 @@ public class SessionRedactionTest
 			StandardCharsets.UTF_8).contains(live));
 	}
 
+	@Test
+	public void logoutKeepsNoCredentialAndLogsNone() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		String credential = h.saved(h.origin()).refreshToken();
+		h.server.respond(OkHttpTokenRevocation.REVOKE_PATH, request -> SessionHarness.Reply.dropped());
+		h.session.logout();
+		h.until(v -> v.outcome() == SessionView.Outcome.LOGOUT_UNCONFIRMED);
+
+		assertEquals("the credential went only to the revocation form", credential,
+			h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).get(0).form.get("token"));
+		List<String> secrets = List.of(credential, "bearer-1");
+		for (ILoggingEvent event : logs.list)
+		{
+			assertClean("log", event.getFormattedMessage() + " " + event.getThrowableProxy(), secrets);
+		}
+		assertClean("stdout/stderr", out.toString(StandardCharsets.UTF_8), secrets);
+		for (SessionView view : h.views)
+		{
+			assertClean("view", view.toString(), secrets);
+		}
+		try (Stream<Path> files = Files.walk(temp.getRoot().toPath()))
+		{
+			for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList()))
+			{
+				// Nothing kept on disk could reconnect or retry the revocation later.
+				assertClean(file.getFileName().toString(), new String(Files.readAllBytes(file), StandardCharsets.UTF_8),
+					secrets);
+			}
+		}
+	}
+
 	private static void assertClean(String where, String text, List<String> secrets)
 	{
 		for (String secret : secrets)

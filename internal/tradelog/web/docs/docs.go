@@ -960,6 +960,81 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/auth/revoke": {
+            "post": {
+                "description": "Public, form-encoded RFC 7009 revocation for the fixed public client_id flip-runelite, for a Plugin that holds no access credential. token is a refresh credential of the connection: the current one or any consumed predecessor, including one whose refresh committed on the server but whose answer the Plugin never received. It revokes only the family that credential belongs to, ending every access and refresh credential of that Plugin session for every RuneLite process sharing it; the Linked device stays. It names no owner and cannot select another family, issue a credential or extend anything, and it serializes with refresh and recovery, so a concurrent refresh cannot undo it. Every well-formed request receives the same empty 200 whether the credential was current, consumed, unknown, malformed or already revoked. token_type_hint is optional and may only be refresh_token. This endpoint accepts no browser cookie, no Authorization header, no query parameter, no JSON body, no client secret, no scope, no device id and no owner id. Responses use the OAuth error schema and are Cache-Control: no-store.",
+                "consumes": [
+                    "application/x-www-form-urlencoded"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Log out a Plugin connection with its refresh credential",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "must be the fixed public client id flip-runelite",
+                        "name": "client_id",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "the refresh credential: current or a consumed predecessor",
+                        "name": "token",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "optional; refresh_token is the only accepted value",
+                        "name": "token_type_hint",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "revoked, or nothing to revoke"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.oauthErrorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/auth/token": {
             "post": {
                 "description": "Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Repeating a consumed refresh credential with its ORIGINAL refresh_request_id recovers the same access_token and refresh_token, without minting anything or moving any deadline, while that refresh_token is still unused, the session, Linked device and Account are still eligible and the original refresh is less than 24 hours old; any other repeat of the original request revokes the whole session and returns invalid_grant. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token, except that a recovery whose access_token has under one second left omits access_token and expires_in: the client saves the refresh_token and rotates it again before calling GET /api/me. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. A refresh the server cannot encrypt or decrypt right now (an unavailable recovery key) returns 503 temporarily_unavailable with Retry-After and changes nothing; retry with the same values. Responses use the OAuth error schema and are Cache-Control: no-store.",
@@ -3958,6 +4033,7 @@ const docTemplate = `{
                         "invalid_client",
                         "invalid_grant",
                         "unsupported_grant_type",
+                        "unsupported_token_type",
                         "access_denied",
                         "slow_down",
                         "server_error",
