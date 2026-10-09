@@ -586,6 +586,10 @@ public final class PluginSession
 			phase = SessionView.Phase.AWAITING_BROWSER;
 			ServerOrigin target = origin;
 			long asked = generation;
+			// The baseline read can wait on another installation's file lock. Tell
+			// the Sidebar that this attempt has replaced any current credential
+			// before that read completes, so it can offer Cancel meanwhile.
+			publish();
 			if (parts.connections == null)
 			{
 				baselineRead(asked, target, null);

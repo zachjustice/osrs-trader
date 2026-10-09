@@ -735,6 +735,33 @@ public class PluginSessionTest
 	}
 
 	@Test
+	public void connectPublishesACancellableViewWhileTheBaselineReadIsHeld() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+
+		h.storage.held = true;
+		h.session.connect();
+		h.work.runAll();
+		h.ui.runAll();
+		SessionView waiting = h.last();
+		assertEquals(Phase.AWAITING_BROWSER, waiting.phase());
+		assertNull("the Browser URL waits for the baseline read", waiting.copyableUrl());
+		assertNull("the replaced credential is no longer usable", h.session.authorization());
+		assertTrue("the baseline read remains held", h.storage.queue.size() > 0);
+
+		h.session.cancel();
+		h.work.runAll();
+		h.ui.runAll();
+		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
+		assertEquals(Outcome.CANCELLED, h.last().outcome());
+
+		h.storage.held = false;
+		h.settle();
+		assertTrue("a cancelled attempt never opens the Browser", h.browser.opened.size() == 1);
+	}
+
+	@Test
 	public void nothingInTheSessionCanReachTheGameOrAGrandExchangePrompt()
 	{
 		for (Class<?> type : new Class<?>[] {PluginSession.class, BrowserAuthorization.class, OkHttpIdentityCheck.class,
