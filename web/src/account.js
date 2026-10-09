@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom'
 import { api, shapes } from './api.js'
-import { currentLocation, navigate } from './router.js'
+import { currentLocation, loadsDocument, navigate } from './router.js'
 import { capture, isCurrent, newGeneration, publish, sessionState, signedIn } from './session.js'
 
 // account.js holds the actions that change who is signed in. Each one follows
@@ -42,12 +42,20 @@ export async function login(credentials) {
   return user
 }
 
-// signOutLocally clears the Account and shows sign-in, synchronously.
-function signOutLocally() {
+// signOut clears the Account and shows sign-in, synchronously, then sends
+// request (if any) best effort; a later login waits for it. Sign-in from
+// /authorize is a document load (router.js), which would cancel the request
+// under way, so that load waits for the request to settle instead.
+function signOut(request) {
+  const loading = loadsDocument('/login')
   flushSync(() => {
     newGeneration('anonymous')
-    navigate('/login')
+    if (!loading) navigate('/login')
   })
+  const sent = request ? request().catch(() => {}) : Promise.resolve()
+  if (request) loggingOut = sent
+  if (loading) sent.then(() => navigate('/login'))
+  return sent
 }
 
 // sessionRevoked is for a success that the server answered by revoking every
@@ -55,7 +63,7 @@ function signOutLocally() {
 // out of, so no request is sent -- the Account and the CSRF token are
 // cleared and sign-in shown, with no return path.
 export function sessionRevoked() {
-  signOutLocally()
+  signOut()
 }
 
 // identityEnded clears the Account this tab knew, if any, without leaving
@@ -80,15 +88,11 @@ export function updateUser(started, user) {
 // is best effort. A later login waits for it, so its expired cookie cannot
 // land on top of the new session's.
 export function logout() {
-  signOutLocally()
-  loggingOut = api.post('/api/auth/logout', undefined, shapes.noContent, { scope: 'detached' }).catch(() => {})
-  return loggingOut
+  return signOut(() => api.post('/api/auth/logout', undefined, shapes.noContent, { scope: 'detached' }))
 }
 
 // endCurrentSession is revoking this browser's own session from the session
 // list: the same local clearing as logout, then a best-effort DELETE.
 export function endCurrentSession(id) {
-  signOutLocally()
-  loggingOut = api.delete(`/api/sessions/${encodeURIComponent(id)}`, shapes.noContent, { scope: 'detached' }).catch(() => {})
-  return loggingOut
+  return signOut(() => api.delete(`/api/sessions/${encodeURIComponent(id)}`, shapes.noContent, { scope: 'detached' }))
 }

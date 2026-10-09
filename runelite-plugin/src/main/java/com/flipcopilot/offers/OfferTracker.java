@@ -4,7 +4,9 @@ import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -86,10 +88,13 @@ import net.runelite.client.game.ItemManager;
  * With a Server origin set, {@link PartitionedOfferEvidence} owns recording.
  * This tracker does not load, append, compact or drain its legacy files in
  * that mode. Recording starts only after a connected session and a genuine
- * game login select the complete local partition. That login, and nothing
- * else (not a world hop, a connected identity or a delivery), starts a
- * bounded delivery and then a {@link SlotReader} read, and each slot records
- * live evidence once {@link SlotReconciliation} has reconciled it.
+ * game login select the complete local partition, or when a session connects
+ * while already in the game ({@link #connectedInGame}). That start, and
+ * nothing else (not a world hop or a delivery), starts a bounded delivery and
+ * then a {@link SlotReader} read, and each slot records live evidence once
+ * {@link SlotReconciliation} has reconciled it. A mid-game start replays each
+ * slot's latest live callback since the login or hop, so it never reads the
+ * client's slot array either.
  *
  * Two-tier write model (avoids rewriting the entire account history on every
  * single parent event): every post/terminal parent update, including the one
@@ -98,8 +103,8 @@ import net.runelite.client.game.ItemManager;
  * {@link #COMPACT_EVERY_N_EVENTS}th event serializes the full `model` and
  * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}.
  * `register()` replays any WAL entries left over from a session that ended
- * without compacting (a crash -- {@link #unregister} forces one last
- * compaction on a normal plugin disable, but that's the only guaranteed
+ * without compacting (a crash -- {@link #flushBeforeExit} forces one last
+ * compaction on a plugin disable or window close, but that's the only guaranteed
  * checkpoint, so recovery on the next `register()` is what bounds
  * `trades.json`'s staleness in the crash case). Replay is safe to repeat
  * since `PluginJson.upsert` is idempotent, keyed by uuid.
@@ -118,6 +123,9 @@ public class OfferTracker
 	// per offer (~2 per completed flip), so this bounds trades.json
 	// staleness to roughly 10 completed flips between compactions.
 	private static final int COMPACT_EVERY_N_EVENTS = 20;
+	// The exit checkpoint's compaction and final push share this, inside the
+	// ten seconds RuneLite waits on ClientShutdown before it exits.
+	private static final Duration EXIT_FLUSH_BUDGET = Duration.ofSeconds(8);
 
 	static final long OBSERVATION_GRID_MS = TimeUnit.MINUTES.toMillis(5);
 
@@ -176,6 +184,10 @@ public class OfferTracker
 	// recording. The reconciliation itself is client-thread-only.
 	private volatile Scheduler.Cancellable slotRead;
 	private SlotReconciliation reconciliation;
+	// Each slot's latest live callback since the last login or hop, recorded
+	// or not, so a Connect made in the game can reconcile without waiting for
+	// every slot to change. Client-thread-only.
+	private final GrandExchangeOffer[] liveSlots = new GrandExchangeOffer[SlotReconciliation.SLOTS];
 
 	@Inject
 	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
@@ -259,19 +271,54 @@ public class OfferTracker
 	/**
 	 * The EDT publishes only the verified connected identity; disk I/O stays on
 	 * the client thread. A newly connected identity starts delivering its own
-	 * partition at once, logged in to the game or not.
+	 * partition at once, logged in to the game or not. True only for a newly
+	 * connected identity: recording waits for {@link #characterLogin}, which
+	 * the caller must make itself when the game is already logged in.
 	 */
-	public void connected(String origin, String userId, String deviceId)
+	public boolean connected(String origin, String userId, String deviceId)
 	{
 		String[] current = connectedPartition;
-		if (current == null || !Objects.equals(current[0], origin)
-			|| !Objects.equals(current[1], userId) || !Objects.equals(current[2], deviceId))
+		if (current != null && Objects.equals(current[0], origin)
+			&& Objects.equals(current[1], userId) && Objects.equals(current[2], deviceId))
 		{
-			recordingPartition = null;
-			connectedPartition = new String[]{origin, userId, deviceId};
-			cancelSlotRead();
-			deliverEvidence();
+			return false;
 		}
+		recordingPartition = null;
+		connectedPartition = new String[]{origin, userId, deviceId};
+		cancelSlotRead();
+		deliverEvidence();
+		return true;
+	}
+
+	/**
+	 * Client thread. A Connect made while already in the game, which no login
+	 * transition follows: starts recording as {@link #characterLogin} does,
+	 * then replays each slot's latest live callback since the login or hop
+	 * into its reconciliation. A slot with none waits for its next callback.
+	 * Does nothing while a login is already recording.
+	 */
+	public void connectedInGame(String character)
+	{
+		if (isRecording())
+		{
+			return;
+		}
+		characterLogin(character);
+		long now = clock.getAsLong();
+		for (int slot = 0; slot < liveSlots.length && isRecording(); slot++)
+		{
+			if (liveSlots[slot] != null)
+			{
+				handleOfferChangeAt(slot, liveSlots[slot], false, now);
+			}
+		}
+	}
+
+	/** True while a login is recording into the connected partition. */
+	public boolean isRecording()
+	{
+		String[] recording = recordingPartition;
+		return recording != null && recording == connectedPartition;
 	}
 
 	public void disconnected()
@@ -282,9 +329,10 @@ public class OfferTracker
 	}
 
 	/**
-	 * Called only for a real game login, never for a world hop. The slots
-	 * the client holds at this moment are loading placeholders, so none is
-	 * read: each slot is initialized by its first live callback.
+	 * Called only for a real game login, never for a world hop (and by
+	 * {@link #connectedInGame}). The slots the client holds at this moment are
+	 * loading placeholders, so none is read: each slot is initialized by its
+	 * first live callback.
 	 */
 	public void characterLogin(String character)
 	{
@@ -292,6 +340,8 @@ public class OfferTracker
 		reconciliation = null;
 		if (!authenticatedMode || connectedPartition == null)
 		{
+			log.info("Authenticated Offer evidence not started: authenticated={}, connected={}",
+				authenticatedMode, connectedPartition != null);
 			return;
 		}
 		String[] selected = connectedPartition;
@@ -301,7 +351,13 @@ public class OfferTracker
 			if (authenticatedEvidence.login(character))
 			{
 				recordingPartition = selected;
+				log.info("Authenticated Offer evidence started; reconciling slots");
 				reconcileSlots(selected);
+			}
+			else
+			{
+				log.info("Authenticated Offer evidence not started: character known={}, mismatch={}",
+					character != null && !character.trim().isEmpty(), authenticatedEvidence.mismatch());
 			}
 		}
 		catch (IOException | IllegalArgumentException e)
@@ -545,22 +601,40 @@ public class OfferTracker
 			stopRecording();
 			return;
 		}
+		flushBeforeExit();
+	}
+
+	/**
+	 * Local mode's exit checkpoint: compacts trades.json and makes one bounded
+	 * final delivery of the outbox. {@link #unregister} runs it on a plugin
+	 * disable; RuneLite never stops plugins when its window closes, so the
+	 * plugin runs it on ClientShutdown too, on the client thread. Authenticated
+	 * evidence is already durable and waits for the next connected session.
+	 */
+	public void flushBeforeExit()
+	{
+		if (authenticatedMode)
+		{
+			return;
+		}
 		// The only guaranteed checkpoint (register()'s crash-recovery
 		// replay is what covers the case where this never ran, e.g. an
-		// unclean shutdown) -- so a normal plugin disable always leaves
-		// trades.json fully fresh. Must block: the client process can exit
-		// shortly after shutDown() returns, and a fire-and-forget write
-		// handed to the shared executor is not actually guaranteed to reach
-		// disk before that happens.
-		compactAndAwait();
+		// unclean shutdown) -- so a normal exit always leaves trades.json
+		// fully fresh. Must block: the client process can exit shortly
+		// after this returns, and a fire-and-forget write handed to the
+		// shared executor is not actually guaranteed to reach disk before
+		// that happens.
+		long deadline = System.nanoTime() + EXIT_FLUSH_BUDGET.toNanos();
+		compactAndAwait(deadline);
 		if (pusher != null)
 		{
-			// No callbacks can append after unregister. Do not let the pusher's
-			// final drain see an outbox event whose sequence high-water mark was
-			// not made durable first.
+			// Runs where no callback can append meanwhile: after unregister, or
+			// on the client thread. Do not let the pusher's final drain see an
+			// outbox event whose sequence high-water mark was not made durable
+			// first.
 			if (prepareDeferredObservationsOnClient() && persistSequenceGate())
 			{
-				pusher.flushAndAwait(writeExecutor, 5, TimeUnit.SECONDS);
+				pusher.flushAndAwait(writeExecutor, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
 			}
 		}
 	}
@@ -586,11 +660,11 @@ public class OfferTracker
 
 	/**
 	 * Blocks (bounded, so a stuck disk can't hang client shutdown forever)
-	 * until the compaction actually reaches disk -- {@link #unregister}'s
+	 * until the compaction actually reaches disk -- {@link #flushBeforeExit}'s
 	 * shutdown checkpoint, the one caller for which "guaranteed" needs to be
 	 * true rather than best-effort.
 	 */
-	private void compactAndAwait()
+	private void compactAndAwait(long deadlineNanos)
 	{
 		CountDownLatch done = new CountDownLatch(1);
 		Runnable task = buildCompactionTask();
@@ -606,7 +680,7 @@ public class OfferTracker
 		});
 		try
 		{
-			done.await(5, TimeUnit.SECONDS);
+			done.await(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
 		}
 		catch (InterruptedException e)
 		{
@@ -649,6 +723,11 @@ public class OfferTracker
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
+		int slot = event.getSlot();
+		if (slot >= 0 && slot < liveSlots.length && (client == null || client.getGameState() == GameState.LOGGED_IN))
+		{
+			liveSlots[slot] = event.getOffer();
+		}
 		handleOfferChangeAt(event.getSlot(), event.getOffer(), false, clock.getAsLong());
 	}
 
@@ -666,6 +745,11 @@ public class OfferTracker
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOGIN_SCREEN)
+		{
+			// The client resends every slot after a hop or login.
+			Arrays.fill(liveSlots, null);
+		}
 		if (authenticatedMode)
 		{
 			if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)

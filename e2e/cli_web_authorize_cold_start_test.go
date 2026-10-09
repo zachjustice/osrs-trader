@@ -22,7 +22,9 @@ package e2e
 //
 // Only the members that are random per run (an Account id, a CSRF token)
 // are replaced by fixed placeholders; everything else -- including the
-// expiry, under the harness's frozen clock -- is compared exactly.
+// expiry, under the harness's frozen clock -- is compared exactly. The two
+// decisions' 303s are recorded by their headers, with the listener's random
+// port and the authorization code replaced the same way (decisionFixture).
 
 import (
 	"encoding/json"
@@ -54,6 +56,30 @@ const (
 	coldStartApproveState = "cold-start-approve-3c1f"
 	coldStartDenyState    = "cold-start-deny-7a2e"
 )
+
+// fixtureLoopback stands in for the Plugin listener's random port in the
+// recorded decision redirects; web/tests/authorize.pw.js routes it.
+const fixtureLoopback = "http://127.0.0.1:49152/callback"
+
+// recordDecision records a decision's 303 as the page's form post sees it:
+// its Location, on fixtureLoopback with any code replaced, and the headers
+// that keep the redirect private.
+func recordDecision(t *testing.T, live *pageFixtures, name string, resp *http.Response, redirectURI string) {
+	t.Helper()
+	location := resp.Header.Get("Location")
+	query, err := url.ParseQuery(strings.TrimPrefix(location, redirectURI+"?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query.Has("code") {
+		query.Set("code", "fixture-code")
+	}
+	live.recordHeaders(t, name, resp.StatusCode, map[string]string{
+		"Location":        fixtureLoopback + "?" + query.Encode(),
+		"Referrer-Policy": resp.Header.Get("Referrer-Policy"),
+		"Cache-Control":   resp.Header.Get("Cache-Control"),
+	}, "")
+}
 
 // pageFormDecision submits the consent page's approve or deny form exactly as
 // the rendered page does: form-encoded, with the hidden request handle and
@@ -305,6 +331,7 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 	readAndClose(t, resp)
 	location := requireLoopbackRedirect(t, "approval", resp, cb.RedirectURI,
 		url.Values{"code": {"*"}, "state": {coldStartApproveState}})
+	recordDecision(t, live, "approve", resp, cb.RedirectURI)
 	deliver(t, location)
 	captured := cb.await(t)
 	if captured.Get("state") != coldStartApproveState {
@@ -361,6 +388,7 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 	readAndClose(t, resp)
 	location = requireLoopbackRedirect(t, "denial", resp, cb.RedirectURI,
 		url.Values{"error": {"access_denied"}, "state": {coldStartDenyState}})
+	recordDecision(t, live, "deny", resp, cb.RedirectURI)
 	deliver(t, location)
 	if denied := cb.await(t); denied.Get("state") != coldStartDenyState || denied.Get("error") != "access_denied" {
 		t.Fatalf("denial callback = %v", denied)

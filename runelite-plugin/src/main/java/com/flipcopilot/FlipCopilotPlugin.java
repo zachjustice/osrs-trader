@@ -48,6 +48,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -77,6 +78,7 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
@@ -737,10 +739,11 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Delivers each partition's Offer evidence under its own Linked device:
 	 * on every UTC five-minute boundary, when an identity connects, and on
-	 * game login and logout (through the Offer Tracker). A genuine game login
-	 * also reads the server's slots for reconciliation; the read and its
-	 * retries run off the client thread and answer on it. Local mode never
-	 * has a connected session, so nothing is read or sent there.
+	 * game login and logout (through the Offer Tracker). A genuine game login,
+	 * or a Connect made while in the game, also reads the server's slots for
+	 * reconciliation; the read and its retries run off the client thread and
+	 * answer on it. Local mode never has a connected session, so nothing is
+	 * read or sent there.
 	 */
 	private void startEvidenceDelivery()
 	{
@@ -1033,7 +1036,10 @@ public class FlipCopilotPlugin extends Plugin
 		panel.showSession(view);
 		if (view.phase() == SessionView.Phase.CONNECTED)
 		{
-			offerTracker.connected(view.origin(), view.accountId(), view.deviceId());
+			if (offerTracker.connected(view.origin(), view.accountId(), view.deviceId()))
+			{
+				clientThread.invokeLater(this::recordIfInGame);
+			}
 		}
 		else
 		{
@@ -1265,7 +1271,11 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
-		lastGameState = current;
+		lastGameState = judgedState(previous, current);
+		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN)
+		{
+			log.info("Game state {} -> LOGGED_IN", previous);
+		}
 		if (current == GameState.LOGIN_SCREEN)
 		{
 			// The next login's coins are not these coins.
@@ -1275,9 +1285,8 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (isNewLogin(previous, current))
 		{
-			offerTracker.characterLogin(client.getUsername());
-			boolean mismatch = offerTracker.characterMismatch();
-			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(mismatch));
+			offerTracker.characterLogin(character());
+			showCharacterMismatch();
 			clientThread.invokeLater(this::readCurrentInventory);
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
@@ -1288,7 +1297,8 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * True for a real login transition (login screen -> logged in), false
 	 * for a world hop (LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN, whose
-	 * final leg's `previous` is LOADING, matching neither branch here).
+	 * final leg's `previous` is HOPPING, matching neither branch here).
+	 * judgedState never keeps LOADING as `previous`.
 	 * Static and RuneLite-Client-free on purpose so it is directly
 	 * unit-testable (see FlipCopilotPluginTest) -- it only compares two
 	 * GameState values, it never reads Client. Shared by onGameStateChanged
@@ -1301,6 +1311,90 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		return current == GameState.LOGGED_IN
 			&& (previous == GameState.LOGIN_SCREEN || previous == GameState.LOGGING_IN);
+	}
+
+	/**
+	 * The state the next transition is judged from. A login passes LOGGING_IN
+	 * -> LOADING -> LOGGED_IN, and every region load passes through LOADING
+	 * too, so LOADING is never kept. Pure.
+	 */
+	static GameState judgedState(GameState previous, GameState current)
+	{
+		return current == GameState.LOADING ? previous : current;
+	}
+
+	/**
+	 * True from a login until the login screen: a Connect made in one of these
+	 * states is followed by no login transition (see isNewLogin), so
+	 * recordIfInGame starts recording at the Connect instead. LOADING counts:
+	 * a login's own LOADING only means the login records twice. Pure.
+	 */
+	static boolean inGame(GameState state)
+	{
+		return state == GameState.LOGGED_IN || state == GameState.LOADING || state == GameState.HOPPING
+			|| state == GameState.CONNECTION_LOST;
+	}
+
+	/** Client thread. The character a recording login binds, and its mismatch shown in the Sidebar. */
+	private String character()
+	{
+		return characterIdentity(client.getAccountHash(), client.getUsername());
+	}
+
+	private void showCharacterMismatch()
+	{
+		boolean mismatch = offerTracker.characterMismatch();
+		SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(mismatch));
+	}
+
+	/**
+	 * Client thread, after a newly connected identity. A Connect made while
+	 * already in the game starts recording now; one made before login leaves
+	 * it to the login. Reads the client, not lastGameState, which is null when
+	 * the plugin started after login.
+	 */
+	private void recordIfInGame()
+	{
+		if (inGame(client.getGameState()) && !offerTracker.isRecording())
+		{
+			log.info("Connected while in the game; starting Offer recording");
+			offerTracker.connectedInGame(character());
+			showCharacterMismatch();
+		}
+	}
+
+	/**
+	 * Closing the window never stops plugins, so shutDown's final outbox
+	 * flush would not run: local mode flushes here instead, on the client
+	 * thread, and RuneLite waits up to ten seconds for it before exiting.
+	 */
+	@Subscribe
+	public void onClientShutdown(ClientShutdown event)
+	{
+		CompletableFuture<Void> flushed = new CompletableFuture<>();
+		clientThread.invoke(() -> {
+			try
+			{
+				offerTracker.flushBeforeExit();
+			}
+			finally
+			{
+				flushed.complete(null);
+			}
+		});
+		event.waitFor(flushed);
+	}
+
+	/**
+	 * The local character identity that selects an authenticated evidence
+	 * partition. A Jagex account login leaves {@code getUsername()} empty, which
+	 * would bind no character and record nothing, so the account hash is
+	 * preferred; the username remains only for a login that has no hash (-1).
+	 * Pure: never reads Client.
+	 */
+	static String characterIdentity(long accountHash, String username)
+	{
+		return accountHash != -1 ? "account:" + accountHash : username;
 	}
 
 	/**

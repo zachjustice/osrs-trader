@@ -382,8 +382,9 @@ server's real limits. Rules a change must keep:
   waits on those fsyncs. A failed list write keeps all of that list's events.
 
 **Login reconciliation.** On every genuine game login for the bound
-character (never a world hop, a connected identity or a delivery), the Offer
-Tracker starts a delivery pass for the partition without waiting on it, then
+character, and on a Connect made while already in the game (never a world
+hop or a delivery), the Offer Tracker starts a delivery pass for the
+partition without waiting on it, then
 reads `GET /api/slots` through `offers/SessionSlotReader`, and
 `offers/SlotReconciliation` reconciles the eight slots against it.
 `LoginReconciliationTest` holds the scenarios, including two installations on
@@ -393,6 +394,9 @@ one scripted server. Rules a change must keep:
   array the client holds at login and EMPTY callbacks while loading or hopping
   are placeholders, not empty slots. Nothing is recorded until all eight are
   initialized and the read has answered; an unreconciled slot records nothing.
+  A mid-game Connect initializes each slot from its latest live callback since
+  the login or hop (`OfferTracker.connectedInGame`), never from the client's
+  array.
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.
   An occupied slot continues the furthest-progressed compatible listed Offer,

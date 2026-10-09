@@ -306,8 +306,10 @@ test('nothing secret, personal or identifying reaches storage, URLs, the referre
   page.on('pageerror', error => consoleLines.push(String(error)))
   const visited = []
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) visited.push(frame.url()) })
+  // Each request with the document that sent it, for the referrer check.
   const requests = []
-  page.on('request', request => requests.push(request))
+  const sentFrom = new Map()
+  page.on('request', request => { requests.push(request); sentFrom.set(request, request.frame().url()) })
 
   // inspect returns everything a script or a later visitor could find.
   const inspect = () => page.evaluate(async () => {
@@ -370,8 +372,13 @@ test('nothing secret, personal or identifying reaches storage, URLs, the referre
     expect(new URL(request.url()).origin, 'a third-party request').toBe(origin)
     const headers = await request.allHeaders()
     // Chromium may list an empty Referer for an intercepted request; it
-    // carries nothing.
-    expect(headers.referer ?? '', `${request.url()} sends a referrer`).toBe('')
+    // carries nothing. Only the /authorize document is same-origin (its
+    // decision forms need their Origin): its own same-origin subresource and
+    // API requests may name it, and nothing else -- not even the navigation
+    // that leaves it -- carries a referrer.
+    const from = sentFrom.get(request)
+    const allowed = new URL(from).pathname === '/authorize' && !request.isNavigationRequest() ? ['', from] : ['']
+    expect(allowed, `${request.url()} sends a referrer`).toContain(headers.referer ?? '')
     expect(headers.authorization).toBeUndefined()
     for (const [name, value] of Object.entries(headers)) {
       for (const secret of forbidden) {

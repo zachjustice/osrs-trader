@@ -1,9 +1,27 @@
 {
+  "approve": {
+    "status": 303,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Location": "http://127.0.0.1:49152/callback?code=fixture-code&state=cold-start-approve-3c1f",
+      "Referrer-Policy": "no-referrer"
+    },
+    "body": null
+  },
   "csrf": {
     "status": 200,
     "body": {
       "csrf_token": "fixture-csrf-token"
     }
+  },
+  "deny": {
+    "status": 303,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Location": "http://127.0.0.1:49152/callback?error=access_denied&state=cold-start-deny-7a2e",
+      "Referrer-Policy": "no-referrer"
+    },
+    "body": null
   },
   "login": {
     "status": 200,
