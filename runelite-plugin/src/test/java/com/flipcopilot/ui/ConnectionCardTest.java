@@ -75,8 +75,39 @@ public class ConnectionCardTest
 	public void anUnreachableSavedConnectionOffersCheckAgainBeforeTheBrowser()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
-		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), content.actions);
+		assertEquals("Connection waiting", content.title);
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
 		assertTrue(content.body.contains("kept"));
+	}
+
+	@Test
+	public void aProtocolFailureExplainsTheSavedConnectionIsStillRecoverable()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.PROTOCOL_FAILED));
+		assertEquals("Connection response not usable", content.title);
+		assertTrue(content.body.contains("incomplete connection response"));
+		assertTrue(content.body.contains("kept"));
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
+	}
+
+	@Test
+	public void anIncompatibleServerAsksToCheckTheAddressAndVersions()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.INCOMPATIBLE_SERVER));
+		assertEquals("Server refused the renewal", content.title);
+		assertTrue(content.body, content.body.contains("Server address") && content.body.contains("versions"));
+		assertTrue(content.body, content.body.contains("kept"));
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
+	}
+
+	@Test
+	public void aRefusedRenewalKeepsTheAccountOnScreenAndOffersReconnect()
+	{
+		Content content = ConnectionCard.describe(SessionViews.renewing(Phase.UNREACHABLE, Outcome.AUTHENTICATION_FAILED));
+		assertEquals("Server refused the connection", content.title);
+		assertTrue(content.body, content.body.contains("kept"));
+		assertEquals("Op", content.account);
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT), content.actions);
 	}
 
 	@Test
@@ -91,13 +122,13 @@ public class ConnectionCardTest
 
 		Content unreachable = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
 		assertFalse(unreachable.body.contains("24 hours"));
-		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), unreachable.actions);
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), unreachable.actions);
 
 		String problem = "The saved connection could not be read or written.";
 		Content storage = ConnectionCard.describe(SessionViews.storageFailed(Phase.UNREACHABLE, problem));
 		assertTrue(storage.body, storage.body.startsWith(problem) && storage.body.contains("kept"));
 		assertEquals("a failed write keeps the connection to check again",
-			List.of(Action.CHECK_AGAIN, Action.RECONNECT), storage.actions);
+			List.of(Action.CHECK_AGAIN, Action.LOG_OUT), storage.actions);
 	}
 
 	@Test

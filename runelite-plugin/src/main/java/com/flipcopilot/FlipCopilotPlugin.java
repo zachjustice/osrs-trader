@@ -1036,30 +1036,33 @@ public class FlipCopilotPlugin extends Plugin
 	 * The Sidebar's Account changed, or the session moved between connected
 	 * and not: draws the connection card, and drops the showing session when the
 	 * recommendations on screen no longer belong to what is bound (another
-	 * Account, another Linked device or origin, a logout, a 401, or a return to
-	 * local mode). A Connect in progress changes nothing yet: the Account on
-	 * screen is only replaced once another one is bound. A session that
-	 * becomes connected asks for its first Recommendation. EDT-only.
+	 * Account, another Linked device or origin, a logout, a renewal that ended
+	 * the binding, or a return to local mode). A Connect in progress changes
+	 * nothing yet: the Account on screen is only replaced once another one is
+	 * bound. An in-place renewal ({@link SessionView#renewing()}) keeps the
+	 * binding, the last good display, the Offer Tracker's recording and any
+	 * Decision waiting for the successor. A session that becomes connected asks
+	 * for its first Recommendation. EDT-only.
 	 */
 	private void onSessionView(SessionView view)
 	{
 		panel.showSession(view);
-		if (view.phase() == SessionView.Phase.CONNECTED)
+		if (offerTracker.sessionChanged(view))
 		{
-			if (offerTracker.connected(view.origin(), view.accountId(), view.deviceId()))
-			{
-				clientThread.invokeLater(this::recordIfInGame);
-			}
+			clientThread.invokeLater(this::recordIfInGame);
 		}
-		else
+		if (view.phase() != SessionView.Phase.CONNECTED && !view.renewing())
 		{
-			offerTracker.disconnected();
 			panel.showUnresolvedEvidence(0);
 		}
 		sessionPhase = view.phase();
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
 		boolean wasConnected = sessionWasConnected;
 		sessionWasConnected = connected;
+		if (connected && personal != null)
+		{
+			personal.resumePending();
+		}
 		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING
 			|| view.phase() == SessionView.Phase.RESUMING)
 		{
@@ -1118,6 +1121,9 @@ public class FlipCopilotPlugin extends Plugin
 			case CONNECTED:
 			case PAUSED:
 				return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
+			case RESUMING:
+			case UNREACHABLE:
+				return view.renewing() ? view.origin() + "|" + view.accountId() + "|" + view.deviceId() : null;
 			default:
 				return null;
 		}

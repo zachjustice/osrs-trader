@@ -545,6 +545,7 @@ final class SessionHarness implements AutoCloseable
 		parts.ui = ui;
 		parts.scheduler = scheduler;
 		parts.clock = clock;
+		parts.jitter = () -> 0.25;
 		parts.hints = hints;
 		OkHttpTokenRefresh refresh = new OkHttpTokenRefresh(http);
 		parts.connections = new SavedConnections(new ConnectionStore(connectionsDir, null, stage -> {

@@ -591,18 +591,21 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
-	public void a401MovesTheSessionToReconnectAndKeepsTheQueue() throws Exception
+	public void a401RenewsAndKeepsTheQueueUntilDeliveryResumes() throws Exception
 	{
 		recordOffers(1);
 		Set<String> ids = queuedIds();
 		h.server.script(PATH, new Reply(401, "{\"detail\":\"no\",\"code\":\"unauthorized\"}"));
 
 		assertEquals(Outcome.UNAUTHORIZED, pass().outcome());
-		h.until(Phase.RECONNECT_REQUIRED);
+		tracker.disconnected();
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
 		assertEquals(ids, queuedIds());
 
-		assertEquals(Outcome.NOT_CONNECTED, pass().outcome());
-		assertEquals(1, h.server.requests(PATH).size());
+		bindTracker();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertTrue(queuedIds().isEmpty());
+		assertEquals(2, h.server.requests(PATH).size());
 	}
 
 	@Test
@@ -669,6 +672,7 @@ public class EvidenceDeliveryTest
 		recordOffers(1);
 		byte[] before = Files.readAllBytes(outbox());
 		h.server.script(PATH, new Reply(401, "{\"detail\":\"revoked\",\"code\":\"unauthorized\"}"));
+		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(400, "{\"error\":\"invalid_grant\"}"));
 		assertEquals(Outcome.UNAUTHORIZED, pass().outcome());
 		h.until(Phase.RECONNECT_REQUIRED);
 		tracker.disconnected();
