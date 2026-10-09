@@ -11,8 +11,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Authorization Code + S256 PKCE for the fixed public client
- * {@code flip-runelite}, from the RuneLite side: Connect binds one ephemeral
+ * Authorization Code + S256 PKCE for the persistent public client
+ * {@code flip-runelite-persistent}, from the RuneLite side: Connect binds one ephemeral
  * numeric-loopback listener, opens the HTTPS authorization page in the
  * external Browser, accepts one validated callback, exchanges the code over
  * HTTPS and hands back a credential that lives only in this object's memory.

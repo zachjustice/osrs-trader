@@ -480,8 +480,8 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			t.Errorf("tokenResponse.%s documents an example value %v; a published contract must carry no credential-shaped string", credential, property["example"])
 		}
 	}
-	if got := tokenProperties["expires_in"].(map[string]any)["example"]; got != float64(43200) {
-		t.Errorf("tokenResponse.expires_in example = %v, want 43200", got)
+	if got := tokenProperties["expires_in"].(map[string]any)["example"]; got != float64(3600) {
+		t.Errorf("tokenResponse.expires_in example = %v, want 3600", got)
 	}
 	tokenDescription, _ := tokenPost["description"].(string)
 	for _, phrase := range []string{"flip-runelite", "grant_type=refresh_token", "revokes its whole session", "no scope",

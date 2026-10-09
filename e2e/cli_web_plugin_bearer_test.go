@@ -34,6 +34,9 @@ import (
 // shape", so a test spells out only what it is actually varying.
 type pluginBearerRequest struct {
 	email string
+	// clientID selects the persistent Plugin capability. Empty is the
+	// installed legacy client's public ID.
+	clientID string
 	// password signs the approving Browser in; "" is loginFixturePassword.
 	password string
 	// scope is the requested scope; "" mints the fixed default (every scope).
@@ -56,6 +59,9 @@ func pluginBearerAuthorizeQuery(redirectURI string, req pluginBearerRequest) str
 	}
 	if req.scope != "" {
 		v.Set("scope", req.scope)
+	}
+	if req.clientID != "" {
+		v.Set("client_id", req.clientID)
 	}
 	if req.deviceID != "" {
 		v.Set("requested_device_id", req.deviceID)
@@ -127,7 +133,11 @@ func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Cli
 	}
 
 	plugin := independentWebClient(t)
-	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, tokenForm(code, cb.RedirectURI, tokenTestVerifier))
+	form := tokenForm(code, cb.RedirectURI, tokenTestVerifier)
+	if req.clientID != "" {
+		form.Set("client_id", req.clientID)
+	}
+	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, form)
 	if status != http.StatusOK {
 		t.Fatalf("token exchange = %d: %s", status, tokenBody)
 	}

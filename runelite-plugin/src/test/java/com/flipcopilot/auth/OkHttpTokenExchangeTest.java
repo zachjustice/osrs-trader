@@ -142,7 +142,7 @@ public class OkHttpTokenExchangeTest
 		assertEquals("/api/auth/token", request.path);
 		assertNull(request.query);
 		assertTrue(request.headers.get("Content-Type").get(0).startsWith("application/x-www-form-urlencoded"));
-		assertEquals("grant_type=authorization_code&client_id=flip-runelite&code=the-code"
+		assertEquals("grant_type=authorization_code&client_id=flip-runelite-persistent&code=the-code"
 			+ "&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&code_verifier=the-verifier-value", request.body);
 	}
 

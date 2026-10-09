@@ -473,6 +473,7 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"expires_at_ms", "INTEGER", 1, 0},
 		{"revoked_at_ms", "INTEGER", 0, 0},
 		{"revoke_reason", "TEXT", 0, 0},
+		{"client_id", "TEXT", 1, 0},
 	},
 	"plugin_access_tokens": {
 		{"token_hash", "TEXT", 1, 1},

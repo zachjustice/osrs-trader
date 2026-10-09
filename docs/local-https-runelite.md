@@ -124,6 +124,18 @@ replacing a version's key, or an unreadable file makes refreshes that need it
 answer `503 temporarily_unavailable`; the Plugin keeps its saved connection
 and retries, and nothing is revoked. Restore the file and they recover.
 
+The persistent Plugin requests one-hour access when you Connect. It keeps the
+refresh credential privately and renews after restart, sleep, or access
+expiry. Each successful new rotation moves the idle deadline to at most 30
+days ahead, subject to 90 days from approval. A lost committed response can
+be recovered with the saved request ID for at most 24 hours. At either session
+limit, or after an unrecoverable interrupted operation, the card says
+**Reconnect required** and asks for a new Browser approval. Installed older
+clients using `flip-runelite` keep their 12-hour access until they upgrade;
+upgrading does not change an existing family's lifetime. Log out removes the
+shared saved connection and asks the server to revoke the family. If offline,
+check the website's Linked devices and revoke it there.
+
 Check the port is yours first (`lsof -nP -iTCP:8443 -sTCP:LISTEN`): another
 process already listening makes the server fail to bind, and a client may then
 talk to that process instead.
@@ -257,6 +269,18 @@ kept: check again once the server answers.
 A second RuneLite started from the same RuneLite folder shares that connection:
 it reconnects silently on start, with no second approval and no new Linked
 device, and neither client signs the other out by renewing.
+
+For a real RuneLite smoke test, use a temporary Account and inspect the
+connection card and website Linked devices after each step: Connect and read
+personal data; close and reopen RuneLite; open a second process from the same
+RuneLite folder; leave it asleep past one hour and resume; stop and restart
+`flip web`; then Log out and confirm both processes lose personal access.
+Repeat with a temporary network outage and verify the card reports the
+temporary failure, keeps the saved connection, and resumes without Browser
+approval. Revoke the Linked device on the website and confirm **Reconnect
+required**. Check that no access or refresh credential appears in RuneLite
+configuration, logs, or a diagnostic export. A code test cannot substitute
+for this operator-run client check on each supported OS.
 
 ## 6. Verify and diagnose
 

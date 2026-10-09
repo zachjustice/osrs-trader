@@ -1,7 +1,8 @@
 package web
 
 // authorize_api.go is issue #89's GET /api/auth/authorize: the fixed public
-// client `flip-runelite`'s Authorization Code + S256 PKCE entry point,
+// clients `flip-runelite` and `flip-runelite-persistent`'s Authorization
+// Code + S256 PKCE entry point,
 // opened by the RuneLite Plugin's external-browser navigation
 // (docs: issue #6's product decision, "loopback PKCE").
 //
@@ -91,7 +92,7 @@ const authorizeInvalidRequestDetail = "The authorization request is invalid."
 // @Tags         auth
 // @Produce      json
 // @Param        response_type          query  string  true   "must be the literal value code"
-// @Param        client_id              query  string  true   "must be the fixed public client id flip-runelite"
+// @Param        client_id              query  string  true   "flip-runelite or flip-runelite-persistent"
 // @Param        redirect_uri           query  string  true   "exact numeric loopback URI with the fixed callback path"
 // @Param        code_challenge         query  string  true   "S256 challenge, base64url(SHA-256(verifier))"
 // @Param        code_challenge_method  query  string  true   "must be the literal value S256"
@@ -123,7 +124,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_request", `response_type must be "code".`)
 		return
 	}
-	if values.Get("client_id") != journal.PluginClientID {
+	if !journal.ValidPluginClientID(values.Get("client_id")) {
 		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_request", "client_id is not recognized.")
 		return
 	}
