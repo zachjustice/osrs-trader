@@ -130,7 +130,13 @@ const OfflineAPIBase = "http://127.0.0.1:1"
 // creates one, see docs/architecture.md) are cleaned up automatically.
 func (w *Workdir) StartWeb(t *testing.T, env map[string]string) *WebProcess {
 	t.Helper()
-	addr := FreeLoopbackAddr(t)
+	return w.StartWebAt(t, FreeLoopbackAddr(t), env)
+}
+
+// StartWebAt restarts a compiled server on the same loopback origin, so a
+// Plugin's origin-bound private connection survives the process restart.
+func (w *Workdir) StartWebAt(t *testing.T, addr string, env map[string]string) *WebProcess {
+	t.Helper()
 	full := ValidWebEnv(t, w.Dir, addr)
 	for k, v := range env {
 		full[k] = v
