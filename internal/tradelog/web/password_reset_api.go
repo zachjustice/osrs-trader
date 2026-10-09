@@ -106,9 +106,8 @@ func (r *resetPasswordWire) UnmarshalJSON(data []byte) error {
 	})
 }
 
-// maxPasswordResetRequestBodyBytes is a per-route cap far smaller than
-// maxRequestBody, like maxEmailChangeBodyBytes: this body is one short
-// string.
+// maxPasswordResetRequestBodyBytes is a small per-route cap, like
+// maxEmailChangeBodyBytes: this body is one short string.
 const maxPasswordResetRequestBodyBytes = 4 << 10
 
 // maxPasswordResetBodyBytes bounds the redemption body. Unlike

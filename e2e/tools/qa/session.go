@@ -16,8 +16,8 @@ package main
 //   - It configures nothing the production path does not. The binary is the
 //     compiled `flip web`, the certificate is a real one, the FLIP_WEB_*
 //     environment is complete and validated by the binary itself, and
-//     FLIP_WEB_LOCAL_USER_ID is explicitly cleared so an inherited value can
-//     never quietly turn a QA run into the insecure loopback adapter.
+//     FLIP_WEB_LOCAL_USER_ID, a retired setting the binary refuses, is
+//     explicitly cleared so an inherited value cannot fail the QA run.
 //   - It owns a disposable journal. The server runs with its working
 //     directory inside a throwaway workdir, so `data/journal.db` resolves
 //     there and the operator's real record is never opened, let alone
@@ -314,8 +314,8 @@ func startSession(opts options) (*session, error) {
 // the capture server's FLIP_MAIL_*.
 //
 // Three inherited variables are deliberately overwritten rather than passed
-// through. FLIP_WEB_LOCAL_USER_ID would replace the whole production server
-// with the insecure loopback adapter. FLIP_NOW would freeze the clock, and a
+// through. FLIP_WEB_LOCAL_USER_ID is a retired setting that makes `flip web`
+// refuse to start. FLIP_NOW would freeze the clock, and a
 // QA run's action tokens and session expiries have to move. FLIP_WEB_ADDR and
 // its siblings would point the server at somebody else's deployment
 // configuration instead of this session's.

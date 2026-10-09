@@ -205,7 +205,6 @@ func newRecFixture(t *testing.T) *recFixture {
 		Market:      market,
 		Logger:      log.New(&logs, "", 0),
 		GitSHA:      "test-sha",
-		Semantics:   14,
 	})
 	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
 	nowMs := &atomic.Int64{}

@@ -10,7 +10,7 @@ package e2e
 // itself out with no CSRF token at all, and that a Browser session managing
 // that same Account's sessions/devices sees and revokes it through the real
 // route registry and canonical-origin boundary, against a process with no
-// configured Config.UserID to fall back to.
+// server-wide owner to fall back to.
 
 import (
 	"encoding/json"

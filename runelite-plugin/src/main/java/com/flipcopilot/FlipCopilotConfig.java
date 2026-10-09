@@ -18,41 +18,19 @@ public interface FlipCopilotConfig extends Config
 	String SERVER_ORIGIN_KEY = "serverOrigin";
 
 	/**
-	 * The shared server to connect this RuneLite to. Empty keeps today's local
-	 * mode on Server host and Server port, unchanged; personal features move
-	 * onto a connected session in later releases.
+	 * The server to connect this RuneLite to. Empty leaves the Sidebar
+	 * disconnected: every feature that reads or writes the Account needs a
+	 * connected session on this origin.
 	 */
 	@ConfigItem(
 		keyName = SERVER_ORIGIN_KEY,
 		name = "Server address",
-		description = "Leave empty to use Server host and port. Otherwise https://your-server, or http://127.0.0.1:port for development",
-		position = -1
+		description = "https://your-server, or http://127.0.0.1:port for development. Empty leaves the plugin disconnected",
+		position = 0
 	)
 	default String serverOrigin()
 	{
 		return "";
-	}
-
-	@ConfigItem(
-		keyName = "serverHost",
-		name = "Server host",
-		description = "Host that `flip web` is listening on",
-		position = 0
-	)
-	default String serverHost()
-	{
-		return "127.0.0.1";
-	}
-
-	@ConfigItem(
-		keyName = "serverPort",
-		name = "Server port",
-		description = "Port that `flip web` is listening on",
-		position = 1
-	)
-	default int serverPort()
-	{
-		return 8000;
 	}
 
 	@ConfigItem(

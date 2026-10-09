@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -77,7 +78,7 @@ public final class EvidenceDelivery
 	private static final Logger log = LoggerFactory.getLogger(EvidenceDelivery.class);
 
 	/** One pass on every UTC boundary of this length, the Offer Tracker's cadence. */
-	public static final long CADENCE_MS = OfferTracker.OBSERVATION_GRID_MS;
+	public static final long CADENCE_MS = TimeUnit.MINUTES.toMillis(5);
 	/** A pass starts no batch after this long, and a request in flight is abandoned by then. */
 	public static final long PASS_BUDGET_MS = 20_000;
 	/** A request with no answer by then is treated as lost; its events stay queued. */

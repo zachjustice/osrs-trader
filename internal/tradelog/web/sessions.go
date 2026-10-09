@@ -83,8 +83,8 @@ func newSessionManager(store scs.Store) *scs.SessionManager {
 
 // sessionStore adapts internal/journal's unscoped Sessions repository into
 // scs.Store and scs.CtxStore. journal() is late-bound (a func, not a field)
-// because it must open the SAME lazily-opened pool journalHandle uses (see
-// Server.rawJournal) -- constructing this adapter happens once in NewServer,
+// because it must open the SAME lazily-opened pool the personal repositories
+// use (see Server.rawJournal) -- constructing this adapter happens once in NewServer,
 // before any journal.db access has been attempted.
 type sessionStore struct {
 	journal func() (*journal.Journal, error)

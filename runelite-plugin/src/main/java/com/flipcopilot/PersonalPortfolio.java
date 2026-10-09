@@ -26,8 +26,7 @@ import org.slf4j.LoggerFactory;
  * /api/last-buy/{item_id}} for the Trade card's "Last buy" row and the
  * sell-side break-even highlighting, and {@code GET /api/flips} for the Stats
  * card. Both carry the session bearer and nothing that names an owner. Tax
- * configuration is public and never goes through here. Local mode (no Server
- * address) never reaches this class.
+ * configuration is public and never goes through here.
  *
  * <b>Last buys.</b> {@link #lastBuy} answers from the cache and never blocks;
  * an item not yet known is asked for once (identical requests in flight are

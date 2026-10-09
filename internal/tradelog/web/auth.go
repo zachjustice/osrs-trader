@@ -186,9 +186,9 @@ type loginResponse struct {
 	User userJSON `json:"user"`
 }
 
-// maxLoginBodyBytes is independent of and much smaller than maxRequestBody:
-// a login body is two short strings, so a generous-but-small cap keeps an
-// oversized body from reaching decode/credential work at all.
+// maxLoginBodyBytes is a small per-route cap: a login body is two short
+// strings, so a generous-but-small cap keeps an oversized body from reaching
+// decode/credential work at all.
 const maxLoginBodyBytes = 4 << 10
 
 // @Summary      Log in with email and password

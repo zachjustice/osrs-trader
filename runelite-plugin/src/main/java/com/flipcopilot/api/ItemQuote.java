@@ -77,7 +77,7 @@ public class ItemQuote
 	@SerializedName("remaining_buy_limit")
 	private int remainingBuyLimit;
 
-	/** For Gson, which builds the loopback transport's answer field by field. */
+	/** For Gson, which builds the answer field by field. */
 	private ItemQuote()
 	{
 	}

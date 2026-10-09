@@ -18,11 +18,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Durable local queue for irreplaceable offer observations. It is separate
- * from both {@code trades.json} and {@code trades.wal.jsonl}: ordinary offer
- * snapshot compaction cannot clear observations that the server has not
- * acknowledged. Every line contains the event and the parent offer needed to
- * commit it in one server transaction.
+ * Durable local queue for irreplaceable offer observations, one file per
+ * partition (see {@link PartitionedOfferEvidence}). Every line contains the
+ * event and the parent offer needed to commit it in one server transaction.
  *
  * Every file operation holds {@link #LOCK}, shared by all instances: the
  * client thread performs durability-critical appends while a delivery thread,
@@ -35,21 +33,9 @@ import java.util.Set;
  */
 public class OfferObservationOutbox
 {
-	private static final String OUTBOX_FILE_NAME = "offer-observations.outbox.jsonl";
-	private static final String DEAD_LETTER_FILE_NAME = "offer-observations.dead-letter.jsonl";
 	/** Held by every queue file operation, and by a recorder across an append and its sequence checkpoint. */
 	static final Object LOCK = new Object();
 	private final Gson gson = new Gson();
-
-	public static Path defaultPath()
-	{
-		return OfferHistoryFile.runeliteDir().resolve(OUTBOX_FILE_NAME);
-	}
-
-	public static Path defaultDeadLetterPath()
-	{
-		return OfferHistoryFile.runeliteDir().resolve(DEAD_LETTER_FILE_NAME);
-	}
 
 	/** Appends and fsyncs an event before any batch can include it. */
 	public void append(Path path, PendingEvent event) throws IOException
@@ -188,26 +174,6 @@ public class OfferObservationOutbox
 				}
 			}
 			rewrite(path, remaining);
-		}
-	}
-
-	/** Writes the complete rejected event and reason before the caller removes it from the outbox. */
-	public void appendDeadLetter(Path path, PendingEvent event, String reason) throws IOException
-	{
-		synchronized (LOCK)
-		{
-			appendLine(path, gson.toJson(new DeadLetter(event, reason)));
-		}
-	}
-
-	/** The same complete record, stamped with when this device gave up on the event, for audit. */
-	public void appendDeadLetter(Path path, PendingEvent event, String reason, long deadLetteredAtMs) throws IOException
-	{
-		DeadLetter letter = new DeadLetter(event, reason);
-		letter.deadLetteredAtMs = deadLetteredAtMs;
-		synchronized (LOCK)
-		{
-			appendLine(path, gson.toJson(letter));
 		}
 	}
 
@@ -417,9 +383,9 @@ public class OfferObservationOutbox
 	 * transport sends the event unchanged or leaves it queued, and the queue
 	 * file is only ever appended to or filtered, never edited in place.
 	 *
-	 * {@code linkedDeviceId} is null for an event queued before the plugin had
-	 * a Linked device (the loopback workflow). Such a line still loads and
-	 * keeps its null; it is not relabelled with whichever device logs in next.
+	 * {@code linkedDeviceId} may be null on a line written by an older build.
+	 * Such a line still loads and keeps its null; it is not relabelled with
+	 * whichever device logs in next.
 	 */
 	public static class PendingEvent
 	{
@@ -457,15 +423,10 @@ public class OfferObservationOutbox
 		@SerializedName("dead_lettered_at_ms")
 		public Long deadLetteredAtMs;
 
-		DeadLetter(PendingEvent event, String reason)
+		DeadLetter(PendingEvent event, String reason, long deadLetteredAtMs)
 		{
 			this.event = event;
 			this.reason = reason;
-		}
-
-		DeadLetter(PendingEvent event, String reason, long deadLetteredAtMs)
-		{
-			this(event, reason);
 			this.deadLetteredAtMs = deadLetteredAtMs;
 		}
 	}

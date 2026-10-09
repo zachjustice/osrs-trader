@@ -186,8 +186,8 @@ type Tick struct {
 //
 // A tick is a moment and not a Recommendation because several Recommendations legitimately share
 // one created_at_ms: `flip web`'s scheduler scores each trade-horizon tier
-// off ONE snapshot and journals all of them at that single instant (see
-// internal/tradelog/web's RunPipelineTick). The old schema could not say
+// off ONE snapshot and journals all of them at that single instant (as the
+// removed local-mode scheduler did). The old schema could not say
 // that -- Recommendation ids were unix seconds, so each tier had to be nudged to its
 // own second -- and the rest of this package still assumes what that nudge
 // faked: panel.ByTick and validate both key candidates by Tick.RunTS, so

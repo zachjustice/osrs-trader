@@ -44,9 +44,9 @@ type updateProfileResponse struct {
 	User userJSON `json:"user"`
 }
 
-// maxProfileBodyBytes is a per-route cap far smaller than maxRequestBody,
-// exactly like maxLoginBodyBytes and maxOverrideBodyBytes: this route's
-// entire grammar is one short string field.
+// maxProfileBodyBytes is a small per-route cap, exactly like
+// maxLoginBodyBytes and maxOverrideBodyBytes: this route's entire grammar is
+// one short string field.
 const maxProfileBodyBytes = 4 << 10
 
 // profileBodyMalformedDetail is the 422 detail shared by every shape of

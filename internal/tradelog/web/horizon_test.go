@@ -9,63 +9,40 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // A trade-horizon tier is the deadline an item was priced against, and two
-// tiers are two different questions asked of the same market -- so a caller
-// served the wrong one gets numbers that look right and answer something
-// else. These tests pin which tier a request resolves to, and pin that an
-// unconfigured tier is refused rather than snapped to a neighbour.
-//
-// fakeHooks deliberately scores every tier identically (it exists to
-// exercise the server's tier bookkeeping), so these use their own hooks that
-// give each tier a distinct item. That item id is the whole signal: it says
-// which tier's cached set the response was actually allocated from.
+// tiers are two different questions asked of the same market, so a Market
+// Snapshot published for one tier must hold that tier's own scored set. The
+// fake Market gives each tier a distinct item; that item id is the whole
+// signal, saying which tier's set a Snapshot actually holds.
 
 // tierItems maps a tier (minutes) to the item id its scored set holds.
 var tierItems = map[int]int64{30: 30_001, 60: 60_001, 240: 240_001, 480: 480_001}
 
-// tierHooks scores a different item per tier, so a response's item id names
-// the tier it came from.
-type tierHooks struct{}
+// tierMarket scores a different item per tier.
+type tierMarket struct{}
 
-func (tierHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
-	out := make(map[int]*snapshot.Snapshot, len(tiers))
+func (tierMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+	out := make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
 		ev := makeEval(tierItems[tier], "Tier item", 18_000, 145, 149, 100)
 		measured := []evaluate.PrefilterMeasurement{{ID: ev.Item.ID, Name: ev.Item.Name, Limit: ev.Item.Limit, Hours: []evaluate.HourMeasurement{{Fixed: true, Vol: 10000, EdgeFlow: 100000, NetMargin: 1}}}}
-		out[tier] = snapshot.New(tier, int64(clock.Now()*1000), measured, []evaluate.Evaluation{ev})
+		out = append(out, snapshot.New(tier, int64(clock.Now()*1000), measured, []evaluate.Evaluation{ev}))
 	}
 	return out, nil
 }
 
-// LiveRemaining reports room for every tier's one item, so a response that
-// is empty means the tier resolved wrong -- never that allocation ran out.
-func (tierHooks) LiveRemaining(ctx context.Context, _ *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
-	return 50_000_000, 8, LiveRemainingSummary{RecentBuys: map[int64]int64{}}, nil
-}
+func (tierMarket) EvaluateItem(context.Context, int64, int) (*ItemScore, error) { return nil, nil }
 
-func (tierHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
-	return nil, nil
-}
-
-// tieredServer is a ticked server over the shipped four-tier config, so
-// every configured tier has a distinct cached set to be resolved to.
-func tieredServer(t *testing.T) (*Server, *config.Config) {
-	t.Helper()
+func TestMarketTickPublishesPerTierScoredSet(t *testing.T) {
 	cfg := config.Default()
 	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, tierHooks{}, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
+	s := newTestServer(t, tierMarket{}, &cfg)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatalf("RunMarketTick: %v", err)
 	}
-	return s, &cfg
-}
-
-func TestPipelineTickPublishesPerTierScoredSet(t *testing.T) {
-	s, cfg := tieredServer(t)
 	for _, tier := range cfg.TradeHorizonMinutes {
 		snap, err := s.snapshots.Lookup(tier)
 		if err != nil {

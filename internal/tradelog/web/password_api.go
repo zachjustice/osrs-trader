@@ -79,8 +79,8 @@ func (r *changePasswordWire) UnmarshalJSON(data []byte) error {
 	})
 }
 
-// maxChangePasswordBodyBytes is a per-route cap far smaller than
-// maxRequestBody, like maxLoginBodyBytes and maxProfileBodyBytes -- but four
+// maxChangePasswordBodyBytes is a small per-route cap, like
+// maxLoginBodyBytes and maxProfileBodyBytes -- but four
 // times theirs, because this is the only route carrying TWO values bounded by
 // auth.MaxPasswordBytes (1024 bytes each) rather than one short string. A
 // password is accepted byte for byte, and encoding/json may spend six

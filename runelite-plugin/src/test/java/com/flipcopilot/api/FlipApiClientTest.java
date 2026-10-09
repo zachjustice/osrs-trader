@@ -6,7 +6,6 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.offers.OfferObservation;
 import com.google.gson.Gson;
 import com.sun.net.httpserver.HttpServer;
@@ -25,10 +24,8 @@ import org.junit.Before;
 import org.junit.Test;
 
 /**
- * Exercises the wire contracts rather than a pusher stub: the loopback
- * observation acknowledgement the running plugin uses today, and the
- * authenticated Offer upload, Observation batch and slot-read transport in
- * isolation.
+ * Exercises the wire contracts rather than a delivery stub: the authenticated
+ * Offer upload, Observation batch and slot-read transport in isolation.
  */
 public class FlipApiClientTest
 {
@@ -66,21 +63,7 @@ public class FlipApiClientTest
 		});
 		server.start();
 		httpClient = new OkHttpClient();
-		int port = server.getAddress().getPort();
-		apiClient = new FlipApiClient(httpClient, new Gson(), new FlipCopilotConfig()
-		{
-			@Override
-			public String serverHost()
-			{
-				return "127.0.0.1";
-			}
-
-			@Override
-			public int serverPort()
-			{
-				return port;
-			}
-		});
+		apiClient = new FlipApiClient(httpClient, new Gson());
 	}
 
 	@After
@@ -96,79 +79,6 @@ public class FlipApiClientTest
 			httpClient.connectionPool().evictAll();
 		}
 	}
-
-	private String recommendationsQuery(Integer freeSlots) throws Exception
-	{
-		responseBody.set("{\"items\":[],\"remaining_slots\":0}");
-		CountDownLatch done = new CountDownLatch(1);
-		apiClient.fetchRecommendations(1000, 60, Collections.emptySet(), Collections.emptySet(),
-			freeSlots, new FlipApiClient.RecommendationsCallback()
-			{
-				@Override
-				public void onSuccess(LiveShortlist recommendations)
-				{
-					done.countDown();
-				}
-
-				@Override
-				public void onFailure(IOException e)
-				{
-					done.countDown();
-				}
-			});
-		assertTrue("timed out waiting for HTTP callback", done.await(5, TimeUnit.SECONDS));
-		return requestUri.get();
-	}
-
-	@Test
-	public void recommendationsRequestCarriesTheClientsFreeSlotCount() throws Exception
-	{
-		for (int free : new int[] {0, 3, 8})
-		{
-			assertTrue(recommendationsQuery(free).contains("&slots=" + free));
-		}
-	}
-
-	@Test
-	public void recommendationsRequestOmitsSlotsWhenUnknown() throws Exception
-	{
-		assertFalse(recommendationsQuery(null).contains("slots="));
-	}
-
-	@Test
-	public void validAcknowledgementUsesTheObservationEndpointAndPreservesResponse() throws Exception
-	{
-		responseBody.set("{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],\"rejected_events\":[]}");
-
-		Result result = call(batch());
-
-		assertNull(result.failure);
-		assertNotNull(result.success);
-		assertEquals("batch-1", result.success.batchId);
-		assertEquals("event-1", result.success.acknowledgedEventIds.get(0));
-		assertTrue(requestBody.get().contains("\"batch_id\":\"batch-1\""));
-		assertTrue(requestBody.get().contains("\"observations\""));
-		assertEquals("/api/offer-observations", requestUri.get());
-		assertNull("the loopback transport never sends a credential", requestAuthorization.get());
-	}
-
-	@Test
-	public void invalidAcknowledgementsAreReportedAsFailures() throws Exception
-	{
-		for (String invalid : new String[]{
-			"{\"batch_id\":\"different\",\"acknowledged_event_ids\":[],\"rejected_events\":[]}",
-			"{not json",
-			"{\"batch_id\":\"batch-1\"}",
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[],\"rejected_events\":[{\"event_id\":\"event-1\"}]}"
-		})
-		{
-			responseBody.set(invalid);
-			Result result = call(batch());
-			assertNull("invalid response must not be accepted: " + invalid, result.success);
-			assertNotNull("invalid response must fail: " + invalid, result.failure);
-		}
-	}
-
 
 	// -- authenticated transport ------------------------------------------------
 
@@ -320,18 +230,6 @@ public class FlipApiClientTest
 			"qty_filled", "qty_total", "slot", "state", "completed_at_ms", "posted_at_ms"), parent.keySet());
 		assertTrue(parent.get("completed_at_ms").isJsonNull());
 		assertTrue(parent.get("posted_at_ms").isJsonNull());
-	}
-
-	@Test
-	public void loopbackParentOmitsOriginButKeepsExplicitNulls()
-	{
-		OfferObservation.ParentOffer queued = parent("offer-1");
-		queued.slot = null;
-		com.google.gson.JsonObject sent = new Gson().toJsonTree(queued.withoutOrigin()).getAsJsonObject();
-		assertFalse(sent.has("origin"));
-		assertFalse(sent.has("spent"));
-		assertTrue(sent.get("slot").isJsonNull());
-		assertEquals("posted", queued.origin);
 	}
 
 	@Test
@@ -636,30 +534,6 @@ public class FlipApiClientTest
 		event.kind = "posted";
 		batch.observations.add(event);
 		return batch;
-	}
-
-	private Result call(OfferObservation.Batch batch) throws InterruptedException
-	{
-		CountDownLatch done = new CountDownLatch(1);
-		Result result = new Result();
-		apiClient.pushOfferObservations(batch, new FlipApiClient.PushOfferObservationsCallback()
-		{
-			@Override
-			public void onSuccess(OfferObservation.BatchResponse response)
-			{
-				result.success = response;
-				done.countDown();
-			}
-
-			@Override
-			public void onFailure(IOException error)
-			{
-				result.failure = error;
-				done.countDown();
-			}
-		});
-		assertTrue("timed out waiting for HTTP callback", done.await(5, TimeUnit.SECONDS));
-		return result;
 	}
 
 	private static class Result

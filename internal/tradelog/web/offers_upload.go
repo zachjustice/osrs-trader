@@ -9,11 +9,9 @@ package web
 //
 // The Account and Linked device that own a write are the Plugin Principal
 // policy.go authorized -- never anything in the body, which carries no owner
-// or device field and is refused if it tries. The loopback compatibility
-// adapter's shipped `[{id,name,offer}]` shape is a different grammar served
-// by handleLegacyPushOffers; it is reachable only when no Plugin Principal
-// authorized the request (the raw Handler() behind InsecureLocalHandler),
-// never through SecureHandler.
+// or device field and is refused if it tries. A request no Plugin Principal
+// authorized is refused outright; the pre-login `[{id,name,offer}]` array
+// shape no longer has a reader.
 
 import (
 	"bytes"
@@ -223,14 +221,13 @@ func (s *Server) takeUploadBudget(w http.ResponseWriter, userID, deviceID string
 	return true
 }
 
-// handlePushOffers serves POST /api/offers. A request a Plugin Principal
-// authorized gets the strict normalized grammar; one with no Plugin
-// Principal (only the loopback adapter's raw Handler) gets the shipped
-// Plugin format.
+// handlePushOffers serves POST /api/offers. Only a request a Plugin Principal
+// authorized is served; the policy layer guarantees that through
+// SecureHandler, and the raw Handler() fails closed here.
 func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	info, ok := pluginAuthFromContext(r.Context())
 	if !ok {
-		s.handleLegacyPushOffers(w, r)
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "Authentication is required.")
 		return
 	}
 	s.handleMergeParents(w, r, info)

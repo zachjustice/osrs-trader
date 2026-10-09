@@ -1,8 +1,7 @@
 package e2e
 
 // Issue #93: the Plugin bearer middleware, driven end to end against the
-// compiled `flip web` binary over real HTTPS, with no --user and no
-// FLIP_WEB_LOCAL_USER_ID set at all -- the ordinary production shape
+// compiled `flip web` binary over real HTTPS, with no --user -- the ordinary production shape
 // (harness.ValidWebEnv). internal/tradelog/web's own httptest suite
 // (plugin_bearer_test.go) already pins the middleware's logic in detail:
 // scope enforcement, the collapsed 401 for every malformed/unknown/expired/
@@ -10,9 +9,9 @@ package e2e
 // effect on the second one). What only a compiled-process test can prove is
 // that the whole chain works with a REAL bearer credential minted through the
 // actual loopback PKCE flow (never hand-seeded) against a process that has
-// no configured Config.UserID to fall back to at all -- so a handler that
-// mistakenly reached for it would fail outright rather than quietly serving
-// the wrong Account.
+// no server-wide owner to fall back to at all -- so a handler that mistakenly
+// reached for one would fail outright rather than quietly serving the wrong
+// Account.
 //
 // Both Accounts hold overlapping item ids and uuids at different prices, the
 // same falsifiability discipline cli_web_offers_test.go uses: a query that
@@ -227,8 +226,8 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 // TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount is issue #93's
 // central route-matrix proof: two Accounts, each with their own genuinely
 // minted Plugin bearer credential, push offers through the SAME running
-// process -- which has NO configured Config.UserID at all (ordinary
-// production shape) -- and each Account's own ledger holds only its own
+// process -- which has no server-wide owner (ordinary production
+// shape) -- and each Account's own ledger holds only its own
 // push.
 func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 	w := seedPreviewWorkdir(t)

@@ -195,9 +195,10 @@ const DefaultConfigPath = "config.yaml"
 // one 14 names, but each served row is one Account's request, filtered by
 // its Personal preferences and sized to the gold and Slots it sent, and
 // repeated polls can share one Market Snapshot -- so its rows grade on their
-// own and are deduplicated into exposures (internal/grade). The legacy
-// local-mode scheduler still stamps this constant. The next scoring change
-// bumps this past 15 and gives served rows a new value as well.
+// own and are deduplicated into exposures (internal/grade). No writer stamps
+// this constant any more; rows already journaled under it keep their stratum.
+// The next scoring change bumps this past 15 and gives served rows a new
+// value as well.
 const scoringSemantics = 14
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)

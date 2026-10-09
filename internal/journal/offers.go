@@ -132,16 +132,15 @@ const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 // and a caller reporting "accepted"/"offers_processed" means "I read and
 // considered this many", not "I changed this many".
 //
-// Its only caller is the loopback adapter's legacy [{id,name,offer}] push
-// (handleLegacyPushOffers); the one-time Offer History File import goes
-// through MergeImported instead.
+// No server route calls it: POST /api/offers merges normalized Parents
+// through MergeParents, and the one-time Offer History File import goes
+// through MergeImported. It remains as the plain single-record upsert that
+// fixtures seed Offers with.
 //
 // The upsert is MONOTONIC, and that is load-bearing rather than defensive.
-// The plugin's records for one uuid arrive at different freshness: its
-// OfferPusher POSTs an offer the moment it reaches a terminal state, while
-// its trades.json snapshot -- which the plugin only rewrites every
-// OfferTracker.COMPACT_EVERY_N_EVENTS (20) events -- is routinely BEHIND
-// what was already pushed, and either can be resent. An unconditional
+// The plugin's records for one uuid arrive at different freshness -- a
+// snapshot can be routinely BEHIND what was already pushed, and either can be
+// resent. An unconditional
 // "SET col = excluded.col" would let a stale record revert a
 // completed offer to its last-compacted state: the flip would vanish from
 // /api/flips, its gold would stay counted as committed, and its units

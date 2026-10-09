@@ -161,10 +161,11 @@ enters only through the run-once `cmd/import-offer-history`.
   their original expiry. Keep the legacy client ID available during rollout;
   removing it requires a separate supported-upgrade decision.
 - **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
-- **`FLIP_WEB_LOCAL_USER_ID` is temporary.** It serves the shipped Plugin over
-  plain loopback HTTP with frozen route copies (`insecure_local_*.go`) and
-  bypasses `SecureHandler` entirely. Delete it once the Plugin uses bearer
-  credentials.
+- **There is no unauthenticated mode.** The loopback local mode and its
+  `FLIP_WEB_LOCAL_USER_ID` switch are gone: `flip web` serves only
+  `SecureHandler`, `LoadSecurityConfig` refuses the old variable at startup
+  (it names it and says it was removed), and the Plugin has one server
+  setting, the origin. With none set the Sidebar shows the disconnected state.
 
 ## Testing strategy
 

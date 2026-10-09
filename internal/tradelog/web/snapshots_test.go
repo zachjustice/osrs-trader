@@ -10,41 +10,36 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
-// snapshotHooks is a pipeline that publishes a Market Snapshot per tier.
-// Each RunPipelineTiers call stamps every tier's Snapshot with the same
-// score time, one millisecond later than the previous call's, so a reader
-// that saw tiers from two ticks would see two different times.
-type snapshotHooks struct {
+// snapshotMarket is a Market that publishes a Market Snapshot per tier.
+// Each ScoreTiers call stamps every tier's Snapshot with the same score time,
+// one millisecond later than the previous call's, so a reader that saw tiers
+// from two ticks would see two different times.
+type snapshotMarket struct {
 	calls   atomic.Int64
 	baseMs  int64
 	fail    atomic.Pointer[error]
-	skipped int // a tier this pipeline produces no Snapshot for; 0 for none
+	skipped int // a tier this market produces no Snapshot for; 0 for none
 }
 
-func (h *snapshotHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
-	if err := h.fail.Load(); err != nil {
+func (m *snapshotMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+	if err := m.fail.Load(); err != nil {
 		return nil, *err
 	}
-	at := h.baseMs + h.calls.Add(1)
+	at := m.baseMs + m.calls.Add(1)
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	out := make(map[int]*snapshot.Snapshot, len(tiers))
-	for _, tier := range tiers {
-		if tier != h.skipped {
-			out[tier] = snapshot.New(tier, at, nil, []evaluate.Evaluation{ev})
+	out := make([]*snapshot.Snapshot, len(tiers))
+	for i, tier := range tiers {
+		if tier != m.skipped {
+			out[i] = snapshot.New(tier, at, nil, []evaluate.Evaluation{ev})
 		}
 	}
 	return out, nil
 }
 
-func (h *snapshotHooks) LiveRemaining(context.Context, *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
-	return 0, 0, LiveRemainingSummary{RecentBuys: map[int64]int64{}}, nil
-}
-
-func (h *snapshotHooks) EvaluateItem(context.Context, string, int) (*evaluate.Evaluation, error) {
+func (m *snapshotMarket) EvaluateItem(context.Context, int64, int) (*ItemScore, error) {
 	return nil, nil
 }
 
@@ -60,14 +55,14 @@ func lookupReason(t *testing.T, s *Server, tier int) snapshot.Reason {
 
 func TestTickPublishesMarketSnapshotForEveryTier(t *testing.T) {
 	cfg := config.Default()
-	hooks := &snapshotHooks{baseMs: int64(clock.Now() * 1000)}
-	s := newTestServer(t, hooks, &cfg)
+	market := &snapshotMarket{baseMs: int64(clock.Now() * 1000)}
+	s := newTestServer(t, market, &cfg)
 
 	if got := lookupReason(t, s, 30); got != snapshot.ReasonNotReady {
 		t.Fatalf("before the first tick: %s, want %s", got, snapshot.ReasonNotReady)
 	}
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatalf("RunMarketTick: %v", err)
 	}
 
 	view := s.snapshots.View()
@@ -85,8 +80,8 @@ func TestTickPublishesMarketSnapshotForEveryTier(t *testing.T) {
 		t.Errorf("unconfigured tier: %s, want %s", got, snapshot.ReasonMissingTier)
 	}
 	boom := errors.New("wiki unreachable")
-	hooks.fail.Store(&boom)
-	if err := s.RunPipelineTick(context.Background()); !errors.Is(err, boom) {
+	market.fail.Store(&boom)
+	if err := s.RunMarketTick(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("failing tick returned %v", err)
 	}
 	if got := lookupReason(t, s, 30); got != snapshot.ReasonSchedulerError {
@@ -97,9 +92,9 @@ func TestTickPublishesMarketSnapshotForEveryTier(t *testing.T) {
 
 func TestTickMissingAnySnapshotIsPartial(t *testing.T) {
 	cfg := config.Default()
-	s := newTestServer(t, &snapshotHooks{baseMs: int64(clock.Now() * 1000), skipped: 240}, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
+	s := newTestServer(t, &snapshotMarket{baseMs: int64(clock.Now() * 1000), skipped: 240}, &cfg)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatalf("RunMarketTick: %v", err)
 	}
 	for _, tier := range cfg.TradeHorizonMinutes {
 		if got := lookupReason(t, s, tier); got != snapshot.ReasonPartialTick {
@@ -112,7 +107,7 @@ func TestTickMissingAnySnapshotIsPartial(t *testing.T) {
 // scheduler ticks while readers look up every tier through one View.
 func TestTickPublicationRacingReadersNeverMixesGenerations(t *testing.T) {
 	cfg := config.Default()
-	s := newTestServer(t, &snapshotHooks{baseMs: int64(clock.Now() * 1000)}, &cfg)
+	s := newTestServer(t, &snapshotMarket{baseMs: int64(clock.Now() * 1000)}, &cfg)
 
 	var stop atomic.Bool
 	var readers sync.WaitGroup
@@ -149,8 +144,8 @@ func TestTickPublicationRacingReadersNeverMixesGenerations(t *testing.T) {
 		go func() {
 			defer ticks.Done()
 			for i := 0; i < 15; i++ {
-				if err := s.RunPipelineTick(context.Background()); err != nil {
-					t.Errorf("RunPipelineTick: %v", err)
+				if err := s.RunMarketTick(context.Background()); err != nil {
+					t.Errorf("RunMarketTick: %v", err)
 				}
 			}
 		}()

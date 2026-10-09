@@ -152,9 +152,10 @@ These are known and deliberately not closed by this feature:
   bearer-authenticated Plugin and comparing its recommendation, Quote, Decision
   and error bodies with the shared golden bodies in
   `runelite-plugin/src/test/resources/contract`, which the Plugin's
-  `PluginDtoContractTest` holds its DTOs to. The local-mode adapter's frozen
-  shapes (`run_id`, seconds-based `generated_at`) are covered by the local-mode
-  e2e tests instead.
+  `PluginDtoContractTest` holds its DTOs to. The old local mode's shapes
+  (`run_id`, seconds-based `generated_at`) are gone with it; the e2e suite
+  checks that the production server answers none of them
+  (`cli_web_local_mode_removed_test.go`).
 - **`--finish-report` can misread a WAL journal.** It can record
   `rolled_back` for a conversion that committed, because it reads the schema
   version through an immutable connection that ignores `-wal` contents.

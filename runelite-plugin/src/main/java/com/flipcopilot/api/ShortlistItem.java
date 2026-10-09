@@ -40,7 +40,7 @@ public class ShortlistItem
 	private Integer instaSell;
 
 	// The operator's own most recent offers for this item, pre-tax -- null if
-	// they've never bought/sold it (per the Offer History File).
+	// they've never bought/sold it (per the server's offer ledger).
 	@SerializedName("last_buy_price")
 	@Nullable
 	private Long lastBuyPrice;

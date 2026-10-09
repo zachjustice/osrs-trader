@@ -100,13 +100,12 @@ func pushOffersAsPlugin(t *testing.T, s *Server, token string, uuid string) *htt
 	return rr
 }
 
-// TestPluginBearerScopesOfferUploadsToTheIssuingAccountNeverConfigUserID is
-// issue #93's central proof: two Accounts, each with their own Plugin bearer
-// credential, push offers through the SAME server -- the third Account
-// s.userID (Config.UserID, testOwnerID here via mustNewServer) never
-// receives either push, and each Account's own Browser session sees only its
-// own uuid, never the other's or Config.UserID's.
-func TestPluginBearerScopesOfferUploadsToTheIssuingAccountNeverConfigUserID(t *testing.T) {
+// TestPluginBearerScopesOfferUploadsToTheIssuingAccount is issue #93's central
+// proof: two Accounts, each with their own Plugin bearer credential, push
+// offers through the SAME server -- a third Account (testOwnerID, which
+// mustNewServer seeds) never receives either push, and each Account's own
+// Browser session sees only its own uuid, never the other's.
+func TestPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 	s := secureTestServer(t)
 	const (
 		bearerOwnerA = auth.UserID("c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1")
@@ -135,8 +134,8 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccountNeverConfigUserID(t *t
 		t.Errorf("B's ledger = %+v, want exactly one row uuid=bob-offer", rowsB)
 	}
 
-	// Config.UserID (testOwnerID) received NEITHER push: a handler that fell
-	// back to journalHandle instead of the caller's Principal would have
+	// The third Account (testOwnerID) received NEITHER push: a handler that
+	// picked an owner of its own instead of the caller's Principal would have
 	// written both pushes here instead.
 	configOwner, err := openJournal(t, s.journalPath).ForUser(testOwnerID)
 	if err != nil {
@@ -147,7 +146,7 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccountNeverConfigUserID(t *t
 		t.Fatalf("AllOffers: %v", err)
 	}
 	if len(offers) != 0 {
-		t.Errorf("Config.UserID's ledger = %+v, want empty -- offer uploads must never fall back to it", offers)
+		t.Errorf("the third Account's ledger = %+v, want empty -- offer uploads must never fall back to it", offers)
 	}
 }
 

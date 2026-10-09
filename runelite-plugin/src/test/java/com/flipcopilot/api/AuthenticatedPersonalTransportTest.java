@@ -36,10 +36,8 @@ import org.junit.Test;
 /**
  * The Plugin's authenticated recommendation, Quote and Decision transport,
  * against the shared fixtures in src/test/resources/contract. The shipped
- * Plugin calls only the recommendation and Decision methods through a session
- * (PersonalRecommendations; the rest still speaks the loopback adapter's
- * contracts until #11), so what is pinned here is the wire: the
- * exact bodies and headers sent, the exact shape accepted, a fresh
+ * Plugin calls only these methods, through a session, so what is pinned here
+ * is the wire: the exact bodies and headers sent, the exact shape accepted, a fresh
  * Idempotency-Key per logical poll reused only to retry that same poll, and
  * what each refusal looks like to the caller.
  */
@@ -63,7 +61,7 @@ public class AuthenticatedPersonalTransportTest
 				return Collections.singletonList(cookie);
 			}
 		}).build();
-		FlipApiClient client = new FlipApiClient(withCookies, new Gson(), null);
+		FlipApiClient client = new FlipApiClient(withCookies, new Gson());
 		reply(200, "{}");
 		reply(200, "{}");
 		CountDownLatch done = new CountDownLatch(2);
@@ -153,7 +151,7 @@ public class AuthenticatedPersonalTransportTest
 		});
 		server.start();
 		httpClient = new OkHttpClient();
-		apiClient = new FlipApiClient(httpClient, new Gson(), null);
+		apiClient = new FlipApiClient(httpClient, new Gson());
 		credential = new PluginCredential("http://127.0.0.1:" + server.getAddress().getPort(), "secret-token", "device-1");
 	}
 
@@ -562,7 +560,7 @@ public class AuthenticatedPersonalTransportTest
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) quote(555, 240, 1, 1).failure).kind());
 
-		// The local-mode quote has none of the authenticated members.
+		// A quote without the authenticated members is not accepted.
 		reply(200, "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"remaining_buy_limit\":1}");
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) quote(555, 240, 1, 1).failure).kind());

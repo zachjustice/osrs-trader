@@ -21,8 +21,8 @@ import javax.swing.JTextField;
 /**
  * The Sidebar's Plugin-session card: which Account and Linked device this
  * installation feeds, and the one control that moves it on (Connect, Cancel,
- * Reconnect, a device choice, or Check again). It is hidden in local mode,
- * where the server-origin setting is empty.
+ * Reconnect, a device choice, or Check again). With no server-origin setting
+ * it says so and offers nothing to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
  * asks the session to talk to the server or the Browser. Its text is short
@@ -98,11 +98,14 @@ public final class ConnectionCard extends JPanel
 	{
 		switch (view.phase())
 		{
-			case LOCAL:
-				return new Content(false, "", "", null, null, null, Collections.emptyList());
 			case INVALID_ORIGIN:
 				return content("Server address not valid", view.originError(), view, List.of());
 			case DISCONNECTED:
+				if (view.origin() == null)
+				{
+					return content("Not connected", "Set the Server address in the plugin settings, then connect.",
+						view, List.of());
+				}
 				return content("Not connected", outcomeOr(view, "Connect this RuneLite to your Account."),
 					view, List.of(Action.CONNECT));
 			case AWAITING_BROWSER:

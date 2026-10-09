@@ -357,7 +357,7 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 			f := newRecFixture(t)
 			f.tick(t)
 			secondServer := mustNewServer(t, Config{
-				JournalPath: f.s.journalPath, UserID: recOwnerA, Cfg: f.s.cfg,
+				JournalPath: f.s.journalPath, Cfg: f.s.cfg,
 				Market: f.market,
 			})
 			secondServer.security = f.s.security

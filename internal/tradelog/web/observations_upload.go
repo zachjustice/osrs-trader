@@ -16,9 +16,7 @@ package web
 // lives on each event_id -- and sent_at_ms is transport metadata that never
 // stands in for an observation's own time.
 //
-// The loopback compatibility adapter's shipped batch grammar is a different
-// one, served by handleLegacyOfferObservations only when no Plugin Principal
-// authorized the request.
+// A request no Plugin Principal authorized is refused outright.
 
 import (
 	"encoding/json"
@@ -239,13 +237,13 @@ func decodeObservationBatch(w http.ResponseWriter, r *http.Request) (batchID str
 	return batchID, parents, records, pending, true
 }
 
-// handleOfferObservations serves POST /api/offer-observations. A request a
-// Plugin Principal authorized gets the strict grammar; one with no Plugin
-// Principal (only the loopback adapter's raw Handler) gets the shipped one.
+// handleOfferObservations serves POST /api/offer-observations. Only a request
+// a Plugin Principal authorized is served; the policy layer guarantees that
+// through SecureHandler, and the raw Handler() fails closed here.
 func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request) {
 	info, ok := pluginAuthFromContext(r.Context())
 	if !ok {
-		s.handleLegacyOfferObservations(w, r)
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "Authentication is required.")
 		return
 	}
 	s.handleMergeObservations(w, r, info)

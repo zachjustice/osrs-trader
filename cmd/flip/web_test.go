@@ -59,34 +59,26 @@ func clearWebSecurityEnv(t *testing.T) {
 	for _, name := range []string{
 		"FLIP_WEB_ADDR", "FLIP_WEB_ORIGIN", "FLIP_WEB_TLS_CERT_FILE", "FLIP_WEB_TLS_KEY_FILE",
 		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_TRUSTED_PROXIES", "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE",
-		localWebUserEnv,
+		"FLIP_WEB_LOCAL_USER_ID",
 	} {
 		t.Setenv(name, "")
 	}
 }
 
-func TestInsecureLocalAddrDefaultsAndRejectsNonLoopback(t *testing.T) {
-	if got, err := insecureLocalAddr(""); err != nil || got != "127.0.0.1:8000" {
-		t.Fatalf("default local address = %q, %v; want 127.0.0.1:8000", got, err)
-	}
-	for _, addr := range []string{"0.0.0.0:8000", "192.0.2.1:8000", "localhost:8000", "not-an-address"} {
-		if _, err := insecureLocalAddr(addr); err == nil {
-			t.Errorf("insecureLocalAddr(%q) succeeded, want loopback-only refusal", addr)
-		}
-	}
-	for _, addr := range []string{"127.0.0.1:8000", "[::1]:8000"} {
-		if got, err := insecureLocalAddr(addr); err != nil || got != addr {
-			t.Errorf("insecureLocalAddr(%q) = %q, %v", addr, got, err)
-		}
-	}
-}
-
-func TestLocalUserEnvSelectsCompatibilityModeBeforeSecurityConfig(t *testing.T) {
+// TestRemovedLocalUserEnvFailsClosed pins that the retired loopback mode is
+// refused, not silently ignored, and that it is refused before `flip web`
+// opens a journal or binds a port.
+func TestRemovedLocalUserEnvFailsClosed(t *testing.T) {
 	clearWebSecurityEnv(t)
-	t.Setenv(localWebUserEnv, "not-a-user-id")
-	err := runWebIn(t, context.Background(), t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "not an account id") {
-		t.Fatalf("local compatibility error = %v, want invalid Account id", err)
+	t.Setenv("FLIP_WEB_LOCAL_USER_ID", "77777777-7777-4777-8777-777777777777")
+	dir := t.TempDir()
+	err := runWebIn(t, context.Background(), dir)
+	if err == nil || !strings.Contains(err.Error(), "FLIP_WEB_LOCAL_USER_ID") || !strings.Contains(err.Error(), "removed") {
+		t.Fatalf("`flip web` with the removed setting = %v, want a fail-closed error naming it", err)
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil || len(entries) != 0 {
+		t.Errorf("a refused `flip web` created %v (%v)", entries, readErr)
 	}
 }
 

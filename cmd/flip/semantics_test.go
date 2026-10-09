@@ -7,7 +7,7 @@ import (
 )
 
 // TestServedSemanticsIsItsOwnStratum pins the numbering scoringSemantics'
-// doc comment promises: the legacy scheduler's value is not served
+// doc comment promises: the value journaled before local mode was removed is not served
 // semantics, and served rows sit above it, so the two never share a
 // calibration stratum and the next scoring change has to move past both.
 func TestServedSemanticsIsItsOwnStratum(t *testing.T) {

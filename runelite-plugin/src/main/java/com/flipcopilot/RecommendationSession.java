@@ -67,8 +67,8 @@ class RecommendationSession
 	private volatile ShortlistItem pinnedItem;
 	private volatile ItemQuote pinnedItemQuote;
 	/**
-	 * Which saved Recommendation (authenticated mode's {@code recommendation_id})
-	 * the pinned item's numbers came from; null in local mode, which has none.
+	 * Which saved Recommendation (its {@code recommendation_id}) the pinned
+	 * item's numbers came from; null until an answer has pinned one.
 	 * A Decision must echo the Recommendation that showed the numbers, and a
 	 * pin that dropped out of the newest answer still shows an older one's.
 	 */
@@ -296,7 +296,7 @@ class RecommendationSession
 		final int sell;
 		final int qty;
 		final double netUnit;
-		/** The saved Recommendation the numbers came from, or null in local mode. */
+		/** The saved Recommendation the numbers came from, or null when none is known. */
 		@Nullable
 		final Long sourceId;
 

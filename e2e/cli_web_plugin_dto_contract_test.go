@@ -323,8 +323,8 @@ func TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads(t *testing.T) {
 // TestWebPluginRefusesTheLegacyShapes: with a valid Plugin credential the
 // authenticated server still serves none of the shipped Plugin's old
 // contracts -- no GET recommendation route, no comma-separated exclusion, no
-// Decision without its id, no run_id for the recommendation id. The local-mode
-// adapter keeps them (cli_web_local_plugin_routes_test.go) until #11.
+// Decision without its id, no run_id for the recommendation id. Local mode,
+// the only server that ever served them, is gone (issue #205).
 func TestWebPluginRefusesTheLegacyShapes(t *testing.T) {
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")

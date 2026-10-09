@@ -7,13 +7,15 @@ realized trading outcomes from it.
 ## Trading record
 
 **Offer History File**:
-The compact current/final snapshot of every Offer observed by the RuneLite
-plugin. It complements, but does not replace, Offer Observations.
+The compact current/final snapshot of every Offer that earlier plugin versions
+wrote beside the plugin's data. Only the one-time import command reads it; the
+current plugin neither reads, writes nor uploads it.
 _Avoid_: trade log, offer log
 
 **Offer Tracker**:
-The plugin component that observes Offers and produces both the Offer History
-File and append-only Offer Observations.
+The plugin component that observes Offers and records append-only Offer
+Observations, once a connected session names the Account, Linked device and
+character they belong to.
 
 **Portfolio**:
 One account's trading record for one RuneScape character and its single active

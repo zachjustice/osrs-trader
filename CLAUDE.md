@@ -27,8 +27,8 @@ Any command touching personal rows (`grade`, `calibrate-fill`, `cmd/profile`,
 `cmd/misses`) takes an explicit `--user` (ids from `bin/flip accounts list`);
 market-only `collect`, `backtest` and `explain` take none. `flip web` takes no
 `--user`: it is configured only by `FLIP_WEB_*` / `FLIP_MAIL_*` and fails closed
-on a missing or malformed setting. `FLIP_WEB_LOCAL_USER_ID` selects a temporary
-loopback-only insecure adapter for the shipped Plugin; keep it on loopback.
+on a missing or malformed setting. The retired `FLIP_WEB_LOCAL_USER_ID` is
+refused at startup rather than ignored; there is no unauthenticated mode.
 
 ## Gotchas
 

@@ -116,6 +116,11 @@ const (
 	envCSRFKey        = "FLIP_WEB_CSRF_KEY"
 	envTrustedProxies = "FLIP_WEB_TRUSTED_PROXIES"
 	envRecoveryKeys   = "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE"
+
+	// envRemovedLocalUser was the unauthenticated loopback mode's selector. It
+	// is refused, not ignored, so a deployment that still sets it learns the
+	// mode is gone instead of assuming it is on.
+	envRemovedLocalUser = "FLIP_WEB_LOCAL_USER_ID"
 )
 
 // securityKeyLen is the required decoded length, in bytes, of
@@ -131,6 +136,11 @@ const securityKeyLen = 32
 // on any missing or malformed setting.
 func LoadSecurityConfig(get func(string) string) (SecurityConfig, error) {
 	cfg := SecurityConfig{}
+
+	if strings.TrimSpace(get(envRemovedLocalUser)) != "" {
+		return SecurityConfig{}, &SecurityConfigError{envRemovedLocalUser,
+			"this setting was removed along with the unauthenticated local RuneLite mode; unset it and connect the Plugin to this server's https origin through the Sidebar"}
+	}
 
 	cfg.Addr = strings.TrimSpace(get(envAddr))
 	if cfg.Addr == "" {

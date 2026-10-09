@@ -61,10 +61,11 @@ const (
 // InsertDecision inserts one `decisions` row, first waiting briefly for its
 // Recommendation to exist within this Account.
 //
-// That wait is not defensive padding; it closes a real ordering race.
-// internal/tradelog/web's RunPipelineTick publishes the live shortlist --
-// and with it, the Recommendation id the plugin will send back on this very call --
-// around the same moment it journals that tick's `recommendations` row. The gap is
+// That wait is not defensive padding; it closed a real ordering race in the
+// removed local-mode scheduler, which published the live shortlist -- and
+// with it, the Recommendation id the plugin would send back on this very
+// call -- around the same moment it journaled that tick's `recommendations`
+// row. The gap is
 // normally a fraction of a millisecond, but it is real, and an operator
 // decision -- or a test -- fast enough can land inside it. A hard INSERT
 // with no wait would reject that decision purely on timing, even though the
