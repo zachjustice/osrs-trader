@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,12 +28,8 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
 	addr := harness.FreeLoopbackAddr(t)
 	proc := w.StartWebAt(t, addr, env)
-	initial := connectPlugin(t, proc, pluginBearerRequest{email: previewMailA, clientID: "flip-runelite-persistent"})
-	if initial.ExpiresIn != 3600 {
-		t.Fatalf("initial access lifetime = %d, want one hour", initial.ExpiresIn)
-	}
-	_, me := meAsPluginE2E(t, proc, initial.AccessToken)
-	device := pluginDeviceIDFromMe(t, me)
+	browser := followingWebClient(t)
+	loginPluginBrowser(t, proc, browser)
 	exchange := filepath.Join(w.Dir, "plugin-integration")
 	if err := os.Mkdir(exchange, 0o700); err != nil {
 		t.Fatal(err)
@@ -40,9 +38,7 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	cmd.Dir = filepath.Join(root, "runelite-plugin")
 	cmd.Env = append(os.Environ(),
 		"FLIP_COMPILED_SESSION_DIR="+exchange,
-		"FLIP_COMPILED_SESSION_ORIGIN="+proc.BaseURL,
-		"FLIP_COMPILED_SESSION_DEVICE="+device,
-		"FLIP_COMPILED_SESSION_REFRESH="+initial.RefreshToken)
+		"FLIP_COMPILED_SESSION_ORIGIN="+proc.BaseURL)
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
@@ -86,40 +82,66 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 		}
 	}
 
+	approveCompiledPluginConnect(t, proc, browser, wait("authorize-1"))
+	signal("approved-1", "")
 	wait("saved")
 	proc.Stop()
 	clock.Set(t, 3600)
 	proc = w.StartWebAt(t, addr, env)
-	signal("restarted", "")
-	pending := strings.Split(strings.TrimSpace(wait("pending")), "\n")
-	if len(pending) != 2 {
-		t.Fatalf("Plugin pending operation has %d fields, want 2", len(pending))
-	}
-	form := refreshTokenForm(pending[0], pending[1])
-	form.Set("client_id", "flip-runelite-persistent")
-	status, body, _ := exchangeToken(t, independentWebClient(t), proc.BaseURL, form)
-	if status != http.StatusOK {
-		t.Fatalf("committed refresh = %d: %s", status, body)
-	}
-	lost := strictTokenAnswer(t, body)
-	if lost.ExpiresIn != 3600 {
-		t.Fatalf("committed refresh lifetime = %d, want one hour", lost.ExpiresIn)
+	signal("restarted-1", "")
+	if pending := strings.TrimSpace(wait("lost")); pending == "" {
+		t.Fatal("Plugin did not retain a pending refresh request ID")
 	}
 	proc.Stop()
 	clock.Set(t, 7200)
 	proc = w.StartWebAt(t, addr, env)
-	signal("committed", lost.RefreshToken)
+	signal("restarted-2", "")
 	loggedOut := strings.TrimSpace(wait("logged-out"))
-	form = refreshTokenForm(loggedOut, newE2ERefreshRequestID(t))
+	form := refreshTokenForm(loggedOut, newE2ERefreshRequestID(t))
 	form.Set("client_id", "flip-runelite-persistent")
-	status, body, _ = exchangeToken(t, independentWebClient(t), proc.BaseURL, form)
+	status, body, _ := exchangeToken(t, independentWebClient(t), proc.BaseURL, form)
 	assertInvalidGrant(t, status, body)
 	signal("revoked", "")
-	replacement := connectPlugin(t, proc, pluginBearerRequest{email: previewMailA, clientID: "flip-runelite-persistent", deviceID: device})
-	_, me = meAsPluginE2E(t, proc, replacement.AccessToken)
-	signal("reconnected", pluginDeviceIDFromMe(t, me)+"\n"+replacement.RefreshToken+"\n")
+	loginPluginBrowser(t, proc, browser)
+	approveCompiledPluginConnect(t, proc, browser, wait("authorize-2"))
+	signal("approved-2", "")
 	wait("done")
 	if err := <-done; err != nil {
 		t.Fatalf("Plugin integration: %v\n%s", err, output.String())
+	}
+}
+
+func loginPluginBrowser(t *testing.T, proc *harness.WebProcess, browser *http.Client) {
+	t.Helper()
+	resp := e2eLoginClient(t, browser, proc.BaseURL, previewMailA, loginFixturePassword)
+	body := readAndClose(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Plugin approval Browser login = %d: %s", resp.StatusCode, body)
+	}
+}
+
+// The Plugin supplies the exact authorization URL and owns the callback
+// listener. Go only plays the signed-in Browser that approves the request.
+func approveCompiledPluginConnect(t *testing.T, proc *harness.WebProcess, browser *http.Client, rawURL string) {
+	t.Helper()
+	opened, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Scheme+"://"+opened.Host != proc.BaseURL || opened.Path != "/api/auth/authorize" || opened.Query().Get("client_id") != "flip-runelite-persistent" {
+		t.Fatalf("unexpected Plugin authorization URL: %s", rawURL)
+	}
+	status, body := authorizeAt(t, browser, proc.BaseURL, opened.RawQuery)
+	if status != http.StatusOK {
+		t.Fatalf("GET Plugin authorization URL = %d: %s", status, body)
+	}
+	var created authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatal(err)
+	}
+	resp := e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
+	captured := readAndClose(t, resp)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(captured, "Return to RuneLite") {
+		t.Fatalf("Plugin callback = %d %q, want the listener success page", resp.StatusCode, captured)
 	}
 }

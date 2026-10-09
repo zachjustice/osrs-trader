@@ -30,6 +30,9 @@ jobs:
               - 'cmd/**'
               - 'internal/**'
               - 'e2e/**'
+              # A Plugin-only change still needs the e2e compiled-server Plugin
+              # integration, which only this job runs.
+              - 'runelite-plugin/**'
               - 'web/**'
               - 'go.mod'
               - 'go.sum'

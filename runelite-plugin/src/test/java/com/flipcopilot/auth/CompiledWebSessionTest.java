@@ -10,6 +10,7 @@ import static org.junit.Assume.assumeTrue;
 
 import com.flipcopilot.auth.SessionView.Outcome;
 import com.flipcopilot.auth.SessionView.Phase;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,12 +19,14 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import okhttp3.OkHttpClient;
+import okhttp3.FormBody;
 import okhttp3.Request;
 import okhttp3.Response;
 import org.junit.Test;
@@ -50,13 +53,20 @@ public class CompiledWebSessionTest
 		hintFile = exchange.resolve("runelite.properties");
 		ServerOrigin target = ServerOrigin.parse(origin);
 		Path privateDir = exchange.resolve("runelite.connections");
-		SavedConnections connections = new SavedConnections(new ConnectionStore(privateDir), new OkHttpTokenRefresh(http),
-			new SecureRandom());
-		assertEquals(SavedConnections.Result.DONE,
-			connections.save(target, null, required("FLIP_COMPILED_SESSION_DEVICE"),
-				required("FLIP_COMPILED_SESSION_REFRESH"), () -> true).result);
+		String device;
+		try (SessionHarness connected = new SessionHarness(hintFile, origin, http))
+		{
+			connected.start();
+			connected.connect();
+			signal("authorize-1", connected.browser.opened.get(0));
+			await("approved-1");
+			device = connected.until(Phase.CONNECTED).deviceId();
+			assertNotNull(device);
+			personalTraffic(connected);
+		}
 		SavedConnection initial = read(privateDir, target);
 		assertNotNull(initial);
+		assertEquals(device, initial.deviceId());
 		assertNull(initial.pendingRequestId());
 		if (PrivateStorage.isPosix(privateDir))
 		{
@@ -65,42 +75,66 @@ public class CompiledWebSessionTest
 				privateDir.resolve(ConnectionStore.key(target) + ".json"))));
 		}
 		signal("saved", "");
-		await("restarted");
+		await("restarted-1");
 
 		// The original access expired at one hour. A new Plugin process must
 		// resume through its saved refresh credential and the real token grant.
+		AtomicBoolean loseNextRefresh = new AtomicBoolean();
+		AtomicReference<AccessToken> committed = new AtomicReference<>();
+		http = lostRefreshResponseClient(loseNextRefresh, committed);
+		String pendingId;
 		try (SessionHarness first = new SessionHarness(hintFile, origin, http))
 		{
 			first.clock.now = TimeUnit.HOURS.toMillis(1);
 			first.start();
-			assertEquals(required("FLIP_COMPILED_SESSION_DEVICE"), first.until(Phase.CONNECTED).deviceId());
+			assertEquals(device, first.until(Phase.CONNECTED).deviceId());
 			assertEquals(Duration.ofSeconds(3540), first.scheduler.delays.get(first.scheduler.delays.size() - 1));
 			assertNotEquals(initial.refreshToken(), first.saved(origin).refreshToken());
 			personalTraffic(first);
-			first.session.shutdown();
-			first.settle();
+
+			// The Plugin writes its own pending ID, sends the refresh, and sees a
+			// network failure only after the compiled server committed its 200.
+			String predecessor = first.saved(origin).refreshToken();
+			loseNextRefresh.set(true);
+			first.session.reportUnauthorized(first.session.authorization());
+			first.until(Phase.UNREACHABLE);
+			SavedConnection pending = first.saved(origin);
+			pendingId = pending.pendingRequestId();
+			assertNotNull(pendingId);
+			assertEquals(predecessor, pending.refreshToken());
+			assertEquals(2, first.refreshes.get());
+			assertFalse(loseNextRefresh.get());
+			assertNotNull("server committed the lost response", committed.get());
+			assertNotEquals(predecessor, committed.get().refreshToken());
 		}
+		signal("lost", pendingId);
+		await("restarted-2");
 
-		// Model a response lost after the server committed: the Plugin has
-		// durably recorded the pending ID, while the Go side sends that exact
-		// operation and discards the server's answer before the next restart.
-		String requestId = randomSecret();
-		SavedConnection pending = new ConnectionStore(privateDir).locked(target, Duration.ofSeconds(5), file -> {
-			SavedConnection saved = file.read();
-			file.write(saved.pending(requestId));
-			return saved;
-		});
-		signal("pending", pending.refreshToken() + "\n" + requestId + "\n");
-		String committedSuccessor = await("committed").trim();
-
-		http = loopbackClient();
+		AtomicReference<String> retriedId = new AtomicReference<>();
+		http = loopbackClient().newBuilder().addInterceptor(chain -> {
+			Request request = chain.request();
+			if (OkHttpTokenExchange.TOKEN_PATH.equals(request.url().encodedPath())
+				&& request.body() instanceof FormBody)
+			{
+				FormBody form = (FormBody) request.body();
+				for (int i = 0; i < form.size(); i++)
+				{
+					if ("refresh_request_id".equals(form.name(i)))
+					{
+						retriedId.compareAndSet(null, form.value(i));
+					}
+				}
+			}
+			return chain.proceed(request);
+		}).build();
 		try (SessionHarness recovered = new SessionHarness(hintFile, origin, http))
 		{
 			recovered.clock.now = TimeUnit.HOURS.toMillis(2);
 			recovered.start();
-			assertEquals(Phase.CONNECTED, recovered.until(Phase.CONNECTED).phase());
+			assertEquals(device, recovered.until(Phase.CONNECTED).deviceId());
+			assertEquals("restart retries the Plugin's durable operation", pendingId, retriedId.get());
 			assertNotEquals("expired recovered access requires a second rotation",
-				committedSuccessor, recovered.saved(origin).refreshToken());
+				committed.get().refreshToken(), recovered.saved(origin).refreshToken());
 			assertNull(recovered.saved(origin).pendingRequestId());
 			personalTraffic(recovered);
 			String logoutCredential = recovered.saved(origin).refreshToken();
@@ -120,20 +154,18 @@ public class CompiledWebSessionTest
 			await("revoked");
 		}
 
-		// A later approval can make personal traffic work again; the logout
-		// tombstone cannot silently resurrect the old connection.
-		String[] replacement = await("reconnected").trim().split("\\n");
-		assertEquals(2, replacement.length);
-		SavedConnections fresh = new SavedConnections(new ConnectionStore(privateDir), new OkHttpTokenRefresh(http),
-			new SecureRandom());
-		assertEquals(SavedConnections.Result.DONE,
-			fresh.save(target, fresh.revision(target), replacement[0], replacement[1], () -> true).result);
+		// Reconnect through the Plugin's listener, exchange and verified save.
 		http = loopbackClient();
 		try (SessionHarness next = new SessionHarness(hintFile, origin, http))
 		{
 			next.clock.now = TimeUnit.HOURS.toMillis(2);
 			next.start();
-			assertEquals(Phase.CONNECTED, next.until(Phase.CONNECTED).phase());
+			assertNull(next.saved(origin));
+			next.connect();
+			signal("authorize-2", next.browser.opened.get(0));
+			await("approved-2");
+			assertEquals(device, next.until(Phase.CONNECTED).deviceId());
+			assertEquals(device, next.saved(origin).deviceId());
 			personalTraffic(next);
 		}
 		signal("done", "");
@@ -173,11 +205,38 @@ public class CompiledWebSessionTest
 		return Files.readString(file, StandardCharsets.UTF_8);
 	}
 
-	private static String randomSecret()
+	/** Forward exactly one Plugin refresh and throw away its committed 200. */
+	private static OkHttpClient lostRefreshResponseClient(AtomicBoolean armed, AtomicReference<AccessToken> committed)
+		throws Exception
 	{
-		byte[] bytes = new byte[32];
-		new SecureRandom().nextBytes(bytes);
-		return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+		return loopbackClient().newBuilder().addInterceptor(chain -> {
+			Request request = chain.request();
+			if (!OkHttpTokenExchange.TOKEN_PATH.equals(request.url().encodedPath())
+				|| !(request.body() instanceof FormBody) || !armed.get())
+			{
+				return chain.proceed(request);
+			}
+			FormBody form = (FormBody) request.body();
+			boolean refresh = false;
+			for (int i = 0; i < form.size(); i++)
+			{
+				refresh |= "grant_type".equals(form.name(i)) && "refresh_token".equals(form.value(i));
+			}
+			if (!refresh || !armed.compareAndSet(true, false))
+			{
+				return chain.proceed(request);
+			}
+			Response response = chain.proceed(request);
+			if (response.code() != 200)
+			{
+				return response;
+			}
+			try (Response ignored = response)
+			{
+				committed.set(OkHttpTokenExchange.parse(response.peekBody(8192).string(), true));
+			}
+			throw new IOException("compiled server committed refresh; response lost to Plugin");
+		}).build();
 	}
 
 	private static String required(String key)
