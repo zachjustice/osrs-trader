@@ -4,9 +4,9 @@ This Vite app builds the pages served by `flip web` at its explicitly
 registered routes. `/login` and `/register` submit to the Account API;
 `/verify-email` redeems the emailed token and can resend it;
 `/forgot-password` and `/reset-password` recover a password; `/reactivate` is a
-static notice that nothing links to. `/authorize` shows a read-only
-preview of a pending RuneLite Plugin connection to a signed-in, verified
-Account. It cannot approve or deny the request. `/` is the recommendation
+static notice that nothing links to. `/authorize` shows a pending
+RuneLite Plugin connection to a signed-in, verified Account, with native
+Approve and Deny forms (see Referrer policy). `/` is the recommendation
 workspace. `/history` is the Account's history: the daily profit and
 cashflow graph, Top Earners and the Flip Log under range and item filters
 (`src/historyFilters.js`, millisecond half-open `start_ms`/`end_ms`, kept in
@@ -20,6 +20,28 @@ timezone app-wide. `/account` is the Account overview with `/account/profile`,
 `/change-email/confirm` redeems the emailed email-change link (it strips the
 fragment token before its first request). `/account/sessions` and
 `/account/devices` list and revoke Browser sessions and Linked devices.
+
+## Referrer policy
+
+Every page is served under `Referrer-Policy: no-referrer`, stated by the
+response header and by the shell's `<meta name="referrer">`, which comes before
+anything the shell loads. `/authorize` is the one exception: its Approve and
+Deny forms are native posts, and under no-referrer a browser sends them with
+`Origin: null`, which the server's CSRF check refuses. `flip web` serves it
+under `same-origin` in both places, rewriting the built shell's one
+no-referrer meta tag; a shell it cannot rewrite exactly (missing, repeated, or
+after a resource) is a 500, never a page whose header and meta disagree. The
+loopback redirect after a decision sets its own no-referrer.
+
+`src/referrerPolicy.js` is the client's copy of that route policy. A
+document's policy is fixed when it loads, so `src/router.js` loads a new
+document for any navigation that crosses the boundary -- sign-in completing
+into `/authorize`, logout, an expired session, or any link out of it --
+keeping push or replace, and stays client-side otherwise. Every history entry
+of a document therefore shares its policy. A load out of `/authorize` first
+switches the page to no-referrer, so the next document never learns the
+request handle. `vite.config.js` applies the same policy to the dev server
+that the browser tests run against.
 
 ## Checks
 

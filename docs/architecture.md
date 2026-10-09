@@ -87,6 +87,10 @@ verifying; personal data needs `VerifiedBrowser`.
 - **Commit, then mail.** An emailed action commits before `Transport.Send`,
   because a sent message cannot be recalled. A failed advisory after a
   committed change is reported, never rolled back.
+- **No referrer, except to decide.** Page shells are `no-referrer` in header
+  and meta; `/authorize` alone is `same-origin` so its native decision posts
+  keep their Origin for the CSRF check. The client crosses that boundary only
+  by loading a document ([`web/README.md`](../web/README.md#referrer-policy)).
 - **The caller never sizes a transaction.** A route that writes without a
   credential validates first, spends a per-address budget, and cleans up in
   bounded batches.

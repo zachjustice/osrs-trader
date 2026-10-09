@@ -630,20 +630,96 @@ func assertSensitiveResponseHeaders(t *testing.T, rr *httptest.ResponseRecorder)
 // shell's meta tag (which overrides the header) must both say same-origin.
 func TestAuthorizeShellKeepsSameOriginReferrer(t *testing.T) {
 	s := securePageTestServer(t)
+	shell := `<!doctype html><head><meta charset="UTF-8" /><meta name="referrer" content="no-referrer" /><script type="module" src="/assets/shell.js"></script></head><div id="root"></div>`
+	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rr := httptest.NewRecorder()
+		s.handlePageShell(rr, secureRequest(method, "/authorize?request_id=x"))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s /authorize = %d: %s", method, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Referrer-Policy"); got != "same-origin" {
+			t.Errorf("%s /authorize Referrer-Policy = %q, want same-origin", method, got)
+		}
+		if method == http.MethodHead {
+			if rr.Body.Len() != 0 {
+				t.Errorf("HEAD /authorize wrote a body: %s", rr.Body.String())
+			}
+			continue
+		}
+		want := strings.Replace(shell, `content="no-referrer"`, `content="same-origin"`, 1)
+		if got := rr.Body.String(); got != want {
+			t.Errorf("/authorize shell = %s, want %s", got, want)
+		}
+	}
+}
+
+// TestOrdinaryPageShellsKeepNoReferrer: every page but /authorize states
+// no-referrer in its header as well as its unchanged meta tag.
+func TestOrdinaryPageShellsKeepNoReferrer(t *testing.T) {
+	s := securePageTestServer(t)
 	shell := `<!doctype html><meta name="referrer" content="no-referrer" /><div id="root"></div>`
 	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rr := httptest.NewRecorder()
-	s.serveAuthorizeShell(rr, secureRequest(http.MethodGet, "/authorize?request_id=x"))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /authorize = %d: %s", rr.Code, rr.Body.String())
+	for _, path := range []string{"/", "/history", "/settings", "/account", "/account/sessions", "/account/devices",
+		"/account/profile", "/account/password", "/account/email", "/login", "/register", "/verify-email",
+		"/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate"} {
+		rr := httptest.NewRecorder()
+		s.handlePageShell(rr, secureRequest(http.MethodGet, path))
+		if rr.Code != http.StatusOK || rr.Body.String() != shell {
+			t.Errorf("GET %s = %d %s, want the shell unchanged", path, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("GET %s Referrer-Policy = %q, want no-referrer", path, got)
+		}
 	}
-	if got := rr.Header().Get("Referrer-Policy"); got != "same-origin" {
-		t.Errorf("/authorize Referrer-Policy = %q, want same-origin", got)
+}
+
+// TestAuthorizeShellFailsClosedOnAnUnusablePolicy: a shell whose policy the
+// server cannot replace exactly once, ahead of every resource it loads, is
+// never served to /authorize -- not with the header contradicting the meta,
+// and not with a resource fetched before the policy applies.
+func TestAuthorizeShellFailsClosedOnAnUnusablePolicy(t *testing.T) {
+	for name, shell := range map[string]string{
+		"missing":        `<!doctype html><div id="root"></div>`,
+		"other policy":   `<!doctype html><meta name="referrer" content="origin" /><div id="root"></div>`,
+		"duplicated":     `<!doctype html><meta name="referrer" content="no-referrer" /><meta name="referrer" content="no-referrer" /><div id="root"></div>`,
+		"second policy":  `<!doctype html><meta name="referrer" content="no-referrer" /><meta name="Referrer" content="unsafe-url" /><div id="root"></div>`,
+		"after a script": `<!doctype html><script src="/assets/shell.js"></script><meta name="referrer" content="no-referrer" /><div id="root"></div>`,
+		"after a link":   `<!doctype html><LINK rel="icon" href="/favicon.svg"><meta name="referrer" content="no-referrer" /><div id="root"></div>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := securePageTestServer(t)
+			if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			s.handlePageShell(rr, secureRequest(http.MethodGet, "/authorize?request_id=x"))
+			if rr.Code != http.StatusInternalServerError {
+				t.Fatalf("/authorize = %d, want 500: %s", rr.Code, rr.Body.String())
+			}
+			if strings.Contains(rr.Body.String(), "root") || rr.Header().Get("Referrer-Policy") == "same-origin" {
+				t.Errorf("/authorize served a shell or same-origin policy: %v %s", rr.Header(), rr.Body.String())
+			}
+		})
 	}
-	body := rr.Body.String()
-	if !strings.Contains(body, `<meta name="referrer" content="same-origin"`) || strings.Contains(body, "no-referrer") {
-		t.Errorf("/authorize shell referrer meta not rewritten: %s", body)
+}
+
+// TestSourceShellStatesItsPolicyBeforeAnythingItLoads holds web/index.html,
+// the shell Vite builds from, to what serveAuthorizeShell rewrites.
+func TestSourceShellStatesItsPolicyBeforeAnythingItLoads(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "web", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten, err := authorizeShell(source)
+	if err != nil {
+		t.Fatalf("web/index.html: %v", err)
+	}
+	if !strings.Contains(string(rewritten), `<meta name="referrer" content="same-origin" />`) {
+		t.Errorf("rewritten shell = %s", rewritten)
 	}
 }

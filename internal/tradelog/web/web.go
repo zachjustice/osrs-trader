@@ -673,15 +673,14 @@ func (s *Server) routes() {
 // authorization previews through authenticated APIs after the page loads.
 // An unsafe return_to is stripped before the login shell is served so client
 // code can never accidentally consume an attacker-controlled destination.
+// Every page but /authorize is served under no-referrer (web/README.md's
+// referrer policy; web/src/referrerPolicy.js is the client's copy).
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/login", "/register", "/verify-email", "/change-email/confirm",
-		"/forgot-password", "/reset-password", "/reactivate":
-		w.Header().Set("Referrer-Policy", "no-referrer")
-	case "/authorize":
+	if r.URL.Path == "/authorize" {
 		s.serveAuthorizeShell(w, r)
 		return
 	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path == "/login" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(values["return_to"]) > 1 ||
@@ -701,21 +700,53 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 // foreign origin. same-origin keeps the real Origin on those POSTs and still
 // sends nothing to another origin; the decision's 303 to the loopback callback
 // sets its own no-referrer. The shell's meta tag overrides the header, so it
-// is rewritten too.
+// is rewritten too, and a shell that cannot be rewritten is not served.
 func (s *Server) serveAuthorizeShell(w http.ResponseWriter, r *http.Request) {
 	shell, err := os.ReadFile(filepath.Join(s.webDist, "index.html"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "This page does not exist.")
 		return
 	}
-	shell = bytes.Replace(shell,
-		[]byte(`<meta name="referrer" content="no-referrer"`),
-		[]byte(`<meta name="referrer" content="same-origin"`), 1)
+	shell, err = authorizeShell(shell)
+	if err != nil {
+		s.logger.Printf("flip web: /authorize shell: %v", err)
+		writeError(w, http.StatusInternalServerError, "This page is unavailable.")
+		return
+	}
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(shell)
 	}
+}
+
+// The built shell's one policy statement, as web/index.html writes it and
+// Vite keeps it, and its /authorize replacement.
+var (
+	shellNoReferrerMeta = []byte(`<meta name="referrer" content="no-referrer" />`)
+	shellSameOriginMeta = []byte(`<meta name="referrer" content="same-origin" />`)
+	shellResourceTags   = []string{"<script", "<link", "<style", "<img", "<iframe", "<object", "<embed", "<base"}
+)
+
+// authorizeShell rewrites the shell's referrer meta to same-origin. It fails
+// unless the shell names a referrer policy exactly once, as no-referrer, and
+// states it before any element that loads a resource: otherwise the header
+// and meta would contradict each other, or a resource would load under the
+// wrong policy.
+func authorizeShell(shell []byte) ([]byte, error) {
+	lower := bytes.ToLower(shell)
+	// The tag says "referrer" twice; any other mention, in any case, could be
+	// a second policy.
+	if bytes.Count(lower, []byte("referrer")) != 2 || bytes.Count(shell, shellNoReferrerMeta) != 1 {
+		return nil, errors.New("the shell does not state no-referrer exactly once")
+	}
+	at := bytes.Index(shell, shellNoReferrerMeta)
+	for _, tag := range shellResourceTags {
+		if i := bytes.Index(lower, []byte(tag)); i >= 0 && i < at {
+			return nil, fmt.Errorf("the shell's %s precedes its referrer policy", tag)
+		}
+	}
+	return bytes.Replace(shell, shellNoReferrerMeta, shellSameOriginMeta, 1), nil
 }
 
 // serveNotFoundShell answers an unknown page navigation (policy.go's
