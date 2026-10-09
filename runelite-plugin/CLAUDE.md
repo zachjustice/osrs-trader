@@ -240,6 +240,26 @@ the invariants. Rules a change must keep:
   earlier on revocation.
   In-process renewal before expiry, after sleep and on a current 401 is in
   `PluginSession`; refresh-only logout belongs to #236.
+- Every RuneLite process of one installation shares the saved connection (#234),
+  each with its own in-memory access credential; a peer's refresh never ends
+  another's, and a new process joins by refresh, never another approval or
+  family. The sibling lock file is never replaced or removed; each operation
+  rereads the file once it holds the lock and runs whole under it. A lock held
+  elsewhere defers the work (`UNREACHABLE`); one that cannot be taken is a
+  storage failure, never an unlocked refresh. Connect reads its baseline
+  revision (`SavedConnections.revision`) on the storage executor before the
+  Browser opens and holds no lock while it is open; it saves before binding,
+  and only if that revision is still current. Otherwise the save is
+  `Result.OBSOLETE`: its own unused server session is ended with its own access
+  credential and the session resumes the newer connection. A device-mismatch
+  cleanup removes only the revision it resumed and rereads a newer one. A
+  connection saved where none is starts at a random revision, so a removed and
+  recreated file never repeats one a peer remembers. Logout tombstones belong
+  to #236. `SharedConnectionTest` drives two sessions over one installation;
+  `CrossProcessConnectionTest` runs real JVMs (`ConnectionPeer`) through
+  simultaneous starts, deaths at each persistence boundary, delayed answers,
+  late approvals, stale cleanup and failed locks; `PrivateStorageTest` holds the
+  Windows ACL and POSIX model choice.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
   `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
   `/api/me` verified the device, is the only writer.

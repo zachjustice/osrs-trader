@@ -719,6 +719,9 @@ public class PluginSessionTest
 		assertTrue("Connect binds nothing on the calling thread", h.bound.isEmpty());
 		assertTrue(h.browser.opened.isEmpty());
 		h.work.runAll();
+		assertTrue("Browser waits for the storage read", h.bound.isEmpty());
+		h.storage.runAll();
+		h.work.runAll();
 		assertFalse(h.bound.isEmpty());
 		assertTrue("the Browser opens on a background hop", h.browser.opened.size() <= 1);
 		h.approve("code");
@@ -726,6 +729,33 @@ public class PluginSessionTest
 
 		assertFalse(h.viewsOnUi.isEmpty());
 		assertFalse("every Sidebar change ran on the ui executor", h.viewsOnUi.contains(false));
+	}
+
+	@Test
+	public void connectPublishesACancellableViewWhileTheBaselineReadIsHeld() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+
+		h.storage.held = true;
+		h.session.connect();
+		h.work.runAll();
+		h.ui.runAll();
+		SessionView waiting = h.last();
+		assertEquals(Phase.AWAITING_BROWSER, waiting.phase());
+		assertNull("the Browser URL waits for the baseline read", waiting.copyableUrl());
+		assertNull("the replaced credential is no longer usable", h.session.authorization());
+		assertTrue("the baseline read remains held", h.storage.queue.size() > 0);
+
+		h.session.cancel();
+		h.work.runAll();
+		h.ui.runAll();
+		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
+		assertEquals(Outcome.CANCELLED, h.last().outcome());
+
+		h.storage.held = false;
+		h.settle();
+		assertTrue("a cancelled attempt never opens the Browser", h.browser.opened.size() == 1);
 	}
 
 	@Test

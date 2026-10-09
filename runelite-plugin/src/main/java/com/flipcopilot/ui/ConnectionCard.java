@@ -106,6 +106,12 @@ public final class ConnectionCard extends JPanel
 				return content("Not connected", outcomeOr(view, "Connect this RuneLite to your Account."),
 					view, List.of(Action.CONNECT));
 			case AWAITING_BROWSER:
+				if (view.copyableUrl() == null)
+				{
+					return new Content(true, "Connecting",
+						"Preparing the secure connection. You can cancel while it starts.", null, null, null,
+						List.of(Action.CANCEL));
+				}
 				return new Content(true, "Approve in your Browser",
 					"If the Browser did not open, copy this link into it.", null, null, view.copyableUrl(),
 					List.of(Action.CANCEL));

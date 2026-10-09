@@ -455,6 +455,10 @@ final class SessionHarness implements AutoCloseable
 	volatile ConnectionStore.Faults faults = ConnectionStore.Faults.NONE;
 	/** Every refresh the session sent. */
 	final AtomicInteger refreshes = new AtomicInteger();
+	/** Lock, write and delete stages and refreshes that ran on the storage executor, in order. */
+	final List<String> onStorage = new CopyOnWriteArrayList<>();
+	/** The same, run anywhere else: blocking file or network work that escaped the storage executor. */
+	final List<String> offStorage = new CopyOnWriteArrayList<>();
 	/** How long a saved-connection operation waits for the lock; replace before {@link #start}. */
 	volatile java.time.Duration lockWait = SavedConnections.LOCK_WAIT;
 	final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
@@ -544,8 +548,12 @@ final class SessionHarness implements AutoCloseable
 		parts.jitter = () -> 0.25;
 		parts.hints = hints;
 		OkHttpTokenRefresh refresh = new OkHttpTokenRefresh(http);
-		parts.connections = new SavedConnections(new ConnectionStore(connectionsDir, null, stage -> faults.at(stage)),
+		parts.connections = new SavedConnections(new ConnectionStore(connectionsDir, null, stage -> {
+			blocking(stage);
+			faults.at(stage);
+		}),
 			(o, credential, requestId) -> {
+				blocking("refresh");
 				refreshes.incrementAndGet();
 				return refresh.refresh(o, credential, requestId);
 			}, new java.security.SecureRandom(), lockWait);
@@ -557,6 +565,11 @@ final class SessionHarness implements AutoCloseable
 		session.configure(origin);
 		settle();
 		return session;
+	}
+
+	private void blocking(String stage)
+	{
+		(storage.running ? onStorage : offStorage).add(stage);
 	}
 
 	PluginSession start()

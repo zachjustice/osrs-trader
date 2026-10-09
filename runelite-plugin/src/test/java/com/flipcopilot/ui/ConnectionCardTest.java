@@ -53,6 +53,16 @@ public class ConnectionCardTest
 	}
 
 	@Test
+	public void pendingApprovalWithoutAUrlSaysItIsStartingAndOffersCancel()
+	{
+		Content content = ConnectionCard.describe(SessionViews.awaiting(null));
+		assertEquals("Connecting", content.title);
+		assertTrue(content.body, content.body.contains("Preparing"));
+		assertNull(content.copyableUrl);
+		assertEquals(List.of(Action.CANCEL), content.actions);
+	}
+
+	@Test
 	public void resumingNeedsNoBrowserAndOffersNoAction()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.RESUMING, Outcome.NONE));

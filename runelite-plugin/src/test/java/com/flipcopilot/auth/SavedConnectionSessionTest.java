@@ -92,7 +92,7 @@ public class SavedConnectionSessionTest
 		SavedConnection saved = h.saved(h.origin());
 		assertNotNull("Connect saved the connection", saved);
 		assertEquals(DEVICE_A, saved.deviceId());
-		assertEquals(1, saved.revision());
+		assertTrue("a fresh connection starts at a random positive revision", saved.revision() >= 1);
 		assertNull(saved.pendingRequestId());
 		assertEquals("the live refresh credential the server issued",
 			h.server.liveRefresh.values().iterator().next(), saved.refreshToken());
@@ -111,6 +111,7 @@ public class SavedConnectionSessionTest
 	{
 		connectAndRestart();
 		String before = h.saved(h.origin()).refreshToken();
+		long revision = h.saved(h.origin()).revision();
 
 		h.start();
 		SessionView view = h.until(Phase.CONNECTED);
@@ -129,7 +130,7 @@ public class SavedConnectionSessionTest
 		SavedConnection after = h.saved(h.origin());
 		assertNotEquals("the replacement is saved", before, after.refreshToken());
 		assertNull("and the pending request is cleared with it", after.pendingRequestId());
-		assertEquals("one write for the pending ID, one for the replacement", 3, after.revision());
+		assertEquals("one write for the pending ID, one for the replacement", revision + 2, after.revision());
 
 		SessionAuthorization auth = h.session.authorization();
 		assertNotNull(auth);
@@ -345,21 +346,25 @@ public class SavedConnectionSessionTest
 	{
 		h.start();
 		h.connect();
+		h.storage.held = true;
 		h.approve("code-1");
-		// Run everything but the storage queue until the session binds.
-		while (h.views.isEmpty() || h.last().phase() != Phase.CONNECTED)
+		// Run everything but the storage queue until the verified Connect queues its save.
+		while (h.storage.queue.isEmpty())
 		{
 			if (!h.work.runNext(Duration.ofSeconds(20)))
 			{
-				throw new AssertionError("never connected");
+				throw new AssertionError("never asked to save");
 			}
 			h.work.runAll();
 			h.ui.runAll();
 		}
+		assertNotEquals("nothing binds before the credential is saved", Phase.CONNECTED, h.last().phase());
 		h.session.logout();
 		h.work.runAll();
+		h.storage.held = false;
 		h.settle();
 		assertNull("a Connect logged out before its save ran is never installed", h.saved(h.origin()));
+		assertNull(h.session.authorization());
 	}
 
 	@Test

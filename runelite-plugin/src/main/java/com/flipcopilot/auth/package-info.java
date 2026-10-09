@@ -47,6 +47,21 @@
  * naming them so the binding survives it. Shutdown keeps the file; Log out removes
  * this process's revision and revokes using the held access credential.
  * Refresh-only logout is owned by #236.</li>
+ * <li>Every RuneLite process of one installation shares that file (#234),
+ * each with its own in-memory access credential; a peer's refresh never ends
+ * another's, and a new process joins by refresh, never another approval or
+ * family. The sibling lock file is never replaced or removed. Every
+ * operation rereads the file once it holds the lock and runs whole under it
+ * (a refresh from pending write to replacement, a Connect's save, a
+ * cleanup); a lock held elsewhere defers the work, and a lock that cannot be
+ * taken is a failure, never an unlocked refresh. A Connect reads its baseline
+ * revision before the Browser opens and holds no lock while it is open. Its
+ * credential is saved only if that revision is still current; otherwise its
+ * own unused server session is ended with its own access credential and the
+ * newer connection is resumed. Cleanup after a refusal or a device mismatch
+ * removes only the revision it attempted and rereads a newer one. File and
+ * network work runs on the storage executor, never the game or Sidebar
+ * thread.</li>
  * <li>An interrupted refresh is recovered, not repeated: a pending
  * {@code refresh_request_id} on disk is resent unchanged until the server
  * answers definitively, and the server returns the same successor for 24

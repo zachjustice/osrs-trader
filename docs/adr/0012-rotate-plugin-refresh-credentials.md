@@ -132,6 +132,13 @@ callbacks from an earlier in-memory generation. Browser interaction does not
 hold the filesystem lock; completion checks that its original revision is
 still current before installing credentials.
 
+An obsolete completion installs nothing. It ends the server session it created
+with that session's own access credential, which can end only its own family,
+and the process resumes the newer saved connection instead. A Connect that
+could not read its original revision treats any saved connection as newer.
+The first revision of a new saved connection is random, so a removed file
+saved again does not repeat a revision another process still holds.
+
 We use a private file for the first release to keep the Java Plugin portable.
 OS credential stores can reduce exposure from copied files and backups and
 remain a possible improvement; they are not dismissed as useless. This choice
