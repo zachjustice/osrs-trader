@@ -747,20 +747,27 @@ func TestBootstrapConcurrentlyLeavesExactlyOneAdministrator(t *testing.T) {
 	// Every contender is held at the transaction boundary until all of them
 	// have reached it, then released together -- so this is a race over the
 	// bootstrap_state transition itself, not over goroutine start order.
-	const contenders = 6
-	var arrived sync.WaitGroup
-	arrived.Add(contenders)
+	// Stay within auth's four hash slots: non-blocking admission can reject
+	// extra contenders before they reach the transaction barrier.
+	const contenders = 4
+	arrived := make(chan struct{}, contenders)
+	returned := make(chan int, contenders)
 	release := make(chan struct{})
-	t.Cleanup(func() { bootstrapStageHook = nil })
+	unblock := sync.OnceFunc(func() { close(release) })
+	var done sync.WaitGroup
+	t.Cleanup(func() {
+		unblock()
+		done.Wait()
+		bootstrapStageHook = nil
+	})
 	bootstrapStageHook = func(s bootstrapStage) error {
 		if s == bootstrapStageBeforeBegin {
-			arrived.Done()
+			arrived <- struct{}{}
 			<-release
 		}
 		return nil
 	}
 
-	var done sync.WaitGroup
 	results := make([]error, contenders)
 	ids := make([]auth.UserID, contenders)
 	for i := range contenders {
@@ -769,12 +776,23 @@ func TestBootstrapConcurrentlyLeavesExactlyOneAdministrator(t *testing.T) {
 			defer done.Done()
 			req := validBootstrapRequest()
 			req.Email = "operator@example.com"
-			res, err := bootstrapRetryingBusy(t, j, req)
+			res, err := j.Accounts().Bootstrap(context.Background(), req)
 			results[i], ids[i] = err, res.UserID
+			returned <- i
 		}()
 	}
-	arrived.Wait()
-	close(release)
+	barrierTimeout := time.NewTimer(15 * time.Second)
+	defer barrierTimeout.Stop()
+	for reached := 0; reached < contenders; reached++ {
+		select {
+		case <-arrived:
+		case i := <-returned:
+			t.Fatalf("bootstrap before-begin barrier: contender %d returned early: %v", i, results[i])
+		case <-barrierTimeout.C:
+			t.Fatalf("bootstrap before-begin barrier: timed out with %d/%d contenders ready", reached, contenders)
+		}
+	}
+	unblock()
 	done.Wait()
 
 	winners := 0
@@ -803,25 +821,6 @@ func TestBootstrapConcurrentlyLeavesExactlyOneAdministrator(t *testing.T) {
 	winner := readSoleUser(t, j.db)
 	if winner.role != string(auth.RoleAdmin) || winner.status != string(auth.StatusPending) {
 		t.Errorf("surviving account = (%s, %s), want (admin, pending)", winner.role, winner.status)
-	}
-}
-
-// bootstrapRetryingBusy retries past auth.ErrPasswordHashBusy, which this
-// test would otherwise hit whenever the number of contenders exceeds
-// internal/auth's hashing-concurrency bound. A contender that never got a
-// hashing slot never reached the transaction, so counting it as a "loser"
-// would quietly weaken the race this test exists to run.
-func bootstrapRetryingBusy(t *testing.T, j *Journal, req accounts.BootstrapRequest) (accounts.BootstrapResult, error) {
-	t.Helper()
-	for attempt := 0; ; attempt++ {
-		res, err := j.Accounts().Bootstrap(context.Background(), req)
-		if !errors.Is(err, auth.ErrPasswordHashBusy) {
-			return res, err
-		}
-		if attempt >= 100 {
-			return res, err
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
