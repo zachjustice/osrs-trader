@@ -124,8 +124,9 @@ public class OfferTracker
 	// staleness to roughly 10 completed flips between compactions.
 	private static final int COMPACT_EVERY_N_EVENTS = 20;
 	// The exit checkpoint's compaction and final push share this, inside the
-	// ten seconds RuneLite waits on ClientShutdown before it exits.
-	private static final Duration EXIT_FLUSH_BUDGET = Duration.ofSeconds(8);
+	// ten seconds RuneLite waits on ClientShutdown before it exits. It limits
+	// waits and whether another phase starts; see flushBeforeExit.
+	static final Duration EXIT_FLUSH_BUDGET = Duration.ofSeconds(8);
 
 	static final long OBSERVATION_GRID_MS = TimeUnit.MINUTES.toMillis(5);
 
@@ -147,6 +148,9 @@ public class OfferTracker
 	Path walPath = OfferHistoryWal.defaultPath();
 	Path sequencePath = OfferObservationSequences.defaultPath();
 	LongSupplier clock = System::currentTimeMillis;
+	// Monotonic source for the exit checkpoint's deadline; tests advance it
+	// instead of sleeping.
+	LongSupplier nanoClock = System::nanoTime;
 
 	// Package-private so tests can seed/inspect it without going through a
 	// real Client via register()/adoptActiveOffers().
@@ -610,6 +614,17 @@ public class OfferTracker
 	 * disable; RuneLite never stops plugins when its window closes, so the
 	 * plugin runs it on ClientShutdown too, on the client thread. Authenticated
 	 * evidence is already durable and waits for the next connected session.
+	 *
+	 * One monotonic deadline ({@link #EXIT_FLUSH_BUDGET}) covers compaction,
+	 * deferred-observation preparation, sequence persistence and delivery, and
+	 * is re-read before each. It limits how long this thread waits and whether
+	 * a further phase starts; it is not an absolute upper bound. A synchronous
+	 * disk operation already underway (the preparation appends, the sequence
+	 * write) runs to completion and can overrun it, and a compaction write that
+	 * outlives the wait is not cancelled -- it keeps running on the executor.
+	 * Once the budget is spent or this thread is interrupted, later phases are
+	 * skipped and unsent evidence stays in the WAL/outbox for the next
+	 * {@link #register}.
 	 */
 	public void flushBeforeExit()
 	{
@@ -624,19 +639,42 @@ public class OfferTracker
 		// after this returns, and a fire-and-forget write handed to the
 		// shared executor is not actually guaranteed to reach disk before
 		// that happens.
-		long deadline = System.nanoTime() + EXIT_FLUSH_BUDGET.toNanos();
+		long deadline = nanoClock.getAsLong() + EXIT_FLUSH_BUDGET.toNanos();
 		compactAndAwait(deadline);
-		if (pusher != null)
+		if (pusher == null)
 		{
-			// Runs where no callback can append meanwhile: after unregister, or
-			// on the client thread. Do not let the pusher's final drain see an
-			// outbox event whose sequence high-water mark was not made durable
-			// first.
-			if (prepareDeferredObservationsOnClient() && persistSequenceGate())
-			{
-				pusher.flushAndAwait(writeExecutor, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-			}
+			return;
 		}
+		// Runs where no callback can append meanwhile: after unregister, or
+		// on the client thread. Do not let the pusher's final drain see an
+		// outbox event whose sequence high-water mark was not made durable
+		// first. Budget is re-read before every phase: a phase that finds none
+		// left is not started, and anything unsent stays in the WAL/outbox
+		// for the next session (nothing is acknowledged, deleted or renumbered).
+		if (!exitBudgetLeft(deadline) || !prepareDeferredObservationsOnClient())
+		{
+			return;
+		}
+		if (!exitBudgetLeft(deadline) || !persistSequenceGate())
+		{
+			return;
+		}
+		if (!exitBudgetLeft(deadline))
+		{
+			return;
+		}
+		pusher.flushAndAwait(writeExecutor, remainingNanos(deadline), TimeUnit.NANOSECONDS);
+	}
+
+	private long remainingNanos(long deadlineNanos)
+	{
+		return Math.max(0, deadlineNanos - nanoClock.getAsLong());
+	}
+
+	/** True while the exit budget has time left and the exiting thread is not interrupted. */
+	private boolean exitBudgetLeft(long deadlineNanos)
+	{
+		return remainingNanos(deadlineNanos) > 0 && !Thread.currentThread().isInterrupted();
 	}
 
 	private List<OfferHistoryWal.Entry> readWalTolerantly()
@@ -680,7 +718,7 @@ public class OfferTracker
 		});
 		try
 		{
-			done.await(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+			done.await(remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
 		}
 		catch (InterruptedException e)
 		{
