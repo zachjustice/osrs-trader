@@ -158,10 +158,12 @@ through `PersonalPortfolio`: `GET /api/last-buy/{item_id}` and `GET /api/flips`
 are cached until a reset or a buy the client saw complete; the Flips reply
 becomes the `StatsLedger`, so a Stats range still makes no request. An
 Account, Linked device or origin change clears both and drops replies in
-flight. 401 goes to Reconnect, 403 pauses, and 503, 429 or a network failure
-keep the last good display behind the Offline notice. `GET /api/tax-config`
-stays public: it carries no credential, even while connected. Local mode is
-unchanged.
+flight. A current 401 renews the connection, 403 pauses, and 503, 429 or a
+network failure keep the last good display behind the Offline notice. A read's
+in-flight marker settles under the Portfolio epoch whatever its bearer, so a
+reply landing after a renewal never blocks the next read; only the current
+bearer's data applies. `GET /api/tax-config` stays public: it carries no
+credential, even while connected. Local mode is unchanged.
 
 **Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin
 polls `flip web` every 12 seconds for live recommendations.
@@ -236,8 +238,8 @@ the invariants. Rules a change must keep:
   possible), distinct from `SIGNED_OUT`. An ordinary saved connection resumes for
   30 days of idleness; interrupted recovery lasts up to 24 hours and can end
   earlier on revocation.
-  Multi-process lifecycle, proactive renewal and refresh-only logout belong to
-  #234-#236.
+  In-process renewal before expiry, after sleep and on a current 401 is in
+  `PluginSession`; refresh-only logout belongs to #236.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
   `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
   `/api/me` verified the device, is the only writer.
@@ -268,8 +270,24 @@ Rules a change must keep:
   Use new device or Keep old device.
 - A personal request takes its bearer from `authorization()` (null unless
   `CONNECTED`), reports a 401 with `reportUnauthorized` and a 403 with
-  `reportForbidden`, and applies its reply only if `isCurrent`. A 401 or expiry
-  ends in Reconnect (startup tries the saved connection first), and nothing retries.
+  `reportForbidden`, and applies its reply only if `isCurrent`. A minute before
+  expiry (half the lifetime of a bearer issued for under two minutes), on first
+  use after sleep, and on a current 401, the session pauses personal traffic
+  and renews through `SavedConnections`. Concurrent calls share that operation;
+  a stale 401 cannot sign out its successor. While it renews or waits to retry,
+  `RESUMING`/`UNREACHABLE` snapshots still name the verified Account and device
+  (`SessionView.renewing()`): the plugin keeps that binding, its last good
+  display, the Offer Tracker's recording and held Decisions, and resets only on
+  a terminal or changed binding. An unusable answer keeps the saved credential
+  and pending request ID and retries with bounded jittered backoff;
+  `Retry-After` is the earliest moment for the timer and Check again alike. A
+  refresh refused with another 4xx (not 408 or 429) is `INCOMPATIBLE_SERVER`:
+  same retention, with advice to check the Server address and versions. A new
+  bearer is bound only after `/api/me` verifies the original Account and Linked
+  device. A 401 for that successor within a minute is `AUTHENTICATION_FAILED`:
+  the saved credential stays, personal traffic waits, and the next check waits
+  a backoff that grows with each such refusal. Only a definitive
+  `invalid_grant` or mismatched identity removes it and requires Reconnect.
 - Every async exit carries its attempt or generation. Operator actions and
   Browser statuses run on the session's own background thread (never a
   direct executor: statuses arrive under the authorization lock); Sidebar
@@ -315,14 +333,18 @@ it through `SessionHarness`. Rules a change must keep:
   origin), the plugin's session generation and the tier match, and no newer poll
   exists. A Decision retry also needs `isCurrent`, so it never goes out under
   another Account's bearer.
-- 401 goes to `reportUnauthorized` (Reconnect), 403 to `reportForbidden` (the
-  session pauses; nothing personal goes out until it resumes), 429 waits
-  `Retry-After`, and 503 or a network failure shows the Offline notice over the
-  last good card (`showPersonalUnreachable`).
-- A change of bound Account, Linked device or origin, or a logout or 401,
+- 401 goes to `reportUnauthorized` (silent renewal). A Decision refused with
+  401 (current or already-replaced bearer), or made while the bearer renews, is
+  held with its origin, Account and device and sent by `resumePending` under
+  the verified successor, same `decision_id`, within `MAX_ATTEMPTS`, only while
+  that binding, the session generation and the tier still match. 403 goes to
+  `reportForbidden` (the session pauses; nothing personal goes out until it
+  resumes), 429 waits `Retry-After`, and 503 or a network failure shows the
+  Offline notice over the last good card (`showPersonalUnreachable`).
+- A change of bound Account, Linked device or origin, or a logout,
   drops the showing session (`resetShownRecommendations`, driven by
   `bindingOf`). A Connect in progress changes nothing until another Account
-  binds.
+  binds; an in-place renewal changes nothing at all.
 - The pinned and viewing quotes come from `PersonalQuotes` (below), never from
   the loopback one, which is not the Account's.
 - Nothing here reads the game client or touches a Grand Exchange prompt. Fill
@@ -460,7 +482,11 @@ binding). Rules a change must keep:
   departures in the other slots wait, and `SessionSlotReader` retries in the
   background (`FIRST_RETRY_MS` doubling to `MAX_RETRY_MS`, or `Retry-After`)
   until a read succeeds, then those slots reconcile against what the game
-  shows then. 401 goes to Reconnect and stops the retries.
+  shows then. A 401 starts session renewal; the same read keeps backing off
+  without sending and retries under the verified successor. The renewal is
+  not a new identity (`OfferTracker.sessionChanged` keeps the partition and
+  the recording), so no second read starts; a renewal that ends the binding
+  cancels the read.
 - Game-state reads and slot snapshots run on the client thread; the read and
   its retries run off it and answer on it. Logout, a disconnect or an identity
   change cancels the read, and a late answer for an ended login does nothing.

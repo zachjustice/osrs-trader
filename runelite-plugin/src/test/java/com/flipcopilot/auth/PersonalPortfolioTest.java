@@ -234,13 +234,16 @@ public class PersonalPortfolioTest
 	// --- failures -------------------------------------------------------------
 
 	@Test
-	public void a401MovesTheSessionToReconnect() throws Exception
+	public void a401RenewsTheSession() throws Exception
 	{
 		h.server.script(FLIPS, new Reply(401, String.format(ERROR_JSON, "unauthorized")));
 
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 1);
-		h.until(Phase.RECONNECT_REQUIRED);
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
 	}
 
 	@Test
@@ -503,6 +506,89 @@ public class PersonalPortfolioTest
 		}
 	}
 
+	// --- replies that land after a renewal replaced their bearer -------------
+
+	@Test
+	public void aLastBuySuccessForAReplacedBearerIsDroppedAndTheItemIsAskedAgain() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply stale = new Reply(200, lastBuyJson(555, "1234"));
+		stale.hold = hold;
+		h.server.script(lastBuy(555), stale);
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "77")));
+		portfolio.lastBuy(555);
+		h.untilRequested(lastBuy(555), 1);
+		renewForAnotherRequest();
+		hold.countDown();
+
+		askUntil(() -> portfolio.lastBuy(555), lastBuy(555), 2);
+		assertEquals("Bearer bearer-2", h.server.requests(lastBuy(555)).get(1).authorization);
+		awaitUi(() -> Long.valueOf(77).equals(portfolio.lastBuy(555)));
+	}
+
+	@Test
+	public void aLastBuyFailureForAReplacedBearerLeavesNothingInFlight() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply stale = new Reply(401, String.format(ERROR_JSON, "unauthorized"));
+		stale.hold = hold;
+		h.server.script(lastBuy(555), stale);
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "77")));
+		portfolio.lastBuy(555);
+		h.untilRequested(lastBuy(555), 1);
+		renewForAnotherRequest();
+		hold.countDown();
+
+		askUntil(() -> portfolio.lastBuy(555), lastBuy(555), 2);
+		assertEquals("Bearer bearer-2", h.server.requests(lastBuy(555)).get(1).authorization);
+		awaitUi(() -> Long.valueOf(77).equals(portfolio.lastBuy(555)));
+		assertEquals("the stale 401 renewed nothing", 1, h.refreshes.get());
+		assertEquals(Phase.CONNECTED, h.last().phase());
+	}
+
+	@Test
+	public void aFlipsSuccessForAReplacedBearerIsDroppedAndARefreshAskedMeanwhileGoesOut() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply stale = new Reply(200, flipsJson());
+		stale.hold = hold;
+		h.server.script(FLIPS, stale);
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 1);
+		renewForAnotherRequest();
+		// The plugin asks again once the session is connected; the old read is still in flight.
+		portfolio.refreshFlips();
+		hold.countDown();
+
+		h.untilRequested(FLIPS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
+		awaitUi(() -> ledgers.get() == 1);
+		pumpUntilQuiet();
+		assertEquals("only the successor's answer was applied", 1, ledgers.get());
+		assertEquals(150, portfolio.ledger().slice(0).profit);
+	}
+
+	@Test
+	public void aFlipsFailureForAReplacedBearerLeavesNothingInFlight() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply stale = new Reply(503, String.format(ERROR_JSON, "unavailable"));
+		stale.hold = hold;
+		h.server.script(FLIPS, stale);
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 1);
+		renewForAnotherRequest();
+		hold.countDown();
+
+		askUntil(portfolio::refreshFlips, FLIPS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
+		awaitUi(() -> ledgers.get() == 1);
+		pumpUntilQuiet();
+		assertEquals("the stale failure raised no Offline notice", 0, unavailable.get());
+	}
+
 	// --- isolation --------------------------------------------------------------
 
 	@Test
@@ -621,6 +707,29 @@ public class PersonalPortfolioTest
 	}
 
 	/** Lets late replies land: runs hops until none arrives for a short while. */
+	/** Another request's 401 renews the bearer for the same Account and device. */
+	private void renewForAnotherRequest() throws InterruptedException
+	{
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+	}
+
+	/** Asks until {@code path} has seen {@code count} requests: a read still marked in flight sends nothing. */
+	private void askUntil(Runnable ask, String path, int count) throws InterruptedException
+	{
+		long giveUp = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		while (h.server.requests(path).size() < count)
+		{
+			if (System.nanoTime() > giveUp)
+			{
+				throw new AssertionError("never asked again: " + path + " stayed in flight");
+			}
+			ask.run();
+			h.settle();
+			h.work.runNext(Duration.ofMillis(10));
+		}
+	}
+
 	private void pumpUntilQuiet() throws InterruptedException
 	{
 		h.settle();

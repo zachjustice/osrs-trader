@@ -186,6 +186,10 @@ public class SavedConnectionSessionTest
 				Phase.UNREACHABLE, after.phase());
 			assertEquals(credential, h.saved(h.origin()).refreshToken());
 			assertEquals("a retry never mints a new ID for the credential", pending, h.saved(h.origin()).pendingRequestId());
+			if (failure.headers.containsKey("Retry-After"))
+			{
+				h.clock.now += 5_000;
+			}
 		}
 
 		h.session.recheck();
@@ -213,13 +217,29 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
-	public void anotherRefusalIsNotDefinitive() throws Exception
+	public void anotherRefusalIsNotDefinitiveAndAsksToCheckTheServer() throws Exception
 	{
 		connectAndRestart();
+		String credential = h.saved(h.origin()).refreshToken();
 		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(400, "{\"error\":\"invalid_request\"}"));
 		h.start();
-		h.until(Phase.UNREACHABLE);
-		assertNotNull(h.saved(h.origin()));
+		SessionView view = h.until(Phase.UNREACHABLE);
+		assertEquals("an incompatible server is told apart from a wait", Outcome.INCOMPATIBLE_SERVER, view.outcome());
+		SavedConnection kept = h.saved(h.origin());
+		assertEquals(credential, kept.refreshToken());
+		String pending = kept.pendingRequestId();
+		assertEquals("the pending request is kept for a later check",
+			refreshes(h.server).get(0).form.get("refresh_request_id"), pending);
+
+		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(404, "{\"detail\":\"not found\"}"));
+		h.session.recheck();
+		h.until(v -> v.phase() == Phase.UNREACHABLE && refreshes(h.server).size() == 2);
+		assertEquals(Outcome.INCOMPATIBLE_SERVER, h.last().outcome());
+		assertEquals(pending, h.saved(h.origin()).pendingRequestId());
+
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		assertEquals(pending, refreshes(h.server).get(2).form.get("refresh_request_id"));
 	}
 
 	@Test

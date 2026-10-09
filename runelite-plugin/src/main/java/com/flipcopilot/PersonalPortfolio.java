@@ -44,11 +44,16 @@ import org.slf4j.LoggerFactory;
  * <b>Isolation.</b> {@link #reset} drops the cache, the ledger and every reply
  * in flight; so does a change of bound origin, Account or Linked device seen
  * by any call. A reply applies only if the epoch it was sent under and
- * {@link PluginSession#isCurrent} still hold.
+ * {@link PluginSession#isCurrent} still hold. Its in-flight marker clears
+ * under the epoch alone, whatever its bearer: a renewal keeps the binding,
+ * and so the epoch, so a reply that lands after its bearer was replaced must
+ * still let the same read go out again under the successor (a Flips refresh
+ * asked for meanwhile goes out at once).
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
- * (Reconnect), 403 to {@link PluginSession#reportForbidden} (the session
- * pauses, so {@link PluginSession#authorization} is null and nothing goes
+ * (silent renewal; {@link PluginSession#authorization} is null until the
+ * successor is verified, then the next call asks again), 403 to
+ * {@link PluginSession#reportForbidden} (the session pauses, so nothing goes
  * out). 503, any other 5xx, a 429 and a network failure keep the last good
  * display, ask again no sooner than {@link #FAILURE_COOLDOWN_MS} (or the
  * Retry-After) later, and call {@link Listener#onUnavailable}. Flips schedules
@@ -249,11 +254,10 @@ public final class PersonalPortfolio
 	{
 		synchronized (lock)
 		{
-			if (!settle(auth, sent))
+			if (!settleLastBuy(auth, sent, itemId))
 			{
 				return;
 			}
-			lastBuysInFlight.remove(itemId);
 			// A buy the client saw complete while this was in flight is newer.
 			lastBuys.putIfAbsent(itemId, price.getLastBuyPrice());
 			lastBuyNotBefore.remove(itemId);
@@ -268,11 +272,10 @@ public final class PersonalPortfolio
 		boolean unreachable;
 		synchronized (lock)
 		{
-			if (!settle(auth, sent))
+			if (!settleLastBuy(auth, sent, itemId))
 			{
 				return;
 			}
-			lastBuysInFlight.remove(itemId);
 			if (lastBuys.containsKey(itemId))
 			{
 				// A buy the client saw complete while this was in flight answers it.
@@ -376,7 +379,8 @@ public final class PersonalPortfolio
 				flipsRetry = scheduler.schedule(() -> {
 					synchronized (lock)
 					{
-						if (!settle(auth, sent))
+						// The epoch alone: after a renewal the retry asks under the successor.
+						if (sent != epoch)
 						{
 							return;
 						}
@@ -419,18 +423,43 @@ public final class PersonalPortfolio
 		});
 	}
 
-	private boolean settleFlips(SessionAuthorization auth, long sent)
+	/**
+	 * Settles the one last-buy read in flight for {@code itemId}: its marker
+	 * clears under the epoch alone, whatever its bearer. True when its answer
+	 * may also apply.
+	 */
+	private boolean settleLastBuy(SessionAuthorization auth, long sent, int itemId)
 	{
-		if (!flipsInFlight)
+		if (sent != epoch)
 		{
 			return false;
 		}
-		boolean current = settle(auth, sent);
-		if (current)
+		lastBuysInFlight.remove(itemId);
+		return session.isCurrent(auth);
+	}
+
+	/**
+	 * Settles the one Flips read in flight: its marker clears under the epoch
+	 * alone, whatever its bearer. True when its answer may also apply. A stale
+	 * answer runs a refresh asked for meanwhile under the bearer current now.
+	 */
+	private boolean settleFlips(SessionAuthorization auth, long sent)
+	{
+		if (!flipsInFlight || sent != epoch)
 		{
-			flipsInFlight = false;
+			return false;
 		}
-		return current;
+		flipsInFlight = false;
+		if (session.isCurrent(auth))
+		{
+			return true;
+		}
+		if (flipsAgain)
+		{
+			flipsAgain = false;
+			ui.execute(this::refreshFlips);
+		}
+		return false;
 	}
 
 	// -- shared ------------------------------------------------------------------

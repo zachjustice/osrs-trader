@@ -33,6 +33,14 @@ public final class SessionViews
 			null, 1, problem);
 	}
 
+	/** An in-place renewal of Account u-1 ("Op") on device A, in {@code phase} (RESUMING or UNREACHABLE). */
+	public static SessionView renewing(SessionView.Phase phase, SessionView.Outcome outcome)
+	{
+		return new SessionView(phase, outcome, "https://flip.example", null, null,
+			new PluginIdentity("u-1", "Op", PluginIdentity.AccountStatus.ACTIVE, "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55"),
+			null, 1);
+	}
+
 	public static SessionView bound(SessionView.Phase phase, String displayName, PluginIdentity.AccountStatus status,
 		String deviceId, String previousDeviceId)
 	{

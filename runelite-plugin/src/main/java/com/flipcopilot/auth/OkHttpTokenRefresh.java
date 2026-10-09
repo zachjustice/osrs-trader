@@ -26,7 +26,9 @@ import okhttp3.ResponseBody;
  * access credential had expired (issue #233), exactly {@code token_type},
  * {@code scope} and {@code refresh_token} with neither {@code access_token} nor
  * {@code expires_in}: {@link Outcome.Kind#REFRESH_ONLY}. Any other body,
- * including half of that pair, is unusable and keeps the pending request.
+ * including half of that pair, is unusable and keeps the pending request. A
+ * 400 {@code invalid_grant} is the only definitive refusal; any other client
+ * error but 408 and 429 is {@link Outcome#incompatible}, which also keeps it.
  */
 public final class OkHttpTokenRefresh implements TokenRefresher
 {
@@ -71,11 +73,27 @@ public final class OkHttpTokenRefresh implements TokenRefresher
 					return Outcome.issued(token);
 				}
 				String refreshOnly = OkHttpTokenExchange.parseRefreshOnly(text);
-				return refreshOnly == null ? Outcome.unavailable() : Outcome.refreshOnly(refreshOnly);
+				return refreshOnly == null ? Outcome.unusableSuccess() : Outcome.refreshOnly(refreshOnly);
 			}
 			if (response.code() == 400 && isInvalidGrant(text))
 			{
 				return Outcome.rejected();
+			}
+			if (isIncompatible(response.code()))
+			{
+				return Outcome.incompatible();
+			}
+			String retryAfter = response.header("Retry-After");
+			if (retryAfter != null)
+			{
+				try
+				{
+					return Outcome.unavailable(Math.max(-1, Long.parseLong(retryAfter.trim())));
+				}
+				catch (RuntimeException ignored)
+				{
+					// A missing or malformed header uses the normal backoff.
+				}
 			}
 			return Outcome.unavailable();
 		}
@@ -83,6 +101,16 @@ public final class OkHttpTokenRefresh implements TokenRefresher
 		{
 			return Outcome.unavailable();
 		}
+	}
+
+	/**
+	 * A client error that waiting cannot cure: anything 4xx but a timeout (408) or a rate limit (429).
+	 * Only invalid_grant ends the saved credential, so this keeps it and asks the operator to check
+	 * the server address or the versions.
+	 */
+	static boolean isIncompatible(int status)
+	{
+		return status >= 400 && status < 500 && status != 408 && status != 429;
 	}
 
 	/** True only for an OAuth error body whose error is exactly invalid_grant. */

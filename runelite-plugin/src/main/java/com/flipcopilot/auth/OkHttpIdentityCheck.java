@@ -72,7 +72,12 @@ public final class OkHttpIdentityCheck implements IdentityReader
 					}
 					if (code >= 500)
 					{
-						result.onFailure(Failure.SERVER);
+						result.onFailure(Failure.SERVER, retryAfterSeconds(r.header("Retry-After")));
+						return;
+					}
+					if (code == 429)
+					{
+						result.onFailure(Failure.NETWORK, retryAfterSeconds(r.header("Retry-After")));
 						return;
 					}
 					if (code != 200 || body == null)
@@ -95,5 +100,17 @@ public final class OkHttpIdentityCheck implements IdentityReader
 			}
 		});
 		return call::cancel;
+	}
+
+	private static long retryAfterSeconds(String header)
+	{
+		try
+		{
+			return header == null ? -1 : Math.max(-1, Long.parseLong(header.trim()));
+		}
+		catch (NumberFormatException e)
+		{
+			return -1;
+		}
 	}
 }

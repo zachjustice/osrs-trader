@@ -49,8 +49,11 @@ import org.slf4j.LoggerFactory;
  * either write fails, the event stays queued. A head event too large to send
  * alone is dead-lettered with an audit reason and the rest keep moving.
  *
- * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
- * (Reconnect), 403 to {@link PluginSession#reportForbidden} (paused), 429
+ * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
+ * renews the connection silently; the pass ends with every event queued, and
+ * the next pass (the next boundary, or game logout) sends the same events
+ * under the verified successor. 403 goes to
+ * {@link PluginSession#reportForbidden} (paused), 429
  * waits out {@code Retry-After}. A 5xx, network failure, timeout, refused or
  * malformed response, shutdown or session change keeps every event queued.
  * A reply applies only while the session that sent it is still current, so
@@ -119,7 +122,7 @@ public final class EvidenceDelivery
 		NOT_CONNECTED,
 		/** 429: no pass sends until Retry-After has passed. */
 		RATE_LIMITED,
-		/** 401: the session moved to Reconnect. */
+		/** 401: the session is renewing its bearer; everything stays queued for the next pass under the successor. */
 		UNAUTHORIZED,
 		/** 403: the session paused. */
 		FORBIDDEN,

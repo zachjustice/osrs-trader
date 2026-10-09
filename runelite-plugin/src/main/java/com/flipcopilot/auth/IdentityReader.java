@@ -27,5 +27,11 @@ interface IdentityReader
 		void onIdentity(PluginIdentity identity);
 
 		void onFailure(Failure failure);
+
+		/** A retryable failure with the server's minimum retry delay, in seconds. */
+		default void onFailure(Failure failure, long retryAfterSeconds)
+		{
+			onFailure(failure);
+		}
 	}
 }

@@ -213,7 +213,7 @@ public class PluginSessionTest
 	}
 
 	@Test
-	public void overlappingPersonalRepliesCannotApplyAfterA403ButA401StillSignsOut() throws Exception
+	public void overlappingPersonalRepliesCannotApplyAfterA403ButA401Renews() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
@@ -228,10 +228,9 @@ public class PluginSessionTest
 		assertNull(h.session.authorization());
 
 		h.session.reportUnauthorized(unauthorized);
-		h.settle();
-		assertEquals("the overlapping 401 still clears the credential", Phase.RECONNECT_REQUIRED, h.last().phase());
-		assertEquals(Outcome.SIGNED_OUT, h.last().outcome());
-		assertNull(h.session.authorization());
+		h.until(Phase.CONNECTED);
+		assertEquals("the overlapping 401 renews once", 1, h.refreshes.get());
+		assertNotNull(h.session.authorization());
 	}
 
 	// --- outcomes -------------------------------------------------------
@@ -356,7 +355,7 @@ public class PluginSessionTest
 	// --- exits ----------------------------------------------------------
 
 	@Test
-	public void a401ClearsTheCredentialAndAsksForReconnectWithoutRetrying() throws Exception
+	public void a401RenewsOnceAndALate401CannotSignOutItsSuccessor() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
@@ -365,19 +364,17 @@ public class PluginSessionTest
 		int tokenCalls = h.server.requests(OkHttpTokenExchange.TOKEN_PATH).size();
 
 		h.session.reportUnauthorized(auth);
-		h.settle();
+		h.until(Phase.CONNECTED);
 
-		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
-		assertEquals(Outcome.SIGNED_OUT, h.last().outcome());
-		assertNull(h.last().accountName());
-		assertNull(h.session.authorization());
+		assertEquals(Phase.CONNECTED, h.last().phase());
+		assertEquals("Op Alpha", h.last().accountName());
+		assertNotNull(h.session.authorization());
 		assertFalse(h.session.isCurrent(auth));
-		assertEquals("no retry", meCalls, h.server.requests(OkHttpIdentityCheck.ME_PATH).size());
-		assertEquals("no silent reauthorization", tokenCalls, h.server.requests(OkHttpTokenExchange.TOKEN_PATH).size());
+		assertEquals(meCalls + 1, h.server.requests(OkHttpIdentityCheck.ME_PATH).size());
+		assertEquals(tokenCalls + 1, h.server.requests(OkHttpTokenExchange.TOKEN_PATH).size());
 		assertEquals(1, h.browser.opened.size());
 		assertEquals("the device stays remembered", DEVICE_A, h.hintFor(h.origin()));
 
-		h.connectAndApprove(Phase.CONNECTED);
 		int views = h.views.size();
 		h.session.reportUnauthorized(auth);
 		h.settle();
@@ -550,30 +547,30 @@ public class PluginSessionTest
 	}
 
 	@Test
-	public void expiryClearsTheCredentialAtItsFixedLifetime() throws Exception
+	public void expiryRenewsBeforeItsFixedLifetime() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		assertEquals(Duration.ofSeconds(LIFETIME_SECONDS), h.scheduler.delays.get(h.scheduler.delays.size() - 1));
+		assertEquals(Duration.ofSeconds(LIFETIME_SECONDS - 60), h.scheduler.delays.get(h.scheduler.delays.size() - 1));
 
-		h.clock.now += LIFETIME_SECONDS * 1000 - 1;
+		h.clock.now += LIFETIME_SECONDS * 1000 - 60_001;
 		assertNotNull(h.session.authorization());
 		h.clock.now += 1;
-		assertNull("a request at expiry gets no bearer", h.session.authorization());
-		h.settle();
-		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
-		assertEquals(Outcome.EXPIRED, h.last().outcome());
+		assertNull("a request at the renewal point gets no old bearer", h.session.authorization());
+		h.until(Phase.CONNECTED);
+		assertNotNull(h.session.authorization());
 	}
 
 	@Test
-	public void theExpiryTimerShowsReconnectWithoutARequest() throws Exception
+	public void theRenewalTimerReconnectsWithoutARequest() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		h.clock.now += LIFETIME_SECONDS * 1000;
 		h.scheduler.fireLast();
-		SessionView view = h.until(Phase.RECONNECT_REQUIRED);
-		assertEquals(Outcome.EXPIRED, view.outcome());
+		SessionView view = h.until(Phase.CONNECTED);
+		assertEquals(Outcome.NONE, view.outcome());
+		assertEquals(1, h.refreshes.get());
 	}
 
 	@Test

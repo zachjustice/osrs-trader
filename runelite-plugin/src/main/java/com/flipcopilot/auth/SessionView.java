@@ -19,12 +19,16 @@ public final class SessionView
 		AWAITING_BROWSER,
 		/** The Browser approved; the Plugin is exchanging the code and checking {@code /api/me}. */
 		FINISHING,
-		/** A saved connection is being renewed and checked with {@code /api/me}; no Browser is involved. */
+		/**
+		 * A saved connection is being renewed and checked with {@code /api/me}; no Browser is involved.
+		 * An in-place renewal still names the binding it verified ({@link #renewing()}).
+		 */
 		RESUMING,
 		/**
 		 * A saved connection is kept, but the server gave no usable answer, another RuneLite held it,
 		 * or the file could not be read or written; checking again retries without the Browser, and
-		 * resumes an interrupted renewal under its saved request.
+		 * resumes an interrupted renewal under its saved request. An in-place renewal still names the
+		 * binding it verified ({@link #renewing()}).
 		 */
 		UNREACHABLE,
 		/** Bound to {@link #accountName()} and {@link #deviceId()}; personal requests may run. */
@@ -68,6 +72,18 @@ public final class SessionView
 		 * possible, whether its maximum window ended or access was revoked sooner.
 		 */
 		RECOVERY_INTERRUPTED,
+		/** A renewed bearer received an unusable identity answer; the saved connection is kept. */
+		PROTOCOL_FAILED,
+		/**
+		 * The refresh was refused with a client error other than {@code invalid_grant}: the server address
+		 * or the server's version does not fit this plugin. The saved connection and its pending request are kept.
+		 */
+		INCOMPATIBLE_SERVER,
+		/**
+		 * The bearer a renewal just verified was refused too. The saved connection is kept; personal
+		 * traffic waits, and the next check waits a growing backoff.
+		 */
+		AUTHENTICATION_FAILED,
 	}
 
 	private final Phase phase;
@@ -128,13 +144,19 @@ public final class SessionView
 		return copyableUrl;
 	}
 
-	/** The Account display name (plain text, possibly blank) when bound, paused, or offered as a device change. */
+	/**
+	 * The Account display name (plain text, possibly blank) when bound, paused, renewing in place, or
+	 * offered as a device change.
+	 */
 	public String accountName()
 	{
 		return identity == null ? null : identity.displayName();
 	}
 
-	/** The Account's opaque ID when bound, paused, or offered as a device change; two Accounts can share a display name. */
+	/**
+	 * The Account's opaque ID when bound, paused, renewing in place, or offered as a device change; two
+	 * Accounts can share a display name.
+	 */
 	public String accountId()
 	{
 		return identity == null ? null : identity.userId();
@@ -149,6 +171,17 @@ public final class SessionView
 	public String deviceId()
 	{
 		return identity == null ? null : identity.deviceId();
+	}
+
+	/**
+	 * True while the saved connection is renewed in place ({@link Phase#RESUMING} or
+	 * {@link Phase#UNREACHABLE}) for the Account and Linked device this snapshot still names: the
+	 * binding holds and local work goes on, but no personal request goes out until it is
+	 * {@link Phase#CONNECTED} again. A startup resume names no one and is not renewing.
+	 */
+	public boolean renewing()
+	{
+		return (phase == Phase.RESUMING || phase == Phase.UNREACHABLE) && identity != null;
 	}
 
 	/** This installation's remembered Linked device ID, on {@link Phase#DEVICE_CHANGED} only. */
