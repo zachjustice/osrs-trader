@@ -325,11 +325,11 @@ public class SavedConnectionSessionTest
 	public void aLogoutBeforeTheSaveRunsKeepsTheCredentialOffDisk() throws Exception
 	{
 		h.start();
-		h.storage.held = true;
 		h.connect();
+		h.storage.held = true;
 		h.approve("code-1");
 		// Run everything but the storage queue until the verified Connect queues its save.
-		while (h.storage.queue.size() < 2)
+		while (h.storage.queue.isEmpty())
 		{
 			if (!h.work.runNext(Duration.ofSeconds(20)))
 			{

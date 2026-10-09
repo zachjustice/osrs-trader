@@ -722,6 +722,9 @@ public class PluginSessionTest
 		assertTrue("Connect binds nothing on the calling thread", h.bound.isEmpty());
 		assertTrue(h.browser.opened.isEmpty());
 		h.work.runAll();
+		assertTrue("Browser waits for the storage read", h.bound.isEmpty());
+		h.storage.runAll();
+		h.work.runAll();
 		assertFalse(h.bound.isEmpty());
 		assertTrue("the Browser opens on a background hop", h.browser.opened.size() <= 1);
 		h.approve("code");

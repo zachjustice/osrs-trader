@@ -15,6 +15,7 @@ import com.flipcopilot.auth.SessionView.Outcome;
 import com.flipcopilot.auth.SessionView.Phase;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -151,6 +152,48 @@ public class SharedConnectionTest
 	}
 
 	@Test
+	public void aDelayedBaselineFinishesBeforeBrowserAndDetectsAPeerRotationDuringApproval() throws Exception
+	{
+		a.start();
+		b.start();
+		a.storage.held = true;
+		a.session.connect();
+		a.work.runAll();
+		assertTrue("Browser waits for the locked baseline read", a.browser.opened.isEmpty());
+
+		b.connectAndApprove(Phase.CONNECTED);
+		a.storage.held = false;
+		a.until(view -> view.phase() == Phase.AWAITING_BROWSER && view.copyableUrl() != null);
+		SavedConnection baseline = saved();
+		b.connectAndApprove(Phase.CONNECTED);
+		SavedConnection rotated = saved();
+		String rotatedFamily = familyOf(rotated.refreshToken());
+		assertEquals(baseline.revision() + 1, rotated.revision());
+
+		a.approve("code-late");
+		a.until(Phase.CONNECTED);
+		a.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		assertEquals("the peer's revision was resumed, not overwritten", rotated.revision() + 2,
+			saved().revision());
+		assertEquals(rotatedFamily, familyOf(saved().refreshToken()));
+	}
+
+	@Test
+	public void aBaselineFromAnEarlierOriginCannotOpenBrowser() throws Exception
+	{
+		a.start();
+		a.storage.held = true;
+		a.session.connect();
+		a.work.runAll();
+		a.session.configure("https://other.example");
+		a.work.runAll();
+		a.storage.held = false;
+		a.settle();
+		assertTrue("the old baseline cannot start an authorization", a.browser.opened.isEmpty());
+		assertEquals("https://other.example", a.last().origin());
+	}
+
+	@Test
 	public void aReconnectApprovedAfterAPeerRotatedJoinsTheRotatedConnection() throws Exception
 	{
 		a.start();
@@ -223,8 +266,8 @@ public class SharedConnectionTest
 	public void aSaveQueuedBeforeAnOriginChangeIsNeitherInstalledNorBound() throws Exception
 	{
 		a.start();
-		a.storage.held = true;
 		a.connect();
+		a.storage.held = true;
 		a.approve("code-1");
 		runUntilSaveQueued(a);
 
@@ -239,11 +282,53 @@ public class SharedConnectionTest
 	}
 
 	@Test
+	public void anOriginChangeDuringTheWriteRemovesOnlyThatSavesRevision() throws Exception
+	{
+		a.start();
+		a.connect();
+		a.storage.held = true;
+		a.faults = stage -> {
+			if (stage.equals("replaced"))
+			{
+				// The atomic replacement has happened, but save has not returned.
+				a.session.configure("https://other.example");
+				a.work.runAll();
+			}
+		};
+		a.approve("code-1");
+		runUntilSaveQueued(a);
+		a.storage.held = false;
+		a.settle();
+		assertNull("the abandoned approval cannot be resumed", saved());
+		assertEquals("https://other.example", a.last().origin());
+		assertNull(a.session.authorization());
+	}
+
+	@Test
+	public void staleSaveCleanupKeepsAPeerReplacement() throws Exception
+	{
+		a.start();
+		a.connectAndApprove(Phase.CONNECTED);
+		SavedConnection mine = saved();
+		SavedConnection peer = new SavedConnection(mine.origin(), DEVICE_A, a.server.newSecret(),
+			mine.revision() + 1, null);
+		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+			file.write(peer);
+			return null;
+		});
+		SavedConnections connections = new SavedConnections(new ConnectionStore(a.connectionsDir),
+			(origin, credential, requestId) -> TokenRefresher.Outcome.unavailable(), new SecureRandom());
+		assertEquals(SavedConnections.Result.SKIPPED,
+			connections.forgetIfRevision(ServerOrigin.parse(a.origin()), mine.revision()));
+		assertEquals(peer.revision(), saved().revision());
+	}
+
+	@Test
 	public void aSaveFromAnEarlierConnectCannotInstallOverTheNextIdentity() throws Exception
 	{
 		a.start();
-		a.storage.held = true;
 		a.connect();
+		a.storage.held = true;
 		a.approve("code-1");
 		runUntilSaveQueued(a);
 		String earlier = a.server.liveRefresh.values().iterator().next();
@@ -346,7 +431,7 @@ public class SharedConnectionTest
 	/** Runs everything but the held storage queue until a verified Connect has queued its save. */
 	private static void runUntilSaveQueued(SessionHarness h) throws InterruptedException
 	{
-		while (h.storage.queue.size() < 2)
+	while (h.storage.queue.isEmpty())
 		{
 			if (!h.work.runNext(Duration.ofSeconds(20)))
 			{

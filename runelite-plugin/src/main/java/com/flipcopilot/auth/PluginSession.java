@@ -10,7 +10,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -147,11 +146,8 @@ public final class PluginSession
 	private long shutdownGeneration = -1;
 	/** The refresh credential of a Browser authorization awaiting its binding; saved, then dropped. */
 	private String unsavedRefresh;
-	/**
-	 * The saved revision the running Connect began from, filled in on the
-	 * storage executor before its save can run there; null inside means none.
-	 */
-	private AtomicReference<Long> connectBaseline = new AtomicReference<>();
+	/** The saved revision read before the running Connect opened Browser; null means none. */
+	private Long connectBaseline;
 	/** The saved Linked device a resumed credential must match; null outside resume. */
 	private String savedDevice;
 	/** Why the saved connection is unusable, for {@link SessionView.Outcome#STORAGE_FAILED}. */
@@ -588,7 +584,33 @@ public final class PluginSession
 			offeredHint = parts.hints.hint(hintKey());
 			outcome = SessionView.Outcome.NONE;
 			phase = SessionView.Phase.AWAITING_BROWSER;
-			readBaseline();
+			ServerOrigin target = origin;
+			long asked = generation;
+			if (parts.connections == null)
+			{
+				baselineRead(asked, target, null);
+			}
+			else
+			{
+				parts.storage.execute(() -> {
+					Long baseline = parts.connections.revision(target);
+					onWork(() -> baselineRead(asked, target, baseline));
+				});
+			}
+		}
+	}
+
+	/** Starts Browser only after the original origin's locked baseline read has completed. */
+	private void baselineRead(long asked, ServerOrigin target, Long baseline)
+	{
+		synchronized (lock)
+		{
+			if (shutDown || asked != generation || !target.equals(origin)
+				|| phase != SessionView.Phase.AWAITING_BROWSER)
+			{
+				return;
+			}
+			connectBaseline = baseline;
 			try
 			{
 				attempt = authorization.connect(origin.url().toString());
@@ -604,23 +626,6 @@ public final class PluginSession
 			}
 			publish();
 		}
-	}
-
-	/**
-	 * Reads the revision this Connect starts from on the storage executor, which
-	 * runs one operation at a time in order, so it is known before this
-	 * Connect's save runs there. The Browser approval holds no lock.
-	 */
-	private void readBaseline()
-	{
-		AtomicReference<Long> baseline = new AtomicReference<>();
-		connectBaseline = baseline;
-		if (parts.connections == null)
-		{
-			return;
-		}
-		ServerOrigin target = origin;
-		parts.storage.execute(() -> baseline.set(parts.connections.revision(target)));
 	}
 
 	private void cancelAttempt()
@@ -884,15 +889,15 @@ public final class PluginSession
 		ServerOrigin target = origin;
 		long asked = generation;
 		AccessToken held = token;
-		AtomicReference<Long> baseline = connectBaseline;
+		Long baseline = connectBaseline;
 		parts.storage.execute(() -> {
-			SavedConnections.Result result = parts.connections.save(target, baseline.get(), verified.deviceId(),
-				refresh, () -> {
-					synchronized (lock)
-					{
-						return shutDown ? asked == shutdownGeneration : asked == generation;
-					}
-				});
+			SavedConnections.Save saved = parts.connections.save(target, baseline, verified.deviceId(),
+				refresh, () -> saveStillWanted(asked, target));
+			SavedConnections.Result result = saved.result;
+			if (saved.revision != null && !saveStillWanted(asked, target))
+			{
+				parts.connections.forgetIfRevision(target, saved.revision);
+			}
 			if (result == SavedConnections.Result.OBSOLETE)
 			{
 				// The approval created a server session nothing will use. End it with
@@ -901,20 +906,32 @@ public final class PluginSession
 			}
 			ConnectionStore.Failure why = result == SavedConnections.Result.FAILED
 				? parts.connections.lastFailure() : null;
-			onWork(() -> saved(asked, target, verified, result, why));
+			onWork(() -> saved(asked, target, verified, saved, why));
 		});
 	}
 
-	private void saved(long asked, ServerOrigin target, PluginIdentity verified, SavedConnections.Result result,
+	private boolean saveStillWanted(long asked, ServerOrigin target)
+	{
+		synchronized (lock)
+		{
+			return target.equals(origin) && (shutDown ? asked == shutdownGeneration : asked == generation);
+		}
+	}
+
+	private void saved(long asked, ServerOrigin target, PluginIdentity verified, SavedConnections.Save saved,
 		ConnectionStore.Failure why)
 	{
 		synchronized (lock)
 		{
 			if (shutDown || asked != generation || !target.equals(origin) || phase != SessionView.Phase.FINISHING)
 			{
+				if (!shutDown && saved.revision != null)
+				{
+					parts.storage.execute(() -> parts.connections.forgetIfRevision(target, saved.revision));
+				}
 				return;
 			}
-			switch (result)
+			switch (saved.result)
 			{
 				case DONE:
 					bind(verified);

@@ -120,6 +120,19 @@ final class SavedConnections
 		FAILED,
 	}
 
+	/** A save's result and the exact revision it installed, if any. */
+	static final class Save
+	{
+		final Result result;
+		final Long revision;
+
+		Save(Result result, Long revision)
+		{
+			this.result = result;
+			this.revision = revision;
+		}
+	}
+
 	private final ConnectionStore store;
 	private final TokenRefresher refresher;
 	private final SecureRandom random;
@@ -244,14 +257,14 @@ final class SavedConnections
 	 * Anything else is a newer connection and is left as it is
 	 * ({@link Result#OBSOLETE}).
 	 */
-	Result save(ServerOrigin origin, Long baseline, String deviceId, String refreshToken, BooleanSupplier stillWanted)
+	Save save(ServerOrigin origin, Long baseline, String deviceId, String refreshToken, BooleanSupplier stillWanted)
 	{
 		try
 		{
 			return store.locked(origin, lockWait, file -> {
 				if (!stillWanted.getAsBoolean())
 				{
-					return Result.SKIPPED;
+					return new Save(Result.SKIPPED, null);
 				}
 				SavedConnection current = null;
 				try
@@ -267,11 +280,34 @@ final class SavedConnections
 				}
 				if (current != null && (baseline == null || current.revision() != baseline))
 				{
-					return Result.OBSOLETE;
+					return new Save(Result.OBSOLETE, null);
 				}
 				long revision = current == null ? freshRevision() : current.revision() + 1;
 				file.write(new SavedConnection(origin.toString(), deviceId, refreshToken, revision, null));
 				remember(origin, revision);
+				return new Save(Result.DONE, revision);
+			});
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			lastFailure = e.failure();
+			return new Save(Result.FAILED, null);
+		}
+	}
+
+	/** Delete only the particular credential written by a stale Connect. */
+	Result forgetIfRevision(ServerOrigin origin, long revision)
+	{
+		try
+		{
+			return store.locked(origin, lockWait, file -> {
+				SavedConnection current = file.read();
+				if (current == null || current.revision() != revision)
+				{
+					return Result.SKIPPED;
+				}
+				file.delete();
+				forgetRevision(origin);
 				return Result.DONE;
 			});
 		}

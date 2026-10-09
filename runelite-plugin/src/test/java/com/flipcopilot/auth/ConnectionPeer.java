@@ -97,7 +97,7 @@ public final class ConnectionPeer
 				Long baseline = connections.revision(origin);
 				say("BASELINE " + baseline);
 				in.readLine();
-				say("SAVE " + connections.save(origin, baseline, args[3], args[4], () -> true));
+				say("SAVE " + connections.save(origin, baseline, args[3], args[4], () -> true).result);
 				break;
 			case "resume-then-forget":
 				say(describe(connections.resume(origin)));
