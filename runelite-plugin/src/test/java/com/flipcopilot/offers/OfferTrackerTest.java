@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
@@ -1692,6 +1693,27 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void flushBeforeExitUsesThePositiveDeliveryBudgetItChecked()
+	{
+		StubPusher pusher = useObservationTracker();
+		AtomicInteger reads = new AtomicInteger();
+		long start = 1_000L;
+		long deadline = start + OfferTracker.EXIT_FLUSH_BUDGET.toNanos();
+		tracker.nanoClock = () -> {
+			int read = reads.incrementAndGet();
+			// The old second delivery read would see an expired deadline.
+			return read < 5 ? start : read == 5 ? deadline - 1 : deadline;
+		};
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(1, pusher.shutdownFlushCount);
+		assertEquals(1, pusher.lastTimeoutNanos);
+		assertEquals(5, reads.get());
+	}
+
+	@Test
 	public void flushBeforeExitSkipsEverythingAfterCompactionExhaustsTheBudget() throws Exception
 	{
 		StubPusher pusher = useObservationTracker();
@@ -1810,11 +1832,7 @@ public class OfferTrackerTest
 	private StubPusher useObservationTracker()
 	{
 		StubPusher pusher = new StubPusher();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
-		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
-		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
-		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
-		tracker.writeExecutor = Runnable::run;
+		prepareTracker(pusher);
 		return pusher;
 	}
 
