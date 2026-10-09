@@ -382,13 +382,17 @@ server's real limits. Rules a change must keep:
   waits on those fsyncs. A failed list write keeps all of that list's events.
 
 **Login reconciliation.** On every genuine game login for the bound
-character, and on a Connect made while already in the game (never a world
-hop or a delivery), the Offer Tracker starts a delivery pass for the
-partition without waiting on it, then
+character, and on the first Connect made while already in the game (never a
+world hop, a delivery or a repeated authentication result), the Offer Tracker
+starts a delivery pass for the partition without waiting on it, then
 reads `GET /api/slots` through `offers/SessionSlotReader`, and
 `offers/SlotReconciliation` reconciles the eight slots against it.
-`LoginReconciliationTest` holds the scenarios, including two installations on
-one scripted server. Rules a change must keep:
+Two classes cover it, each with the harness that fits: `LoginReconciliationTest`
+(the real session, slot reader and a game-state stand-in that fails on any
+other client call) holds the reconciliation scenarios, including the mid-game
+Connect ones and two installations on one scripted server; `OfferTrackerTest`
+holds the tracker-level cases (`connectedInGame*`, `isRecording`, the character
+binding). Rules a change must keep:
 
 - A slot is initialized only by a live offer callback while logged in. The
   array the client holds at login and EMPTY callbacks while loading or hopping
@@ -396,7 +400,28 @@ one scripted server. Rules a change must keep:
   initialized and the read has answered; an unreconciled slot records nothing.
   A mid-game Connect initializes each slot from its latest live callback since
   the login or hop (`OfferTracker.connectedInGame`), never from the client's
-  array.
+  array and never from a callback delivered while the game is not `LOGGED_IN`.
+- This narrows the older rule "never on an HTTP authentication result": the
+  first Connect while in the game may start recording, because no login
+  transition follows it. A later authentication result for the same identity
+  (`OfferTracker.connected` returns false), a delivery retry, a world hop and a
+  Connect while a login is already recording (`isRecording`) restart nothing:
+  no second slot read, no new session.
+- A hop (`HOPPING`) clears the saved callbacks, so a Connect after a hop
+  replays only callbacks from the new world. A Plugin enabled mid-session has
+  no callback history at all. In both cases a slot with no valid live callback
+  stays uninitialized until its own callback arrives, and nothing is recorded
+  until all eight are initialized and the read has answered. A Connect does not
+  make all eight slots available at once.
+- The character key is `FlipCopilotPlugin.characterIdentity(accountHash,
+  username)`: `account:<hash>` when the client has an account hash, else the
+  username (a Jagex login has none). The partition holds a hash of that key
+  beside the Account and Linked device, so a store bound by username before
+  the account-hash change reports a mismatch (`characterMismatch`) under the
+  hash key. The mismatch is safe: nothing is recorded, and the old evidence,
+  binding and queue stay as they were. Nothing is migrated, relabeled or
+  assigned to another character. Rebinding is a later, explicit workflow
+  (#206).
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.
   An occupied slot continues the furthest-progressed compatible listed Offer,

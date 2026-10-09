@@ -292,6 +292,79 @@ public class OfferTrackerTest
 		assertTrue(tracker.characterMismatch());
 	}
 
+	/** Every file under {@code root}, by relative path, with its bytes: the store as it stands on disk. */
+	private static java.util.Map<String, String> storeContents(Path root) throws IOException
+	{
+		java.util.Map<String, String> files = new java.util.TreeMap<>();
+		try (java.util.stream.Stream<Path> walk = Files.walk(root))
+		{
+			for (Path path : walk.filter(Files::isRegularFile).collect(java.util.stream.Collectors.toList()))
+			{
+				files.put(root.relativize(path).toString(), Files.readString(path));
+			}
+		}
+		return files;
+	}
+
+	private OfferTracker restartedTracker(Path root)
+	{
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		restarted.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		restarted.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		restarted.writeExecutor = Runnable::run;
+		restarted.configureAuthenticated(root);
+		restarted.connected("https://example.com", "account-a", "device-a");
+		return restarted;
+	}
+
+	@Test
+	public void aUsernameBoundStoreMismatchesTheAccountHashIdentityAndIsLeftIntact() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		// Before the account-hash change the character key was the username.
+		login(tracker, "Character A");
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		tracker.characterLogout();
+		List<OfferObservationOutbox.PendingEvent> before = new OfferObservationOutbox().readAll(outbox);
+		java.util.Map<String, String> store = storeContents(root);
+		assertEquals(List.of("posted"), kinds(before));
+
+		// The same Account and device now name the character by account hash.
+		OfferTracker updated = restartedTracker(root);
+		login(updated, "account:42", offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
+		updated.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10), false);
+
+		assertTrue("a different character key is a mismatch", updated.characterMismatch());
+		assertFalse("and records nothing", updated.isRecording());
+		assertEquals("the old evidence and the binding are untouched; nothing is migrated, relabeled or added",
+			store, storeContents(root));
+		assertEquals(before.size(), new OfferObservationOutbox().readAll(outbox).size());
+
+		// The old key still owns its partition; the mismatch is not sticky.
+		updated.characterLogout();
+		login(updated, "Character A", offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
+		assertFalse(updated.characterMismatch());
+		assertTrue(updated.isRecording());
+	}
+
+	@Test
+	public void aLoginWithNeitherAnAccountHashNorAUsernameBindsNothingAndIsNotAMismatch() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+
+		tracker.characterLogin("");
+		tracker.characterLogin(null);
+
+		assertFalse(tracker.isRecording());
+		assertFalse(tracker.characterMismatch());
+		assertTrue("no character, no partition files", !Files.exists(root) || storeContents(root).isEmpty());
+	}
+
 	@Test
 	public void authenticatedRestartRecoversUuidAndSequenceFromPendingEvidence() throws Exception
 	{

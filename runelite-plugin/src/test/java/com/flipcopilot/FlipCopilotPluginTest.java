@@ -269,6 +269,12 @@ public class FlipCopilotPluginTest
 		assertEquals("account:42", FlipCopilotPlugin.characterIdentity(42L, ""));
 		assertEquals("account:42", FlipCopilotPlugin.characterIdentity(42L, "Name"));
 		assertEquals("Name", FlipCopilotPlugin.characterIdentity(-1L, "Name"));
+		assertEquals("a login with no hash falls back to the username", "Name",
+			FlipCopilotPlugin.characterIdentity(-1L, "Name"));
+		assertEquals("neither available: empty, which binds no character", "",
+			FlipCopilotPlugin.characterIdentity(-1L, ""));
+		assertFalse("the hash identity can never equal a username binding",
+			FlipCopilotPlugin.characterIdentity(42L, "Name").equals(FlipCopilotPlugin.characterIdentity(-1L, "Name")));
 	}
 
 	// -- bindingOf: what the Sidebar's recommendations belong to. A different

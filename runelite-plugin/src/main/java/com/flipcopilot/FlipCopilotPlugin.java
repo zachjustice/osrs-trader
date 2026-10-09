@@ -1390,7 +1390,9 @@ public class FlipCopilotPlugin extends Plugin
 	 * partition. A Jagex account login leaves {@code getUsername()} empty, which
 	 * would bind no character and record nothing, so the account hash is
 	 * preferred; the username remains only for a login that has no hash (-1).
-	 * Pure: never reads Client.
+	 * An evidence partition saved under a username key reports a character
+	 * mismatch under the hash key and is left intact, never migrated (see
+	 * PartitionedOfferEvidence). Pure: never reads Client.
 	 */
 	static String characterIdentity(long accountHash, String username)
 	{

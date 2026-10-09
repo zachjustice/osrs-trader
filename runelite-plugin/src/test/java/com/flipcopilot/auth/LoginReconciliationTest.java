@@ -619,6 +619,142 @@ public class LoginReconciliationTest
 		device.assertNoGrandExchangeInteraction();
 	}
 
+	// --- a Connect made while already in the game (OfferTracker.connectedInGame) ----------
+	// The tracker is connected from setUp and has seen no login transition, as after
+	// RuneLite's Sidebar Connect completes mid-game. OfferTrackerTest holds the
+	// fixture-light cases of the same contract.
+
+	@Test
+	public void aMidGameConnectInitializesEachSlotFromItsLatestLiveCallbackAndIsNotRepeated() throws Exception
+	{
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+		// Slot 2 changed twice since the login: only the latest counts. The stand-in client
+		// throws on getGrandExchangeOffers, so the stale array cannot be the source.
+		for (int slot = 0; slot < 8; slot++)
+		{
+			device.change(slot, slot == 2 ? offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10) : empty());
+		}
+		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10));
+		assertTrue("nothing records before the Connect", device.recorded().isEmpty());
+
+		device.tracker.connectedInGame("Character A");
+		device.answerRead();
+
+		assertTrue(device.tracker.isRecording());
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "offer-1", 0, 6, "BUYING");
+
+		SessionView view = device.h.last();
+		assertFalse("a repeated authentication result is not a new identity",
+			device.tracker.connected(view.origin(), view.accountId(), view.deviceId()));
+		device.tracker.connectedInGame("Character A");
+		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 7, 10));
+		device.h.settle();
+		device.client.runAll();
+
+		assertEquals("a repeated Connect does not read the slots again", 1, device.h.server.requests(SLOTS).size());
+		assertTrue(device.tracker.isRecording());
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals("the recording kept going; it did not restart", 2, events.size());
+		assertObservation(events.get(1), "fill_change", "offer-1", 1, 7, "BUYING");
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	@Test
+	public void aMidGameConnectNeverInitializesFromLoadingPlaceholders() throws Exception
+	{
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+		// The game is still loading: its EMPTY callbacks are placeholders, not empty slots.
+		device.gameState.set(GameState.LOADING);
+		device.tracker.onGameStateChanged(gameState(GameState.LOADING));
+		for (int slot = 0; slot < 8; slot++)
+		{
+			device.change(slot, empty());
+		}
+		device.gameState.set(GameState.LOGGED_IN);
+		device.tracker.onGameStateChanged(gameState(GameState.LOGGED_IN));
+
+		device.tracker.connectedInGame("Character A");
+		device.answerRead();
+
+		assertTrue("the Connect recording started", device.tracker.isRecording());
+		assertTrue("placeholders depart nothing", device.recorded().isEmpty());
+		GrandExchangeOffer[] game = slots(Map.of(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10)));
+		for (int slot = 0; slot < 8; slot++)
+		{
+			assertTrue("slot " + slot + " is still uninitialized", device.recorded().isEmpty());
+			device.change(slot, game[slot]);
+		}
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "offer-1", 0, 4, "BUYING");
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	@Test
+	public void aMidGameConnectAfterAWorldHopOnlyUsesTheHopsLiveCallbacks() throws Exception
+	{
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+		for (int slot = 0; slot < 8; slot++)
+		{
+			device.change(slot, slot == 2 ? offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10) : empty());
+		}
+		for (GameState state : new GameState[]{GameState.HOPPING, GameState.LOADING, GameState.LOGGED_IN})
+		{
+			device.gameState.set(state);
+			device.tracker.onGameStateChanged(gameState(state));
+		}
+		// Only slots 0 to 2 have reported again since the hop, slot 2 further along.
+		device.change(0, empty());
+		device.change(1, empty());
+		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10));
+
+		device.tracker.connectedInGame("Character A");
+		device.answerRead();
+
+		assertTrue(device.tracker.isRecording());
+		assertTrue("five slots have no callback since the hop", device.recorded().isEmpty());
+		for (int slot = 3; slot < 7; slot++)
+		{
+			device.change(slot, empty());
+			assertTrue("slot 7 has still not reported", device.recorded().isEmpty());
+		}
+		device.change(7, empty());
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "offer-1", 0, 6, "BUYING");
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	@Test
+	public void aPluginEnabledMidSessionHasNoCallbackHistoryToReplay() throws Exception
+	{
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+		// A fresh tracker: the game logged in before it existed, so it saw no callback.
+		device.restart();
+
+		device.tracker.connectedInGame("Character A");
+		device.answerRead();
+
+		assertTrue(device.tracker.isRecording());
+		assertTrue("no slot is initialized by the Connect itself", device.recorded().isEmpty());
+		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 5, 10));
+		for (int slot = 0; slot < 7; slot++)
+		{
+			if (slot != 2)
+			{
+				device.change(slot, empty());
+			}
+		}
+		assertTrue("seven live callbacks are not all eight", device.recorded().isEmpty());
+		device.change(7, empty());
+		assertEquals(1, device.recorded().size());
+		assertObservation(device.recorded().get(0), "snapshot", "offer-1", 0, 5, "BUYING");
+		device.assertNoGrandExchangeInteraction();
+	}
+
 	// --- two installations: #7's flows from the Plugin side ---------------------------
 
 	@Test
