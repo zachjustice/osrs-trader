@@ -142,6 +142,7 @@ enters only through the run-once `cmd/import-offer-history`.
   the server runs and mail-dependent routes answer 503; a partial setting
   fails startup like a malformed one. Nothing skips certificate
   verification; `FLIP_MAIL_SMTP_CA_FILE` adds roots instead.
+- **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
 - **`FLIP_WEB_LOCAL_USER_ID` is temporary.** It serves the shipped Plugin over
   plain loopback HTTP with frozen route copies (`insecure_local_*.go`) and
   bypasses `SecureHandler` entirely. Delete it once the Plugin uses bearer
