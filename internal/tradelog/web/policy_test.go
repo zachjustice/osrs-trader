@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
@@ -20,9 +21,20 @@ import (
 func secureTestServer(t *testing.T) *Server {
 	t.Helper()
 	s := newTestServer(t, nil, nil)
-	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com",
+		RecoveryKeys: testRecoveryKeys}
 	return s
 }
+
+// testRecoveryKeys is the refresh recovery keyring secureTestServer seals
+// with; tests that need an unavailable key replace s.security.RecoveryKeys.
+var testRecoveryKeys = func() auth.StaticRecoveryKeys {
+	key, err := auth.NewRecoveryKey(1, bytes.Repeat([]byte{0x5a}, auth.RecoveryKeyBytes))
+	if err != nil {
+		panic(err)
+	}
+	return auth.StaticRecoveryKeys{key}
+}()
 
 // secureRequest builds a request that passes canonicalOriginMiddleware for
 // secureTestServer: same Host, TLS present, and an untrusted (default

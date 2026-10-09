@@ -171,6 +171,11 @@ state is reread rather than deleted. File errors and protocol/configuration
 errors are surfaced without repeatedly sending the user through Browser
 approval when approval cannot fix them.
 
+When `invalid_grant` refuses a saved pending refresh request, the Plugin says
+interrupted recovery is no longer possible and offers Reconnect. The 24-hour
+window is a maximum; Account, Linked device, or session revocation can end it
+earlier, and the sanitized response does not identify which condition applied.
+
 Explicit Log out stops personal traffic immediately and prevents any pending
 callback from restoring the connection. Under the shared lock it records the
 local logout revision and removes the saved credential. The server must

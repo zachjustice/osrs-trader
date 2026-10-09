@@ -106,6 +106,14 @@ final class SessionHarness implements AutoCloseable
 		final Map<String, String> liveRefresh = new java.util.concurrent.ConcurrentHashMap<>();
 		/** Every consumed refresh credential, mapped to its family. */
 		final Map<String, String> consumedRefresh = new java.util.concurrent.ConcurrentHashMap<>();
+		/** What each rotation answered, by the credential it consumed: {request ID, successor, answer}. */
+		final Map<String, String[]> recoveries = new java.util.concurrent.ConcurrentHashMap<>();
+		/** Families the server revoked for reuse or a stale retry. */
+		final java.util.Set<String> revokedFamilies = java.util.concurrent.ConcurrentHashMap.newKeySet();
+		/** True once the 24-hour recovery window of every rotation has passed. */
+		volatile boolean recoveryWindowOver;
+		/** True once every recovered access credential has expired: recovery answers without one. */
+		volatile boolean recoveredAccessExpired;
 		private final java.security.SecureRandom random = new java.security.SecureRandom();
 
 		ScriptedServer() throws IOException
@@ -186,12 +194,15 @@ final class SessionHarness implements AutoCloseable
 		/**
 		 * The token endpoint as the server answers it: a code grant starts a family
 		 * with one refresh credential, a refresh of the live credential rotates it,
-		 * and a consumed or unknown one is invalid_grant (a consumed one ends its
-		 * family, as reuse does).
+		 * a consumed one retried with its original request ID recovers the same
+		 * answer while the successor is live and the window is open (without the
+		 * access credential once {@link #recoveredAccessExpired}), and any other
+		 * consumed or unknown one is invalid_grant (a consumed one ends its family).
 		 */
 		synchronized Reply token(Seen request)
 		{
 			String family;
+			String requestId = request.form.get("refresh_request_id");
 			if ("refresh_token".equals(request.form.get("grant_type")))
 			{
 				String presented = request.form.get("refresh_token");
@@ -206,9 +217,20 @@ final class SessionHarness implements AutoCloseable
 				if (family == null)
 				{
 					String reused = presented == null ? null : consumedRefresh.get(presented);
+					String[] recovery = presented == null ? null : recoveries.get(presented);
+					if (reused != null && !revokedFamilies.contains(reused) && recovery != null
+						&& recovery[0].equals(requestId) && !recoveryWindowOver
+						&& recovery[1].equals(liveRefresh.get(reused)))
+					{
+						return new Reply(200, recoveredAccessExpired
+							? "{\"token_type\":\"Bearer\",\"scope\":\"recommendations:read decisions:write offers:write\","
+								+ "\"refresh_token\":\"" + recovery[1] + "\"}"
+							: recovery[2]);
+					}
 					if (reused != null)
 					{
 						liveRefresh.remove(reused);
+						revokedFamilies.add(reused);
 					}
 					return new Reply(400, "{\"error\":\"invalid_grant\",\"error_description\":\"x\"}");
 				}
@@ -220,9 +242,14 @@ final class SessionHarness implements AutoCloseable
 			}
 			String refresh = newSecret();
 			liveRefresh.put(family, refresh);
-			return new Reply(200, "{\"access_token\":\"bearer-" + tokens.incrementAndGet()
+			String answer = "{\"access_token\":\"bearer-" + tokens.incrementAndGet()
 				+ "\",\"token_type\":\"Bearer\",\"expires_in\":" + LIFETIME_SECONDS
-				+ ",\"scope\":\"recommendations:read decisions:write offers:write\",\"refresh_token\":\"" + refresh + "\"}");
+				+ ",\"scope\":\"recommendations:read decisions:write offers:write\",\"refresh_token\":\"" + refresh + "\"}";
+			if ("refresh_token".equals(request.form.get("grant_type")))
+			{
+				recoveries.put(request.form.get("refresh_token"), new String[] {requestId, refresh, answer});
+			}
+			return new Reply(200, answer);
 		}
 
 		/** A scripted reply first, then the path's responder, then its default. */

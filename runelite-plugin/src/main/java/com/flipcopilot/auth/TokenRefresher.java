@@ -18,6 +18,12 @@ interface TokenRefresher
 		{
 			/** A strictly shaped success: a new access credential and its replacement refresh credential. */
 			ISSUED,
+			/**
+			 * A recovered success whose access credential had already expired: the server
+			 * returned only the replacement refresh credential ({@link #refreshToken}). It must
+			 * be saved, then rotated again for a usable access credential.
+			 */
+			REFRESH_ONLY,
 			/** A definitive {@code invalid_grant}: the saved credential can never work again. */
 			REJECTED,
 			/**
@@ -31,16 +37,29 @@ interface TokenRefresher
 		final Kind kind;
 		/** On {@link Kind#ISSUED} only; carries the replacement refresh credential. */
 		final AccessToken token;
+		/** On {@link Kind#REFRESH_ONLY} only: the replacement refresh credential. */
+		final String refreshToken;
 
-		private Outcome(Kind kind, AccessToken token)
+		private Outcome(Kind kind, AccessToken token, String refreshToken)
 		{
 			this.kind = kind;
 			this.token = token;
+			this.refreshToken = refreshToken;
+		}
+
+		private Outcome(Kind kind, AccessToken token)
+		{
+			this(kind, token, null);
 		}
 
 		static Outcome issued(AccessToken token)
 		{
 			return new Outcome(Kind.ISSUED, token);
+		}
+
+		static Outcome refreshOnly(String refreshToken)
+		{
+			return new Outcome(Kind.REFRESH_ONLY, null, refreshToken);
 		}
 
 		static Outcome rejected()

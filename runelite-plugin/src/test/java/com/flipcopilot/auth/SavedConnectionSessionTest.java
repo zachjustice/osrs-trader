@@ -442,13 +442,16 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
-	public void aFailedReplacementKeepsThePreviousCredentialAndItsPendingRequest() throws Exception
+	public void aFailedReplacementKeepsThePreviousCredentialAndItsPendingRequestForRecovery() throws Exception
 	{
 		connectAndRestart();
 		String credential = h.saved(h.origin()).refreshToken();
 		AtomicReference<String> pendingSeen = new AtomicReference<>();
 		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
-			pendingSeen.set(request.form.get("refresh_request_id"));
+			if (!pendingSeen.compareAndSet(null, request.form.get("refresh_request_id")))
+			{
+				return h.server.token(request);
+			}
 			// The server commits; the next write here is the replacement.
 			h.faults = stage -> {
 				if (stage.equals("move"))
@@ -459,11 +462,185 @@ public class SavedConnectionSessionTest
 			return h.server.token(request);
 		});
 		h.start();
-		SessionView view = h.until(v -> v.phase() == Phase.RECONNECT_REQUIRED);
-		assertEquals(Outcome.STORAGE_FAILED, view.outcome());
+		SessionView view = h.until(v -> v.phase() == Phase.UNREACHABLE);
+		assertEquals("a failed write is not a reason to approve again", Outcome.STORAGE_FAILED, view.outcome());
+		assertNull(h.session.authorization());
 		SavedConnection kept = h.saved(h.origin());
 		assertEquals("the previous credential is still there", credential, kept.refreshToken());
 		assertEquals("with its pending request for recovery", pendingSeen.get(), kept.pendingRequestId());
+
+		// The disk recovers; checking again resumes the same operation and the
+		// server returns the successor it committed.
+		h.faults = ConnectionStore.Faults.NONE;
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		List<Seen> sent = refreshes(h.server);
+		assertEquals(2, sent.size());
+		assertEquals(pendingSeen.get(), sent.get(1).form.get("refresh_request_id"));
+		assertEquals(h.server.liveRefresh.values().iterator().next(), h.saved(h.origin()).refreshToken());
+		assertNull(h.saved(h.origin()).pendingRequestId());
+		assertTrue("recovery revoked nothing", h.server.revokedFamilies.isEmpty());
+		assertEquals("no Browser", 1, h.browser.opened.size());
+	}
+
+	@Test
+	public void aLostResponseIsRecoveredWithTheSameSuccessorAfterARestart() throws Exception
+	{
+		connectAndRestart();
+		String credential = h.saved(h.origin()).refreshToken();
+		// The server commits the rotation; its answer never arrives.
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+		String pending = h.saved(h.origin()).pendingRequestId();
+		assertNotNull(pending);
+		String successor = h.server.liveRefresh.values().iterator().next();
+		assertNotEquals("the server rotated", credential, successor);
+
+		// RuneLite closes and reopens: only the file survives.
+		h.session.shutdown();
+		h.settle();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
+		h.start();
+		SessionView view = h.until(Phase.CONNECTED);
+		assertEquals(DEVICE_A, view.deviceId());
+		List<Seen> sent = refreshes(h.server);
+		assertEquals(2, sent.size());
+		assertEquals("the retry carries the saved request", pending, sent.get(1).form.get("refresh_request_id"));
+		assertEquals(credential, sent.get(1).form.get("refresh_token"));
+		assertEquals("the same successor is saved", successor, h.saved(h.origin()).refreshToken());
+		assertEquals(successor, h.server.liveRefresh.values().iterator().next());
+		assertNull(h.saved(h.origin()).pendingRequestId());
+		assertTrue(h.server.revokedFamilies.isEmpty());
+		assertEquals("no Browser", 1, h.browser.opened.size());
+	}
+
+	@Test
+	public void aRecoveryWithoutAccessSavesTheSuccessorAndRotatesAgainBeforeBinding() throws Exception
+	{
+		connectAndRestart();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+		String pending = h.saved(h.origin()).pendingRequestId();
+		String successor = h.server.liveRefresh.values().iterator().next();
+		int meBefore = h.server.requests(OkHttpIdentityCheck.ME_PATH).size();
+
+		h.server.recoveredAccessExpired = true;
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		List<Seen> sent = refreshes(h.server);
+		assertEquals("lost, recovered, rotated again", 3, sent.size());
+		assertEquals(pending, sent.get(1).form.get("refresh_request_id"));
+		assertEquals("the recovered successor is what rotates", successor, sent.get(2).form.get("refresh_token"));
+		assertNotEquals("under a fresh request", pending, sent.get(2).form.get("refresh_request_id"));
+		SavedConnection after = h.saved(h.origin());
+		assertEquals(h.server.liveRefresh.values().iterator().next(), after.refreshToken());
+		assertNull(after.pendingRequestId());
+		assertEquals("/api/me is checked once, with the new bearer", meBefore + 1,
+			h.server.requests(OkHttpIdentityCheck.ME_PATH).size());
+		String bearer = h.server.requests(OkHttpIdentityCheck.ME_PATH).get(meBefore).authorization;
+		assertTrue(bearer, bearer.startsWith("Bearer bearer-"));
+		assertTrue(h.server.revokedFamilies.isEmpty());
+	}
+
+	@Test
+	public void aRecoveryWithoutAccessWhoseNextRotationIsLostKeepsTheSuccessor() throws Exception
+	{
+		connectAndRestart();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+		String successor = h.server.liveRefresh.values().iterator().next();
+		h.server.recoveredAccessExpired = true;
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			if (request.form.get("refresh_token").equals(successor))
+			{
+				return Reply.dropped();
+			}
+			return h.server.token(request);
+		});
+		h.session.recheck();
+		h.until(Phase.UNREACHABLE);
+		SavedConnection kept = h.saved(h.origin());
+		assertEquals("the recovered successor was saved first", successor, kept.refreshToken());
+		assertEquals("with the next operation pending", refreshes(h.server).get(2).form.get("refresh_request_id"),
+			kept.pendingRequestId());
+	}
+
+	@Test
+	public void aRetryAfterTheRecoveryWindowAsksForReconnect() throws Exception
+	{
+		connectAndRestart();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+
+		h.server.recoveryWindowOver = true;
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
+		h.session.recheck();
+		SessionView view = h.until(Phase.RECONNECT_REQUIRED);
+		assertEquals(Outcome.RECOVERY_INTERRUPTED, view.outcome());
+		assertNull(h.saved(h.origin()));
+		assertEquals("the device hint stays for Reconnect", DEVICE_A, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void aRevokedFamilyRefusesRecoveryBeforeTheWindowEnds() throws Exception
+	{
+		connectAndRestart();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			h.server.token(request);
+			return Reply.dropped();
+		});
+		h.start();
+		h.until(Phase.UNREACHABLE);
+		SavedConnection pending = h.saved(h.origin());
+		assertNotNull(pending.pendingRequestId());
+		assertFalse(h.server.recoveryWindowOver);
+		String family = h.server.consumedRefresh.get(pending.refreshToken());
+		assertNotNull(family);
+		h.server.revokedFamilies.add(family);
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, h.server::token);
+		h.session.recheck();
+		SessionView view = h.until(Phase.RECONNECT_REQUIRED);
+		assertEquals(Outcome.RECOVERY_INTERRUPTED, view.outcome());
+		assertNull(h.saved(h.origin()));
+		assertEquals(DEVICE_A, h.hintFor(h.origin()));
+	}
+
+	@Test
+	public void aFailedPendingWriteSendsNothing() throws Exception
+	{
+		connectAndRestart();
+		String before = fileText(h.origin());
+		h.faults = stage -> {
+			if (stage.equals("move"))
+			{
+				throw new IOException("disk full");
+			}
+		};
+		h.start();
+		SessionView view = h.until(Phase.UNREACHABLE);
+		assertEquals(Outcome.STORAGE_FAILED, view.outcome());
+		assertTrue("no refresh without a durable request ID", refreshes(h.server).isEmpty());
+		assertEquals(before, fileText(h.origin()));
+		h.faults = ConnectionStore.Faults.NONE;
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
 	}
 
 	@Test

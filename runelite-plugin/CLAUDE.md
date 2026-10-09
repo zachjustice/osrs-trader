@@ -222,8 +222,22 @@ the invariants. Rules a change must keep:
   (`SavedConnections`/`ConnectionStore`). Startup and an origin change resume
   through one locked refresh and bind only if `/api/me` names the saved
   device; shutdown keeps the file, Log out removes this process's revision.
-  Interrupted-refresh recovery, multi-process lifecycle, proactive renewal and
-  refresh-only logout belong to #233-#236.
+- An interrupted refresh is recovered, never re-sent under a new ID (#233). A
+  pending `refresh_request_id` on disk is resumed as is after a timeout, lost
+  answer, failed replacement write or restart; the server returns the same
+  successor for 24 hours. A failed pending write sends nothing. An unusable
+  success, a 429/5xx (including the server's `503 temporarily_unavailable` for
+  an unavailable recovery key) or a failed read or write keeps the file and its
+  pending ID (`UNREACHABLE`, Check again). A recovered answer without
+  `access_token`/`expires_in` (`TokenRefresher.Outcome.Kind.REFRESH_ONLY`) is
+  saved like a full one, then rotated once more under a fresh ID before
+  `/api/me`; `SavedConnections.MAX_SENDS` bounds this. `invalid_grant` for a
+  resumed pending ID is `Outcome.RECOVERY_INTERRUPTED` (recovery is no longer
+  possible), distinct from `SIGNED_OUT`. An ordinary saved connection resumes for
+  30 days of idleness; interrupted recovery lasts up to 24 hours and can end
+  earlier on revocation.
+  Multi-process lifecycle, proactive renewal and refresh-only logout belong to
+  #234-#236.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
   `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
   `/api/me` verified the device, is the only writer.

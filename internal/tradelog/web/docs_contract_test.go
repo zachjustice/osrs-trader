@@ -427,7 +427,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("POST /api/auth/token parameters = %v, want exactly %v", tokenParamNames, want)
 	}
 	tokenResponses := tokenPost["responses"].(map[string]any)
-	for _, status := range []string{"400", "401", "409", "413", "415", "429", "500"} {
+	for _, status := range []string{"400", "401", "409", "413", "415", "429", "500", "503"} {
 		response, ok := tokenResponses[status].(map[string]any)
 		if !ok {
 			t.Errorf("POST /api/auth/token does not document its %s response", status)
@@ -461,8 +461,16 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("tokenResponse has %d properties, want exactly %d (%v); the credential response is closed",
 			len(tokenProperties), len(wantTokenProperties), wantTokenProperties)
 	}
-	if required, _ := tokenSchema["required"].([]any); len(required) != len(wantTokenProperties) {
-		t.Errorf("tokenResponse required fields = %v, want all %v", required, wantTokenProperties)
+	// access_token and expires_in are absent together from a recovery whose
+	// access credential has expired (issue #233); the rest always appear.
+	wantRequired := []string{"refresh_token", "scope", "token_type"}
+	var tokenRequired []string
+	for _, name := range tokenSchema["required"].([]any) {
+		tokenRequired = append(tokenRequired, name.(string))
+	}
+	slices.Sort(tokenRequired)
+	if !slices.Equal(tokenRequired, wantRequired) {
+		t.Errorf("tokenResponse required fields = %v, want exactly %v", tokenRequired, wantRequired)
 	}
 	// "without realistic secrets": no example value may look like a usable
 	// credential, and the documented lifetime is the real 12 hours.
@@ -476,7 +484,8 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("tokenResponse.expires_in example = %v, want 43200", got)
 	}
 	tokenDescription, _ := tokenPost["description"].(string)
-	for _, phrase := range []string{"flip-runelite", "grant_type=refresh_token", "revokes its whole session", "no scope"} {
+	for _, phrase := range []string{"flip-runelite", "grant_type=refresh_token", "revokes its whole session", "no scope",
+		"ORIGINAL refresh_request_id", "less than 24 hours old", "omits access_token and expires_in", "503 temporarily_unavailable"} {
 		if !strings.Contains(tokenDescription, phrase) {
 			t.Errorf("POST /api/auth/token description does not state %q: %q", phrase, tokenDescription)
 		}

@@ -24,6 +24,9 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
@@ -60,21 +63,48 @@ type WebProcess struct {
 
 // ValidWebEnv returns a complete, valid FLIP_WEB_* environment for
 // dir/addr: a fresh self-signed certificate, an origin matching addr
-// exactly, and random 32-byte keys. Callers layer overrides on top (env
-// param to StartWeb/RunRawEnv) to break exactly one setting.
+// exactly, fixed 32-byte keys, and the refresh recovery key file
+// (WriteRecoveryKeyFile) beside the certificate, outside the journal's data
+// directory. Callers layer overrides on top (env param to StartWeb/RunRawEnv)
+// to break exactly one setting.
 func ValidWebEnv(t *testing.T, dir, addr string) map[string]string {
 	t.Helper()
 	certFile, keyFile := WriteSelfSignedCert(t, dir, "127.0.0.1")
 	return map[string]string{
-		"FLIP_WEB_ADDR":            addr,
-		"FLIP_WEB_ORIGIN":          "https://" + addr,
-		"FLIP_WEB_TLS_CERT_FILE":   certFile,
-		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
-		"FLIP_WEB_COOKIE_HASH_KEY": hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
-		"FLIP_WEB_CSRF_KEY":        hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
-		"FLIP_WEB_TRUSTED_PROXIES": "",
-		"FLIP_WEB_LOCAL_USER_ID":   "",
+		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": WriteRecoveryKeyFile(t, dir, RecoveryKeyLine(1, 0x33)),
+		"FLIP_WEB_ADDR":                      addr,
+		"FLIP_WEB_ORIGIN":                    "https://" + addr,
+		"FLIP_WEB_TLS_CERT_FILE":             certFile,
+		"FLIP_WEB_TLS_KEY_FILE":              keyFile,
+		"FLIP_WEB_COOKIE_HASH_KEY":           hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
+		"FLIP_WEB_CSRF_KEY":                  hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
+		"FLIP_WEB_TRUSTED_PROXIES":           "",
+		"FLIP_WEB_LOCAL_USER_ID":             "",
 	}
+}
+
+// RecoveryKeyLine is one "<version> <hex key>" line of a refresh recovery
+// key file, with every key byte set to fill. The same version and fill give
+// the same key, so a workdir's restarted server can still open what an
+// earlier process sealed.
+func RecoveryKeyLine(version int, fill byte) string {
+	return strconv.Itoa(version) + " " + hex.EncodeToString(bytes.Repeat([]byte{fill}, 32)) + "\n"
+}
+
+// WriteRecoveryKeyFile (re)writes dir/recovery.keys privately with body and
+// returns its path: FLIP_WEB_REFRESH_RECOVERY_KEY_FILE. A test rotates keys
+// or makes them unavailable by rewriting or removing it under a running
+// server, which rereads it on every refresh.
+func WriteRecoveryKeyFile(t *testing.T, dir, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, "recovery.keys")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write recovery key file: %v", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("chmod recovery key file: %v", err)
+	}
+	return path
 }
 
 // OfflineAPIBase is the market API StartWeb points `flip web` at unless a

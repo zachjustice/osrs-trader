@@ -46,6 +46,27 @@ public class OkHttpTokenRefreshTest
 	}
 
 	@Test
+	public void aRecoveryWithoutAccessCarriesOnlyTheReplacement()
+	{
+		String refreshOnly = "{\"token_type\":\"Bearer\",\"scope\":\"trades:read\",\"refresh_token\":\"" + REFRESH + "\"}";
+		assertEquals(REFRESH, OkHttpTokenExchange.parseRefreshOnly(refreshOnly));
+		assertNull("never an access credential", OkHttpTokenExchange.parse(refreshOnly, true));
+		assertNull("not with an access credential", OkHttpTokenExchange.parseRefreshOnly(
+			success(",\"refresh_token\":\"" + REFRESH + "\"")));
+		for (String half : new String[] {
+			"{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"scope\":\"s\",\"refresh_token\":\"" + REFRESH + "\"}",
+			"{\"expires_in\":0,\"token_type\":\"Bearer\",\"scope\":\"s\",\"refresh_token\":\"" + REFRESH + "\"}",
+			"{\"token_type\":\"Bearer\",\"scope\":\"s\",\"refresh_token\":\"short\"}",
+			"{\"token_type\":\"MAC\",\"scope\":\"s\",\"refresh_token\":\"" + REFRESH + "\"}",
+			"{\"token_type\":\"Bearer\",\"refresh_token\":\"" + REFRESH + "\"}",
+		})
+		{
+			assertNull(half, OkHttpTokenExchange.parseRefreshOnly(half));
+			assertNull(half, OkHttpTokenExchange.parse(half, true));
+		}
+	}
+
+	@Test
 	public void onlyAnOAuthInvalidGrantIsDefinitive()
 	{
 		assertTrue(OkHttpTokenRefresh.isInvalidGrant("{\"error\":\"invalid_grant\",\"error_description\":\"x\"}"));

@@ -132,6 +132,36 @@ public final class OkHttpTokenExchange implements TokenExchanger
 		}
 	}
 
+	/**
+	 * The refresh credential of a recovered refresh answer whose access credential
+	 * had already expired, or null. That answer has {@code token_type} Bearer, a
+	 * {@code scope} and a 256-bit {@code refresh_token}, and no {@code access_token}
+	 * or {@code expires_in} member at all; anything else is not this shape.
+	 */
+	static String parseRefreshOnly(String body)
+	{
+		if (body.length() > MAX_RESPONSE_BYTES)
+		{
+			return null;
+		}
+		try
+		{
+			JsonObject object = new JsonParser().parse(body).getAsJsonObject();
+			String refresh = string(object, "refresh_token");
+			if (object.has("access_token") || object.has("expires_in")
+				|| !"Bearer".equalsIgnoreCase(string(object, "token_type")) || string(object, "scope") == null
+				|| !SavedConnection.isSecret(refresh))
+			{
+				return null;
+			}
+			return refresh;
+		}
+		catch (RuntimeException e)
+		{
+			return null;
+		}
+	}
+
 	private static String string(JsonObject object, String member)
 	{
 		JsonElement value = object.get(member);

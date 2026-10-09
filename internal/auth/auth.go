@@ -16,6 +16,13 @@
 // records why a plain SHA-256 digest is the right one for these 256-bit
 // secrets.
 //
+// One intentional divergence: a Plugin refresh rotation's issued pair must be
+// recoverable for 24 hours (ADR 0012, issue #233), so plugin_recovery.go seals
+// it with AES-256-GCM under a versioned deployment key read from a file
+// outside the journal (RecoveryKeyFile) mixed with the consumed credential and
+// request ID, neither of which is stored. That ciphertext is the only
+// recoverable credential material internal/journal holds.
+//
 // This package is deliberately isolated from internal/store's rebuildable
 // market.db and from the scoring/evaluate code: it knows nothing about
 // items, prices, or runs, only about who an operator is, how their password is

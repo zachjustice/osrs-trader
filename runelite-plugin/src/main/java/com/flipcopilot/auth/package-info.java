@@ -39,9 +39,18 @@
  * change resume through one locked refresh and bind only if {@code /api/me}
  * names the saved device. Expiry, a 401 and an origin change still drop the
  * in-memory credential. Shutdown keeps the file; Log out removes this
- * process's revision and revokes using the held access credential. Recovery
- * of an interrupted refresh, multi-process lifecycle, proactive renewal and
- * refresh-only logout are owned by #233-#236.</li>
+ * process's revision and revokes using the held access credential.
+ * Multi-process lifecycle, proactive renewal and refresh-only logout are owned
+ * by #234-#236.</li>
+ * <li>An interrupted refresh is recovered, not repeated: a pending
+ * {@code refresh_request_id} on disk is resent unchanged until the server
+ * answers definitively, and the server returns the same successor for 24
+ * hours. No request is sent unless its ID is durable first; an unusable
+ * answer, a 429, a 5xx and a failed local read or write keep the credential
+ * and its pending ID. A recovered answer without an access credential is
+ * saved, then rotated once more under a fresh ID before {@code /api/me}.
+ * {@code invalid_grant} for a resumed pending operation is reported as
+ * recovery no longer being possible; the window lasts at most 24 hours.</li>
  * <li>A personal request gets its bearer only from
  * {@link com.flipcopilot.auth.PluginSession#authorization()}, only for the
  * configured origin, and no request carrying it follows a redirect. The

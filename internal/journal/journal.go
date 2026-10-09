@@ -173,7 +173,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -689,6 +689,52 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
 
 CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
     ON plugin_refresh_tokens (session_id) WHERE consumed_at_ms IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
+    ON plugin_refresh_tokens (user_id, token_hash);
+` + pluginRecoverySchema
+
+// pluginRecoverySchema holds the encrypted result of each committed refresh
+// rotation for ADR 0012's interrupted-refresh recovery (issue #233).
+//
+//   - consumed_hash names the operation: the digest of the refresh credential
+//     the rotation consumed (whose row also holds its request ID digest).
+//     successor_hash is the digest of the refresh credential it issued; a
+//     result is usable only while that successor is still unconsumed.
+//   - ciphertext is the issued access and refresh credentials under
+//     AES-256-GCM (auth.SealPluginRecovery). The key derives from a
+//     deployment key outside this file (key_version names which; key_check
+//     tells a replaced key from tampering) and from the consumed credential
+//     and request ID, neither stored here in plaintext, so a copy of
+//     journal.db cannot reveal a usable credential.
+//   - expires_at_ms is created_at_ms plus the 24-hour recovery window.
+//     Recovery checks it, the successor and the family on every read, so an
+//     expired row that cleanup has not reached yet is never used. Cleanup is
+//     bounded and runs inside refresh transactions.
+//   - access_expires_at_ms is the issued access credential's own expiry;
+//     recovery recalculates the remaining lifetime from it and never moves it.
+const pluginRecoverySchema = `
+CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
+    consumed_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id              TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id           TEXT NOT NULL,
+    successor_hash       TEXT NOT NULL UNIQUE,
+    access_expires_at_ms INTEGER NOT NULL CHECK (access_expires_at_ms >= 0),
+    created_at_ms        INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms        INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms),
+    key_version          INTEGER NOT NULL CHECK (key_version > 0),
+    key_check            TEXT NOT NULL,
+    ciphertext           BLOB NOT NULL,
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_expiry
+    ON plugin_refresh_recoveries (expires_at_ms);
+
+CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_session
+    ON plugin_refresh_recoveries (user_id, session_id);
 `
 
 // pluginAuthorizationSchema holds loopback PKCE requests. A request has no

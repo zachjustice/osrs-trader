@@ -114,6 +114,12 @@ public final class ConnectionCard extends JPanel
 			case RESUMING:
 				return content("Reconnecting", "Renewing the saved connection with the server.", view, List.of());
 			case UNREACHABLE:
+				if (view.outcome() == SessionView.Outcome.STORAGE_FAILED)
+				{
+					return content("Saved connection not available",
+						storageProblem(view) + " It is kept. Check again.", view,
+						List.of(Action.CHECK_AGAIN, Action.RECONNECT));
+				}
 				return content("Server not reachable",
 					"The saved connection is kept. Check again when the server is reachable.", view,
 					List.of(Action.CHECK_AGAIN, Action.RECONNECT));
@@ -192,6 +198,8 @@ public final class ConnectionCard extends JPanel
 				return "You logged out here. The server session may still be live. End it under Sessions on the website.";
 			case STORAGE_FAILED:
 				return storageProblem(view);
+			case RECOVERY_INTERRUPTED:
+				return "Recovery of the interrupted renewal is no longer possible. It can last up to 24 hours. Reconnect.";
 			default:
 				return otherwise;
 		}

@@ -35,6 +35,15 @@ package web
 // of one operation apart from reuse of a consumed credential. It is a secret
 // and never logged; neither it nor the client id authenticates anything.
 //
+// A retry of a committed refresh with its original refresh_request_id
+// recovers the same pair for 24 hours (issue #233). Recovery never extends
+// access: when the recovered access credential has under a second left, the
+// 200 response omits access_token and expires_in and carries only
+// refresh_token, token_type and scope. The Plugin saves that refresh
+// credential and rotates again before any personal traffic. A recovery or
+// rotation the deployment key cannot serve is 503 temporarily_unavailable
+// with Retry-After, never invalid_grant, and changes nothing.
+//
 // Every failure a code holder can cause collapses into one sanitized
 // `invalid_grant`, because the journal's own conditional consume cannot tell
 // this handler which predicate failed and must not: a replayed code, an
@@ -138,7 +147,7 @@ var pluginTokenRefusedParams = []string{
 // library error, submitted value, code, verifier, redirect query, device
 // label, Account id, or device id can reach it.
 type oauthErrorBody struct {
-	Error            string `json:"error" binding:"required" enums:"invalid_request,invalid_client,invalid_grant,unsupported_grant_type,access_denied,slow_down,server_error"`
+	Error            string `json:"error" binding:"required" enums:"invalid_request,invalid_client,invalid_grant,unsupported_grant_type,access_denied,slow_down,server_error,temporarily_unavailable"`
 	ErrorDescription string `json:"error_description,omitempty"`
 }
 
@@ -148,14 +157,17 @@ type oauthErrorBody struct {
 // deliberately no Account id, device id, session id or request id -- a Plugin
 // needs none of them to use the credential, and GET /api/me (issue #93's
 // bearer-accepting policy) is how identity is learned.
-// Every member is always present, so all five are required on the wire.
+// token_type, scope and refresh_token are always present. access_token and
+// expires_in are present together on every answer except a refresh recovery
+// whose access credential has already expired (issue #233): that answer
+// omits both rather than advertise a credential that cannot be used.
 // There is deliberately no example value for either credential: a
 // realistic-looking credential in a published contract is one a reader may
 // try, and one a scanner may flag.
 type tokenResponse struct {
-	AccessToken  string `json:"access_token" binding:"required"`
+	AccessToken  string `json:"access_token,omitempty"`
 	TokenType    string `json:"token_type" binding:"required" enums:"Bearer"`
-	ExpiresIn    int64  `json:"expires_in" binding:"required" example:"43200"`
+	ExpiresIn    int64  `json:"expires_in,omitempty" example:"43200" minimum:"1"`
 	Scope        string `json:"scope" binding:"required"`
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
@@ -166,7 +178,7 @@ const (
 )
 
 // @Summary      Exchange a PKCE authorization code, or rotate a refresh credential, for Plugin credentials
-// @Description  Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. Responses use the OAuth error schema and are Cache-Control: no-store.
+// @Description  Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Repeating a consumed refresh credential with its ORIGINAL refresh_request_id recovers the same access_token and refresh_token, without minting anything or moving any deadline, while that refresh_token is still unused, the session, Linked device and Account are still eligible and the original refresh is less than 24 hours old; any other repeat of the original request revokes the whole session and returns invalid_grant. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token, except that a recovery whose access_token has under one second left omits access_token and expires_in: the client saves the refresh_token and rotates it again before calling GET /api/me. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. A refresh the server cannot encrypt or decrypt right now (an unavailable recovery key) returns 503 temporarily_unavailable with Retry-After and changes nothing; retry with the same values. Responses use the OAuth error schema and are Cache-Control: no-store.
 // @Tags         auth
 // @Accept       x-www-form-urlencoded
 // @Produce      json
@@ -185,6 +197,7 @@ const (
 // @Failure      415  {object}  oauthErrorBody
 // @Failure      429  {object}  oauthErrorBody
 // @Failure      500  {object}  oauthErrorBody
+// @Failure      503  {object}  oauthErrorBody
 // @Router       /api/auth/token [post]
 func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	// RFC 6749 §5.1/§5.2: every token-endpoint response, success or failure,
@@ -299,6 +312,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 			RequestID:    form.Get("refresh_request_id"),
 			ClientID:     journal.PluginClientID,
 			NowMs:        now,
+			Keys:         s.security.RecoveryKeys,
 		})
 	} else {
 		// Scope is deliberately left empty: the granted scope is the code's own
@@ -316,6 +330,13 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, journal.ErrInvalidPluginCode), errors.Is(err, journal.ErrInvalidPluginRefresh):
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", tokenInvalidGrantDetail)
+		case errors.Is(err, journal.ErrPluginRefreshUnavailable):
+			// Nothing was written, and the Plugin keeps its credential and
+			// pending request: this is a retryable outage, not a verdict.
+			s.logger.Print("flip web: plugin refresh recovery key unavailable")
+			w.Header().Set("Retry-After", strconv.Itoa(refreshUnavailableRetrySeconds))
+			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable",
+				"The server cannot complete the refresh right now. Try again later.")
 		case errors.Is(err, journal.ErrSessionLimitReached):
 			writeOAuthError(w, http.StatusConflict, "access_denied",
 				"Too many active sessions. Revoke a session and try again.")
@@ -331,15 +352,26 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	// Reached only after the journal transaction committed, so nothing below
 	// can describe a write that was rolled back. expires_in is the stored
 	// access expiry counted from this request, rounded down, so the advertised
-	// lifetime never outlasts the stored one or the session.
-	writeJSON(w, http.StatusOK, tokenResponse{
-		AccessToken:  string(issued.AccessToken),
+	// lifetime never outlasts the stored one or the session. An access
+	// credential with under a whole second left is never advertised: a
+	// recovery whose access credential has expired, or a rotation in the
+	// session's last second, answers with the refresh credential alone.
+	response := tokenResponse{
 		TokenType:    "Bearer",
-		ExpiresIn:    (issued.AccessExpiresAtMs - now) / 1000,
 		Scope:        issued.Session.Scope,
 		RefreshToken: string(issued.RefreshToken),
-	})
+	}
+	if expiresIn := (issued.AccessExpiresAtMs - now) / 1000; issued.AccessToken != "" && expiresIn >= 1 {
+		response.AccessToken = string(issued.AccessToken)
+		response.ExpiresIn = expiresIn
+	}
+	writeJSON(w, http.StatusOK, response)
 }
+
+// refreshUnavailableRetrySeconds is the Retry-After of a refresh the
+// recovery key could not serve: long enough not to hammer a misconfigured
+// deployment, short against the 24-hour recovery window.
+const refreshUnavailableRetrySeconds = 60
 
 // hasFormContentType reports whether r's media type is exactly the form
 // encoding, ignoring parameters (a charset is permitted). A missing or any

@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 /**
  * The saved-connection operations {@link PluginSession} uses, each one whole
  * under the origin's lock in {@link ConnectionStore}: resume a saved
- * connection with one refresh, save the credential a verified Connect
+ * connection with a bounded refresh, save the credential a verified Connect
  * received, and forget the state this process installed.
  *
  * <b>Resume</b> rereads the file, durably saves a fresh 256-bit refresh request
@@ -19,8 +19,19 @@ import java.util.function.BooleanSupplier;
  * the credential and clears the pending ID in the same atomic write. Only then
  * is the lock released. A definitive {@code invalid_grant} removes the file it
  * just read; any other failure leaves the credential and its pending ID for
- * the next attempt. Returning the same successor to a retried request is issue
- * #233's; here such a retry is refused by the server and ends in Reconnect.
+ * the next attempt.
+ *
+ * <b>Recovery</b> (issue #233). A pending ID found on disk is an operation
+ * that may have committed on the server without its answer being saved: a
+ * timeout, a lost response, or a crash before the replacement write. Resume
+ * retries it under that same ID, and for 24 hours the server returns the same
+ * successor. When the recovered access credential has already expired the
+ * answer carries only the successor ({@link TokenRefresher.Outcome.Kind#REFRESH_ONLY}):
+ * it is saved with the pending ID cleared, exactly as a full answer would be,
+ * and one more rotation under a fresh, durably saved ID follows inside the
+ * same lock. A refusal of a resumed pending operation is reported as
+ * {@link Resume#interrupted}, so the Sidebar can explain that recovery is no
+ * longer possible without assuming why the server refused it.
  *
  * <b>Revisions.</b> This object remembers the revision it last read or wrote
  * per origin. {@link #forget} deletes only that revision, so a file another
@@ -33,6 +44,11 @@ final class SavedConnections
 {
 	/** How long an operation waits for another holder of the lock before deferring. */
 	static final Duration LOCK_WAIT = Duration.ofSeconds(5);
+	/**
+	 * Refreshes one resume may send under the lock: the resumed or new operation,
+	 * plus one rotation after a {@link TokenRefresher.Outcome.Kind#REFRESH_ONLY} answer.
+	 */
+	static final int MAX_SENDS = 2;
 
 	/** What {@link #resume} found. */
 	static final class Resume
@@ -55,19 +71,28 @@ final class SavedConnections
 		final AccessToken token;
 		final String deviceId;
 		final ConnectionStore.Failure failure;
+		/** On {@link Kind#REJECTED}: the refused request was an interrupted operation resumed by its saved ID. */
+		final boolean interrupted;
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure)
+		{
+			this(kind, token, deviceId, failure, false);
+		}
+
+		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure, boolean interrupted)
 		{
 			this.kind = kind;
 			this.token = token;
 			this.deviceId = deviceId;
 			this.failure = failure;
+			this.interrupted = interrupted;
 		}
 
 		@Override
 		public String toString()
 		{
-			return "SavedConnections.Resume{" + kind + (failure == null ? "" : ", " + failure) + "}";
+			return "SavedConnections.Resume{" + kind + (failure == null ? "" : ", " + failure)
+				+ (interrupted ? ", interrupted" : "") + "}";
 		}
 	}
 
@@ -124,28 +149,43 @@ final class SavedConnections
 					forgetRevision(origin);
 					return new Resume(Resume.Kind.NONE, null, null, null);
 				}
-				String requestId = saved.pendingRequestId();
-				if (requestId == null)
+				boolean interrupted = saved.pendingRequestId() != null;
+				for (int sends = 1; ; sends++)
 				{
-					saved = saved.pending(newRequestId());
-					requestId = saved.pendingRequestId();
-					file.write(saved);
-				}
-				remember(origin, saved.revision());
-				TokenRefresher.Outcome outcome = refresher.refresh(origin, saved.refreshToken(), requestId);
-				switch (outcome.kind)
-				{
-					case ISSUED:
-						SavedConnection next = saved.rotated(outcome.token.refreshToken());
-						file.write(next);
-						remember(origin, next.revision());
-						return new Resume(Resume.Kind.RESUMED, outcome.token.withoutRefresh(), saved.deviceId(), null);
-					case REJECTED:
-						file.delete();
-						forgetRevision(origin);
-						return new Resume(Resume.Kind.REJECTED, null, null, null);
-					default:
-						return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+					String requestId = saved.pendingRequestId();
+					if (requestId == null)
+					{
+						// Durable before anything is sent: a failed write sends nothing.
+						saved = saved.pending(newRequestId());
+						requestId = saved.pendingRequestId();
+						file.write(saved);
+					}
+					remember(origin, saved.revision());
+					TokenRefresher.Outcome outcome = refresher.refresh(origin, saved.refreshToken(), requestId);
+					switch (outcome.kind)
+					{
+						case ISSUED:
+							SavedConnection next = saved.rotated(outcome.token.refreshToken());
+							file.write(next);
+							remember(origin, next.revision());
+							return new Resume(Resume.Kind.RESUMED, outcome.token.withoutRefresh(), saved.deviceId(), null);
+						case REFRESH_ONLY:
+							saved = saved.rotated(outcome.refreshToken);
+							file.write(saved);
+							remember(origin, saved.revision());
+							interrupted = false;
+							if (sends >= MAX_SENDS)
+							{
+								return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+							}
+							break;
+						case REJECTED:
+							file.delete();
+							forgetRevision(origin);
+							return new Resume(Resume.Kind.REJECTED, null, null, null, interrupted);
+						default:
+							return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+					}
 				}
 			});
 		}
