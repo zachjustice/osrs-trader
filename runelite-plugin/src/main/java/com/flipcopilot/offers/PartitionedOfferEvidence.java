@@ -225,6 +225,17 @@ final class PartitionedOfferEvidence
 		return outboxPath;
 	}
 
+	/** Every Offer this partition has recorded, for the Sidebar's held-buy price. */
+	List<Holdings.Fill> fills()
+	{
+		List<Holdings.Fill> fills = new ArrayList<>(allOffers.size());
+		for (KnownOffer known : allOffers.values())
+		{
+			fills.add(known.fill());
+		}
+		return fills;
+	}
+
 	/** True once {@code slot} has been reconciled since the login; only then does it record live evidence. */
 	boolean reconciled(int slot)
 	{
@@ -886,6 +897,12 @@ final class PartitionedOfferEvidence
 			this.offerSeq = offerSeq;
 			this.terminal = "BOUGHT".equals(parent.state) || "SOLD".equals(parent.state)
 				|| "CANCELLED_BUY".equals(parent.state) || "CANCELLED_SELL".equals(parent.state);
+		}
+
+		Holdings.Fill fill()
+		{
+			return Holdings.Fill.of(parent.itemId, parent.uuid, parent.buy, parent.price, parent.qtyFilled,
+				!departed && !terminal, parent.completedAtMs, parent.postedAtMs);
 		}
 
 		boolean matches(GrandExchangeOffer offer, GrandExchangeOfferState state)

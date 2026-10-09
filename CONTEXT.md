@@ -165,9 +165,9 @@ flips, ROI — over a selectable time range.
 
 **Spread Rail**:
 The bar drawn in the trade card from the suggested buy price to the
-suggested sell price, ticked with the wiki's insta prices and, while the
-operator still holds an unsold part of what they bought, the break-even
-price.
+suggested sell price, ticked with the wiki's insta prices and the break-even
+price: against the operator's last buy while they hold an unsold part of it,
+else against the suggested buy price.
 
 **Offline notice**:
 The line shown above the trade card only when `flip web` is unreachable.
@@ -205,4 +205,5 @@ price (E): 155", naming the fill hotkey.
 
 **Break-even price**:
 The sell price at which a sell offer nets zero profit after tax against
-the last buy price.
+the operator's held buy price, or against the card's suggested buy price when
+they hold nothing.

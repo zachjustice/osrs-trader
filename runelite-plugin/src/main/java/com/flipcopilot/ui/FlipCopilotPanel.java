@@ -172,8 +172,9 @@ public class FlipCopilotPanel extends PluginPanel
 	private final StatRow lastSell = StatRow.of("Last sell",
 		"This is the price you got the last time you sold this item.");
 	private final StatRow breakEven = StatRow.of("Break-even",
-		"Sell at this price to make no profit and no loss. The plugin uses your last buy price and the sale tax. "
-			+ "The row shows only while you have items from that buy that you did not sell.");
+		"Sell at this price to make no profit and no loss. The plugin uses the sale tax and your buy price. "
+			+ "While you hold items from a buy, it uses your last buy price. "
+			+ "Otherwise it uses the buy price on this card.");
 
 	private final StatRow statsProfit = StatRow.of("Profit",
 		"This is the gold you made in the time range. The tool takes the sale tax off first. " + FLIPS_ONLY_HELP);
@@ -825,8 +826,7 @@ public class FlipCopilotPanel extends PluginPanel
 		setPrice(instaSell, view.instaSell, PanelTheme.BID);
 		setPrice(lastBuy, view.lastBuyPrice, PanelTheme.BID);
 		setPrice(lastSell, view.lastSellPrice, PanelTheme.ASK);
-		// Shown only while the operator holds part of their last buy. "Last
-		// buy" stays either way; a tax config still loading shows a dash.
+		// A tax config still loading shows a dash rather than hiding the row.
 		breakEven.setVisible(view.breakEvenBasis != null);
 		setPrice(breakEven, breakEvenPrice, PanelTheme.EVEN);
 
@@ -918,11 +918,8 @@ public class FlipCopilotPanel extends PluginPanel
 	}
 
 	/**
-	 * The sell price at which the operator breaks even against their own last
-	 * buy, after tax -- null when there is no buy to break even on (see
-	 * {@link TradeView#breakEvenBasis}), or when the
-	 * startup fetch of GET /api/tax-config has not landed yet (the arithmetic
-	 * is exact but it needs the server's tax rule, never a hardcoded rate).
+	 * Null while the tax config has not landed: the arithmetic needs the
+	 * server's tax rule and must never use a hardcoded rate.
 	 */
 	@Nullable
 	private Long breakEvenPrice(int itemId, @Nullable Long basis)
