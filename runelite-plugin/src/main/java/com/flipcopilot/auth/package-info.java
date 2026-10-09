@@ -31,15 +31,26 @@
  * the authorization URL. RuneLite's own {@code LinkBrowser} logs that URL, so
  * state and the S256 challenge can reach the RuneLite log. That is accepted:
  * state is a two-minute CSRF nonce and local logs are outside this threat
- * model. The bearer lives in {@code PluginSession} memory only and there is no
- * fallback store; restart, expiry, a 401 and an origin change all need another
- * Browser approval, and nothing retries.</li>
+ * model. The access credential lives in {@code PluginSession} memory only.
+ * The refresh credential, verified Linked device, revision and pending
+ * {@code refresh_request_id} are kept in one private file per canonical origin
+ * ({@code SavedConnections}/{@code ConnectionStore}: POSIX 0700/0600 or a
+ * Windows ACL, a sibling lock, atomic replacement). Startup and an origin
+ * change resume through one locked refresh and bind only if {@code /api/me}
+ * names the saved device. Expiry, a 401 and an origin change still drop the
+ * in-memory credential. Shutdown keeps the file; Log out removes this
+ * process's revision and revokes using the held access credential. Recovery
+ * of an interrupted refresh, multi-process lifecycle, proactive renewal and
+ * refresh-only logout are owned by #233-#236.</li>
  * <li>A personal request gets its bearer only from
  * {@link com.flipcopilot.auth.PluginSession#authorization()}, only for the
  * configured origin, and no request carrying it follows a redirect. The
  * exchange sends the five grant fields and nothing else: no cookie, Account
- * id, client secret or requested owner.</li>
- * <li>The only value kept between runs is the non-secret Linked device ID
+ * id, client secret or requested owner. The refresh grant sends exactly
+ * {@code grant_type}, {@code client_id}, {@code refresh_token} and
+ * {@code refresh_request_id}, also without a cookie or redirect.</li>
+ * <li>Apart from the saved connection file, the value kept between runs is the
+ * non-secret Linked device ID
  * ({@link com.flipcopilot.auth.LinkedDeviceHints}), per origin.
  * {@code PluginSession} writes it only after {@code /api/me} verified it, and
  * {@code BrowserAuthorization} only reads it. A hint the server refuses never

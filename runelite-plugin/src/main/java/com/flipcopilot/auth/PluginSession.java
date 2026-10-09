@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
@@ -398,8 +399,25 @@ public final class PluginSession
 		publish();
 		parts.storage.execute(() -> {
 			SavedConnections.Resume result = parts.connections.resume(target);
-			parts.work.execute(() -> resumed(asked, target, result));
+			onWork(() -> resumed(asked, target, result));
 		});
+	}
+
+	/**
+	 * Hands a storage answer back to the work executor. The storage thread
+	 * outlives the session on purpose, so the work executor may already be shut
+	 * down; the answer is then dropped, as its generation check would anyway.
+	 */
+	private void onWork(Runnable task)
+	{
+		try
+		{
+			parts.work.execute(task);
+		}
+		catch (RejectedExecutionException e)
+		{
+			// The session has shut down; nobody is left to act on the answer.
+		}
 	}
 
 	private void resumed(long asked, ServerOrigin target, SavedConnections.Resume result)
@@ -467,7 +485,7 @@ public final class PluginSession
 				parts.storage.execute(() -> {
 					if (parts.connections.forget(heldOrigin) == SavedConnections.Result.FAILED)
 					{
-						parts.work.execute(() -> logoutUnconfirmed(asked));
+						onWork(() -> logoutUnconfirmed(asked));
 					}
 				});
 			}
@@ -777,7 +795,7 @@ public final class PluginSession
 			if (result == SavedConnections.Result.FAILED)
 			{
 				ConnectionStore.Failure why = parts.connections.lastFailure();
-				parts.work.execute(() -> saveFailed(asked, why));
+				onWork(() -> saveFailed(asked, why));
 			}
 		});
 	}

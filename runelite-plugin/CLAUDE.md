@@ -204,7 +204,8 @@ of Authorization Code + S256 PKCE for the fixed public client `flip-runelite`
 `connect(origin)` binds one ephemeral numeric-loopback listener (`127.0.0.1`,
 then `[::1]`; never a wildcard), opens the authorization URL through
 `LinkBrowser`, accepts one validated `GET /callback`, exchanges the code over
-HTTPS, and keeps the bearer only in memory. Read `auth/package-info.java` for
+HTTPS, and keeps the access credential only in memory
+(the refresh credential is saved privately per origin). Read `auth/package-info.java` for
 the invariants. Rules a change must keep:
 
 - A bind failure creates no attempt. `LinkBrowser` reports no failure to
@@ -214,9 +215,15 @@ the invariants. Rules a change must keep:
   deadline, logout, shutdown, denial and success each close the listener and
   drop the verifier and state. A late callback, deadline, launcher failure or
   exchange reply from an ended attempt does nothing.
-- There is no refresh and no stored credential: restart, expiry
-  (`credential()` turns null), `invalidate()` and `logout()` all need another
-  Browser authorization.
+- The access credential is memory-only; expiry (`credential()` turns null),
+  `invalidate()`, `logout()` and an origin change drop it. The refresh
+  credential, verified Linked device, revision and pending
+  `refresh_request_id` live in one private file per origin
+  (`SavedConnections`/`ConnectionStore`). Startup and an origin change resume
+  through one locked refresh and bind only if `/api/me` names the saved
+  device; shutdown keeps the file, Log out removes this process's revision.
+  Interrupted-refresh recovery, multi-process lifecycle, proactive renewal and
+  refresh-only logout belong to #233-#236.
 - The Linked device ID in `LinkedDeviceHints` is an untrusted hint.
   `BrowserAuthorization` reads it and never writes it; `PluginSession`, after
   `/api/me` verified the device, is the only writer.
@@ -247,8 +254,8 @@ Rules a change must keep:
   Use new device or Keep old device.
 - A personal request takes its bearer from `authorization()` (null unless
   `CONNECTED`), reports a 401 with `reportUnauthorized` and a 403 with
-  `reportForbidden`, and applies its reply only if `isCurrent`. A 401, expiry
-  or restart ends in Reconnect, and nothing retries.
+  `reportForbidden`, and applies its reply only if `isCurrent`. A 401 or expiry
+  ends in Reconnect (startup tries the saved connection first), and nothing retries.
 - Every async exit carries its attempt or generation. Operator actions and
   Browser statuses run on the session's own background thread (never a
   direct executor: statuses arrive under the authorization lock); Sidebar

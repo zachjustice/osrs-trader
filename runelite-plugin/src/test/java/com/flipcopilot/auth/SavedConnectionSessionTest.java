@@ -259,6 +259,23 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
+	public void aResumeFinishingAfterTheWorkExecutorShutsDownDropsItsAnswerQuietly() throws Exception
+	{
+		connectAndRestart();
+		h.storage.held = true;
+		h.start();
+		assertEquals(1, h.storage.queue.size());
+		h.session.shutdown();
+		h.work.rejecting = true;
+		h.storage.held = false;
+		// A rejected hand-off would throw out of the storage task here.
+		h.storage.runAll();
+		assertTrue(h.work.queue.isEmpty());
+		assertNull(h.session.authorization());
+		assertNotNull(h.saved(h.origin()).refreshToken());
+	}
+
+	@Test
 	public void logoutRemovesTheSavedConnectionAndEndsTheServerSession() throws Exception
 	{
 		h.start();

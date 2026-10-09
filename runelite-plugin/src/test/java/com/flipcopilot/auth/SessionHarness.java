@@ -286,10 +286,18 @@ final class SessionHarness implements AutoCloseable
 	{
 		final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
 		volatile boolean running;
+		/** Keeps queued tasks unrun, even in {@link SessionHarness#settle}, until cleared. */
+		volatile boolean held;
+		/** Refuses new tasks as a shut-down executor does. */
+		volatile boolean rejecting;
 
 		@Override
 		public void execute(Runnable command)
 		{
+			if (rejecting)
+			{
+				throw new java.util.concurrent.RejectedExecutionException("shut down");
+			}
 			queue.add(command);
 		}
 
@@ -531,10 +539,13 @@ final class SessionHarness implements AutoCloseable
 	/** Runs every queued work, storage and Sidebar task, and anything they queue. */
 	void settle()
 	{
-		while (!work.queue.isEmpty() || !ui.queue.isEmpty() || !storage.queue.isEmpty())
+		while (!work.queue.isEmpty() || !ui.queue.isEmpty() || (!storage.held && !storage.queue.isEmpty()))
 		{
 			work.runAll();
-			storage.runAll();
+			if (!storage.held)
+			{
+				storage.runAll();
+			}
 			ui.runAll();
 		}
 	}
