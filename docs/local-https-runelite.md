@@ -11,6 +11,12 @@ job under #204; this only covers the trust path.
 `internal/mail/config.go`, `runelite-plugin/.../auth/ServerOrigin.java`) and
 with throwaway certificates and a throwaway server, using `openssl`, `curl`,
 a Java client and `keytool` from RuneLite's bundled JRE (Temurin 17) on macOS.
+The macOS standalone bundle was also checked: its launcher is a native Mach-O
+executable and its bundled runtime has `lib/server/libjvm.dylib`, `bin/keytool`
+and `lib/security/cacerts`. The process-selection procedure below was rehearsed
+with unrelated RuneLite Plugin test JVMs in the process listing. A deliberately
+blocked certificate directory stopped before creating a key in the starting
+directory.
 **Not verified by an agent:** anything inside a running RuneLite client (the
 Plugin's Connect flow, its settings panel, the Jagex Launcher paths). Those
 are marked *operator step*.
@@ -25,10 +31,17 @@ only if it is in the SAN as `IP:`.
 
 ## 2. Generate the CA and server certificate
 
-Keep this in a private directory; `umask 077` keeps the keys owner-only.
+Keep this in a private directory; `umask 077` keeps the keys owner-only. The
+subshell deliberately stops if either `mkdir` or `cd` fails, before any key is
+created, and leaves the caller's current directory unchanged.
 
 ```sh
-umask 077; mkdir -p ~/.flip-tls && cd ~/.flip-tls
+(
+set -e
+umask 077
+TLS_DIR="$HOME/.flip-tls"
+mkdir -p "$TLS_DIR"
+cd "$TLS_DIR"
 HOST=localhost
 
 # CA (valid ~2 years). ca.key can sign certificates for any name: keep it
@@ -46,6 +59,7 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -days 397 -sha256 -extfile ext.cnf -out server.pem
 
 openssl verify -CAfile ca.pem -verify_hostname "$HOST" server.pem   # server.pem: OK
+)
 ```
 
 Only `ca.pem` (public) is ever imported anywhere. `server.key` goes only to
@@ -92,34 +106,91 @@ Check the port is yours first (`lsof -nP -iTCP:8443 -sTCP:LISTEN`): another
 process already listening makes the server fail to bind, and a client may then
 talk to that process instead.
 
-## 4. Browser trust is not JVM trust
+## 4. Browser and JVM trust are separate
 
-Trusting `ca.pem` in your browser or the macOS/Windows keychain does **not**
-make RuneLite trust it. The Plugin runs inside RuneLite's Java process, which
-uses the Java trust store (`cacerts`) of **the JRE that process runs on**, not
-the operating system's. Importing the CA into a JDK you installed for
-development (Homebrew `openjdk`, `JAVA_HOME`, `/usr/libexec/java_home`) is
-not sufficient unless RuneLite really runs on that JDK.
+The Plugin's Connect flow opens its authorization page in a browser. Trusting
+`ca.pem` in that browser does **not** make RuneLite trust it; conversely,
+importing it into Java does **not** make the browser trust it. Complete both
+of the following trust steps before Connect.
 
-### Find RuneLite's JVM (*operator step*)
+### Trust the browser used by Connect (*operator step*)
 
-While RuneLite is running, look at its process:
+With `flip web` running, import **only** the public `~/.flip-tls/ca.pem` into
+the trust store used by the browser that RuneLite opens for external links.
+Never import `ca.key`, `server.key`, `server.csr` or `server.pem` into a
+browser.
+
+On macOS, Safari, Chrome and Edge use Keychain Access: import `ca.pem` into
+the **System** keychain, then set that certificate's Trust setting to **Always
+Trust**. Firefox can use its own store: Settings → Privacy & Security →
+Certificates → View Certificates → Authorities → Import, choose `ca.pem`, and
+allow it to identify websites. On Windows, use the browser's supported Windows
+certificate store; on Linux, use the browser/distribution's documented root
+store. Do not use a warning-page exception: it is not durable proof that the
+CA is trusted.
+
+Before pressing **Connect**, open the exact `FLIP_WEB_ORIGIN` (for example,
+`https://localhost:8443/`) in that same browser. A `303` or `404` response is
+fine, but there must be no certificate warning. If a different browser opens
+from RuneLite, repeat this check in that browser before starting Connect.
+
+### Identify RuneLite's process and actual JVM home (*operator step*)
+
+The macOS standalone app starts as the native
+`/Applications/RuneLite.app/Contents/MacOS/RuneLite` launcher, so its command
+does not have to begin with `java`. Do not choose a process merely because its
+command mentions RuneLite: development and Plugin-test JVMs can appear in the
+same listing. Start by identifying the actual RuneLite window's launcher and,
+if it has one, its JVM child by PID/PPID:
 
 ```sh
-ps -axo pid,command | grep -i '[r]unelite'      # macOS/Linux: the java path is the first word
+ps -axo pid,ppid,command | grep -Ei '[R]une[Ll]ite|[J]ava'
+# Select the PID for the RuneLite window or its child, not a row such as
+# .../openjdk/.../bin/java ... com.flipcopilot.FlipCopilotPluginTest.
+PID=12345                         # replace with the selected RuneLite PID
+ps -p "$PID" -o pid=,ppid=,command=
 ```
 
-On Windows use Task Manager's "Open file location" for the `RuneLite.exe` /
-`javaw.exe` process. The path ends in `.../bin/java`; the JVM home is two
-directories up. Cross-check with `~/.runelite/logs/client_*.log`, where plugins
-that log the Java version (for example the HD plugin's "Java version" line) show
-which major version is running.
+While that selected process is still running, establish its actual JVM home by
+one of these evidence sources. For a JVM PID, runtime properties are the most
+direct check (requires `jcmd` from a JDK that can attach to the process):
 
-Reference: on the macOS standalone app, the bundled runtime was
-`/Applications/RuneLite.app/Contents/Resources/jre` (Temurin 17, containing
-`bin/keytool` and `lib/security/cacerts`). Launcher-based installs (Jagex
-Launcher, Windows `%LOCALAPPDATA%\RuneLite\jre`, Linux AppImage/Flatpak) differ,
-so identify rather than assume.
+```sh
+jcmd "$PID" VM.system_properties | awk -F= '$1 == "java.home" { print $2 }'
+```
+
+For the standalone launcher, or if attach is unavailable, inspect the selected
+process's loaded JVM library instead:
+
+```sh
+lsof -p "$PID" | grep '/libjvm\.dylib'
+# Example standalone result:
+# /Applications/RuneLite.app/Contents/Resources/jre/lib/server/libjvm.dylib
+```
+
+Set `JRE` to the reported `java.home`, or to the directory before
+`/lib/server/libjvm.dylib` in the loaded-library path. Check the exact home and
+its trust store *before* backing it up or importing anything:
+
+```sh
+JRE=/Applications/RuneLite.app/Contents/Resources/jre  # value proven above
+test -x "$JRE/bin/keytool" && test -f "$JRE/lib/security/cacerts"
+"$JRE/bin/java" -XshowSettings:properties -version 2>&1 | grep 'java.home ='
+"$JRE/bin/keytool" -list -keystore "$JRE/lib/security/cacerts" -storepass changeit >/dev/null
+```
+
+Each command must succeed and the printed `java.home` must be `JRE`; otherwise
+stop and identify the process again. On Windows, use Task Manager's PID and
+parent/process details to identify the RuneLite window, then use the matching
+`javaw.exe` runtime's loaded-module path or runtime properties. Cross-check
+with `~/.runelite/logs/client_*.log` where available, but do not treat a log or
+a default JDK path as proof of the running process.
+
+The macOS standalone app currently has
+`/Applications/RuneLite.app/Contents/Resources/jre` (Temurin 17), but this is
+only a reference for interpreting the proven path. Launcher-based installs
+(Jagex Launcher, Windows `%LOCALAPPDATA%\RuneLite\jre`, Linux AppImage/Flatpak)
+differ, so identify rather than assume.
 
 ### Import the CA
 
@@ -148,8 +219,9 @@ In RuneLite's Flip Copilot settings set **Server address** to exactly
 `https://localhost:8443` (the `serverOrigin` setting; scheme, host and port
 only, no path or credentials, and plain `http` is accepted only for
 `127.0.0.1`/`[::1]`). Restart RuneLite after the keystore import so the JVM
-re-reads it, then use the Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID` is
-the old plain-HTTP loopback bridge; do not set it for this path.
+re-reads it. Confirm the browser-trust check in step 4 has passed, then use the
+Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID` is the old plain-HTTP loopback
+bridge; do not set it for this path.
 
 ## 6. Verify and diagnose
 
