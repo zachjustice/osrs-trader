@@ -103,7 +103,7 @@ public final class ConnectionCard extends JPanel
 			case INVALID_ORIGIN:
 				return content("Server address not valid", view.originError(), view, List.of());
 			case DISCONNECTED:
-				return content("Not connected", outcomeOr(view.outcome(), "Connect this RuneLite to your Account."),
+				return content("Not connected", outcomeOr(view, "Connect this RuneLite to your Account."),
 					view, List.of(Action.CONNECT));
 			case AWAITING_BROWSER:
 				return new Content(true, "Approve in your Browser",
@@ -111,8 +111,15 @@ public final class ConnectionCard extends JPanel
 					List.of(Action.CANCEL));
 			case FINISHING:
 				return content("Connecting", "Checking your Account with the server.", view, List.of(Action.CANCEL));
+			case RESUMING:
+				return content("Reconnecting", "Renewing the saved connection with the server.", view, List.of());
+			case UNREACHABLE:
+				return content("Server not reachable",
+					"The saved connection is kept. Check again when the server is reachable.", view,
+					List.of(Action.CHECK_AGAIN, Action.RECONNECT));
 			case CONNECTED:
-				return content("Connected", null, view, List.of(Action.LOG_OUT));
+				return content("Connected", view.outcome() == SessionView.Outcome.STORAGE_FAILED
+					? "Connected until RuneLite closes. " + storageProblem(view) : null, view, List.of(Action.LOG_OUT));
 			case DEVICE_CHANGED:
 				return content("New device",
 					"The server linked this RuneLite as a new device, not as device "
@@ -123,7 +130,7 @@ public final class ConnectionCard extends JPanel
 					List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT));
 			case RECONNECT_REQUIRED:
 			default:
-				return content("Reconnect required", outcomeOr(view.outcome(), "Approve this RuneLite again to continue."),
+				return content("Reconnect required", outcomeOr(view, "Approve this RuneLite again to continue."),
 					view, List.of(Action.RECONNECT));
 		}
 	}
@@ -154,9 +161,14 @@ public final class ConnectionCard extends JPanel
 		return "The server refused access for this RuneLite.";
 	}
 
-	private static String outcomeOr(SessionView.Outcome outcome, String otherwise)
+	private static String storageProblem(SessionView view)
 	{
-		switch (outcome)
+		return view.storageProblem() != null ? view.storageProblem() : "The saved connection cannot be used.";
+	}
+
+	private static String outcomeOr(SessionView view, String otherwise)
+	{
+		switch (view.outcome())
 		{
 			case DENIED:
 				return "You denied the request in your Browser.";
@@ -178,6 +190,8 @@ public final class ConnectionCard extends JPanel
 				return "You logged out.";
 			case LOGOUT_UNCONFIRMED:
 				return "You logged out here. The server session may still be live. End it under Sessions on the website.";
+			case STORAGE_FAILED:
+				return storageProblem(view);
 			default:
 				return otherwise;
 		}

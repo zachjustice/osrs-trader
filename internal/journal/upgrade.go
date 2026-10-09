@@ -61,13 +61,14 @@ type upgradeEnv struct {
 
 // upgradeSteps is the ordered list of upgrade steps, ascending by from. The
 // first real one is v13 to v14 (upgrade_v14.go), then v14 to v15
-// (upgrade_v15.go), then v15 to v16
-// (upgrade_v16.go); the only journal that had needed an upgrade before this
+// (upgrade_v15.go), then v15 to v16 (upgrade_v16.go), then v16 to v17
+// (upgrade_v17.go); the only journal that had needed an upgrade before this
 // mechanism existed was upgraded by hand.
 var upgradeSteps = []upgradeStep{
 	{from: 13, run: upgradeV13ToV14},
 	{from: 14, run: upgradeV14ToV15},
 	{from: 15, run: upgradeV15ToV16},
+	{from: 16, run: upgradeV16ToV17},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than

@@ -577,7 +577,7 @@ public class PluginSessionTest
 	}
 
 	@Test
-	public void aRestartKeepsOnlyTheDeviceAndNeedsTheBrowserAgain() throws Exception
+	public void aRestartResumesTheSavedConnectionWithoutTheBrowser() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
@@ -587,13 +587,12 @@ public class PluginSessionTest
 		assertFalse(h.session.isCurrent(before));
 
 		h.start();
-		assertEquals(Phase.RECONNECT_REQUIRED, h.last().phase());
-		assertNull(h.session.authorization());
-
-		h.connectAndApprove(Phase.CONNECTED);
-		assertEquals(2, h.browser.opened.size());
-		assertEquals(DEVICE_A, h.authorizationParams().get("requested_device_id"));
+		SessionView resumed = h.until(Phase.CONNECTED);
+		assertEquals(DEVICE_A, resumed.deviceId());
+		assertEquals("no Browser approval", 1, h.browser.opened.size());
+		assertEquals("refresh_token", h.server.requests(OkHttpTokenExchange.TOKEN_PATH).get(1).form.get("grant_type"));
 		assertEquals("Bearer bearer-2", h.server.requests(OkHttpIdentityCheck.ME_PATH).get(1).authorization);
+		assertFalse(h.session.isCurrent(before));
 	}
 
 	// --- origins --------------------------------------------------------
@@ -622,9 +621,10 @@ public class PluginSessionTest
 			assertEquals("the first origin's device is kept for it", DEVICE_A, h.hintFor(h.origin()));
 
 			h.session.configure(h.origin());
-			h.settle();
-			assertEquals("back on the first origin, its device is the one to reconnect",
-				Phase.RECONNECT_REQUIRED, h.last().phase());
+			SessionView back = h.until(Phase.CONNECTED);
+			assertEquals("back on the first origin, its saved connection resumes", DEVICE_A, back.deviceId());
+			assertEquals("without the Browser", 1, h.browser.opened.size());
+			assertTrue("the other origin was sent nothing", other.seen.isEmpty());
 		}
 	}
 

@@ -27,8 +27,9 @@ import org.slf4j.LoggerFactory;
 /**
  * The bearer credential and the authorization code never reach a log line,
  * standard output, RuneLite configuration, any file, a Sidebar snapshot, or
- * any value's {@code toString}; the only thing persisted is the verified
- * Linked device ID.
+ * any value's {@code toString}; the only thing in configuration is the
+ * verified Linked device ID. The refresh credential and refresh request ID
+ * reach only the private saved-connection file and the token request.
  */
 public class SessionRedactionTest
 {
@@ -105,9 +106,62 @@ public class SessionRedactionTest
 					secrets);
 			}
 		}
-		java.util.Properties config = h.storage.load();
+		java.util.Properties config = h.hintStorage.load();
 		assertEquals("only the Linked device ID is kept", 1, config.size());
 		assertTrue(config.containsValue(SessionHarness.DEVICE_A));
+	}
+
+	@Test
+	public void refreshSecretsReachOnlyTheSavedFileAndTheTokenForm() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		h.session.shutdown();
+		h.settle();
+		h.start();
+		h.until(Phase.CONNECTED);
+
+		java.util.List<String> secrets = new java.util.ArrayList<>(h.server.consumedRefresh.keySet());
+		for (SessionHarness.Seen sent : h.server.requests(OkHttpTokenExchange.TOKEN_PATH))
+		{
+			if (sent.form.containsKey("refresh_request_id"))
+			{
+				secrets.add(sent.form.get("refresh_request_id"));
+			}
+		}
+		String live = h.server.liveRefresh.values().iterator().next();
+		assertEquals("one consumed credential and one request ID to look for", 2, secrets.size());
+		List<String> everything = new java.util.ArrayList<>(secrets);
+		everything.add(live);
+
+		for (ILoggingEvent event : logs.list)
+		{
+			assertClean("log", event.getFormattedMessage() + " " + event.getThrowableProxy(), everything);
+		}
+		assertClean("stdout/stderr", out.toString(StandardCharsets.UTF_8), everything);
+		for (SessionView view : h.views)
+		{
+			assertClean("view", view.toString(), everything);
+		}
+		assertClean("session", h.session.toString(), everything);
+		assertClean("authorization", h.session.authorization().toString(), everything);
+		assertClean("configuration", h.hintStorage.contents(), everything);
+
+		Path saved = h.connectionsDir.resolve(ConnectionStore.key(ServerOrigin.parse(h.origin())) + ".json");
+		try (Stream<Path> files = Files.walk(temp.getRoot().toPath()))
+		{
+			for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList()))
+			{
+				String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+				assertClean(file.getFileName().toString(), text, secrets);
+				if (!file.equals(saved))
+				{
+					assertClean(file.getFileName().toString(), text, List.of(live));
+				}
+			}
+		}
+		assertTrue("the saved file holds the live credential", new String(Files.readAllBytes(saved),
+			StandardCharsets.UTF_8).contains(live));
 	}
 
 	private static void assertClean(String where, String text, List<String> secrets)

@@ -20,7 +20,8 @@ import okhttp3.ResponseBody;
  * {@code redirect_uri} and {@code code_verifier} as a form. It sends no
  * cookie, no Authorization header, no client secret, no Account or device id
  * and no requested owner, and follows no redirect: the server names the
- * Account from the code alone.
+ * Account from the code alone. The answer's refresh credential, when present,
+ * rides on the {@link AccessToken} to the session, which saves it privately.
  */
 public final class OkHttpTokenExchange implements TokenExchanger
 {
@@ -73,7 +74,7 @@ public final class OkHttpTokenExchange implements TokenExchanger
 						result.onFailure(r.code() >= 500 ? "server" : "rejected");
 						return;
 					}
-					AccessToken token = parse(r.peekBody(MAX_RESPONSE_BYTES + 1).string());
+					AccessToken token = parse(r.peekBody(MAX_RESPONSE_BYTES + 1).string(), false);
 					if (token == null)
 					{
 						result.onFailure("malformed");
@@ -90,8 +91,12 @@ public final class OkHttpTokenExchange implements TokenExchanger
 		return call::cancel;
 	}
 
-	/** The token in a strictly shaped success body, or null when anything is off. */
-	static AccessToken parse(String body)
+	/**
+	 * The token in a strictly shaped success body, or null when anything is off.
+	 * A refresh_token member, when present, must be a 256-bit unpadded
+	 * base64url value; {@code requireRefresh} makes it mandatory.
+	 */
+	static AccessToken parse(String body, boolean requireRefresh)
 	{
 		if (body.length() > MAX_RESPONSE_BYTES)
 		{
@@ -114,7 +119,12 @@ public final class OkHttpTokenExchange implements TokenExchanger
 			{
 				return null;
 			}
-			return new AccessToken(token, (long) seconds, scope);
+			String refresh = string(object, "refresh_token");
+			if ((object.has("refresh_token") || requireRefresh) && !SavedConnection.isSecret(refresh))
+			{
+				return null;
+			}
+			return new AccessToken(token, (long) seconds, scope, refresh);
 		}
 		catch (RuntimeException e)
 		{

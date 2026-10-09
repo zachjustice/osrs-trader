@@ -102,6 +102,16 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// tokenRefreshLimiterConfig bounds the refresh_token grant of the same
+	// route, keyed by trusted client address for the same reason. It is its
+	// own registry so routine refreshes and bounded retries from installations
+	// behind one address cannot spend the Connect budget, and the reverse.
+	// A Plugin refreshes on startup and, later in the series, about once an
+	// access lifetime; a few retries of an interrupted one fit inside the burst.
+	tokenRefreshLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
 	// step 06's Offer upload budgets (issue #120): 12/min with burst 4 per
 	// Linked device, and 60/min per Account, both shared by POST /api/offers
@@ -183,6 +193,7 @@ type limiters struct {
 	previewAccount *ratelimit.Registry
 	previewAddress *ratelimit.Registry
 	tokenExchange  *ratelimit.Registry
+	tokenRefresh   *ratelimit.Registry
 	uploadDevice   *ratelimit.Registry
 	uploadAccount  *ratelimit.Registry
 	prefsWrite     *ratelimit.Registry
@@ -202,6 +213,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		previewAccount: ratelimit.NewRegistry(previewAccountLimiterConfig),
 		previewAddress: ratelimit.NewRegistry(previewAddressLimiterConfig),
 		tokenExchange:  ratelimit.NewRegistry(tokenExchangeLimiterConfig),
+		tokenRefresh:   ratelimit.NewRegistry(tokenRefreshLimiterConfig),
 		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
 		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),

@@ -125,7 +125,8 @@ public class PanelPreview
 		{
 			// The Plugin-session card above the trade card, one state per mode:
 			// session-connect, session-approve, session-connected,
-			// session-device, session-paused, session-reconnect.
+			// session-device, session-paused, session-reconnect,
+			// session-resuming, session-unreachable, session-storage.
 			panel.showCandidate(item);
 			panel.showSession(sessionView(mode.substring("session-".length())));
 		}
@@ -176,6 +177,13 @@ public class PanelPreview
 					device, null);
 			case "reconnect":
 				return SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED, SessionView.Outcome.EXPIRED);
+			case "resuming":
+				return SessionViews.of(SessionView.Phase.RESUMING, SessionView.Outcome.NONE);
+			case "unreachable":
+				return SessionViews.of(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE);
+			case "storage":
+				return SessionViews.storageFailed(SessionView.Phase.RECONNECT_REQUIRED,
+					"The connections folder is not private to you. Delete it, then reconnect.");
 			default:
 				return SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.DENIED);
 		}

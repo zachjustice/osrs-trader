@@ -327,7 +327,8 @@ func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExchangeCode: %v", err)
 	}
-	if credential.AccessToken == "" || credential.Session.ExpiresAtMs != 43_203_000 || credential.Session.DeviceID != approved.DeviceID {
+	if credential.AccessToken == "" || credential.AccessExpiresAtMs != 43_203_000 ||
+		credential.Session.ExpiresAtMs != 3_000+30*24*60*60*1000 || credential.Session.DeviceID != approved.DeviceID {
 		t.Fatalf("credential/session mismatch: %+v", credential.Session)
 	}
 	if _, err := j.PluginCredentials().ExchangeCode(ctx, RedeemPluginCode{

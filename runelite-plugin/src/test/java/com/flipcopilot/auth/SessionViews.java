@@ -24,6 +24,15 @@ public final class SessionViews
 			null, copyableUrl, null, null, 1);
 	}
 
+	public static SessionView storageFailed(SessionView.Phase phase, String problem)
+	{
+		PluginIdentity identity = phase == SessionView.Phase.CONNECTED
+			? new PluginIdentity("u-1", "Op", PluginIdentity.AccountStatus.ACTIVE, "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55")
+			: null;
+		return new SessionView(phase, SessionView.Outcome.STORAGE_FAILED, "https://flip.example", null, null, identity,
+			null, 1, problem);
+	}
+
 	public static SessionView bound(SessionView.Phase phase, String displayName, PluginIdentity.AccountStatus status,
 		String deviceId, String previousDeviceId)
 	{

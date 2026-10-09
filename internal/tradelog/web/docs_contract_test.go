@@ -405,7 +405,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if consumes, _ := tokenPost["consumes"].([]any); len(consumes) != 1 || consumes[0] != "application/x-www-form-urlencoded" {
 		t.Errorf("POST /api/auth/token consumes = %v, want only the form encoding", tokenPost["consumes"])
 	}
-	wantTokenParams := []string{"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}
+	wantTokenParams := []string{"grant_type", "client_id", "code", "redirect_uri", "code_verifier", "refresh_token", "refresh_request_id"}
 	var tokenParamNames []string
 	for _, parameter := range tokenPost["parameters"].([]any) {
 		p, _ := parameter.(map[string]any)
@@ -413,10 +413,13 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			t.Errorf("POST /api/auth/token documents a %v parameter %v; the grammar is form-encoded only", p["in"], p["name"])
 			continue
 		}
-		if p["required"] != true {
-			t.Errorf("POST /api/auth/token documents %v as optional; all five are required", p["name"])
-		}
 		name, _ := p["name"].(string)
+		// grant_type and client_id are common to both grants; every other
+		// parameter belongs to exactly one, so Swagger 2.0 can only call it
+		// optional and the description says which grant requires it.
+		if required, _ := p["required"].(bool); required != (name == "grant_type" || name == "client_id") {
+			t.Errorf("POST /api/auth/token documents %v required=%v; only grant_type and client_id are common to both grants", name, required)
+		}
 		tokenParamNames = append(tokenParamNames, name)
 	}
 	slices.Sort(tokenParamNames)
@@ -447,7 +450,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok {
 		t.Fatal("swagger definitions are missing web.tokenResponse")
 	}
-	wantTokenProperties := []string{"access_token", "token_type", "expires_in", "scope"}
+	wantTokenProperties := []string{"access_token", "token_type", "expires_in", "scope", "refresh_token"}
 	tokenProperties := tokenSchema["properties"].(map[string]any)
 	for _, property := range wantTokenProperties {
 		if _, ok := tokenProperties[property]; !ok {
@@ -455,7 +458,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		}
 	}
 	if len(tokenProperties) != len(wantTokenProperties) {
-		t.Errorf("tokenResponse has %d properties, want exactly %d (%v); the credential response is closed and issues no refresh token",
+		t.Errorf("tokenResponse has %d properties, want exactly %d (%v); the credential response is closed",
 			len(tokenProperties), len(wantTokenProperties), wantTokenProperties)
 	}
 	if required, _ := tokenSchema["required"].([]any); len(required) != len(wantTokenProperties) {
@@ -463,15 +466,17 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	}
 	// "without realistic secrets": no example value may look like a usable
 	// credential, and the documented lifetime is the real 12 hours.
-	accessToken := tokenProperties["access_token"].(map[string]any)
-	if _, hasExample := accessToken["example"]; hasExample {
-		t.Errorf("tokenResponse.access_token documents an example value %v; a published contract must carry no credential-shaped string", accessToken["example"])
+	for _, credential := range []string{"access_token", "refresh_token"} {
+		property := tokenProperties[credential].(map[string]any)
+		if _, hasExample := property["example"]; hasExample {
+			t.Errorf("tokenResponse.%s documents an example value %v; a published contract must carry no credential-shaped string", credential, property["example"])
+		}
 	}
 	if got := tokenProperties["expires_in"].(map[string]any)["example"]; got != float64(43200) {
 		t.Errorf("tokenResponse.expires_in example = %v, want 43200", got)
 	}
 	tokenDescription, _ := tokenPost["description"].(string)
-	for _, phrase := range []string{"flip-runelite", "No refresh token is issued"} {
+	for _, phrase := range []string{"flip-runelite", "grant_type=refresh_token", "revokes its whole session", "no scope"} {
 		if !strings.Contains(tokenDescription, phrase) {
 			t.Errorf("POST /api/auth/token description does not state %q: %q", phrase, tokenDescription)
 		}

@@ -173,7 +173,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -660,6 +660,35 @@ CREATE TABLE IF NOT EXISTS plugin_access_tokens (
 
 CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
     ON plugin_access_tokens (expires_at_ms);
+` + pluginRefreshSchema
+
+// pluginRefreshSchema holds the rotating refresh credentials of each Plugin
+// session (ADR 0012). Like plugin_access_tokens it stores digests only.
+//
+//   - A row is live until consumed_at_ms is set, and the partial unique index
+//     allows one live row per session: two rotations of one credential
+//     cannot both leave a successor, whatever the transaction ordering.
+//   - A consumed row is kept for the family's lifetime, with the digest of
+//     the refresh_request_id that consumed it, so a later presentation is
+//     recognized: the same request ID is an interrupted retry and anything
+//     else is reuse. Neither digest can be redeemed by a reader of the file.
+//   - The row has no expiry of its own. Its session's expires_at_ms (the idle
+//     deadline) and created_at_ms (the absolute limit) bound it, so a refresh
+//     credential cannot outlive the session it belongs to.
+const pluginRefreshSchema = `
+CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
+    token_hash            TEXT NOT NULL PRIMARY KEY,
+    user_id               TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id            TEXT NOT NULL,
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    consumed_request_hash TEXT,
+    CHECK ((consumed_at_ms IS NULL) = (consumed_request_hash IS NULL)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
+    ON plugin_refresh_tokens (session_id) WHERE consumed_at_ms IS NULL;
 `
 
 // pluginAuthorizationSchema holds loopback PKCE requests. A request has no

@@ -38,8 +38,10 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Credential.</b> {@link #credential()} is empty after the server-stated
  * lifetime, {@link #invalidate()} (an invalid bearer) and {@link #logout()}.
- * There is no refresh and no fallback: every such exit needs another Browser
- * authorization.
+ * This class does no refresh and keeps no store: every such exit drops the
+ * in-memory credential. {@code PluginSession} may resume from its saved
+ * connection (see the package documentation); otherwise another Browser
+ * authorization is needed.
  *
  * Statuses are delivered under the lock, in order, on whichever thread caused
  * them; a listener must hand work to its own thread and must not block.

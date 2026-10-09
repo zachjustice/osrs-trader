@@ -674,7 +674,7 @@ public class FlipCopilotPlugin extends Plugin
 		});
 		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
 			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
-			"RuneLite", view -> {
+			savedConnectionsDirectory(), "RuneLite", view -> {
 				if (panel != null)
 				{
 					onSessionView(view);
@@ -728,6 +728,16 @@ public class FlipCopilotPlugin extends Plugin
 			}
 		});
 		pluginSession.configure(config.serverOrigin());
+	}
+
+	/**
+	 * Where each server origin's saved connection lives: a private directory in
+	 * the plugin's folder under RuneLite's own directory, never in RuneLite
+	 * configuration or profile sync.
+	 */
+	private static Path savedConnectionsDirectory()
+	{
+		return OfferHistoryFile.defaultLivePath().getParent().resolve("connections");
 	}
 
 	/** Where authenticated Offer evidence is recorded, one partition per Account, Linked device and character. */
@@ -1050,7 +1060,8 @@ public class FlipCopilotPlugin extends Plugin
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
 		boolean wasConnected = sessionWasConnected;
 		sessionWasConnected = connected;
-		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING)
+		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING
+			|| view.phase() == SessionView.Phase.RESUMING)
 		{
 			return;
 		}

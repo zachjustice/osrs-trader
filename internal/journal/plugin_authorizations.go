@@ -33,7 +33,17 @@ const (
 	PluginDefaultScope = "recommendations:read trades:read offers:write decisions:write"
 	pluginRequestTTL   = int64(30 * 60 * 1000)
 	pluginCodeTTL      = int64(2 * 60 * 1000)
-	pluginSessionTTL   = int64(12 * 60 * 60 * 1000)
+
+	// pluginAccessTTL is the first release's 12-hour credential lifetime,
+	// kept until the lifecycle series is complete (ADR 0012, #237).
+	pluginAccessTTL = int64(12 * 60 * 60 * 1000)
+	// pluginRefreshIdleTTL and pluginSessionAbsoluteTTL are ADR 0012's
+	// product choices: a session ends 30 days after its last rotation and
+	// 90 days after Browser approval, whichever is first. expires_at_ms on
+	// plugin_sessions is that idle deadline; the absolute limit is derived
+	// from created_at_ms.
+	pluginRefreshIdleTTL     = int64(30 * 24 * 60 * 60 * 1000)
+	pluginSessionAbsoluteTTL = int64(90 * 24 * 60 * 60 * 1000)
 
 	// pluginAuthorizationCleanupBatch bounds how many eligible rows one Create
 	// call discards. The endpoint that drives Create takes no credential, so
@@ -593,12 +603,10 @@ func recordPluginDecisionEvent(ctx context.Context, conn *sql.Conn, requestID st
 	return recordPluginAuthorizationEvent(ctx, conn, EventTypePluginAuthorizationDecision, requestID, userID, deviceID, outcome, nowMs)
 }
 
-// PluginSessionTTLSeconds is the whole-second form of the 12-hour Plugin
-// session lifetime, for the one caller that has to state it on the wire:
-// the token endpoint's `expires_in`. It is derived from the same constant
-// the session row's expires_at_ms is, so the advertised lifetime and the
-// stored one cannot drift apart.
-const PluginSessionTTLSeconds = pluginSessionTTL / 1000
+// PluginAccessTTLSeconds is the whole-second Plugin access lifetime, for the
+// token endpoint's `expires_in` example. The handler states the lifetime the
+// journal actually stored, which a session near its own end shortens.
+const PluginAccessTTLSeconds = pluginAccessTTL / 1000
 
 // RedeemPluginCode is the exact saved binding the token endpoint submits.
 // The verifier is never persisted and must be supplied by the Plugin.
@@ -650,6 +658,10 @@ type RedeemPluginCode struct {
 // before the row became `consumed` would count this exchange's own
 // reservation against itself and refuse every exchange at the cap.
 //
+// The session is the credential family ADR 0012 rotates: it starts with one
+// live refresh digest, its idle deadline (expires_at_ms) 30 days out, and an
+// access digest that cannot outlive it.
+//
 // Nothing plaintext leaves this method before its transaction commits:
 // `issued` is populated inside the closure, and withImmediateTx's error path
 // discards it -- a failure at any stage returns the zero value, so no
@@ -657,7 +669,7 @@ type RedeemPluginCode struct {
 func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCode) (IssuedPluginSession, error) {
 	code, err := auth.ParseAuthorizationCode(req.Code)
 	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validPKCEVerifier(req.CodeVerifier) ||
-		req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginSessionTTL {
+		req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginSessionAbsoluteTTL {
 		return IssuedPluginSession{}, ErrInvalidPluginCode
 	}
 	if req.Scope != "" {
@@ -672,6 +684,10 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 		return IssuedPluginSession{}, fmt.Errorf("journal: generate plugin session id: %w", err)
 	}
 	access, err := auth.NewPluginAccessToken()
+	if err != nil {
+		return IssuedPluginSession{}, err
+	}
+	refresh, err := auth.NewPluginRefreshToken()
 	if err != nil {
 		return IssuedPluginSession{}, err
 	}
@@ -708,8 +724,10 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			return err
 		}
 		issued.Session = PluginSession{ID: id.String(), UserID: auth.UserID(userID), DeviceID: deviceID,
-			Scope: scope, CreatedAtMs: req.NowMs, ExpiresAtMs: req.NowMs + pluginSessionTTL}
+			Scope: scope, CreatedAtMs: req.NowMs, ExpiresAtMs: pluginIdleDeadline(req.NowMs, req.NowMs)}
 		issued.AccessToken = access
+		issued.AccessExpiresAtMs = pluginAccessDeadline(req.NowMs, issued.Session.ExpiresAtMs)
+		issued.RefreshToken = refresh
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_sessions
 			(session_id, user_id, device_id, scope, created_at_ms, last_seen_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
 			VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`, issued.Session.ID, userID, deviceID, scope,
@@ -721,10 +739,16 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
 			(token_hash, user_id, session_id, created_at_ms, expires_at_ms)
-			VALUES (?, ?, ?, ?, ?)`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
+			VALUES (?, ?, ?, ?, ?)`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.AccessExpiresAtMs); err != nil {
 			return fmt.Errorf("journal: create PKCE plugin access digest: %w", err)
 		}
 		if err := pluginAuthorizationWritten("access"); err != nil {
+			return err
+		}
+		if err := insertPluginRefreshDigest(ctx, conn, refresh, auth.UserID(userID), issued.Session.ID, req.NowMs); err != nil {
+			return err
+		}
+		if err := pluginAuthorizationWritten("refresh"); err != nil {
 			return err
 		}
 		if err := recordPluginAuthorizationEvent(ctx, conn, EventTypePluginTokenExchange, requestID,

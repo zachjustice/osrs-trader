@@ -955,7 +955,7 @@
         },
         "/api/auth/token": {
             "post": {
-                "description": "Public, form-encoded public-client grant. Exchanges one approved authorization code plus the S256 code_verifier it was bound to for a 12-hour Plugin access credential. The request body must be application/x-www-form-urlencoded with exactly grant_type=authorization_code, the fixed public client_id flip-runelite, code, redirect_uri and code_verifier; a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. redirect_uri must equal the value stored with the code exactly -- the loopback dynamic-port allowance applies only when the authorization request is accepted. The code is consumed at most once: replay, an unknown or malformed code, a wrong verifier, a redirect mismatch, an expired code, a revoked device and an ineligible Account all return the same sanitized invalid_grant and create nothing. No refresh token is issued in this flow. Responses use the OAuth error schema and are Cache-Control: no-store.",
+                "description": "Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. Responses use the OAuth error schema and are Cache-Control: no-store.",
                 "consumes": [
                     "application/x-www-form-urlencoded"
                 ],
@@ -965,11 +965,11 @@
                 "tags": [
                     "auth"
                 ],
-                "summary": "Exchange a PKCE authorization code for Plugin credentials",
+                "summary": "Exchange a PKCE authorization code, or rotate a refresh credential, for Plugin credentials",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "must be the literal value authorization_code",
+                        "description": "authorization_code or refresh_token",
                         "name": "grant_type",
                         "in": "formData",
                         "required": true
@@ -983,24 +983,33 @@
                     },
                     {
                         "type": "string",
-                        "description": "the authorization code delivered to the loopback callback",
+                        "description": "authorization_code only: the code delivered to the loopback callback",
                         "name": "code",
-                        "in": "formData",
-                        "required": true
+                        "in": "formData"
                     },
                     {
                         "type": "string",
-                        "description": "the exact redirect_uri the authorization request used",
+                        "description": "authorization_code only: the exact redirect_uri the authorization request used",
                         "name": "redirect_uri",
-                        "in": "formData",
-                        "required": true
+                        "in": "formData"
                     },
                     {
                         "type": "string",
-                        "description": "the PKCE verifier, 43-128 unreserved characters",
+                        "description": "authorization_code only: the PKCE verifier, 43-128 unreserved characters",
                         "name": "code_verifier",
-                        "in": "formData",
-                        "required": true
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "refresh_token only: the current refresh credential",
+                        "name": "refresh_token",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "refresh_token only: 256 random bits as 43 unpadded base64url characters, one per refresh operation",
+                        "name": "refresh_request_id",
+                        "in": "formData"
                     }
                 ],
                 "responses": {
@@ -4235,6 +4244,7 @@
             "required": [
                 "access_token",
                 "expires_in",
+                "refresh_token",
                 "scope",
                 "token_type"
             ],
@@ -4245,6 +4255,9 @@
                 "expires_in": {
                     "type": "integer",
                     "example": 43200
+                },
+                "refresh_token": {
+                    "type": "string"
                 },
                 "scope": {
                     "type": "string"

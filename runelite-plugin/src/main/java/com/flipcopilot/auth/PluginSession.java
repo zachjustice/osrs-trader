@@ -1,9 +1,14 @@
 package com.flipcopilot.auth;
 
+import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
@@ -31,9 +36,19 @@ import org.slf4j.LoggerFactory;
  * attempt or generation it began under and does nothing once that is no
  * longer current, so a late success after cancel or reconnect is ignored.
  *
- * <b>Exits.</b> Restart (nothing is persisted but the hint), expiry, a 401
- * and an origin change all drop the credential without retrying; the next
- * credential always needs another Browser approval.
+ * <b>Saved connection.</b> After a Browser authorization binds, the refresh
+ * credential it carried is saved privately per origin
+ * ({@link SavedConnections}); the access credential never leaves memory. When
+ * the session starts, or the origin changes to one with a saved connection, it
+ * renews that connection with one refresh and binds only if {@code /api/me}
+ * names the saved Linked device ({@link SessionView.Phase#RESUMING}). A
+ * definitive refusal or a different device removes the saved state; no answer
+ * keeps it ({@link SessionView.Phase#UNREACHABLE}). Shutdown keeps it; Log out
+ * removes the state this process installed before ending the server session.
+ *
+ * <b>Exits.</b> Expiry, a 401 and an origin change drop the credential without
+ * retrying; restart resumes a saved connection, and anything else needs
+ * another Browser approval.
  *
  * <b>Threads.</b> Operator actions and Browser statuses run on the
  * {@code work} executor, which must be a background thread and never the
@@ -64,6 +79,10 @@ public final class PluginSession
 		Scheduler scheduler;
 		Clock clock = Clock.systemUTC();
 		LinkedDeviceHints hints;
+		/** The saved-connection operations; they block, so they run on {@code storage} only. */
+		SavedConnections connections;
+		/** A background executor of its own that runs one saved-connection operation at a time, in order. */
+		Executor storage;
 	}
 
 	private final Object lock = new Object();
@@ -92,20 +111,31 @@ public final class PluginSession
 	private boolean shutDown;
 	/** The generation Log out left behind; a failed server call speaks only while it is still current. */
 	private long loggedOutGeneration = -1;
+	/** The generation current when shutdown began, so a Connect bound just before it is still saved. */
+	private long shutdownGeneration = -1;
+	/** The refresh credential of a Browser authorization awaiting its binding; saved, then dropped. */
+	private String unsavedRefresh;
+	/** The saved Linked device a resumed credential must match; null outside resume. */
+	private String savedDevice;
+	/** Why the saved connection is unusable, for {@link SessionView.Outcome#STORAGE_FAILED}. */
+	private ConnectionStore.Failure storageFailure;
+	/** The storage executor this session made for itself, shut down with it; null in tests. */
+	private final ExecutorService ownedStorage;
 
 	/**
-	 * @param work a background executor of its own: operator actions, Browser
-	 *             statuses, the hint file and the expiry timer run there
-	 * @param ui   the Sidebar's thread ({@code SwingUtilities::invokeLater})
+	 * @param work        a background executor of its own: operator actions, Browser
+	 *                    statuses, the hint file and the expiry timer run there
+	 * @param ui          the Sidebar's thread ({@code SwingUtilities::invokeLater})
+	 * @param connections the private directory for saved connections, one file per origin
 	 */
 	public PluginSession(OkHttpClient http, ScheduledExecutorService work, Executor ui, LinkedDeviceHints hints,
-		String deviceName, Listener listener)
+		Path connections, String deviceName, Listener listener)
 	{
-		this(partsFor(http, work, ui, hints), deviceName, listener);
+		this(partsFor(http, work, ui, hints, connections), deviceName, listener);
 	}
 
 	private static Parts partsFor(OkHttpClient http, ScheduledExecutorService work, Executor ui,
-		LinkedDeviceHints hints)
+		LinkedDeviceHints hints, Path connections)
 	{
 		Parts parts = new Parts();
 		parts.identity = new OkHttpIdentityCheck(http);
@@ -115,6 +145,14 @@ public final class PluginSession
 		parts.scheduler = Scheduler.of(work);
 		parts.hints = hints;
 		parts.authorization.exchanger = new OkHttpTokenExchange(http);
+		parts.connections = new SavedConnections(new ConnectionStore(connections), new OkHttpTokenRefresh(http),
+			new SecureRandom());
+		parts.storage = Executors.newSingleThreadExecutor(task -> {
+			Thread thread = new Thread(task, "flip-copilot-connection");
+			// Shutdown drains queued saves and Log out deletions. A daemon thread
+			// could be killed after RuneLite closes but before the file is replaced.
+			return thread;
+		});
 		return parts;
 	}
 
@@ -122,6 +160,7 @@ public final class PluginSession
 	{
 		this.parts = parts;
 		this.listener = listener;
+		this.ownedStorage = parts.storage instanceof ExecutorService ? (ExecutorService) parts.storage : null;
 		BrowserAuthorization.Parts auth = parts.authorization;
 		auth.io = parts.work;
 		auth.scheduler = parts.scheduler;
@@ -179,12 +218,20 @@ public final class PluginSession
 		});
 	}
 
-	/** Asks {@code /api/me} again for a paused session, which resumes if the Account is active. */
+	/**
+	 * Asks {@code /api/me} again for a paused session, which resumes if the
+	 * Account is active, or retries an unreachable saved connection.
+	 */
 	public void recheck()
 	{
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
+				if (!shutDown && phase == SessionView.Phase.UNREACHABLE && origin != null)
+				{
+					startResume();
+					return;
+				}
 				if (shutDown || phase != SessionView.Phase.PAUSED || expireIfDue())
 				{
 					return;
@@ -207,20 +254,32 @@ public final class PluginSession
 	 */
 	public void logout()
 	{
-		parts.work.execute(this::endSession);
+		// Record Log out before shutdown can close the work executor. Everything
+		// this method does on the caller thread is local; disk and HTTP run on
+		// the storage executor after the personal credential is dropped.
+		endSession();
 	}
 
-	/** Plugin shutdown: ends any attempt, drops the credential, and ignores everything after. */
+	/**
+	 * Plugin shutdown: ends any attempt, drops the credential from memory, and
+	 * ignores everything after. The saved connection stays, so the next start
+	 * resumes it; a save or refresh already running finishes on its own thread.
+	 */
 	public void shutdown()
 	{
 		synchronized (lock)
 		{
 			shutDown = true;
 			attempt = 0;
+			shutdownGeneration = generation;
 			clearCredential();
 			generation++;
 		}
 		authorization.shutdown();
+		if (ownedStorage != null)
+		{
+			ownedStorage.shutdown();
+		}
 	}
 
 	// -- personal requests (any thread) --------------------------------------
@@ -234,7 +293,7 @@ public final class PluginSession
 			{
 				return null;
 			}
-			return new SessionAuthorization(generation, origin, identity, token);
+			return new SessionAuthorization(this, generation, origin, identity, token);
 		}
 	}
 
@@ -243,7 +302,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			return issued != null && !shutDown && issued.generation() == generation
+			return issued != null && issued.issuedBy(this) && !shutDown && issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
 		}
 	}
@@ -253,7 +312,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && issued != null && issued.generation() == generation && token != null)
+			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation && token != null)
 			{
 				signOut(SessionView.Outcome.SIGNED_OUT);
 			}
@@ -265,7 +324,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && issued != null && issued.generation() == generation
+			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED)
 			{
 				phase = SessionView.Phase.PAUSED;
@@ -315,7 +374,87 @@ public final class PluginSession
 			outcome = SessionView.Outcome.NONE;
 			phase = restingPhase();
 			log.debug("plugin session origin changed to {}", origin);
+			if (origin != null && parts.connections != null && parts.connections.exists(origin))
+			{
+				startResume();
+				return;
+			}
 			publish();
+		}
+	}
+
+	/**
+	 * Renews the saved connection for the current origin on the storage
+	 * executor. Its answer counts only under this generation and origin, so an
+	 * origin change, Connect or Log out in between makes it do nothing here.
+	 */
+	private void startResume()
+	{
+		ServerOrigin target = origin;
+		clearCredential();
+		generation++;
+		long asked = generation;
+		outcome = SessionView.Outcome.NONE;
+		phase = SessionView.Phase.RESUMING;
+		publish();
+		parts.storage.execute(() -> {
+			SavedConnections.Resume result = parts.connections.resume(target);
+			onWork(() -> resumed(asked, target, result));
+		});
+	}
+
+	/**
+	 * Hands a storage answer back to the work executor. The storage thread
+	 * outlives the session on purpose, so the work executor may already be shut
+	 * down; the answer is then dropped, as its generation check would anyway.
+	 */
+	private void onWork(Runnable task)
+	{
+		try
+		{
+			parts.work.execute(task);
+		}
+		catch (RejectedExecutionException e)
+		{
+			// The session has shut down; nobody is left to act on the answer.
+		}
+	}
+
+	private void resumed(long asked, ServerOrigin target, SavedConnections.Resume result)
+	{
+		synchronized (lock)
+		{
+			if (shutDown || asked != generation || !target.equals(origin) || phase != SessionView.Phase.RESUMING)
+			{
+				return;
+			}
+			log.debug("plugin session resume: {}", result);
+			switch (result.kind)
+			{
+				case RESUMED:
+					token = result.token;
+					tokenExpiresAtMs = parts.clock.millis() + token.expiresInSeconds() * 1000;
+					savedDevice = result.deviceId;
+					verify();
+					break;
+				case REJECTED:
+					signOut(SessionView.Outcome.SIGNED_OUT);
+					break;
+				case UNAVAILABLE:
+					phase = SessionView.Phase.UNREACHABLE;
+					publish();
+					break;
+				case STORAGE:
+					storageFailure = result.failure;
+					outcome = SessionView.Outcome.STORAGE_FAILED;
+					phase = SessionView.Phase.RECONNECT_REQUIRED;
+					publish();
+					break;
+				default:
+					phase = restingPhase();
+					publish();
+					break;
+			}
 		}
 	}
 
@@ -337,12 +476,24 @@ public final class PluginSession
 			outcome = SessionView.Outcome.LOGGED_OUT;
 			phase = restingPhase();
 			log.debug("plugin session logged out");
+			long asked = generation;
+			if (parts.connections != null)
+			{
+				// Queued behind any save or refresh of this process, so the revision
+				// it removes is the newest one this process installed. The executor
+				// drains this deletion even if RuneLite shuts down immediately.
+				parts.storage.execute(() -> {
+					if (parts.connections.forget(heldOrigin) == SavedConnections.Result.FAILED)
+					{
+						onWork(() -> logoutUnconfirmed(asked));
+					}
+				});
+			}
 			if (held == null)
 			{
 				publish();
 				return;
 			}
-			long asked = generation;
 			SessionView loggedOut = snapshot();
 			parts.ui.execute(() -> {
 				listener.onChange(loggedOut);
@@ -457,7 +608,8 @@ public final class PluginSession
 					break;
 				case AUTHORIZED:
 					attempt = 0;
-					token = status.token();
+					unsavedRefresh = status.token().refreshToken();
+					token = status.token().withoutRefresh();
 					tokenExpiresAtMs = parts.clock.millis() + token.expiresInSeconds() * 1000;
 					// This session is the credential's only holder.
 					authorization.invalidate();
@@ -506,13 +658,19 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation || phase != SessionView.Phase.FINISHING)
+			if (shutDown || asked != generation
+				|| (phase != SessionView.Phase.FINISHING && phase != SessionView.Phase.RESUMING))
 			{
 				return;
 			}
 			identityCall = null;
 			PluginIdentity before = rechecking;
 			rechecking = null;
+			if (savedDevice != null)
+			{
+				resumedIdentity(answer, failure);
+				return;
+			}
 			if (failure == IdentityReader.Failure.UNAUTHORIZED)
 			{
 				signOut(SessionView.Outcome.SIGNED_OUT);
@@ -558,6 +716,41 @@ public final class PluginSession
 		}
 	}
 
+	/** Binds a resumed credential only to the Linked device the saved connection verified. */
+	private void resumedIdentity(PluginIdentity answer, IdentityReader.Failure failure)
+	{
+		String expected = savedDevice;
+		savedDevice = null;
+		if (failure == IdentityReader.Failure.UNAUTHORIZED)
+		{
+			signOut(SessionView.Outcome.SIGNED_OUT);
+			return;
+		}
+		if (failure == IdentityReader.Failure.MALFORMED)
+		{
+			log.debug("plugin session refused an incomplete identity");
+			signOut(SessionView.Outcome.IDENTITY_REJECTED);
+			return;
+		}
+		if (failure != null)
+		{
+			clearCredential();
+			generation++;
+			phase = SessionView.Phase.UNREACHABLE;
+			publish();
+			return;
+		}
+		if (!expected.equals(answer.deviceId()))
+		{
+			log.debug("plugin session: the saved connection answered for another device");
+			ServerOrigin mismatched = origin;
+			parts.storage.execute(() -> parts.connections.forget(mismatched));
+			signOut(SessionView.Outcome.IDENTITY_REJECTED);
+			return;
+		}
+		bind(answer);
+	}
+
 	private void bind(PluginIdentity verified)
 	{
 		if (!verified.deviceId().equals(parts.hints.hint(hintKey())))
@@ -574,7 +767,51 @@ public final class PluginSession
 		long left = Math.max(0, tokenExpiresAtMs - parts.clock.millis());
 		expiry = parts.scheduler.schedule(() -> parts.work.execute(this::expireOnTimer), Duration.ofMillis(left));
 		log.debug("plugin session bound: {} ({})", verified, phase);
+		String refresh = unsavedRefresh;
+		unsavedRefresh = null;
+		if (refresh != null && parts.connections != null)
+		{
+			save(verified.deviceId(), refresh);
+		}
 		publish();
+	}
+
+	/**
+	 * Saves a Connect's refresh credential for the verified device, unless a Log
+	 * out, another Connect or an origin change happened before the store's lock
+	 * was held. Shutdown right after binding still saves it.
+	 */
+	private void save(String deviceId, String refresh)
+	{
+		ServerOrigin target = origin;
+		long asked = generation;
+		parts.storage.execute(() -> {
+			SavedConnections.Result result = parts.connections.save(target, deviceId, refresh, () -> {
+				synchronized (lock)
+				{
+					return shutDown ? asked == shutdownGeneration : asked == generation;
+				}
+			});
+			if (result == SavedConnections.Result.FAILED)
+			{
+				ConnectionStore.Failure why = parts.connections.lastFailure();
+				onWork(() -> saveFailed(asked, why));
+			}
+		});
+	}
+
+	private void saveFailed(long asked, ConnectionStore.Failure why)
+	{
+		synchronized (lock)
+		{
+			if (shutDown || asked != generation)
+			{
+				return;
+			}
+			storageFailure = why;
+			outcome = SessionView.Outcome.STORAGE_FAILED;
+			publish();
+		}
 	}
 
 	private void expireOnTimer()
@@ -625,6 +862,8 @@ public final class PluginSession
 	private void clearCredential()
 	{
 		token = null;
+		unsavedRefresh = null;
+		savedDevice = null;
 		identity = null;
 		rechecking = null;
 		copyableUrl = null;
@@ -671,7 +910,8 @@ public final class PluginSession
 			phase == SessionView.Phase.AWAITING_BROWSER ? copyableUrl : null,
 			showsIdentity ? identity : null,
 			phase == SessionView.Phase.DEVICE_CHANGED ? offeredHint : null,
-			generation);
+			generation,
+			outcome == SessionView.Outcome.STORAGE_FAILED && storageFailure != null ? storageFailure.message() : null);
 	}
 
 	@Override

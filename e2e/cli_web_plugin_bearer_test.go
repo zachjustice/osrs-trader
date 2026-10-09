@@ -99,6 +99,13 @@ func issuePluginBearerAs(t *testing.T, proc *harness.WebProcess, req pluginBeare
 // address).
 func issuePluginBearerFrom(t *testing.T, proc *harness.WebProcess, browser *http.Client, req pluginBearerRequest) string {
 	t.Helper()
+	return connectPluginFrom(t, proc, browser, req).AccessToken
+}
+
+// connectPluginFrom is issuePluginBearerFrom returning everything the
+// exchange issued, refresh credential included.
+func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Client, req pluginBearerRequest) tokenSuccessBody {
+	t.Helper()
 	cb := startLoopbackCallback(t)
 	status, body := authorizeAt(t, proc.Client, proc.BaseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, req))
 	if status != http.StatusOK {
@@ -128,7 +135,7 @@ func issuePluginBearerFrom(t *testing.T, proc *harness.WebProcess, browser *http
 	if err := json.Unmarshal([]byte(tokenBody), &issued); err != nil {
 		t.Fatal(err)
 	}
-	return issued.AccessToken
+	return issued
 }
 
 // pushOfferAsPlugin POSTs a single normalized BUY Parent through a bearer-authenticated,

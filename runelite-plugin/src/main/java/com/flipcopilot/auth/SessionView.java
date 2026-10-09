@@ -19,6 +19,13 @@ public final class SessionView
 		AWAITING_BROWSER,
 		/** The Browser approved; the Plugin is exchanging the code and checking {@code /api/me}. */
 		FINISHING,
+		/** A saved connection is being renewed and checked with {@code /api/me}; no Browser is involved. */
+		RESUMING,
+		/**
+		 * A saved connection is kept, but the server gave no usable answer or another RuneLite held it;
+		 * checking again retries without the Browser.
+		 */
+		UNREACHABLE,
 		/** Bound to {@link #accountName()} and {@link #deviceId()}; personal requests may run. */
 		CONNECTED,
 		/** The server answered for a different Linked device than this installation's; nothing is bound yet. */
@@ -53,6 +60,8 @@ public final class SessionView
 		LOGGED_OUT,
 		/** The operator logged out, but the server never confirmed: its session may still be live. */
 		LOGOUT_UNCONFIRMED,
+		/** The connection could not be saved or read privately; {@link #storageProblem()} says why. */
+		STORAGE_FAILED,
 	}
 
 	private final Phase phase;
@@ -63,10 +72,18 @@ public final class SessionView
 	private final PluginIdentity identity;
 	private final String previousDeviceId;
 	private final long generation;
+	private final String storageProblem;
 
 	SessionView(Phase phase, Outcome outcome, String origin, String originError, String copyableUrl,
 		PluginIdentity identity, String previousDeviceId, long generation)
 	{
+		this(phase, outcome, origin, originError, copyableUrl, identity, previousDeviceId, generation, null);
+	}
+
+	SessionView(Phase phase, Outcome outcome, String origin, String originError, String copyableUrl,
+		PluginIdentity identity, String previousDeviceId, long generation, String storageProblem)
+	{
+		this.storageProblem = storageProblem;
 		this.phase = phase;
 		this.outcome = outcome;
 		this.origin = origin;
@@ -132,6 +149,12 @@ public final class SessionView
 	public String previousDeviceId()
 	{
 		return previousDeviceId;
+	}
+
+	/** What to do about the saved connection, on {@link Outcome#STORAGE_FAILED} only. Fixed text; no path or secret. */
+	public String storageProblem()
+	{
+		return storageProblem;
 	}
 
 	/** The session generation this snapshot was taken at. */
