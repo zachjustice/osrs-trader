@@ -252,6 +252,30 @@ final class SessionHarness implements AutoCloseable
 			return new Reply(200, answer);
 		}
 
+		/**
+		 * The revocation endpoint as the server answers it: a live or consumed
+		 * refresh credential ends its own family, and every request, recognized
+		 * or not, is the same empty 200.
+		 */
+		synchronized Reply revoke(Seen request)
+		{
+			String presented = request.form.get("token");
+			String family = presented == null ? null : consumedRefresh.get(presented);
+			for (Map.Entry<String, String> live : liveRefresh.entrySet())
+			{
+				if (live.getValue().equals(presented))
+				{
+					family = live.getKey();
+				}
+			}
+			if (family != null)
+			{
+				liveRefresh.remove(family);
+				revokedFamilies.add(family);
+			}
+			return new Reply(200, "");
+		}
+
 		/** A scripted reply first, then the path's responder, then its default. */
 		synchronized Reply next(Seen request)
 		{
@@ -471,6 +495,8 @@ final class SessionHarness implements AutoCloseable
 	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
 	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
 	final AtomicInteger logoutStarts = new AtomicInteger();
+	/** Every family revocation the session started with a refresh credential. */
+	final AtomicInteger revokeStarts = new AtomicInteger();
 	/** When true, the identity read cannot be called off, as if its reply won the race with a cancel. */
 	volatile boolean identityIgnoresCancel;
 	PluginSession session;
@@ -500,6 +526,7 @@ final class SessionHarness implements AutoCloseable
 		connectionsDir = hintFile.resolveSibling(name.substring(0, name.lastIndexOf('.') < 0 ? name.length()
 			: name.lastIndexOf('.')) + ".connections");
 		server.respond(OkHttpTokenExchange.TOKEN_PATH, server::token);
+		server.respond(OkHttpTokenRevocation.REVOKE_PATH, server::revoke);
 		server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A)));
 	}
 
@@ -540,6 +567,11 @@ final class SessionHarness implements AutoCloseable
 		parts.ender = (o, token, result) -> {
 			logoutStarts.incrementAndGet();
 			return logout.end(o, token, result);
+		};
+		OkHttpTokenRevocation revocation = new OkHttpTokenRevocation(http);
+		parts.revoker = (o, credential, result) -> {
+			revokeStarts.incrementAndGet();
+			return revocation.revoke(o, credential, result);
 		};
 		parts.work = work;
 		parts.ui = ui;

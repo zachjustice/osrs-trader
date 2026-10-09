@@ -358,7 +358,7 @@ public class SharedConnectionTest
 		a.start();
 		a.until(Phase.CONNECTED);
 		a.session.logout();
-		a.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		a.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 		a.settle();
 
 		assertTrue("blocking work off the storage executor: " + a.offStorage, a.offStorage.isEmpty());
@@ -366,6 +366,7 @@ public class SharedConnectionTest
 		assertTrue(a.onStorage.contains("refresh"));
 		assertTrue(a.onStorage.contains("replaced"));
 		assertTrue(a.onStorage.contains("delete"));
+		assertTrue("the logout tombstone is written there too", a.onStorage.contains("logout-replaced"));
 	}
 
 	@Test

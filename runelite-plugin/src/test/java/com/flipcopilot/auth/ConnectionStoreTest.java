@@ -343,4 +343,65 @@ public class ConnectionStoreTest
 			return files.map(p -> p.getFileName().toString()).sorted().collect(Collectors.toList());
 		}
 	}
+
+	// -- logout tombstone (issue #236) -----------------------------------------
+
+	private Path tombstoneFile()
+	{
+		return dir.resolve(ConnectionStore.key(origin) + ".logout.json");
+	}
+
+	@Test
+	public void theLogoutTombstoneIsPrivateOutlivesTheCredentialAndHoldsNoSecret() throws Exception
+	{
+		ConnectionStore store = new ConnectionStore(dir);
+		write(store, connection(REFRESH_A, 7, REQUEST));
+		assertNull(store.peekLogout(origin));
+		store.locked(origin, WAIT, file -> {
+			assertNull(file.logoutRevision());
+			file.writeLogout(8);
+			file.delete();
+			return null;
+		});
+
+		assertNull(read(store));
+		assertEquals(Long.valueOf(8), store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
+		assertEquals("read without the lock as well", Long.valueOf(8), store.peekLogout(origin));
+		assertEquals("a fresh reader agrees", Long.valueOf(8), new ConnectionStore(dir).peekLogout(origin));
+		String text = new String(Files.readAllBytes(tombstoneFile()), StandardCharsets.UTF_8);
+		assertFalse(text.contains(REFRESH_A));
+		assertFalse(text.contains(REQUEST));
+		if (PrivateStorage.isPosix(temp.getRoot().toPath()))
+		{
+			assertEquals("rw-------", mode(tombstoneFile()));
+		}
+		assertNull("another origin has its own", store.peekLogout(ServerOrigin.parse("http://127.0.0.1:8443")));
+
+		store.locked(origin, WAIT, file -> {
+			file.writeLogout(12);
+			return null;
+		});
+		assertEquals("a replaced tombstone is read again", Long.valueOf(12), store.peekLogout(origin));
+		assertTrue(Files.exists(lockFile()));
+	}
+
+	@Test
+	public void anUnreadableTombstoneCountsAsNoneButAWiderOneIsRefused() throws Exception
+	{
+		ConnectionStore store = new ConnectionStore(dir);
+		store.locked(origin, WAIT, file -> {
+			file.writeLogout(3);
+			return null;
+		});
+		Files.write(tombstoneFile(), "{\"format\":1,\"origin\":\"https://other.example\",\"logout_revision\":3}"
+			.getBytes(StandardCharsets.UTF_8));
+		assertNull(store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
+		assertNull(store.peekLogout(origin));
+		Files.write(tombstoneFile(), "not json".getBytes(StandardCharsets.UTF_8));
+		assertNull(store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
+
+		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
+		Files.setPosixFilePermissions(tombstoneFile(), PosixFilePermissions.fromString("rw-r--r--"));
+		expect(ConnectionStore.Failure.INSECURE, ConnectionStore.Locked::logoutRevision);
+	}
 }

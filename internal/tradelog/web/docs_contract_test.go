@@ -491,6 +491,56 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		}
 	}
 
+	// Refresh-credential logout (issue #236): the same form grammar and OAuth
+	// error schema, no security requirement, and an empty 200 for every
+	// well-formed credential.
+	revokePath, ok := paths["/api/auth/revoke"].(map[string]any)
+	if !ok || revokePath["post"] == nil {
+		t.Fatal("swagger paths are missing POST /api/auth/revoke")
+	}
+	revokePost := revokePath["post"].(map[string]any)
+	if consumes, _ := revokePost["consumes"].([]any); len(consumes) != 1 || consumes[0] != "application/x-www-form-urlencoded" {
+		t.Errorf("POST /api/auth/revoke consumes = %v, want only the form encoding", revokePost["consumes"])
+	}
+	var revokeParamNames []string
+	for _, parameter := range revokePost["parameters"].([]any) {
+		p, _ := parameter.(map[string]any)
+		if p["in"] != "formData" {
+			t.Errorf("POST /api/auth/revoke documents a %v parameter %v", p["in"], p["name"])
+		}
+		name, _ := p["name"].(string)
+		revokeParamNames = append(revokeParamNames, name)
+	}
+	slices.Sort(revokeParamNames)
+	if want := []string{"client_id", "token", "token_type_hint"}; !slices.Equal(revokeParamNames, want) {
+		t.Errorf("POST /api/auth/revoke parameters = %v, want exactly %v", revokeParamNames, want)
+	}
+	revokeResponses := revokePost["responses"].(map[string]any)
+	if ok200, _ := revokeResponses["200"].(map[string]any); ok200 == nil || ok200["schema"] != nil {
+		t.Errorf("POST /api/auth/revoke 200 = %v, want a documented response with no body", revokeResponses["200"])
+	}
+	for _, status := range []string{"400", "401", "413", "415", "429", "500"} {
+		response, ok := revokeResponses[status].(map[string]any)
+		if !ok {
+			t.Errorf("POST /api/auth/revoke does not document its %s response", status)
+			continue
+		}
+		schema, _ := response["schema"].(map[string]any)
+		if schema["$ref"] != "#/definitions/web.oauthErrorBody" {
+			t.Errorf("POST /api/auth/revoke %s schema = %v, want the OAuth error schema", status, schema)
+		}
+	}
+	if _, secured := revokePost["security"]; secured {
+		t.Error("POST /api/auth/revoke documents a security requirement; the refresh credential is the only one it accepts")
+	}
+	revokeDescription, _ := revokePost["description"].(string)
+	for _, phrase := range []string{"flip-runelite", "consumed predecessor", "no access credential", "only the family",
+		"same empty 200"} {
+		if !strings.Contains(revokeDescription, phrase) {
+			t.Errorf("POST /api/auth/revoke description does not state %q: %q", phrase, revokeDescription)
+		}
+	}
+
 	securityDefinitions, ok := checkedIn.(map[string]any)["securityDefinitions"].(map[string]any)
 	if !ok || securityDefinitions["BrowserSession"] == nil {
 		t.Fatal("swagger securityDefinitions are missing BrowserSession")

@@ -219,7 +219,7 @@ public final class ConnectionCard extends JPanel
 			case LOGGED_OUT:
 				return "You logged out.";
 			case LOGOUT_UNCONFIRMED:
-				return "You logged out here. The server session may still be live. End it under Sessions on the website.";
+				return "You logged out on this computer. The server did not confirm it. Revoke this Linked device under Devices on the website.";
 			case STORAGE_FAILED:
 				return storageProblem(view);
 			case RECOVERY_INTERRUPTED:

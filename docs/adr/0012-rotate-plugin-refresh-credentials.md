@@ -198,6 +198,19 @@ and directs the operator to revoke the Linked device on the website. Other
 processes observe local logout before refreshing or starting further personal
 work; an already in-flight request may complete.
 
+The family revocation is `POST /api/auth/revoke`, RFC 7009 revocation for the
+public client restricted to refresh credentials. Any refresh credential the
+family ever issued names it, so the consumed predecessor of a lost refresh
+works; every well-formed request receives the same empty 200 whether or not it
+revoked anything. Locally, Log out writes a non-secret tombstone holding a
+revision above every earlier one before it removes the credential. Revisions
+saved later are numbered above it, a saved connection at or below it is one a
+logout ended before removing it, and a process seeing a tombstone other than
+the one it last saw has been logged out. Log out removes the installation's
+current credential whatever its revision: it ends the shared connection, not
+one process's view of it. A Connect whose baseline predates the tombstone
+installs nothing and ends its own session.
+
 ## Security limits and alternatives
 
 Rotation follows the public-client replay-detection approach described in

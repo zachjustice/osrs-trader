@@ -429,3 +429,70 @@ func recordPluginRefreshEvent(ctx context.Context, conn *sql.Conn, s PluginSessi
 	}
 	return nil
 }
+
+// RevokeReasonRefreshLogout: the Plugin logged out by presenting a refresh
+// credential of the family, current or consumed (issue #236).
+const RevokeReasonRefreshLogout = "refresh_logout"
+
+// RevokePluginRefreshFamily is what POST /api/auth/revoke submits: a refresh
+// credential and the client it was issued to. Like RefreshPluginSession it
+// names no owner, device or session; the credential's own row does.
+type RevokePluginRefreshFamily struct {
+	RefreshToken string
+	ClientID     string
+	NowMs        int64
+}
+
+// RevokeByRefresh ends the one credential family a refresh credential belongs
+// to, so a Plugin can log out with no live access credential (issue #236).
+// The credential may be the family's current one or any consumed
+// predecessor, including one whose rotation committed but never reached the
+// Plugin: consumed digests are kept for the family's lifetime for reuse
+// detection, so they identify the family just as well. Presenting one revokes
+// nothing but that family; it never checks or extends eligibility, issues
+// nothing and leaves the Linked device alone.
+//
+// It runs in one BEGIN IMMEDIATE transaction, so it serializes with Refresh,
+// recovery and every other revocation: a rotation that commits first is ended
+// with its family, and one that commits after finds the family revoked. The
+// family's recovery results are deleted with it.
+//
+// A malformed, unknown or foreign-client credential, an access credential and
+// an already revoked family all return nil without writing, exactly like a
+// revocation, so the answer reveals nothing about the credential (RFC 7009
+// section 2.2). Only a storage failure is an error.
+func (p *PluginCredentials) RevokeByRefresh(ctx context.Context, req RevokePluginRefreshFamily) error {
+	token, err := auth.ParsePluginRefreshToken(req.RefreshToken)
+	if err != nil || req.ClientID != PluginClientID {
+		return nil
+	}
+	if req.NowMs < 0 {
+		return ErrPluginCredentialTime
+	}
+	return withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		var userID, sessionID string
+		var revokedAt sql.NullInt64
+		err := conn.QueryRowContext(ctx, `SELECT r.user_id, r.session_id, s.revoked_at_ms
+			FROM plugin_refresh_tokens r
+			JOIN plugin_sessions s ON s.user_id = r.user_id AND s.session_id = r.session_id
+			WHERE r.token_hash = ?`, string(token.Hash())).Scan(&userID, &sessionID, &revokedAt)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && revokedAt.Valid) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("journal: read plugin refresh credential for logout: %w", err)
+		}
+		reason := RevokeReasonRefreshLogout
+		if err := revokePluginSession(ctx, conn, auth.UserID(userID), sessionID, req.NowMs, &reason); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_refresh_recoveries WHERE user_id = ? AND session_id = ?`,
+			userID, sessionID); err != nil {
+			return fmt.Errorf("journal: discard ended plugin refresh recoveries: %w", err)
+		}
+		if err := pluginCredentialWritten("refresh_logout_recoveries"); err != nil {
+			return err
+		}
+		return recordAccessRevocationEvent(ctx, conn, EventTypePluginSessionRevoked, auth.UserID(userID), sessionID, req.NowMs)
+	})
+}

@@ -44,9 +44,8 @@
  * invalid_grant, keep the saved credential and pending ID and retry with
  * bounded jittered backoff; Retry-After also holds back Check again. Renewal
  * verifies the original Account and device again, and its snapshots keep
- * naming them so the binding survives it. Shutdown keeps the file; Log out removes
- * this process's revision and revokes using the held access credential.
- * Refresh-only logout is owned by #236.</li>
+ * naming them so the binding survives it. Shutdown keeps the file; Log out
+ * removes it for the whole installation (below).</li>
  * <li>Every RuneLite process of one installation shares that file (#234),
  * each with its own in-memory access credential; a peer's refresh never ends
  * another's, and a new process joins by refresh, never another approval or
@@ -61,7 +60,9 @@
  * newer connection is resumed. Cleanup after a refusal or a device mismatch
  * removes only the revision it attempted and rereads a newer one. File and
  * network work runs on the storage executor, never the game or Sidebar
- * thread.</li>
+ * thread. The one exception is the logout tombstone's unlocked read
+ * ({@code ConnectionStore#peekLogout}): non-secret, replaced atomically, and
+ * one file-attribute read per personal request.</li>
  * <li>An interrupted refresh is recovered, not repeated: a pending
  * {@code refresh_request_id} on disk is resent unchanged until the server
  * answers definitively, and the server returns the same successor for 24
@@ -89,10 +90,28 @@
  * run on the session's background executor; Sidebar snapshots go out on the
  * EDT. Nothing here reads the game or opens or writes a Grand Exchange
  * prompt.</li>
- * <li>Log out clears the bearer and Account locally, delivers the cleared
- * Sidebar view, then uses the captured bearer for one best-effort
- * {@code POST /api/auth/logout}. A failed server response may show an
- * unconfirmed logout but never restores personal access. The Linked device
+ * <li>Log out (#236) clears the bearer and Account locally and drops every
+ * callback by bumping the generation. On the storage executor, under the
+ * shared lock and after any refresh holding it, it durably writes a non-secret
+ * logout tombstone whose revision is above every earlier one, then removes the
+ * saved credential whatever its revision. Once the Sidebar shows the logout,
+ * the removed refresh credential -- current, or the consumed predecessor of
+ * an interrupted refresh -- revokes its family with
+ * {@code POST /api/auth/revoke}, which needs no access credential; with
+ * nothing saved, the captured bearer goes to {@code POST /api/auth/logout}
+ * instead. No credential is kept to retry later. A failure shows
+ * {@code LOGOUT_UNCONFIRMED} (revoke the Linked device on the website) but
+ * never restores personal access.</li>
+ * <li>Every process remembers the tombstone it last saw under the lock. A
+ * different one means another process logged out: {@code authorization()}
+ * returns null and the session logs out before any further personal request,
+ * binding refuses, and a resume reports it before sending a refresh. A
+ * request already in flight may finish, but its reply is no longer current.
+ * A saved connection at or below the tombstone was ended by a logout that
+ * stopped before removing it, and is removed unrefreshed. A Connect whose
+ * baseline predates the tombstone saves nothing and ends its own server
+ * session; one begun after it saves above the tombstone. Nothing a stale
+ * callback holds can name the newer connection's family. The Linked device
  * hint remains for the next Connect.</li>
  * </ul>
  *

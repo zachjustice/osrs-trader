@@ -48,7 +48,10 @@ import org.junit.rules.TemporaryFolder;
  * holds the lock while a peer waits or defers, that a late approval or a
  * stale cleanup cannot replace or delete a newer revision, and that a lock
  * held elsewhere, failing or insecure never permits a refresh. The lock file
- * itself is never replaced.
+ * itself is never replaced. Log out (issue #236) waits for a peer's refresh
+ * under the lock and removes what it rotated; a peer sees the logout before
+ * refreshing; a Connect begun before it installs nothing; and a process killed
+ * between the tombstone and the removal still leaves the connection ended.
  */
 public class CrossProcessConnectionTest
 {
@@ -152,6 +155,11 @@ public class CrossProcessConnectionTest
 	private SavedConnection saved() throws Exception
 	{
 		return new ConnectionStore(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
+	}
+
+	private Long tombstone() throws Exception
+	{
+		return new ConnectionStore(dir).locked(origin, WAIT, ConnectionStore.Locked::logoutRevision);
 	}
 
 	/** The saved file read without the lock another process is holding; replacement is atomic. */
@@ -482,5 +490,100 @@ public class CrossProcessConnectionTest
 		token(free.line("RESUME"));
 		assertEquals(0, free.exit());
 		assertEquals(1, refreshes().size());
+	}
+
+	// -- log out (issue #236) --------------------------------------------------
+
+	@Test
+	public void logoutWaitsForAPeersRefreshAndRemovesTheCredentialItRotated() throws Exception
+	{
+		String original = seed("family-1", 1);
+		CountDownLatch release = new CountDownLatch(1);
+		AtomicInteger calls = new AtomicInteger();
+		server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			Reply reply = server.token(request);
+			if (calls.incrementAndGet() == 1)
+			{
+				reply.hold = release;
+			}
+			return reply;
+		});
+
+		Peer refreshing = new Peer("resume");
+		untilRefreshes(1);
+		Peer leaving = new Peer("logout", "--lock-wait=" + WAIT.toMillis());
+		leaving.line("STARTED");
+		release.countDown();
+		token(refreshing.line("RESUME"));
+		assertEquals(0, refreshing.exit());
+		String rotated = server.recoveries.get(original)[1];
+		assertEquals("the logout removed the credential the peer rotated", "LOGOUT DONE " + rotated,
+			leaving.line("LOGOUT"));
+		assertEquals(0, leaving.exit());
+		assertNull(saved());
+		assertTrue("the tombstone is above every revision so far", tombstone() > 3);
+		assertEquals(1, refreshes().size());
+	}
+
+	@Test
+	public void aPeerObservesALogoutBeforeRefreshingAgain() throws Exception
+	{
+		seed("family-1", 1);
+		Peer staying = new Peer("resume-then-resume");
+		token(staying.line("RESUME"));
+
+		Peer leaving = new Peer("logout");
+		assertTrue(leaving.line("LOGOUT").startsWith("LOGOUT DONE "));
+		assertEquals(0, leaving.exit());
+		int sent = refreshes().size();
+
+		staying.proceed();
+		assertEquals("SINCE true", staying.line("SINCE"));
+		assertEquals("RESUME LOGGED_OUT", staying.line("RESUME"));
+		assertEquals(0, staying.exit());
+		assertEquals("nothing was refreshed after the logout", sent, refreshes().size());
+	}
+
+	@Test
+	public void aConnectBegunBeforeALogoutInAnotherProcessInstallsNothing() throws Exception
+	{
+		seed("family-1", 1);
+		String approved = server.newSecret();
+		Peer connecting = new Peer("connect", DEVICE_A, approved);
+		assertEquals("BASELINE 1", connecting.line("BASELINE"));
+
+		Peer leaving = new Peer("logout");
+		leaving.line("LOGOUT");
+		assertEquals(0, leaving.exit());
+		connecting.proceed();
+		assertEquals("SAVE LOGGED_OUT", connecting.line("SAVE"));
+		assertEquals(0, connecting.exit());
+		assertNull("the stale approval did not recreate the connection", saved());
+
+		// A Connect begun after the logout is installed above the tombstone.
+		Long logout = tombstone();
+		Peer later = new Peer("connect", DEVICE_A, approved);
+		assertEquals("BASELINE " + logout, later.line("BASELINE"));
+		later.proceed();
+		assertEquals("SAVE DONE", later.line("SAVE"));
+		assertEquals(0, later.exit());
+		assertEquals(approved, saved().refreshToken());
+		assertTrue(saved().revision() > logout);
+	}
+
+	@Test
+	public void aLogoutKilledBetweenItsTombstoneAndTheRemovalStillEndsTheConnection() throws Exception
+	{
+		seed("family-1", 1);
+		Peer dying = new Peer("logout", "--halt=logout-replaced#1");
+		assertEquals(ConnectionPeer.HALTED, dying.exit());
+		assertNotNull("the credential was not removed yet", saved());
+		assertNotNull(tombstone());
+
+		Peer next = new Peer("resume");
+		assertEquals("RESUME LOGGED_OUT", next.line("RESUME"));
+		assertEquals(0, next.exit());
+		assertNull(saved());
+		assertTrue("an ended connection is never refreshed", refreshes().isEmpty());
 	}
 }

@@ -202,8 +202,9 @@ public class ConnectionCardTest
 		assertEquals(List.of(Action.RECONNECT), done.actions);
 		Content unconfirmed = ConnectionCard.describe(
 			SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.LOGOUT_UNCONFIRMED));
-		assertTrue(unconfirmed.body, unconfirmed.body.contains("may still be live"));
-		assertTrue(unconfirmed.body, unconfirmed.body.contains("Sessions on the website"));
+		assertTrue(unconfirmed.body, unconfirmed.body.contains("on this computer"));
+		assertTrue(unconfirmed.body, unconfirmed.body.contains("did not confirm"));
+		assertTrue(unconfirmed.body, unconfirmed.body.contains("Revoke this Linked device under Devices on the website"));
 		assertNotEquals(done.body, unconfirmed.body);
 	}
 

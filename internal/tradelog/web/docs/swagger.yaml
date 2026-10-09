@@ -849,6 +849,7 @@ definitions:
         - invalid_client
         - invalid_grant
         - unsupported_grant_type
+        - unsupported_token_type
         - access_denied
         - slow_down
         - server_error
@@ -1817,6 +1818,70 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Register an Account
+      tags:
+      - auth
+  /api/auth/revoke:
+    post:
+      consumes:
+      - application/x-www-form-urlencoded
+      description: 'Public, form-encoded RFC 7009 revocation for the fixed public
+        client_id flip-runelite, for a Plugin that holds no access credential. token
+        is a refresh credential of the connection: the current one or any consumed
+        predecessor, including one whose refresh committed on the server but whose
+        answer the Plugin never received. It revokes only the family that credential
+        belongs to, ending every access and refresh credential of that Plugin session
+        for every RuneLite process sharing it; the Linked device stays. It names no
+        owner and cannot select another family, issue a credential or extend anything,
+        and it serializes with refresh and recovery, so a concurrent refresh cannot
+        undo it. Every well-formed request receives the same empty 200 whether the
+        credential was current, consumed, unknown, malformed or already revoked. token_type_hint
+        is optional and may only be refresh_token. This endpoint accepts no browser
+        cookie, no Authorization header, no query parameter, no JSON body, no client
+        secret, no scope, no device id and no owner id. Responses use the OAuth error
+        schema and are Cache-Control: no-store.'
+      parameters:
+      - description: must be the fixed public client id flip-runelite
+        in: formData
+        name: client_id
+        required: true
+        type: string
+      - description: 'the refresh credential: current or a consumed predecessor'
+        in: formData
+        name: token
+        required: true
+        type: string
+      - description: optional; refresh_token is the only accepted value
+        in: formData
+        name: token_type_hint
+        type: string
+      responses:
+        "200":
+          description: revoked, or nothing to revoke
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.oauthErrorBody'
+      summary: Log out a Plugin connection with its refresh credential
       tags:
       - auth
   /api/auth/token:

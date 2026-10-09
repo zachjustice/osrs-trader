@@ -297,15 +297,17 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
-	public void logoutRemovesTheSavedConnectionAndEndsTheServerSession() throws Exception
+	public void logoutRemovesTheSavedConnectionAndRevokesItsFamily() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
+		String credential = h.saved(h.origin()).refreshToken();
 		h.session.logout();
-		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 		h.settle();
 		assertNull(h.saved(h.origin()));
-		assertEquals("Bearer bearer-1", h.server.requests(OkHttpSessionLogout.LOGOUT_PATH).get(0).authorization);
+		assertEquals(credential, h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).get(0).form.get("token"));
+		assertEquals("the shared family is revoked", 1, h.server.revokedFamilies.size());
 
 		h.session.shutdown();
 		h.start();
@@ -325,20 +327,22 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
-	public void logoutLeavesANewerConnectionAnotherProcessSaved() throws Exception
+	public void logoutRemovesTheSharedConnectionWhateverPeerRotatedItAndRevokesTheNewest() throws Exception
 	{
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		SavedConnection mine = h.saved(h.origin());
+		// Another RuneLite of this installation rotated the shared credential since.
 		SavedConnection newer = new SavedConnection(mine.origin(), DEVICE_A, h.server.newSecret(), mine.revision() + 5, null);
 		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
 			file.write(newer);
 			return null;
 		});
 		h.session.logout();
-		h.untilRequested(OkHttpSessionLogout.LOGOUT_PATH, 1);
+		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 		h.settle();
-		assertEquals(newer.revision(), h.saved(h.origin()).revision());
+		assertNull("Log out is installation-wide: no silent reconnection remains", h.saved(h.origin()));
+		assertEquals(newer.refreshToken(), h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).get(0).form.get("token"));
 	}
 
 	@Test

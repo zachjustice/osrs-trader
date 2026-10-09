@@ -1,5 +1,8 @@
 package com.flipcopilot.auth;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -14,12 +17,14 @@ import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,6 +48,12 @@ import java.util.concurrent.TimeUnit;
  * flushed where the platform allows it. A crash therefore leaves either the
  * previous state or the next, never a mixture. A platform without atomic
  * replacement is unsupported rather than written to unsafely.
+ *
+ * Beside them is the origin's logout tombstone (issue #236): a non-secret
+ * file holding the revision Log out recorded. It outlives the removed
+ * credential, so another process can tell a logout from a missing file, and
+ * every later revision is numbered above it. It is written the same private,
+ * atomic way, and is the one file {@link #peekLogout} reads without the lock.
  *
  * Failures carry a {@link Failure} and a fixed message: no path, file content
  * or secret ever reaches an exception, a log or a status.
@@ -109,7 +120,8 @@ final class ConnectionStore
 	 * crash, a full disk or a failed lock: {@code lock} once the lock file is
 	 * open and before the operating-system lock is taken, {@code temp} and
 	 * {@code move} inside a write, {@code replaced} once a write is durable and
-	 * the lock is still held, and {@code delete}.
+	 * the lock is still held, and {@code delete}. A logout tombstone's write
+	 * has the same stages prefixed {@code logout-}.
 	 */
 	interface Faults
 	{
@@ -122,6 +134,7 @@ final class ConnectionStore
 	private final Path directory;
 	private final Faults faults;
 	private final SecureRandom random = new SecureRandom();
+	private final Map<Path, Peeked> peeked = new ConcurrentHashMap<>();
 	private PrivateStorage storage;
 
 	ConnectionStore(Path directory)
@@ -134,6 +147,54 @@ final class ConnectionStore
 		this.directory = directory;
 		this.storage = storage;
 		this.faults = faults;
+	}
+
+	/**
+	 * The logout revision recorded for {@code origin}, read without the lock:
+	 * the tombstone is replaced atomically and holds no secret, so this sees one
+	 * whole version or none. A personal request asks it before starting, from
+	 * any thread, so it costs one file-attribute read and rereads the file only
+	 * when that changed. Null when there is none or it cannot be read; it never
+	 * throws.
+	 */
+	Long peekLogout(ServerOrigin origin)
+	{
+		Path file = directory.resolve(key(origin) + LOGOUT_SUFFIX);
+		try
+		{
+			BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, NO_FOLLOW);
+			if (!attributes.isRegularFile() || attributes.size() > MAX_FILE_BYTES)
+			{
+				return null;
+			}
+			List<Object> version = Arrays.asList(attributes.fileKey(), attributes.lastModifiedTime(),
+				attributes.size(), origin);
+			Peeked last = peeked.get(file);
+			if (last != null && last.version.equals(version))
+			{
+				return last.revision;
+			}
+			Long revision = parseLogout(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), origin.toString());
+			peeked.put(file, new Peeked(version, revision));
+			return revision;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return null;
+		}
+	}
+
+	/** One tombstone version {@link #peekLogout} has read, by its file attributes. */
+	private static final class Peeked
+	{
+		final List<Object> version;
+		final Long revision;
+
+		Peeked(List<Object> version, Long revision)
+		{
+			this.version = version;
+			this.revision = revision;
+		}
 	}
 
 	/** True when a saved file exists for {@code origin}; reads nothing and takes no lock. */
@@ -295,6 +356,41 @@ final class ConnectionStore
 		}
 	}
 
+	private static final String LOGOUT_SUFFIX = ".logout.json";
+
+	static String logoutJson(String origin, long revision)
+	{
+		JsonObject object = new JsonObject();
+		object.addProperty("format", SavedConnection.FORMAT);
+		object.addProperty("origin", origin);
+		object.addProperty("logout_revision", revision);
+		return object.toString();
+	}
+
+	/** The tombstone's revision, or null when {@code json} is not exactly a tombstone for {@code expectedOrigin}. */
+	static Long parseLogout(String json, String expectedOrigin)
+	{
+		try
+		{
+			JsonObject object = new JsonParser().parse(json).getAsJsonObject();
+			JsonElement format = object.get("format");
+			JsonElement origin = object.get("origin");
+			JsonElement revision = object.get("logout_revision");
+			if (format == null || !format.isJsonPrimitive() || format.getAsInt() != SavedConnection.FORMAT
+				|| origin == null || !origin.isJsonPrimitive() || !expectedOrigin.equals(origin.getAsString())
+				|| revision == null || !revision.isJsonPrimitive() || !revision.getAsJsonPrimitive().isNumber())
+			{
+				return null;
+			}
+			long value = revision.getAsLong();
+			return value < 0 || value != revision.getAsDouble() ? null : value;
+		}
+		catch (RuntimeException e)
+		{
+			return null;
+		}
+	}
+
 	/** A filename-safe key per origin: the origin itself may hold characters a filename cannot. */
 	static String key(ServerOrigin origin)
 	{
@@ -368,10 +464,46 @@ final class ConnectionStore
 			}
 		}
 
+		/**
+		 * The revision Log out recorded, or null when there is none. An unreadable
+		 * tombstone counts as none: it holds no secret, and the next Log out
+		 * replaces it. A link or wider permissions is still refused.
+		 */
+		Long logoutRevision() throws StoreException
+		{
+			Path tombstone = directory.resolve(key + LOGOUT_SUFFIX);
+			try
+			{
+				if (!Files.exists(tombstone, NO_FOLLOW))
+				{
+					return null;
+				}
+				policy.checkFile(tombstone);
+				byte[] bytes = Files.readAllBytes(tombstone);
+				return bytes.length > MAX_FILE_BYTES ? null
+					: parseLogout(new String(bytes, StandardCharsets.UTF_8), origin.toString());
+			}
+			catch (IOException e)
+			{
+				throw new StoreException(Failure.IO);
+			}
+		}
+
+		/** Durably records {@code revision} as the logout tombstone; the saved state is untouched. */
+		void writeLogout(long revision) throws StoreException
+		{
+			replace(directory.resolve(key + LOGOUT_SUFFIX),
+				logoutJson(origin.toString(), revision).getBytes(StandardCharsets.UTF_8), "logout-");
+		}
+
 		/** Durably replaces the saved state with {@code next}. */
 		void write(SavedConnection next) throws StoreException
 		{
-			byte[] bytes = next.toJson().getBytes(StandardCharsets.UTF_8);
+			replace(file, next.toJson().getBytes(StandardCharsets.UTF_8), "");
+		}
+
+		private void replace(Path target, byte[] bytes, String stages) throws StoreException
+		{
 			Path temp = directory.resolve(key + "." + Long.toHexString(random.nextLong()) + ".tmp");
 			try
 			{
@@ -383,14 +515,14 @@ final class ConnectionStore
 					{
 						channel.write(buffer);
 					}
-					faults.at("temp");
+					faults.at(stages + "temp");
 					channel.force(true);
 				}
 				policy.checkFile(temp);
-				faults.at("move");
-				Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+				faults.at(stages + "move");
+				Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				syncDirectory();
-				faults.at("replaced");
+				faults.at(stages + "replaced");
 			}
 			catch (AtomicMoveNotSupportedException e)
 			{
