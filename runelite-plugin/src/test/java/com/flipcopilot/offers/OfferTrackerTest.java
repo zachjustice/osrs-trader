@@ -12,6 +12,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
@@ -1671,14 +1674,165 @@ public class OfferTrackerTest
 		assertEquals(1, pusher.shutdownFlushCount);
 	}
 
-	private StubPusher useObservationTracker()
+	@Test
+	public void flushBeforeExitGivesDeliveryOnlyWhatCompactionLeft()
 	{
-		StubPusher pusher = new StubPusher();
+		StubPusher pusher = useObservationTracker();
+		AtomicLong nanos = useExitClock();
+		Executor inner = tracker.writeExecutor;
+		tracker.writeExecutor = command -> {
+			inner.execute(command);
+			nanos.addAndGet(TimeUnit.SECONDS.toNanos(3));
+		};
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(1, pusher.shutdownFlushCount);
+		assertEquals(OfferTracker.EXIT_FLUSH_BUDGET.toNanos() - TimeUnit.SECONDS.toNanos(3), pusher.lastTimeoutNanos);
+	}
+
+	@Test
+	public void flushBeforeExitUsesThePositiveDeliveryBudgetItChecked()
+	{
+		StubPusher pusher = useObservationTracker();
+		AtomicInteger reads = new AtomicInteger();
+		long start = 1_000L;
+		long deadline = start + OfferTracker.EXIT_FLUSH_BUDGET.toNanos();
+		tracker.nanoClock = () -> {
+			int read = reads.incrementAndGet();
+			// The old second delivery read would see an expired deadline.
+			return read < 5 ? start : read == 5 ? deadline - 1 : deadline;
+		};
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(1, pusher.shutdownFlushCount);
+		assertEquals(1, pusher.lastTimeoutNanos);
+		assertEquals(5, reads.get());
+	}
+
+	@Test
+	public void flushBeforeExitSkipsEverythingAfterCompactionExhaustsTheBudget() throws Exception
+	{
+		StubPusher pusher = useObservationTracker();
+		AtomicLong nanos = useExitClock();
+		Executor inner = tracker.writeExecutor;
+		tracker.writeExecutor = command -> {
+			inner.execute(command);
+			nanos.addAndGet(OfferTracker.EXIT_FLUSH_BUDGET.toNanos());
+		};
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+		tracker.sequenceFile = new CountingSequences();
+
+		tracker.flushBeforeExit();
+
+		assertTrue("compaction already started, so it still lands", Files.exists(tracker.livePath));
+		assertEquals(0, ((CountingSequences) tracker.sequenceFile).writes);
+		assertEquals(0, pusher.shutdownFlushCount);
+	}
+
+	@Test
+	public void flushBeforeExitSkipsPersistenceAndDeliveryWhenPreparationConsumesTheRemainder() throws Exception
+	{
+		FailingPusher pusher = new FailingPusher();
+		prepareTracker(pusher);
+		AtomicLong nanos = useExitClock();
+		tracker.sequenceFile = new CountingSequences();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		pusher.failEnqueue = true;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		pusher.failEnqueue = false;
+		pusher.onEnqueue = () -> nanos.addAndGet(OfferTracker.EXIT_FLUSH_BUDGET.toNanos());
+
+		tracker.flushBeforeExit();
+
+		assertEquals("the deferred terminal was still prepared once", 2, pusher.enqueued.size());
+		assertEquals(0, ((CountingSequences) tracker.sequenceFile).writes);
+		assertEquals(0, pusher.shutdownFlushCount);
+	}
+
+	@Test
+	public void flushBeforeExitSkipsDeliveryWhenSequencePersistenceConsumesTheRemainder() throws Exception
+	{
+		StubPusher pusher = useObservationTracker();
+		AtomicLong nanos = useExitClock();
+		CountingSequences sequences = new CountingSequences();
+		sequences.onWrite = () -> nanos.addAndGet(OfferTracker.EXIT_FLUSH_BUDGET.toNanos());
+		tracker.sequenceFile = sequences;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(1, sequences.writes);
+		assertEquals(0, pusher.shutdownFlushCount);
+	}
+
+	@Test
+	public void flushBeforeExitDoesNotDeliverWhenSequencePersistenceFailsAndKeepsTheOutboxEvent() throws Exception
+	{
+		DurableTrackingPusher pusher = durableTrackingPusher();
+		prepareTracker(pusher);
+		useExitClock();
+		tracker.sequenceFile = new FailOnceSequences();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+
+		tracker.flushBeforeExit();
+
+		assertEquals(0, pusher.flushCount);
+		assertEquals(1, pusher.pending().size());
+		assertEquals(0, pusher.pending().get(0).observation.offerSeq);
+	}
+
+	@Test
+	public void flushBeforeExitSkipsPreparationPersistenceAndDeliveryWhenInterrupted() throws Exception
+	{
+		StubPusher pusher = useObservationTracker();
+		useExitClock();
+		CountingSequences sequences = new CountingSequences();
+		tracker.sequenceFile = sequences;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		Thread.currentThread().interrupt();
+		try
+		{
+			tracker.flushBeforeExit();
+			assertTrue("the interrupt is preserved", Thread.currentThread().isInterrupted());
+		}
+		finally
+		{
+			Thread.interrupted();
+		}
+
+		assertEquals(0, sequences.writes);
+		assertEquals(0, pusher.shutdownFlushCount);
+		assertEquals("the event stays queued for the next session", 1, pusher.enqueued.size());
+	}
+
+	private AtomicLong useExitClock()
+	{
+		AtomicLong nanos = new AtomicLong(1_000L);
+		tracker.nanoClock = nanos::get;
+		return nanos;
+	}
+
+	private void prepareTracker(OfferPusher pusher)
+	{
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
 		tracker.writeExecutor = Runnable::run;
+	}
+
+	private StubPusher useObservationTracker()
+	{
+		StubPusher pusher = new StubPusher();
+		prepareTracker(pusher);
 		return pusher;
 	}
 
@@ -1714,6 +1868,7 @@ public class OfferTrackerTest
 		List<OfferObservationOutbox.PendingEvent> enqueued = new java.util.ArrayList<>();
 		int drainCount;
 		int shutdownFlushCount;
+		long lastTimeoutNanos;
 
 		StubPusher()
 		{
@@ -1736,6 +1891,7 @@ public class OfferTrackerTest
 		void flushAndAwait(Executor executor, long timeout, java.util.concurrent.TimeUnit unit)
 		{
 			shutdownFlushCount++;
+			lastTimeoutNanos = unit.toNanos(timeout);
 		}
 	}
 
@@ -1743,6 +1899,7 @@ public class OfferTrackerTest
 	private static class DurableTrackingPusher extends OfferPusher
 	{
 		int drainCount;
+		int flushCount;
 
 		DurableTrackingPusher()
 		{
@@ -1754,11 +1911,18 @@ public class OfferTrackerTest
 		{
 			drainCount++;
 		}
+
+		@Override
+		void flushAndAwait(Executor executor, long timeout, java.util.concurrent.TimeUnit unit)
+		{
+			flushCount++;
+		}
 	}
 
 	private static class FailingPusher extends StubPusher
 	{
 		boolean failEnqueue;
+		Runnable onEnqueue = () -> { };
 
 		@Override
 		void enqueue(OfferObservationOutbox.PendingEvent entry) throws IOException
@@ -1768,6 +1932,21 @@ public class OfferTrackerTest
 				throw new IOException("simulated outbox append failure");
 			}
 			super.enqueue(entry);
+			onEnqueue.run();
+		}
+	}
+
+	private static class CountingSequences extends OfferObservationSequences
+	{
+		int writes;
+		Runnable onWrite = () -> { };
+
+		@Override
+		public void write(Path path, java.util.Map<String, Long> sequences) throws IOException
+		{
+			writes++;
+			super.write(path, sequences);
+			onWrite.run();
 		}
 	}
 

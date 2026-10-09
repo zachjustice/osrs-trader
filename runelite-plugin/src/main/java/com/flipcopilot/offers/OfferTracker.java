@@ -102,11 +102,11 @@ import net.runelite.client.game.ItemManager;
  * (`trades.wal.jsonl`) -- O(1), fsynced. Only every
  * {@link #COMPACT_EVERY_N_EVENTS}th event serializes the full `model` and
  * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}.
- * `register()` replays any WAL entries left over from a session that ended
- * without compacting (a crash -- {@link #flushBeforeExit} forces one last
- * compaction on a plugin disable or window close, but that's the only guaranteed
- * checkpoint, so recovery on the next `register()` is what bounds
- * `trades.json`'s staleness in the crash case). Replay is safe to repeat
+ * `register()` replays WAL entries left after a crash or an incomplete exit
+ * compaction. {@link #flushBeforeExit} attempts one final compaction on plugin
+ * disable or window close, but waits only for a bounded time; the write may
+ * still be running when it returns. WAL replay recovers any entries not yet
+ * reflected in `trades.json`. Replay is safe to repeat
  * since `PluginJson.upsert` is idempotent, keyed by uuid.
  *
  * {@link OfferPusher}'s outbox is a separate durability boundary. Offer
@@ -124,8 +124,9 @@ public class OfferTracker
 	// staleness to roughly 10 completed flips between compactions.
 	private static final int COMPACT_EVERY_N_EVENTS = 20;
 	// The exit checkpoint's compaction and final push share this, inside the
-	// ten seconds RuneLite waits on ClientShutdown before it exits.
-	private static final Duration EXIT_FLUSH_BUDGET = Duration.ofSeconds(8);
+	// ten seconds RuneLite waits on ClientShutdown before it exits. It limits
+	// waits and whether another phase starts; see flushBeforeExit.
+	static final Duration EXIT_FLUSH_BUDGET = Duration.ofSeconds(8);
 
 	static final long OBSERVATION_GRID_MS = TimeUnit.MINUTES.toMillis(5);
 
@@ -147,6 +148,9 @@ public class OfferTracker
 	Path walPath = OfferHistoryWal.defaultPath();
 	Path sequencePath = OfferObservationSequences.defaultPath();
 	LongSupplier clock = System::currentTimeMillis;
+	// Monotonic source for the exit checkpoint's deadline; tests advance it
+	// instead of sleeping.
+	LongSupplier nanoClock = System::nanoTime;
 
 	// Package-private so tests can seed/inspect it without going through a
 	// real Client via register()/adoptActiveOffers().
@@ -605,11 +609,22 @@ public class OfferTracker
 	}
 
 	/**
-	 * Local mode's exit checkpoint: compacts trades.json and makes one bounded
-	 * final delivery of the outbox. {@link #unregister} runs it on a plugin
+	 * Local mode's exit checkpoint: attempts a trades.json compaction and one
+	 * bounded final delivery of the outbox. {@link #unregister} runs it on a plugin
 	 * disable; RuneLite never stops plugins when its window closes, so the
 	 * plugin runs it on ClientShutdown too, on the client thread. Authenticated
 	 * evidence is already durable and waits for the next connected session.
+	 *
+	 * One monotonic deadline ({@link #EXIT_FLUSH_BUDGET}) covers compaction,
+	 * deferred-observation preparation, sequence persistence and delivery, and
+	 * is re-read before each. It limits how long this thread waits and whether
+	 * a further phase starts; it is not an absolute upper bound. A synchronous
+	 * disk operation already underway (the preparation appends, the sequence
+	 * write) runs to completion and can overrun it, and a compaction write that
+	 * outlives the wait is not cancelled -- it keeps running on the executor.
+	 * Once the budget is spent or this thread is interrupted, later phases are
+	 * skipped and unsent evidence stays in the WAL/outbox for the next
+	 * {@link #register}.
 	 */
 	public void flushBeforeExit()
 	{
@@ -617,26 +632,46 @@ public class OfferTracker
 		{
 			return;
 		}
-		// The only guaranteed checkpoint (register()'s crash-recovery
-		// replay is what covers the case where this never ran, e.g. an
-		// unclean shutdown) -- so a normal exit always leaves trades.json
-		// fully fresh. Must block: the client process can exit shortly
-		// after this returns, and a fire-and-forget write handed to the
-		// shared executor is not actually guaranteed to reach disk before
-		// that happens.
-		long deadline = System.nanoTime() + EXIT_FLUSH_BUDGET.toNanos();
+		// Wait up to the shared deadline for the exit compaction. The write
+		// may still be running on return; if shutdown ends it early, the
+		// next register() replays the remaining WAL into the snapshot.
+		long deadline = nanoClock.getAsLong() + EXIT_FLUSH_BUDGET.toNanos();
 		compactAndAwait(deadline);
-		if (pusher != null)
+		if (pusher == null)
 		{
-			// Runs where no callback can append meanwhile: after unregister, or
-			// on the client thread. Do not let the pusher's final drain see an
-			// outbox event whose sequence high-water mark was not made durable
-			// first.
-			if (prepareDeferredObservationsOnClient() && persistSequenceGate())
-			{
-				pusher.flushAndAwait(writeExecutor, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-			}
+			return;
 		}
+		// Runs where no callback can append meanwhile: after unregister, or
+		// on the client thread. Do not let the pusher's final drain see an
+		// outbox event whose sequence high-water mark was not made durable
+		// first. Budget is re-read before every phase: a phase that finds none
+		// left is not started, and anything unsent stays in the WAL/outbox
+		// for the next session (nothing is acknowledged, deleted or renumbered).
+		if (!exitBudgetLeft(deadline) || !prepareDeferredObservationsOnClient())
+		{
+			return;
+		}
+		if (!exitBudgetLeft(deadline) || !persistSequenceGate())
+		{
+			return;
+		}
+		long deliveryBudgetNanos = remainingNanos(deadline);
+		if (deliveryBudgetNanos <= 0 || Thread.currentThread().isInterrupted())
+		{
+			return;
+		}
+		pusher.flushAndAwait(writeExecutor, deliveryBudgetNanos, TimeUnit.NANOSECONDS);
+	}
+
+	private long remainingNanos(long deadlineNanos)
+	{
+		return Math.max(0, deadlineNanos - nanoClock.getAsLong());
+	}
+
+	/** True while the exit budget has time left and the exiting thread is not interrupted. */
+	private boolean exitBudgetLeft(long deadlineNanos)
+	{
+		return remainingNanos(deadlineNanos) > 0 && !Thread.currentThread().isInterrupted();
 	}
 
 	private List<OfferHistoryWal.Entry> readWalTolerantly()
@@ -659,10 +694,9 @@ public class OfferTracker
 	}
 
 	/**
-	 * Blocks (bounded, so a stuck disk can't hang client shutdown forever)
-	 * until the compaction actually reaches disk -- {@link #flushBeforeExit}'s
-	 * shutdown checkpoint, the one caller for which "guaranteed" needs to be
-	 * true rather than best-effort.
+	 * Starts a best-effort compaction for {@link #flushBeforeExit} and waits up
+	 * to the shared deadline. A timeout or interruption can return while the
+	 * write is still running; register() replays any WAL left after shutdown.
 	 */
 	private void compactAndAwait(long deadlineNanos)
 	{
@@ -680,7 +714,7 @@ public class OfferTracker
 		});
 		try
 		{
-			done.await(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+			done.await(remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
 		}
 		catch (InterruptedException e)
 		{
