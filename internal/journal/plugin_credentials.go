@@ -34,10 +34,13 @@ type PluginSession struct {
 }
 
 // IssuedPluginSession is returned only while freshly minted bearer values are
-// still in the immediate caller's memory. Its digest alone reaches disk.
+// still in the immediate caller's memory. Their digests alone reach disk.
+// RefreshToken is empty only for sessions built by tests without one.
 type IssuedPluginSession struct {
-	Session     PluginSession
-	AccessToken auth.PluginAccessToken
+	Session           PluginSession
+	AccessToken       auth.PluginAccessToken
+	AccessExpiresAtMs int64
+	RefreshToken      auth.PluginRefreshToken
 }
 
 // RevokePluginSession describes an explicit request to end one Plugin

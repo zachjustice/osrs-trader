@@ -15,13 +15,16 @@ import okhttp3.Request;
  */
 public final class SessionAuthorization
 {
+	private final PluginSession issuer;
 	private final long generation;
 	private final ServerOrigin origin;
 	private final PluginIdentity identity;
 	private final AccessToken token;
 
-	SessionAuthorization(long generation, ServerOrigin origin, PluginIdentity identity, AccessToken token)
+	SessionAuthorization(PluginSession issuer, long generation, ServerOrigin origin, PluginIdentity identity,
+		AccessToken token)
 	{
+		this.issuer = issuer;
 		this.generation = generation;
 		this.origin = origin;
 		this.identity = identity;
@@ -31,6 +34,12 @@ public final class SessionAuthorization
 	public long generation()
 	{
 		return generation;
+	}
+
+	/** True when {@code session} issued this; generations are counted per session instance. */
+	boolean issuedBy(PluginSession session)
+	{
+		return issuer == session;
 	}
 
 	public ServerOrigin origin()

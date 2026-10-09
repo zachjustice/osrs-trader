@@ -1,0 +1,274 @@
+package com.flipcopilot.auth;
+
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The saved-connection operations {@link PluginSession} uses, each one whole
+ * under the origin's lock in {@link ConnectionStore}: resume a saved
+ * connection with one refresh, save the credential a verified Connect
+ * received, and forget the state this process installed.
+ *
+ * <b>Resume</b> rereads the file, durably saves a fresh 256-bit refresh request
+ * ID before anything is sent (or reuses one already saved, never minting a new
+ * ID for that credential), makes one bounded refresh, and on success replaces
+ * the credential and clears the pending ID in the same atomic write. Only then
+ * is the lock released. A definitive {@code invalid_grant} removes the file it
+ * just read; any other failure leaves the credential and its pending ID for
+ * the next attempt. Returning the same successor to a retried request is issue
+ * #233's; here such a retry is refused by the server and ends in Reconnect.
+ *
+ * <b>Revisions.</b> This object remembers the revision it last read or wrote
+ * per origin. {@link #forget} deletes only that revision, so a file another
+ * process replaced since is left alone.
+ *
+ * Every method blocks on the file system and network: call it from a
+ * background executor, never the Sidebar or client thread. Nothing here logs.
+ */
+final class SavedConnections
+{
+	/** How long an operation waits for another holder of the lock before deferring. */
+	static final Duration LOCK_WAIT = Duration.ofSeconds(5);
+
+	/** What {@link #resume} found. */
+	static final class Resume
+	{
+		enum Kind
+		{
+			/** Nothing saved for this origin. */
+			NONE,
+			/** Refreshed: {@link #token} is live and {@link #deviceId} is the saved, verified device. */
+			RESUMED,
+			/** The server refused the saved credential for good; the file is gone. */
+			REJECTED,
+			/** No usable answer, or another RuneLite held the lock; the saved state is kept. */
+			UNAVAILABLE,
+			/** The private file could not be used safely; {@link #failure} says why. */
+			STORAGE,
+		}
+
+		final Kind kind;
+		final AccessToken token;
+		final String deviceId;
+		final ConnectionStore.Failure failure;
+
+		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure)
+		{
+			this.kind = kind;
+			this.token = token;
+			this.deviceId = deviceId;
+			this.failure = failure;
+		}
+
+		@Override
+		public String toString()
+		{
+			return "SavedConnections.Resume{" + kind + (failure == null ? "" : ", " + failure) + "}";
+		}
+	}
+
+	/** What {@link #save} and {@link #forget} did. */
+	enum Result
+	{
+		DONE,
+		/** {@link #save}: the session no longer wanted it. {@link #forget}: a newer revision is not this process's. */
+		SKIPPED,
+		/** The store refused or failed; see the session's outcome. */
+		FAILED,
+	}
+
+	private final ConnectionStore store;
+	private final TokenRefresher refresher;
+	private final SecureRandom random;
+	private final Duration lockWait;
+	private final Map<ServerOrigin, Long> known = new HashMap<>();
+	private volatile ConnectionStore.Failure lastFailure;
+
+	SavedConnections(ConnectionStore store, TokenRefresher refresher, SecureRandom random)
+	{
+		this(store, refresher, random, LOCK_WAIT);
+	}
+
+	SavedConnections(ConnectionStore store, TokenRefresher refresher, SecureRandom random, Duration lockWait)
+	{
+		this.store = store;
+		this.refresher = refresher;
+		this.random = random;
+		this.lockWait = lockWait;
+	}
+
+	/** True when something is saved for {@code origin}. Reads no secret. */
+	boolean exists(ServerOrigin origin)
+	{
+		return store.exists(origin);
+	}
+
+	/** The failure behind the last {@link Result#FAILED}, for the Sidebar's wording. */
+	ConnectionStore.Failure lastFailure()
+	{
+		return lastFailure;
+	}
+
+	Resume resume(ServerOrigin origin)
+	{
+		try
+		{
+			return store.locked(origin, lockWait, file -> {
+				SavedConnection saved = file.read();
+				if (saved == null)
+				{
+					forgetRevision(origin);
+					return new Resume(Resume.Kind.NONE, null, null, null);
+				}
+				String requestId = saved.pendingRequestId();
+				if (requestId == null)
+				{
+					saved = saved.pending(newRequestId());
+					requestId = saved.pendingRequestId();
+					file.write(saved);
+				}
+				remember(origin, saved.revision());
+				TokenRefresher.Outcome outcome = refresher.refresh(origin, saved.refreshToken(), requestId);
+				switch (outcome.kind)
+				{
+					case ISSUED:
+						SavedConnection next = saved.rotated(outcome.token.refreshToken());
+						file.write(next);
+						remember(origin, next.revision());
+						return new Resume(Resume.Kind.RESUMED, outcome.token.withoutRefresh(), saved.deviceId(), null);
+					case REJECTED:
+						file.delete();
+						forgetRevision(origin);
+						return new Resume(Resume.Kind.REJECTED, null, null, null);
+					default:
+						return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+				}
+			});
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			if (e.failure() == ConnectionStore.Failure.BUSY)
+			{
+				return new Resume(Resume.Kind.UNAVAILABLE, null, null, null);
+			}
+			return new Resume(Resume.Kind.STORAGE, null, null, e.failure());
+		}
+	}
+
+	/**
+	 * Saves the credential a Connect received for the verified {@code deviceId},
+	 * replacing whatever was saved for {@code origin}, but only if
+	 * {@code stillWanted} holds once the lock is held: a Log out or another
+	 * Connect in between means this credential must not be installed.
+	 */
+	Result save(ServerOrigin origin, String deviceId, String refreshToken, BooleanSupplier stillWanted)
+	{
+		try
+		{
+			return store.locked(origin, lockWait, file -> {
+				if (!stillWanted.getAsBoolean())
+				{
+					return Result.SKIPPED;
+				}
+				long revision = 1;
+				try
+				{
+					SavedConnection current = file.read();
+					revision = current == null ? 1 : current.revision() + 1;
+				}
+				catch (ConnectionStore.StoreException e)
+				{
+					if (e.failure() != ConnectionStore.Failure.CORRUPT)
+					{
+						throw e;
+					}
+				}
+				file.write(new SavedConnection(origin.toString(), deviceId, refreshToken, revision, null));
+				remember(origin, revision);
+				return Result.DONE;
+			});
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			lastFailure = e.failure();
+			return Result.FAILED;
+		}
+	}
+
+	/**
+	 * Removes the saved state for {@code origin} if it is still the revision this
+	 * process last read or wrote. Nothing saved counts as done.
+	 */
+	Result forget(ServerOrigin origin)
+	{
+		try
+		{
+			return store.locked(origin, lockWait, file -> {
+				SavedConnection current;
+				try
+				{
+					current = file.read();
+				}
+				catch (ConnectionStore.StoreException e)
+				{
+					if (e.failure() != ConnectionStore.Failure.CORRUPT)
+					{
+						throw e;
+					}
+					// An unreadable file cannot sign anyone in; it is replaced on the next Connect.
+					return Result.DONE;
+				}
+				Long mine = revisionOf(origin);
+				if (current == null)
+				{
+					forgetRevision(origin);
+					return Result.DONE;
+				}
+				if (mine == null || current.revision() != mine)
+				{
+					return Result.SKIPPED;
+				}
+				file.delete();
+				forgetRevision(origin);
+				return Result.DONE;
+			});
+		}
+		catch (ConnectionStore.StoreException e)
+		{
+			lastFailure = e.failure();
+			return Result.FAILED;
+		}
+	}
+
+	private String newRequestId()
+	{
+		byte[] raw = new byte[32];
+		random.nextBytes(raw);
+		return Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+	}
+
+	private synchronized void remember(ServerOrigin origin, long revision)
+	{
+		known.put(origin, revision);
+	}
+
+	private synchronized Long revisionOf(ServerOrigin origin)
+	{
+		return known.get(origin);
+	}
+
+	private synchronized void forgetRevision(ServerOrigin origin)
+	{
+		known.remove(origin);
+	}
+
+	@Override
+	public String toString()
+	{
+		return "SavedConnections";
+	}
+}

@@ -25,10 +25,15 @@ package web
 //     `Authorization` header -- the channel a confidential client would use
 //     -- is answered 401 `invalid_client` exactly as RFC 6749 §5.2 requires
 //     when client authentication was attempted and is not supported.
-//   - It issues no refresh token. The first release's session lifetime IS the
-//     credential lifetime (12 hours), after which the operator reauthorizes
-//     through the Browser again. Nothing here can mint a refresh credential;
-//     journal.PluginCredentials.ExchangeCode does not create one.
+//
+// Both grants return a refresh credential (ADR 0012, issue #232). The
+// refresh_token grant rotates it inside the same Plugin session: the session
+// is the credential family, so a refresh adds an access credential and
+// replaces the refresh credential without creating a session, changing the
+// Account or Linked device, or widening the scope. The grant also carries a
+// 256-bit refresh_request_id, which lets the journal tell an interrupted retry
+// of one operation apart from reuse of a consumed credential. It is a secret
+// and never logged; neither it nor the client id authenticates anything.
 //
 // Every failure a code holder can cause collapses into one sanitized
 // `invalid_grant`, because the journal's own conditional consume cannot tell
@@ -68,7 +73,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// maxTokenRequestBodyBytes caps the form body. The whole grammar is five
+// maxTokenRequestBodyBytes caps the form body. The longer grammar is five
 // short parameters -- the longest, a 128-character verifier, plus a 43-
 // character code and a loopback URI -- so a couple of kilobytes is generous
 // for every legitimate request and small enough that an oversized body is
@@ -81,8 +86,20 @@ const maxTokenRequestBodyBytes int64 = 2048
 // exchange two parsers.
 const pluginTokenFormContentType = "application/x-www-form-urlencoded"
 
-// pluginTokenGrantType is the one grant this build supports.
-const pluginTokenGrantType = "authorization_code"
+// The two grants this build supports.
+const (
+	pluginTokenGrantType   = "authorization_code"
+	pluginRefreshGrantType = "refresh_token"
+)
+
+// pluginTokenGrantParams are the parameters each grant reads. A parameter
+// that belongs only to the OTHER grant is refused rather than ignored: a
+// request carrying both a code and a refresh credential is ambiguous about
+// which one names the Account.
+var pluginTokenGrantParams = map[string][]string{
+	pluginTokenGrantType:   {"code", "redirect_uri", "code_verifier"},
+	pluginRefreshGrantType: {"refresh_token", "refresh_request_id"},
+}
 
 // pluginTokenRefusedParams are the RECOGNIZED OAuth parameters this route
 // refuses rather than ignores, because each one means the caller believes
@@ -94,7 +111,8 @@ const pluginTokenGrantType = "authorization_code"
 //   - scope: an authorization-code exchange has no scope parameter at all
 //     (RFC 6749 §4.1.3). The granted scope is read out of the code's own row,
 //     so a submitted one could only be an attempt to widen or narrow what the
-//     operator consented to.
+//     operator consented to. A refresh inherits its session's scope for the
+//     same reason; RFC 6749 §6's optional narrowing is not offered.
 //   - device_id/requested_device_id/user_id/owner_id/account_id: HTTP input
 //     must never select an owner or a device (root AGENTS.md). The code's
 //     stored binding names both.
@@ -102,9 +120,8 @@ const pluginTokenGrantType = "authorization_code"
 // Everything else unrecognized -- a parameter from a future standard
 // extension, a client's own debugging field -- is IGNORED rather than
 // refused, per RFC 6749 §3.2 ("the authorization server MUST ignore
-// unrecognized request parameters"). The five parameters this handler reads
-// (grant_type, client_id, code, redirect_uri, code_verifier) are named
-// directly at their use sites below.
+// unrecognized request parameters"). The parameters each grant reads are
+// pluginTokenGrantParams plus grant_type and client_id.
 var pluginTokenRefusedParams = []string{
 	"client_secret", "client_assertion", "client_assertion_type",
 	"scope",
@@ -125,21 +142,22 @@ type oauthErrorBody struct {
 	ErrorDescription string `json:"error_description,omitempty"`
 }
 
-// tokenResponse is the exact, closed success shape: the bearer credential,
-// its type, its whole-second lifetime, and the granted scope. There is
-// deliberately no refresh_token, no Account id, no device id, no session id,
-// and no request id -- a Plugin needs none of them to use the credential, and
-// GET /api/me (issue #93's bearer-accepting policy) is how identity is
-// learned.
-// Every member is always present, so all four are required on the wire.
-// There is deliberately no example value for access_token: a realistic-looking
-// credential in a published contract is one a reader may try, and one a
-// scanner may flag.
+// tokenResponse is the exact, closed success shape of both grants: the bearer
+// credential, its type, its whole-second remaining lifetime, the granted
+// scope, and the refresh credential that replaces any presented one. There is
+// deliberately no Account id, device id, session id or request id -- a Plugin
+// needs none of them to use the credential, and GET /api/me (issue #93's
+// bearer-accepting policy) is how identity is learned.
+// Every member is always present, so all five are required on the wire.
+// There is deliberately no example value for either credential: a
+// realistic-looking credential in a published contract is one a reader may
+// try, and one a scanner may flag.
 type tokenResponse struct {
-	AccessToken string `json:"access_token" binding:"required"`
-	TokenType   string `json:"token_type" binding:"required" enums:"Bearer"`
-	ExpiresIn   int64  `json:"expires_in" binding:"required" example:"43200"`
-	Scope       string `json:"scope" binding:"required"`
+	AccessToken  string `json:"access_token" binding:"required"`
+	TokenType    string `json:"token_type" binding:"required" enums:"Bearer"`
+	ExpiresIn    int64  `json:"expires_in" binding:"required" example:"43200"`
+	Scope        string `json:"scope" binding:"required"`
+	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
 const (
@@ -147,16 +165,18 @@ const (
 	tokenMalformedDetail    = "The token request is malformed."
 )
 
-// @Summary      Exchange a PKCE authorization code for Plugin credentials
-// @Description  Public, form-encoded public-client grant. Exchanges one approved authorization code plus the S256 code_verifier it was bound to for a 12-hour Plugin access credential. The request body must be application/x-www-form-urlencoded with exactly grant_type=authorization_code, the fixed public client_id flip-runelite, code, redirect_uri and code_verifier; a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. redirect_uri must equal the value stored with the code exactly -- the loopback dynamic-port allowance applies only when the authorization request is accepted. The code is consumed at most once: replay, an unknown or malformed code, a wrong verifier, a redirect mismatch, an expired code, a revoked device and an ineligible Account all return the same sanitized invalid_grant and create nothing. No refresh token is issued in this flow. Responses use the OAuth error schema and are Cache-Control: no-store.
+// @Summary      Exchange a PKCE authorization code, or rotate a refresh credential, for Plugin credentials
+// @Description  Public, form-encoded public-client grant with two grant types, both for the fixed public client_id flip-runelite. grant_type=authorization_code exchanges one approved authorization code plus the S256 code_verifier it was bound to: it takes exactly code, redirect_uri and code_verifier, redirect_uri must equal the value stored with the code exactly (the loopback dynamic-port allowance applies only when the authorization request is accepted), and the code is consumed at most once. grant_type=refresh_token takes exactly refresh_token and refresh_request_id, a fresh 256-bit unpadded base64url value per refresh operation that the Plugin saves before sending and reuses only to retry that operation. A refresh consumes the presented credential and returns its one successor within the same Plugin session, Account, Linked device and scope; it creates no session and moves the session's idle deadline to the earlier of 30 days from now and 90 days after Browser approval. A consumed refresh credential presented with a different refresh_request_id revokes its whole session. Both grants return access_token, its remaining lifetime in expires_in (never beyond the session), scope and refresh_token. A parameter of the other grant or a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. Every failure of either grant (replay or reuse, unknown or malformed values, a wrong verifier or redirect, an expired code or session, a revoked session or device and an ineligible Account) returns the same sanitized invalid_grant and issues nothing. Responses use the OAuth error schema and are Cache-Control: no-store.
 // @Tags         auth
 // @Accept       x-www-form-urlencoded
 // @Produce      json
-// @Param        grant_type     formData  string  true  "must be the literal value authorization_code"
-// @Param        client_id      formData  string  true  "must be the fixed public client id flip-runelite"
-// @Param        code           formData  string  true  "the authorization code delivered to the loopback callback"
-// @Param        redirect_uri   formData  string  true  "the exact redirect_uri the authorization request used"
-// @Param        code_verifier  formData  string  true  "the PKCE verifier, 43-128 unreserved characters"
+// @Param        grant_type          formData  string  true   "authorization_code or refresh_token"
+// @Param        client_id           formData  string  true   "must be the fixed public client id flip-runelite"
+// @Param        code                formData  string  false  "authorization_code only: the code delivered to the loopback callback"
+// @Param        redirect_uri        formData  string  false  "authorization_code only: the exact redirect_uri the authorization request used"
+// @Param        code_verifier       formData  string  false  "authorization_code only: the PKCE verifier, 43-128 unreserved characters"
+// @Param        refresh_token       formData  string  false  "refresh_token only: the current refresh credential"
+// @Param        refresh_request_id  formData  string  false  "refresh_token only: 256 random bits as 43 unpadded base64url characters, one per refresh operation"
 // @Success      200  {object}  tokenResponse
 // @Failure      400  {object}  oauthErrorBody
 // @Failure      401  {object}  oauthErrorBody
@@ -208,37 +228,59 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if grantType := form.Get("grant_type"); grantType == "" {
+	grantType := form.Get("grant_type")
+	if grantType == "" {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", tokenMalformedDetail)
 		return
-	} else if grantType != pluginTokenGrantType {
+	}
+	own, supported := pluginTokenGrantParams[grantType]
+	if !supported {
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type",
-			"Only the authorization_code grant is supported.")
+			"Only the authorization_code and refresh_token grants are supported.")
 		return
 	}
 	if form.Get("client_id") != journal.PluginClientID {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_id is not recognized.")
 		return
 	}
-	code, redirectURI, verifier := form.Get("code"), form.Get("redirect_uri"), form.Get("code_verifier")
-	if code == "" || redirectURI == "" || verifier == "" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", tokenMalformedDetail)
-		return
+	for other, params := range pluginTokenGrantParams {
+		if other == grantType {
+			continue
+		}
+		for _, key := range params {
+			if form.Has(key) {
+				writeOAuthError(w, http.StatusBadRequest, "invalid_request",
+					"The "+grantType+" grant does not accept the "+key+" parameter.")
+				return
+			}
+		}
+	}
+	for _, key := range own {
+		if form.Get(key) == "" {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request", tokenMalformedDetail)
+			return
+		}
 	}
 
 	// The budget goes after every pure check and before the only call that
 	// writes, the same ordering and for the same reason as authorize_api.go's:
 	// a malformed request costs the caller nothing because it costs the
 	// journal nothing. Here the thing to bound is attempts against a live
-	// code -- its 256 bits are what put guessing out of reach, but a budget
-	// is what keeps a caller from spending the server's write lock trying.
+	// credential -- its 256 bits are what put guessing out of reach, but a
+	// budget is what keeps a caller from spending the server's write lock
+	// trying. Each grant has its own budget, so Plugins refreshing behind one
+	// address cannot exhaust Connect for another installation there.
 	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
 	if !ok {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request",
 			"Request forwarding information is malformed.")
 		return
 	}
-	if res := s.limits.tokenExchange.Take(clientAddr.String(), time.Now()); !res.Allowed {
+	limiter := s.limits.tokenExchange
+	if grantType == pluginRefreshGrantType {
+		limiter = s.limits.tokenRefresh
+	}
+	if res := limiter.Take(clientAddr.String(), time.Now()); !res.Allowed {
 		writeOAuthRetryAfter(w, res.RetryAfter)
 		return
 	}
@@ -249,19 +291,30 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not complete the exchange.")
 		return
 	}
-	// Scope is deliberately left empty: the granted scope is the code's own
-	// stored value, and a submitted one was already refused above. See
-	// journal.RedeemPluginCode.
-	issued, err := j.PluginCredentials().ExchangeCode(r.Context(), journal.RedeemPluginCode{
-		Code:         code,
-		ClientID:     journal.PluginClientID,
-		RedirectURI:  redirectURI,
-		CodeVerifier: verifier,
-		NowMs:        nowMS(),
-	})
+	now := nowMS()
+	var issued journal.IssuedPluginSession
+	if grantType == pluginRefreshGrantType {
+		issued, err = j.PluginCredentials().Refresh(r.Context(), journal.RefreshPluginSession{
+			RefreshToken: form.Get("refresh_token"),
+			RequestID:    form.Get("refresh_request_id"),
+			ClientID:     journal.PluginClientID,
+			NowMs:        now,
+		})
+	} else {
+		// Scope is deliberately left empty: the granted scope is the code's own
+		// stored value, and a submitted one was already refused above. See
+		// journal.RedeemPluginCode.
+		issued, err = j.PluginCredentials().ExchangeCode(r.Context(), journal.RedeemPluginCode{
+			Code:         form.Get("code"),
+			ClientID:     journal.PluginClientID,
+			RedirectURI:  form.Get("redirect_uri"),
+			CodeVerifier: form.Get("code_verifier"),
+			NowMs:        now,
+		})
+	}
 	if err != nil {
 		switch {
-		case errors.Is(err, journal.ErrInvalidPluginCode):
+		case errors.Is(err, journal.ErrInvalidPluginCode), errors.Is(err, journal.ErrInvalidPluginRefresh):
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", tokenInvalidGrantDetail)
 		case errors.Is(err, journal.ErrSessionLimitReached):
 			writeOAuthError(w, http.StatusConflict, "access_denied",
@@ -275,15 +328,16 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reached only after ExchangeCode's transaction committed, so nothing
-	// below can describe a write that was rolled back. expires_in is derived
-	// from the session the journal actually stored rather than restated as a
-	// literal, so the advertised lifetime cannot drift from the stored one.
+	// Reached only after the journal transaction committed, so nothing below
+	// can describe a write that was rolled back. expires_in is the stored
+	// access expiry counted from this request, rounded down, so the advertised
+	// lifetime never outlasts the stored one or the session.
 	writeJSON(w, http.StatusOK, tokenResponse{
-		AccessToken: string(issued.AccessToken),
-		TokenType:   "Bearer",
-		ExpiresIn:   (issued.Session.ExpiresAtMs - issued.Session.CreatedAtMs) / 1000,
-		Scope:       issued.Session.Scope,
+		AccessToken:  string(issued.AccessToken),
+		TokenType:    "Bearer",
+		ExpiresIn:    (issued.AccessExpiresAtMs - now) / 1000,
+		Scope:        issued.Session.Scope,
+		RefreshToken: string(issued.RefreshToken),
 	})
 }
 

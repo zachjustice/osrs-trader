@@ -1,0 +1,62 @@
+package com.flipcopilot.auth;
+
+/**
+ * The seam between {@link SavedConnections} and the refresh_token grant. It is
+ * synchronous on purpose: the caller holds the saved connection's lock for the
+ * whole bounded exchange, so the call must return (or time out) before the
+ * lock is released.
+ */
+interface TokenRefresher
+{
+	/** Sends one refresh of {@code refreshToken} under {@code requestId}. Never throws. */
+	Outcome refresh(ServerOrigin origin, String refreshToken, String requestId);
+
+	/** What one refresh came back with. */
+	final class Outcome
+	{
+		enum Kind
+		{
+			/** A strictly shaped success: a new access credential and its replacement refresh credential. */
+			ISSUED,
+			/** A definitive {@code invalid_grant}: the saved credential can never work again. */
+			REJECTED,
+			/**
+			 * No usable answer: a network failure, timeout, redirect, 429, 5xx,
+			 * another refusal or an unusable success body. The saved credential and
+			 * its pending request stay for a later attempt.
+			 */
+			UNAVAILABLE,
+		}
+
+		final Kind kind;
+		/** On {@link Kind#ISSUED} only; carries the replacement refresh credential. */
+		final AccessToken token;
+
+		private Outcome(Kind kind, AccessToken token)
+		{
+			this.kind = kind;
+			this.token = token;
+		}
+
+		static Outcome issued(AccessToken token)
+		{
+			return new Outcome(Kind.ISSUED, token);
+		}
+
+		static Outcome rejected()
+		{
+			return new Outcome(Kind.REJECTED, null);
+		}
+
+		static Outcome unavailable()
+		{
+			return new Outcome(Kind.UNAVAILABLE, null);
+		}
+
+		@Override
+		public String toString()
+		{
+			return "TokenRefresher.Outcome{" + kind + "}";
+		}
+	}
+}

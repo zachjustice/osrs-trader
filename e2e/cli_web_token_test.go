@@ -179,10 +179,11 @@ func exchangeToken(t *testing.T, client *http.Client, baseURL string, form url.V
 }
 
 type tokenSuccessBody struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int64  `json:"expires_in"`
-	Scope       string `json:"scope"`
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	Scope        string `json:"scope"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 type oauthErrorResponse struct {
@@ -216,6 +217,9 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 	if issued.Scope != "recommendations:read trades:read offers:write decisions:write" {
 		t.Errorf("scope = %q, want the granted scope", issued.Scope)
 	}
+	if issued.RefreshToken == "" || issued.RefreshToken == issued.AccessToken || issued.RefreshToken == code {
+		t.Errorf("refresh_token = %q, want a fresh credential distinct from the code and access token", issued.RefreshToken)
+	}
 	if got := header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
@@ -230,7 +234,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
-	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1} {
+	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1, "plugin_refresh_tokens": 1} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)
@@ -242,9 +246,16 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 		&owner, &deviceID, &scope, &createdAtMs, &expiresAtMs); err != nil {
 		t.Fatal(err)
 	}
-	if owner != previewOwnerA || deviceID == "" || expiresAtMs-createdAtMs != 12*60*60*1000 {
-		t.Errorf("session = owner %q device %q lifetime %dms, want the approving Account and 12 hours",
+	// The session is the refresh family: its idle deadline is 30 days out,
+	// while the access credential keeps its 12-hour lifetime.
+	if owner != previewOwnerA || deviceID == "" || expiresAtMs-createdAtMs != 30*24*60*60*1000 {
+		t.Errorf("session = owner %q device %q lifetime %dms, want the approving Account and 30 days",
 			owner, deviceID, expiresAtMs-createdAtMs)
+	}
+	var accessLifetimeMs int64
+	if err := db.QueryRow(`SELECT expires_at_ms - created_at_ms FROM plugin_access_tokens`).Scan(&accessLifetimeMs); err != nil ||
+		accessLifetimeMs != 12*60*60*1000 {
+		t.Errorf("access lifetime = %dms, %v; want 12 hours", accessLifetimeMs, err)
 	}
 
 	// The audit event: its own type, a coarse outcome, and allowlisted
@@ -257,7 +268,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 	if outcome != "issued" || !strings.Contains(metadata, deviceID) {
 		t.Errorf("exchange event = outcome %q metadata %q", outcome, metadata)
 	}
-	for _, secret := range []string{code, issued.AccessToken, tokenTestVerifier, tokenTestState, cb.RedirectURI, "RuneLite e2e"} {
+	for _, secret := range []string{code, issued.AccessToken, issued.RefreshToken, tokenTestVerifier, tokenTestState, cb.RedirectURI, "RuneLite e2e"} {
 		if strings.Contains(metadata, secret) {
 			t.Errorf("audit metadata carries %q", secret)
 		}
@@ -265,7 +276,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 
 	// Only digests reach disk: neither the code nor the access token appears
 	// anywhere in the journal as plaintext.
-	assertJournalHasNoPlaintext(t, db, code, issued.AccessToken, tokenTestVerifier)
+	assertJournalHasNoPlaintext(t, db, code, issued.AccessToken, issued.RefreshToken, tokenTestVerifier)
 
 	// Replay: the same code, verifier and redirect a second time.
 	status, body, _ = exchangeToken(t, plugin, proc.BaseURL, tokenForm(code, cb.RedirectURI, tokenTestVerifier))

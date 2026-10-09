@@ -445,6 +445,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	14: seedBaseRows,
 	15: seedV15Rows,
 	16: seedV16Rows,
+	17: seedV17Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -489,6 +490,25 @@ func seedBaseRows(t *testing.T, db *sql.DB) {
 func seedV16Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedRowsNamed(t, db, "recommendations", "recommendation_id")
+}
+
+// seedV17Rows is the v16 rows plus a Plugin session with an access digest
+// and one consumed and one live refresh digest.
+func seedV17Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV16Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms)
+			VALUES ('s1', 'u1', 'd1', 'trades:read', 30, 31)`,
+		`INSERT INTO plugin_access_tokens (token_hash, user_id, session_id, created_at_ms, expires_at_ms)
+			VALUES ('a1', 'u1', 's1', 30, 31)`,
+		`INSERT INTO plugin_refresh_tokens (token_hash, user_id, session_id, created_at_ms, consumed_at_ms, consumed_request_hash)
+			VALUES ('r1', 'u1', 's1', 30, 31, 'q1'), ('r2', 'u1', 's1', 31, NULL, NULL)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
 }
 
 func seedRowsNamed(t *testing.T, db *sql.DB, table, idCol string) {

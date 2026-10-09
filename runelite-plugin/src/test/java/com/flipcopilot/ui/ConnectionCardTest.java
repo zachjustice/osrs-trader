@@ -53,6 +53,38 @@ public class ConnectionCardTest
 	}
 
 	@Test
+	public void resumingNeedsNoBrowserAndOffersNoAction()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.RESUMING, Outcome.NONE));
+		assertEquals("Reconnecting", content.title);
+		assertEquals(List.of(), content.actions);
+		assertNull(content.copyableUrl);
+	}
+
+	@Test
+	public void anUnreachableSavedConnectionOffersCheckAgainBeforeTheBrowser()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT), content.actions);
+		assertTrue(content.body.contains("kept"));
+	}
+
+	@Test
+	public void aStorageFailureSaysWhatToDo()
+	{
+		String problem = "The connections folder is not private to you. Delete it, then reconnect.";
+		Content reconnect = ConnectionCard.describe(SessionViews.storageFailed(Phase.RECONNECT_REQUIRED, problem));
+		assertTrue(reconnect.body, reconnect.body.endsWith(problem));
+		assertEquals(List.of(Action.RECONNECT), reconnect.actions);
+		Content connected = ConnectionCard.describe(SessionViews.storageFailed(Phase.CONNECTED, problem));
+		assertEquals("Connected", connected.title);
+		assertTrue(connected.body, connected.body.startsWith("Connected until RuneLite closes."));
+		assertEquals(List.of(Action.LOG_OUT), connected.actions);
+		Content unexplained = ConnectionCard.describe(SessionViews.storageFailed(Phase.RECONNECT_REQUIRED, null));
+		assertFalse(unexplained.body, unexplained.body.contains("null"));
+	}
+
+	@Test
 	public void connectedShowsTheAccountAndLinkedDevice()
 	{
 		Content content = ConnectionCard.describe(

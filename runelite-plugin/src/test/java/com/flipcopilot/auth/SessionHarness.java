@@ -32,12 +32,14 @@ import okhttp3.OkHttpClient;
 
 /**
  * The integration harness for {@link PluginSession}: a scripted loopback HTTP
- * server speaking {@code POST /api/auth/token} (real form decoding) and
+ * server speaking {@code POST /api/auth/token} (real form decoding, and by
+ * default both grants with the server's rotation and reuse rules) and
  * {@code GET /api/me} (real JSON), the real loopback listener, the real OkHttp
- * exchange and identity read, the Linked device hint in a durable file in a
- * temporary directory, and everything that would otherwise need a wall clock
- * -- the work and Sidebar executors, the scheduler, the clock and the Browser
- * -- under the test's hand. Nothing sleeps: waits are on queues and monitors.
+ * exchange, refresh and identity read, the Linked device hint in a durable file
+ * and the saved connections in a real private directory beside it, and
+ * everything that would otherwise need a wall clock -- the work, storage and
+ * Sidebar executors, the scheduler, the clock and the Browser -- under the
+ * test's hand. Nothing sleeps: waits are on queues and monitors.
  */
 final class SessionHarness implements AutoCloseable
 {
@@ -100,6 +102,11 @@ final class SessionHarness implements AutoCloseable
 		final Map<String, Reply> defaults = new HashMap<>();
 		final Map<String, Function<Seen, Reply>> responders = new HashMap<>();
 		final AtomicInteger tokens = new AtomicInteger();
+		/** The live refresh credential of each family the default token responder issued, by family. */
+		final Map<String, String> liveRefresh = new java.util.concurrent.ConcurrentHashMap<>();
+		/** Every consumed refresh credential, mapped to its family. */
+		final Map<String, String> consumedRefresh = new java.util.concurrent.ConcurrentHashMap<>();
+		private final java.security.SecureRandom random = new java.security.SecureRandom();
 
 		ScriptedServer() throws IOException
 		{
@@ -167,6 +174,55 @@ final class SessionHarness implements AutoCloseable
 		String origin()
 		{
 			return "http://127.0.0.1:" + server.getAddress().getPort();
+		}
+
+		String newSecret()
+		{
+			byte[] raw = new byte[32];
+			random.nextBytes(raw);
+			return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+		}
+
+		/**
+		 * The token endpoint as the server answers it: a code grant starts a family
+		 * with one refresh credential, a refresh of the live credential rotates it,
+		 * and a consumed or unknown one is invalid_grant (a consumed one ends its
+		 * family, as reuse does).
+		 */
+		synchronized Reply token(Seen request)
+		{
+			String family;
+			if ("refresh_token".equals(request.form.get("grant_type")))
+			{
+				String presented = request.form.get("refresh_token");
+				family = null;
+				for (Map.Entry<String, String> live : liveRefresh.entrySet())
+				{
+					if (live.getValue().equals(presented))
+					{
+						family = live.getKey();
+					}
+				}
+				if (family == null)
+				{
+					String reused = presented == null ? null : consumedRefresh.get(presented);
+					if (reused != null)
+					{
+						liveRefresh.remove(reused);
+					}
+					return new Reply(400, "{\"error\":\"invalid_grant\",\"error_description\":\"x\"}");
+				}
+				consumedRefresh.put(presented, family);
+			}
+			else
+			{
+				family = "family-" + (liveRefresh.size() + consumedRefresh.size() + 1) + "-" + newSecret();
+			}
+			String refresh = newSecret();
+			liveRefresh.put(family, refresh);
+			return new Reply(200, "{\"access_token\":\"bearer-" + tokens.incrementAndGet()
+				+ "\",\"token_type\":\"Bearer\",\"expires_in\":" + LIFETIME_SECONDS
+				+ ",\"scope\":\"recommendations:read decisions:write offers:write\",\"refresh_token\":\"" + refresh + "\"}");
 		}
 
 		/** A scripted reply first, then the path's responder, then its default. */
@@ -357,10 +413,19 @@ final class SessionHarness implements AutoCloseable
 	private final boolean ownsServer;
 	final QueueExecutor work = new QueueExecutor();
 	final QueueExecutor ui = new QueueExecutor();
+	final QueueExecutor storage = new QueueExecutor();
+	/** The private saved-connection directory, beside the hint file and owned by this installation. */
+	final Path connectionsDir;
+	/** Fault injection for the saved-connection file; replace before {@link #start}. */
+	volatile ConnectionStore.Faults faults = ConnectionStore.Faults.NONE;
+	/** Every refresh the session sent. */
+	final AtomicInteger refreshes = new AtomicInteger();
+	/** How long a saved-connection operation waits for the lock; replace before {@link #start}. */
+	volatile java.time.Duration lockWait = SavedConnections.LOCK_WAIT;
 	final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
 	final AuthorizationHarness.MovableClock clock = new AuthorizationHarness.MovableClock();
 	final AuthorizationHarness.FakeBrowser browser = new AuthorizationHarness.FakeBrowser();
-	final FileStorage storage;
+	final FileStorage hintStorage;
 	final LinkedDeviceHints hints;
 	final OkHttpClient http = new OkHttpClient();
 	final List<SessionView> views = new CopyOnWriteArrayList<>();
@@ -390,11 +455,12 @@ final class SessionHarness implements AutoCloseable
 	{
 		this.server = server;
 		this.ownsServer = ownsServer;
-		storage = new FileStorage(hintFile);
-		hints = new LinkedDeviceHints(storage);
-		server.byDefault(OkHttpTokenExchange.TOKEN_PATH, new Reply(200,
-			"{\"access_token\":\"{token}\",\"token_type\":\"Bearer\",\"expires_in\":" + LIFETIME_SECONDS
-				+ ",\"scope\":\"recommendations:read decisions:write offers:write\"}"));
+		hintStorage = new FileStorage(hintFile);
+		hints = new LinkedDeviceHints(hintStorage);
+		String name = hintFile.getFileName().toString();
+		connectionsDir = hintFile.resolveSibling(name.substring(0, name.lastIndexOf('.') < 0 ? name.length()
+			: name.lastIndexOf('.')) + ".connections");
+		server.respond(OkHttpTokenExchange.TOKEN_PATH, server::token);
 		server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A)));
 	}
 
@@ -441,6 +507,13 @@ final class SessionHarness implements AutoCloseable
 		parts.scheduler = scheduler;
 		parts.clock = clock;
 		parts.hints = hints;
+		OkHttpTokenRefresh refresh = new OkHttpTokenRefresh(http);
+		parts.connections = new SavedConnections(new ConnectionStore(connectionsDir, null, stage -> faults.at(stage)),
+			(o, credential, requestId) -> {
+				refreshes.incrementAndGet();
+				return refresh.refresh(o, credential, requestId);
+			}, new java.security.SecureRandom(), lockWait);
+		parts.storage = storage;
 		session = new PluginSession(parts, "Test PC", view -> {
 			viewsOnUi.add(ui.running);
 			views.add(view);
@@ -455,14 +528,22 @@ final class SessionHarness implements AutoCloseable
 		return start(origin());
 	}
 
-	/** Runs every queued work and Sidebar task, and anything they queue. */
+	/** Runs every queued work, storage and Sidebar task, and anything they queue. */
 	void settle()
 	{
-		while (!work.queue.isEmpty() || !ui.queue.isEmpty())
+		while (!work.queue.isEmpty() || !ui.queue.isEmpty() || !storage.queue.isEmpty())
 		{
 			work.runAll();
+			storage.runAll();
 			ui.runAll();
 		}
+	}
+
+	/** The saved connection for {@code origin} as the store holds it, or null. */
+	SavedConnection saved(String origin) throws ConnectionStore.StoreException
+	{
+		return new ConnectionStore(connectionsDir).locked(ServerOrigin.parse(origin), java.time.Duration.ofSeconds(5),
+			ConnectionStore.Locked::read);
 	}
 
 	/** Runs work as it arrives (HTTP and listener hops included) until the Sidebar shows a matching view. */
