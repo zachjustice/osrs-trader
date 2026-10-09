@@ -39,6 +39,20 @@ import net.runelite.api.GrandExchangeOfferState;
  * the client clears its slots while logging in or hopping and resends them
  * over the next ticks, so an EMPTY login or polled slot says nothing.
  *
+ * <p>The character key is whatever the plugin passes to {@link #login}:
+ * {@code FlipCopilotPlugin.characterIdentity}, the account hash
+ * ({@code account:<hash>}) with the username as the fallback when there is no
+ * hash. The first key bound under an Account and Linked device is saved in the
+ * partition's marker; a later login with another key is a {@link #mismatch}
+ * and binds nothing. A partition bound by username before the account-hash
+ * change therefore mismatches the hash key. That is safe and deliberate: the
+ * rejected recording login does not rewrite, migrate, relabel or assign that
+ * evidence to another character. Delivery remains separate: a connected
+ * original Account and Linked device can read, checkpoint and drain its
+ * already queued evidence under that binding. The old key still opens the
+ * partition. Explicit rebinding is #206's. {@code OfferTrackerTest} pins
+ * this.
+ *
  * <p>{@link #select} and {@link Partition} are the exception to the client
  * thread: {@link EvidenceDelivery} uses them on its own thread to find and
  * drain a partition from the connected identity alone. They share the queue

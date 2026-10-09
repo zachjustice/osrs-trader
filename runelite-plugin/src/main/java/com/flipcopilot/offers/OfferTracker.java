@@ -90,11 +90,16 @@ import net.runelite.client.game.ItemManager;
  * that mode. Recording starts only after a connected session and a genuine
  * game login select the complete local partition, or when a session connects
  * while already in the game ({@link #connectedInGame}). That start, and
- * nothing else (not a world hop or a delivery), starts a bounded delivery and
+ * nothing else (not a world hop, a delivery or a repeated authentication
+ * result for the same identity), starts a bounded delivery and
  * then a {@link SlotReader} read, and each slot records live evidence once
  * {@link SlotReconciliation} has reconciled it. A mid-game start replays each
  * slot's latest live callback since the login or hop, so it never reads the
- * client's slot array either.
+ * client's slot array either, and a callback delivered while the game is not
+ * logged in is a loading placeholder and is not kept. A slot with no such
+ * callback (after a hop, or because the plugin was enabled mid-session) stays
+ * uninitialized until one arrives. Tests: {@code LoginReconciliationTest}
+ * (reconciliation) and {@code OfferTrackerTest} (tracker state).
  *
  * Two-tier write model (avoids rewriting the entire account history on every
  * single parent event): every post/terminal parent update, including the one
@@ -298,8 +303,10 @@ public class OfferTracker
 	 * Client thread. A Connect made while already in the game, which no login
 	 * transition follows: starts recording as {@link #characterLogin} does,
 	 * then replays each slot's latest live callback since the login or hop
-	 * into its reconciliation. A slot with none waits for its next callback.
-	 * Does nothing while a login is already recording.
+	 * into its reconciliation. A slot with none (after a hop, or a Plugin
+	 * enabled mid-session) stays uninitialized until its next callback, so the
+	 * Connect does not make all eight available. Does nothing while a login is
+	 * already recording, so a repeated Connect never restarts recording.
 	 */
 	public void connectedInGame(String character)
 	{
