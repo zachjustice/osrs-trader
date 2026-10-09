@@ -81,6 +81,26 @@ public class ConnectionCardTest
 	}
 
 	@Test
+	public void anIncompatibleServerAsksToCheckTheAddressAndVersions()
+	{
+		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.INCOMPATIBLE_SERVER));
+		assertEquals("Server refused the renewal", content.title);
+		assertTrue(content.body, content.body.contains("Server address") && content.body.contains("versions"));
+		assertTrue(content.body, content.body.contains("kept"));
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
+	}
+
+	@Test
+	public void aRefusedRenewalKeepsTheAccountOnScreenAndOffersReconnect()
+	{
+		Content content = ConnectionCard.describe(SessionViews.renewing(Phase.UNREACHABLE, Outcome.AUTHENTICATION_FAILED));
+		assertEquals("Server refused the connection", content.title);
+		assertTrue(content.body, content.body.contains("kept"));
+		assertEquals("Op", content.account);
+		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT), content.actions);
+	}
+
+	@Test
 	public void anInterruptedRecoveryRefusalIsToldApartFromATemporaryFailure()
 	{
 		Content refused = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.RECOVERY_INTERRUPTED));

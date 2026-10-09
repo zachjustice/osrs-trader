@@ -392,6 +392,70 @@ public class PersonalRecommendationsTest
 		assertEquals(2, h.server.requests(DECISIONS).size());
 	}
 
+	@Test
+	public void aDecisionWhose401LandsAfterAnotherRequestRenewedIsSentUnderTheSuccessor() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply late = new Reply(401, String.format(ERROR_JSON, "invalid_token"));
+		late.hold = hold;
+		h.server.script(DECISIONS, late);
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("late-401", 42));
+		h.untilRequested(DECISIONS, 1);
+
+		// Another request's 401 renews the bearer before the Decision's own 401 lands.
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		hold.countDown();
+		h.untilRequested(DECISIONS, 2);
+
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertEquals("the same decision_id and body", sent.get(0).body, sent.get(1).body);
+		assertEquals("Bearer bearer-1", sent.get(0).authorization);
+		assertEquals("Bearer bearer-2", sent.get(1).authorization);
+		assertEquals("the stale 401 renewed nothing", 1, h.refreshes.get());
+		feed.resumePending();
+		h.settle();
+		assertEquals(2, h.server.requests(DECISIONS).size());
+	}
+
+	@Test
+	public void aDecisionMadeWhileTheBearerRenewsWaitsForTheSuccessor() throws Exception
+	{
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		assertTrue(h.last().toString(), h.last().renewing());
+		assertNull(h.session.authorization());
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("during-renewal", 42));
+		h.settle();
+		assertEquals("nothing goes out without a bearer", 0, h.server.requests(DECISIONS).size());
+
+		h.storage.held = false;
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feed.resumePending();
+		h.untilRequested(DECISIONS, 1);
+		Seen sent = h.server.requests(DECISIONS).get(0);
+		assertEquals("Bearer bearer-2", sent.authorization);
+		assertTrue(sent.body.contains(decision("during-renewal", 42).decisionId()));
+	}
+
+	@Test
+	public void aDecisionHeldForRenewalIsDroppedAfterATierChange() throws Exception
+	{
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		feed.decide(decision("old-tier", 42));
+		horizon = 60;
+		h.storage.held = false;
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feed.resumePending();
+		h.settle();
+		assertEquals(0, h.server.requests(DECISIONS).size());
+	}
+
 	// --- generations and Account isolation --------------------------------
 
 	@Test

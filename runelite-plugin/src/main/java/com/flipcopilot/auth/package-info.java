@@ -39,9 +39,12 @@
  * change resume through one locked refresh and bind only if {@code /api/me}
  * names the saved device. Expiry and a current 401 pause personal traffic and
  * renew under the same persisted operation; a late 401 cannot remove a newer
- * bearer. Unavailable answers keep the saved credential and pending ID and
- * retry with bounded jittered backoff and Retry-After. Renewal verifies the
- * original Account and device again. Shutdown keeps the file; Log out removes
+ * bearer, and a 401 for the verified successor waits a growing backoff with
+ * the saved credential kept. Unavailable answers, and refusals other than
+ * invalid_grant, keep the saved credential and pending ID and retry with
+ * bounded jittered backoff; Retry-After also holds back Check again. Renewal
+ * verifies the original Account and device again, and its snapshots keep
+ * naming them so the binding survives it. Shutdown keeps the file; Log out removes
  * this process's revision and revokes using the held access credential.
  * Refresh-only logout is owned by #236.</li>
  * <li>An interrupted refresh is recovered, not repeated: a pending

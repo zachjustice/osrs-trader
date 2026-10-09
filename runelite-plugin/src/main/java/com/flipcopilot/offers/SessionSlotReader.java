@@ -18,9 +18,12 @@ import org.slf4j.LoggerFactory;
  * partition's origin, Account and Linked device, and its answer applies only
  * while that session is still current; otherwise it counts as a failure.
  * Failures back off from {@link #FIRST_RETRY_MS} to {@link #MAX_RETRY_MS},
- * or wait out a 429's {@code Retry-After}. A 401 goes to Reconnect and is
- * not retried; a 403 pauses the session, whose next attempts then wait
- * without sending.
+ * or wait out a 429's {@code Retry-After}. A 401 goes to
+ * {@link PluginSession#reportUnauthorized}, which renews the connection in
+ * place, and a 403 pauses the session; either way the next attempts wait
+ * without sending until the same Account and device are connected again, then
+ * read under the verified successor. The Offer Tracker cancels the read when a
+ * renewal ends the binding instead.
  */
 public final class SessionSlotReader implements SlotReader
 {
@@ -85,7 +88,7 @@ public final class SessionSlotReader implements SlotReader
 				|| !userId.equals(authorization.identity().userId())
 				|| !deviceId.equals(authorization.identity().deviceId()))
 			{
-				failed(0, true);
+				failed(0);
 				return;
 			}
 			try
@@ -97,7 +100,7 @@ public final class SessionSlotReader implements SlotReader
 					{
 						if (!session.isCurrent(authorization))
 						{
-							failed(0, true);
+							failed(0);
 							return;
 						}
 						clientThread.execute(() -> {
@@ -124,7 +127,6 @@ public final class SessionSlotReader implements SlotReader
 		private void failedWith(SessionAuthorization authorization, IOException failure)
 		{
 			long atLeastMs = 0;
-			boolean retry = true;
 			if (failure instanceof TransportException)
 			{
 				TransportException transport = (TransportException) failure;
@@ -132,7 +134,6 @@ public final class SessionSlotReader implements SlotReader
 				{
 					case AUTHENTICATION:
 						session.reportUnauthorized(authorization);
-						retry = false;
 						break;
 					case SCOPE:
 						session.reportForbidden(authorization);
@@ -147,14 +148,14 @@ public final class SessionSlotReader implements SlotReader
 				}
 			}
 			log.info("Slot read failed; adoption and departures wait for a retry: {}", failure.toString());
-			failed(atLeastMs, retry);
+			failed(atLeastMs);
 		}
 
 		/**
 		 * The retry is scheduled before the failure is reported, so whoever
 		 * handles the report on the client thread already sees it.
 		 */
-		private void failed(long atLeastMs, boolean retry)
+		private void failed(long atLeastMs)
 		{
 			synchronized (this)
 			{
@@ -162,12 +163,9 @@ public final class SessionSlotReader implements SlotReader
 				{
 					return;
 				}
-				if (retry)
-				{
-					long delay = Math.max(backoffMs, atLeastMs);
-					backoffMs = Math.min(backoffMs * 2, MAX_RETRY_MS);
-					this.retry = scheduler.schedule(this::attempt, Duration.ofMillis(delay));
-				}
+				long delay = Math.max(backoffMs, atLeastMs);
+				backoffMs = Math.min(backoffMs * 2, MAX_RETRY_MS);
+				retry = scheduler.schedule(this::attempt, Duration.ofMillis(delay));
 			}
 			clientThread.execute(() -> {
 				if (!cancelled)

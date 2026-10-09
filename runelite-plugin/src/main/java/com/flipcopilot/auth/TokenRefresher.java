@@ -28,8 +28,9 @@ interface TokenRefresher
 			REJECTED,
 			/**
 			 * No usable answer: a network failure, timeout, redirect, 429, 5xx,
-			 * another refusal or an unusable success body. The saved credential and
-			 * its pending request stay for a later attempt.
+			 * another refusal ({@link #incompatible}) or an unusable success body
+			 * ({@link #protocol}). The saved credential and its pending request stay
+			 * for a later attempt.
 			 */
 			UNAVAILABLE,
 		}
@@ -43,14 +44,21 @@ interface TokenRefresher
 		final long retryAfterSeconds;
 		/** A successful HTTP response whose body cannot be used. */
 		final boolean protocol;
+		/**
+		 * A client error other than {@code invalid_grant}, 408 or 429: the server does not
+		 * take this request, so the address or the server's version is wrong for this plugin.
+		 */
+		final boolean incompatible;
 
 		private Outcome(Kind kind, AccessToken token, String refreshToken, long retryAfterSeconds)
 		{
-			this(kind, token, refreshToken, retryAfterSeconds, false);
+			this(kind, token, refreshToken, retryAfterSeconds, false, false);
 		}
 
-		private Outcome(Kind kind, AccessToken token, String refreshToken, long retryAfterSeconds, boolean protocol)
+		private Outcome(Kind kind, AccessToken token, String refreshToken, long retryAfterSeconds, boolean protocol,
+			boolean incompatible)
 		{
+			this.incompatible = incompatible;
 			this.kind = kind;
 			this.token = token;
 			this.refreshToken = refreshToken;
@@ -90,7 +98,12 @@ interface TokenRefresher
 
 		static Outcome unusableSuccess()
 		{
-			return new Outcome(Kind.UNAVAILABLE, null, null, -1, true);
+			return new Outcome(Kind.UNAVAILABLE, null, null, -1, true, false);
+		}
+
+		static Outcome incompatible()
+		{
+			return new Outcome(Kind.UNAVAILABLE, null, null, -1, false, true);
 		}
 
 		@Override

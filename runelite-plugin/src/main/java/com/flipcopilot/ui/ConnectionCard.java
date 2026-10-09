@@ -120,6 +120,18 @@ public final class ConnectionCard extends JPanel
 						"The server returned an incomplete connection response. The saved connection is kept. Check the server, then try again.",
 						view, List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
 				}
+				if (view.outcome() == SessionView.Outcome.INCOMPATIBLE_SERVER)
+				{
+					return content("Server refused the renewal",
+						"The server did not accept the renewal request. Check the Server address in the settings. Check that the plugin and the server versions match. The saved connection is kept.",
+						view, List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
+				}
+				if (view.outcome() == SessionView.Outcome.AUTHENTICATION_FAILED)
+				{
+					return content("Server refused the connection",
+						"The server refused the renewed connection. The saved connection is kept. The plugin waits, then tries again. You can also reconnect.",
+						view, List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT));
+				}
 				if (view.outcome() == SessionView.Outcome.STORAGE_FAILED)
 				{
 					return content("Saved connection not available",

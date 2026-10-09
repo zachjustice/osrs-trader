@@ -75,20 +75,23 @@ final class SavedConnections
 		final boolean interrupted;
 		final long retryAfterSeconds;
 		final boolean protocol;
+		/** On {@link Kind#UNAVAILABLE}: the server refused the refresh with a client error other than invalid_grant. */
+		final boolean incompatible;
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure)
 		{
-			this(kind, token, deviceId, failure, false, -1, false);
+			this(kind, token, deviceId, failure, false, -1, false, false);
 		}
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure, boolean interrupted)
 		{
-			this(kind, token, deviceId, failure, interrupted, -1, false);
+			this(kind, token, deviceId, failure, interrupted, -1, false, false);
 		}
 
 		private Resume(Kind kind, AccessToken token, String deviceId, ConnectionStore.Failure failure,
-			boolean interrupted, long retryAfterSeconds, boolean protocol)
+			boolean interrupted, long retryAfterSeconds, boolean protocol, boolean incompatible)
 		{
+			this.incompatible = incompatible;
 			this.kind = kind;
 			this.token = token;
 			this.deviceId = deviceId;
@@ -195,7 +198,7 @@ final class SavedConnections
 							return new Resume(Resume.Kind.REJECTED, null, null, null, interrupted);
 						default:
 							return new Resume(Resume.Kind.UNAVAILABLE, null, null, null, false,
-								outcome.retryAfterSeconds, outcome.protocol);
+								outcome.retryAfterSeconds, outcome.protocol, outcome.incompatible);
 					}
 				}
 			});

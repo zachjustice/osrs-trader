@@ -52,13 +52,23 @@ import org.slf4j.LoggerFactory;
  * it; Log out removes the state this process installed before ending the
  * server session.
  *
- * <b>Continuity.</b> A minute before expiry, after sleep, or on a current
- * bearer's 401, personal work pauses while the saved connection rotates under
- * its durable request ID and filesystem lock. One in-process renewal serves
- * concurrent callers. Unavailable answers keep the file and retry with bounded
- * jittered backoff; Retry-After is a minimum delay. A new bearer is used only
- * after /api/me verifies the original Account and Linked device. A late 401
- * cannot affect the successor. An origin change still drops the binding.
+ * <b>Continuity.</b> A minute before expiry (half the lifetime for a bearer
+ * issued for less than two minutes), after sleep, or on a current bearer's
+ * 401, personal work pauses while the saved connection rotates under its
+ * durable request ID and filesystem lock. One in-process renewal serves
+ * concurrent callers. While it runs, and while it waits to retry, the
+ * snapshot still names the verified Account and Linked device
+ * ({@link SessionView#renewing()}), so the Plugin keeps that binding and its
+ * local work; only {@link #authorization()} is withheld. Unavailable answers
+ * keep the file and retry with bounded jittered backoff; Retry-After is a
+ * minimum delay for every attempt, Check again included. A refresh refused
+ * with another client error is {@link SessionView.Outcome#INCOMPATIBLE_SERVER}
+ * and keeps the file too. A new bearer is used only after /api/me verifies the
+ * original Account and Linked device. A late 401 cannot affect the successor;
+ * a successor's own 401 within a minute of the renewal keeps the saved
+ * connection and waits a growing backoff
+ * ({@link SessionView.Outcome#AUTHENTICATION_FAILED}) instead of renewing at
+ * once. An origin change still drops the binding.
  *
  * <b>Threads.</b> Operator actions and Browser statuses run on the
  * {@code work} executor, which must be a background thread and never the
@@ -114,7 +124,8 @@ public final class PluginSession
 	private String offeredHint;
 	private String copyableUrl;
 	private AccessToken token;
-	private long tokenExpiresAtMs;
+	/** When the held bearer is renewed: a minute before expiry, or half its lifetime when shorter. */
+	private long renewAtMs;
 	/** Bound (connected or paused), or the server's answer on DEVICE_CHANGED. */
 	private PluginIdentity identity;
 	/** The identity a paused session is re-checking against, else null. */
@@ -123,8 +134,12 @@ public final class PluginSession
 	private Scheduler.Cancellable expiry;
 	private Scheduler.Cancellable retry;
 	private int failures;
+	/** No refresh is sent before this, by the timer or by Check again: a Retry-After or an authentication backoff. */
+	private long retryNotBeforeMs = Long.MIN_VALUE;
 	/** Prevent a just-refreshed bearer that also gets 401 from driving a renewal loop. */
 	private long last401RenewalAtMs = Long.MIN_VALUE;
+	/** Successive successors refused with 401 since the last Connect; grows the wait before the next check. */
+	private int unauthorizedStreak;
 	/** Identity already verified for this connection, kept while renewal is unavailable. */
 	private PluginIdentity renewalIdentity;
 	private boolean shutDown;
@@ -248,6 +263,13 @@ public final class PluginSession
 			{
 				if (!shutDown && phase == SessionView.Phase.UNREACHABLE && origin != null)
 				{
+					if (parts.clock.millis() < retryNotBeforeMs)
+					{
+						// The server's stated delay, or the authentication backoff, still runs;
+						// the scheduled retry stays armed for it.
+						log.debug("plugin session check again deferred until the retry delay passes");
+						return;
+					}
 					startResume();
 					return;
 				}
@@ -293,7 +315,7 @@ public final class PluginSession
 			shutdownGeneration = generation;
 			clearCredential();
 			resetRenewal();
-			last401RenewalAtMs = Long.MIN_VALUE;
+			resetUnauthorized();
 			generation++;
 		}
 		authorization.shutdown();
@@ -329,7 +351,11 @@ public final class PluginSession
 		}
 	}
 
-	/** A current bearer got 401: renew its saved family once; a late 401 is ignored. */
+	/**
+	 * A current bearer got 401: renew its saved family once; a late 401 is
+	 * ignored. A 401 for the successor within a minute keeps the saved
+	 * connection and waits out a growing backoff instead of renewing again.
+	 */
 	public void reportUnauthorized(SessionAuthorization issued)
 	{
 		synchronized (lock)
@@ -340,8 +366,7 @@ public final class PluginSession
 				if (last401RenewalAtMs != Long.MIN_VALUE && now >= last401RenewalAtMs
 					&& now - last401RenewalAtMs < RENEW_EARLY_MS)
 				{
-					forgetSaved();
-					signOut(SessionView.Outcome.SIGNED_OUT);
+					refusedSuccessor();
 					return;
 				}
 				last401RenewalAtMs = now;
@@ -400,7 +425,7 @@ public final class PluginSession
 			authorization.logout();
 			clearCredential();
 			resetRenewal();
-			last401RenewalAtMs = Long.MIN_VALUE;
+			resetUnauthorized();
 			generation++;
 			origin = next;
 			originError = error;
@@ -448,24 +473,70 @@ public final class PluginSession
 		startResume();
 	}
 
+	/**
+	 * Arms the automatic retry after a bounded jittered backoff. A Retry-After
+	 * is also recorded as the earliest moment any attempt, Check again
+	 * included, may send.
+	 */
 	private void scheduleRetry(long retryAfterSeconds)
 	{
-		retry = cancel(retry);
 		failures = Math.min(failures + 1, 20);
-		long base = Math.min(MAX_RETRY_MS, 1000L << Math.min(failures - 1, 8));
-		long jittered = Math.min(MAX_RETRY_MS, base + (long) (base * parts.jitter.getAsDouble()));
 		long serverDelay = retryAfterSeconds < 0 ? 0 : Math.min(Long.MAX_VALUE / 1000, retryAfterSeconds) * 1000;
-		long delay = Math.max(jittered, serverDelay);
+		if (serverDelay > 0)
+		{
+			retryNotBeforeMs = saturatingAdd(parts.clock.millis(), serverDelay);
+		}
+		retryIn(Math.max(backoff(failures), serverDelay));
+	}
+
+	private long backoff(int attempts)
+	{
+		long base = Math.min(MAX_RETRY_MS, 1000L << Math.min(attempts - 1, 8));
+		return Math.min(MAX_RETRY_MS, base + (long) (base * parts.jitter.getAsDouble()));
+	}
+
+	private void retryIn(long delay)
+	{
+		retry = cancel(retry);
 		long asked = generation;
 		retry = parts.scheduler.schedule(() -> parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (!shutDown && asked == generation && phase == SessionView.Phase.UNREACHABLE)
+				if (shutDown || asked != generation || phase != SessionView.Phase.UNREACHABLE)
 				{
-					startResume();
+					return;
 				}
+				long now = parts.clock.millis();
+				if (now < retryNotBeforeMs)
+				{
+					retryIn(retryNotBeforeMs - now);
+					return;
+				}
+				startResume();
 			}
 		}), Duration.ofMillis(delay));
+	}
+
+	/**
+	 * The successor of a renewal got 401 as well. Nothing definitive happened
+	 * (no invalid_grant, no other identity), so the saved connection and the
+	 * verified binding stay; personal traffic waits, the Sidebar says why, and
+	 * the next check, automatic or Check again, waits a backoff that grows with
+	 * each such refusal.
+	 */
+	private void refusedSuccessor()
+	{
+		unauthorizedStreak = Math.min(unauthorizedStreak + 1, 20);
+		renewalIdentity = identity;
+		clearCredential();
+		generation++;
+		outcome = SessionView.Outcome.AUTHENTICATION_FAILED;
+		phase = SessionView.Phase.UNREACHABLE;
+		log.debug("plugin session: a renewed bearer was refused too; waiting before checking again");
+		publish();
+		long delay = backoff(unauthorizedStreak);
+		retryNotBeforeMs = saturatingAdd(parts.clock.millis(), delay);
+		retryIn(delay);
 	}
 
 	private void resetRenewal()
@@ -473,6 +544,26 @@ public final class PluginSession
 		renewalIdentity = null;
 		retry = cancel(retry);
 		failures = 0;
+		retryNotBeforeMs = Long.MIN_VALUE;
+	}
+
+	private void resetUnauthorized()
+	{
+		last401RenewalAtMs = Long.MIN_VALUE;
+		unauthorizedStreak = 0;
+	}
+
+	private static long saturatingAdd(long start, long duration)
+	{
+		return duration > Long.MAX_VALUE - start ? Long.MAX_VALUE : start + duration;
+	}
+
+	/** Holds {@code next} and sets when it is renewed; a short-lived bearer still gets a positive wait. */
+	private void hold(AccessToken next)
+	{
+		token = next;
+		long lifetime = next.expiresInSeconds() * 1000;
+		renewAtMs = saturatingAdd(parts.clock.millis(), lifetime - Math.min(RENEW_EARLY_MS, lifetime / 2));
 	}
 
 	private void forgetSaved()
@@ -528,8 +619,7 @@ public final class PluginSession
 			switch (result.kind)
 			{
 				case RESUMED:
-					token = result.token;
-					tokenExpiresAtMs = parts.clock.millis() + token.expiresInSeconds() * 1000;
+					hold(result.token);
 					savedDevice = result.deviceId;
 					verify();
 					break;
@@ -538,7 +628,8 @@ public final class PluginSession
 					signOut(result.interrupted ? SessionView.Outcome.RECOVERY_INTERRUPTED : SessionView.Outcome.SIGNED_OUT);
 					break;
 				case UNAVAILABLE:
-					outcome = result.protocol ? SessionView.Outcome.PROTOCOL_FAILED : SessionView.Outcome.NONE;
+					outcome = result.incompatible ? SessionView.Outcome.INCOMPATIBLE_SERVER
+						: result.protocol ? SessionView.Outcome.PROTOCOL_FAILED : SessionView.Outcome.NONE;
 					phase = SessionView.Phase.UNREACHABLE;
 					publish();
 					scheduleRetry(result.retryAfterSeconds);
@@ -579,7 +670,7 @@ public final class PluginSession
 			authorization.logout();
 			clearCredential();
 			resetRenewal();
-			last401RenewalAtMs = Long.MIN_VALUE;
+			resetUnauthorized();
 			generation++;
 			loggedOutGeneration = generation;
 			outcome = SessionView.Outcome.LOGGED_OUT;
@@ -652,7 +743,7 @@ public final class PluginSession
 			}
 			clearCredential();
 			resetRenewal();
-			last401RenewalAtMs = Long.MIN_VALUE;
+			resetUnauthorized();
 			generation++;
 			offeredHint = parts.hints.hint(hintKey());
 			outcome = SessionView.Outcome.NONE;
@@ -720,8 +811,7 @@ public final class PluginSession
 				case AUTHORIZED:
 					attempt = 0;
 					unsavedRefresh = status.token().refreshToken();
-					token = status.token().withoutRefresh();
-					tokenExpiresAtMs = parts.clock.millis() + token.expiresInSeconds() * 1000;
+					hold(status.token().withoutRefresh());
 					// This session is the credential's only holder.
 					authorization.invalidate();
 					copyableUrl = null;
@@ -881,7 +971,7 @@ public final class PluginSession
 			? SessionView.Phase.CONNECTED : SessionView.Phase.PAUSED;
 		resetRenewal();
 		expiry = cancel(expiry);
-		long left = Math.max(0, tokenExpiresAtMs - parts.clock.millis() - RENEW_EARLY_MS);
+		long left = Math.max(0, renewAtMs - parts.clock.millis());
 		expiry = parts.scheduler.schedule(() -> parts.work.execute(this::expireOnTimer), Duration.ofMillis(left));
 		log.debug("plugin session bound: {} ({})", verified, phase);
 		String refresh = unsavedRefresh;
@@ -938,7 +1028,7 @@ public final class PluginSession
 			if (!shutDown)
 			{
 				if ((phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED)
-					&& parts.clock.millis() >= tokenExpiresAtMs - RENEW_EARLY_MS)
+					&& parts.clock.millis() >= renewAtMs)
 				{
 					last401RenewalAtMs = Long.MIN_VALUE;
 					startRenewal();
@@ -950,7 +1040,7 @@ public final class PluginSession
 	/** Starts renewal after sleep if scheduled work did not run; true while work must pause. */
 	private boolean expireIfDue()
 	{
-		if (token != null && parts.clock.millis() >= tokenExpiresAtMs - RENEW_EARLY_MS
+		if (token != null && parts.clock.millis() >= renewAtMs
 			&& (phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED))
 		{
 			last401RenewalAtMs = Long.MIN_VALUE;
@@ -1031,10 +1121,12 @@ public final class PluginSession
 	{
 		boolean showsIdentity = phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED
 			|| phase == SessionView.Phase.DEVICE_CHANGED;
+		// An in-place renewal still names the binding it verified; a startup resume has none yet.
+		boolean renewing = phase == SessionView.Phase.RESUMING || phase == SessionView.Phase.UNREACHABLE;
 		return new SessionView(phase, outcome, origin == null ? null : origin.toString(),
 			phase == SessionView.Phase.INVALID_ORIGIN ? originError : null,
 			phase == SessionView.Phase.AWAITING_BROWSER ? copyableUrl : null,
-			showsIdentity ? identity : null,
+			showsIdentity ? identity : renewing ? renewalIdentity : null,
 			phase == SessionView.Phase.DEVICE_CHANGED ? offeredHint : null,
 			generation,
 			outcome == SessionView.Outcome.STORAGE_FAILED && storageFailure != null ? storageFailure.message() : null);

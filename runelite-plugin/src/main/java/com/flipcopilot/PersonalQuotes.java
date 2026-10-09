@@ -59,9 +59,13 @@ import org.slf4j.LoggerFactory;
  * A reply applies only if the epoch it was sent under and
  * {@link PluginSession#isCurrent} still hold.
  *
- * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
- * (Reconnect), 403 to {@link PluginSession#reportForbidden} (the session pauses,
- * so {@link PluginSession#authorization} is null and no Quote goes out). 503, any
+ * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
+ * renews the connection silently; until the successor is verified
+ * {@link PluginSession#authorization} is null and no Quote goes out, then the
+ * next {@link #get} asks again under it (the in-flight marker settles whatever
+ * the bearer, and a renewal keeps the cache's binding). 403 goes to
+ * {@link PluginSession#reportForbidden} (the session pauses, and no Quote goes
+ * out until it resumes). 503, any
  * other 5xx and a network failure keep the last good Quote, ask again after
  * {@link #FAILURE_COOLDOWN_MS}, and call {@link Listener#onUnavailable} so the
  * Sidebar shows the Offline notice. Any other refusal (an unknown item) is not

@@ -42,10 +42,17 @@ import org.slf4j.LoggerFactory;
  * session is gone, so a Decision made under Account A can never be re-sent
  * with Account B's bearer.
  *
- * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}
- * (silent renewal); a Decision rejected by that bearer is retried under the
- * verified successor with its original ID and only for the same binding.
- * 403 goes to {@link PluginSession#reportForbidden}
+ * <b>Renewal.</b> 401 goes to {@link PluginSession#reportUnauthorized}
+ * (silent renewal). A Decision refused with 401, whether its bearer is still
+ * current or a renewal for another request already replaced it, and a Decision
+ * made while a renewal withholds the bearer ({@link SessionView#renewing()}),
+ * is held with the binding it was made under: origin, Account and Linked
+ * device. {@link #resumePending} sends it, as the same
+ * {@link DecisionSubmission} and within {@link #MAX_ATTEMPTS}, under the
+ * verified successor only while that binding, the session generation and the
+ * tier still match; otherwise it is dropped.
+ *
+ * <b>Failures.</b> 403 goes to {@link PluginSession#reportForbidden}
  * (the session pauses, so nothing personal goes out until it resumes), 429
  * waits for {@code Retry-After}, and 503 or a network failure calls
  * {@link Listener#onUnavailable} so the Sidebar keeps its last good display
@@ -107,18 +114,19 @@ public final class PersonalRecommendations
 	private final List<Runnable> pendingDecisions = new ArrayList<>();
 	private final List<PendingDecision> pendingRenewalDecisions = new ArrayList<>();
 
+	/** A Decision waiting for a renewed bearer, with the binding it was made under. */
 	private static final class PendingDecision
 	{
-		final SessionAuthorization original;
+		final String binding;
 		final DecisionSubmission decision;
 		final long generation;
 		final int horizonMinutes;
 		final int nextAttempt;
 
-		PendingDecision(SessionAuthorization original, DecisionSubmission decision, long generation,
+		PendingDecision(String binding, DecisionSubmission decision, long generation,
 			int horizonMinutes, int nextAttempt)
 		{
-			this.original = original;
+			this.binding = binding;
 			this.decision = decision;
 			this.generation = generation;
 			this.horizonMinutes = horizonMinutes;
@@ -188,32 +196,59 @@ public final class PersonalRecommendations
 		SessionAuthorization auth = session.authorization();
 		if (auth == null)
 		{
+			SessionView view = session.view();
+			if (view.renewing())
+			{
+				// The bearer is withheld only while it renews; the Decision waits for the successor.
+				pendingRenewalDecisions.add(new PendingDecision(bindingOf(view), decision, context.generation(),
+					context.horizonMinutes(), 1));
+				return;
+			}
 			log.debug("decision {} not sent: no connected session", decision.decisionId());
 			return;
 		}
 		sendDecision(auth, decision, context.generation(), context.horizonMinutes(), 1);
 	}
 
-	/** Called on the UI thread after the same Account and device have been verified again. */
+	/**
+	 * Sends every Decision held for a renewal under the bearer connected now,
+	 * if its origin, Account, Linked device, session generation and tier still
+	 * match, and drops the others. Does nothing while no bearer is handed out.
+	 * The plugin calls it whenever the session is connected.
+	 */
 	public void resumePending()
 	{
 		SessionAuthorization current = session.authorization();
-		if (current == null)
+		if (current == null || pendingRenewalDecisions.isEmpty())
 		{
 			return;
 		}
+		String binding = bindingOf(current);
 		List<PendingDecision> ready = new ArrayList<>(pendingRenewalDecisions);
 		pendingRenewalDecisions.clear();
 		for (PendingDecision pending : ready)
 		{
-			if (pending.original.origin().equals(current.origin())
-				&& pending.original.identity().userId().equals(current.identity().userId())
-				&& pending.original.identity().deviceId().equals(current.identity().deviceId())
-				&& pending.generation == context.generation() && pending.horizonMinutes == context.horizonMinutes())
+			if (pending.binding.equals(binding) && pending.generation == context.generation()
+				&& pending.horizonMinutes == context.horizonMinutes())
 			{
 				sendDecision(current, pending.decision, pending.generation, pending.horizonMinutes, pending.nextAttempt);
 			}
+			else
+			{
+				log.debug("decision {} dropped: the binding or the question changed during renewal",
+					pending.decision.decisionId());
+			}
 		}
+	}
+
+	private static String bindingOf(SessionAuthorization auth)
+	{
+		return auth.origin() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+	}
+
+	private static String bindingOf(SessionView view)
+	{
+		return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
 	}
 
 	// -- recommendations ------------------------------------------------------
@@ -339,13 +374,18 @@ public final class PersonalRecommendations
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
 		{
+			// A current bearer starts the renewal; a stale one changes nothing, as a renewal
+			// for another request already replaced it. Either way the Decision is held for
+			// the successor and is sent at once if that is already connected.
 			session.reportUnauthorized(auth);
-			SessionView.Phase phase = session.view().phase();
-			if (attempt < MAX_ATTEMPTS && (phase == SessionView.Phase.RESUMING
-				|| phase == SessionView.Phase.UNREACHABLE))
+			if (attempt >= MAX_ATTEMPTS)
 			{
-				pendingRenewalDecisions.add(new PendingDecision(auth, decision, generation, horizonMinutes, attempt + 1));
+				log.warn("decision {} not recorded after {} attempts", decision.decisionId(), attempt);
+				return;
 			}
+			pendingRenewalDecisions.add(new PendingDecision(bindingOf(auth), decision, generation, horizonMinutes,
+				attempt + 1));
+			resumePending();
 			return;
 		}
 		if (!currentDecision(auth, generation, horizonMinutes) || reportRefusal(auth, transport))

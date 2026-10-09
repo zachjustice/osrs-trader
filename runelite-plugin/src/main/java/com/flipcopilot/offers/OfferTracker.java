@@ -1,6 +1,7 @@
 package com.flipcopilot.offers;
 
 import com.flipcopilot.auth.Scheduler;
+import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -275,6 +276,31 @@ public class OfferTracker
 	public void setSlotReader(SlotReader reader)
 	{
 		slotReader = reader;
+	}
+
+	/**
+	 * EDT. Routes one Plugin session snapshot. A connected identity goes to
+	 * {@link #connected}. An in-place renewal of the connected identity
+	 * ({@link SessionView#renewing()}) changes nothing: recording goes on into
+	 * the same partition, and delivery and a slot read in progress wait without
+	 * sending because the session hands out no bearer, so the successor is not a
+	 * new identity and reads no slots again. Anything else disconnects. True
+	 * only for a newly connected identity.
+	 */
+	public boolean sessionChanged(SessionView view)
+	{
+		if (view.phase() == SessionView.Phase.CONNECTED)
+		{
+			return connected(view.origin(), view.accountId(), view.deviceId());
+		}
+		String[] current = connectedPartition;
+		if (view.renewing() && current != null && Objects.equals(current[0], view.origin())
+			&& Objects.equals(current[1], view.accountId()) && Objects.equals(current[2], view.deviceId()))
+		{
+			return false;
+		}
+		disconnected();
+		return false;
 	}
 
 	/**

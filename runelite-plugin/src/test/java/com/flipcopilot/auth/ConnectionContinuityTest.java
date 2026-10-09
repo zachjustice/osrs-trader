@@ -153,14 +153,114 @@ public class ConnectionContinuityTest
 		assertNull(h.session.authorization());
 	}
 
-	@Test public void consecutiveUnauthorizedSuccessorsStopInsteadOfRefreshingForever() throws Exception
+	@Test public void aRefusedSuccessorKeepsTheSavedConnectionAndWaitsAGrowingBackoff() throws Exception
 	{
 		connected();
 		h.session.reportUnauthorized(h.session.authorization());
 		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		String saved = h.saved(h.origin()).refreshToken();
 		h.session.reportUnauthorized(h.session.authorization());
-		assertEquals(SessionView.Outcome.SIGNED_OUT, h.until(Phase.RECONNECT_REQUIRED).outcome());
-		assertEquals(1, h.refreshes.get());
+		SessionView refused = h.until(Phase.UNREACHABLE);
+		assertEquals(SessionView.Outcome.AUTHENTICATION_FAILED, refused.outcome());
+		assertTrue("the binding is carried while it waits", refused.renewing());
+		assertEquals("u-1", refused.accountId());
+		assertEquals("no definitive refusal: the saved family stays", saved, h.saved(h.origin()).refreshToken());
 		assertNull(h.session.authorization());
+		assertEquals(1, h.refreshes.get());
+		assertEquals(Duration.ofMillis(1250), h.scheduler.delays.get(h.scheduler.delays.size() - 1));
+
+		h.session.recheck();
+		h.settle();
+		assertEquals("Check again waits out the backoff too", 1, h.refreshes.get());
+
+		h.clock.now += 1250;
+		h.session.recheck();
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 2);
+		h.session.reportUnauthorized(h.session.authorization());
+		assertEquals(SessionView.Outcome.AUTHENTICATION_FAILED, h.until(Phase.UNREACHABLE).outcome());
+		assertEquals("each refusal in a row waits longer", Duration.ofMillis(2500),
+			h.scheduler.delays.get(h.scheduler.delays.size() - 1));
+		assertEquals(2, h.refreshes.get());
+		assertNotNull(h.saved(h.origin()));
+		assertEquals(1, h.browser.opened.size());
+	}
+
+	@Test public void aShortLivedRefreshAnswerIsUsedAndRenewedBeforeItExpires() throws Exception
+	{
+		connected();
+		h.server.respond(OkHttpTokenExchange.TOKEN_PATH, request -> {
+			Reply full = h.server.token(request);
+			return new Reply(full.status, full.body.replace("\"expires_in\":" + SessionHarness.LIFETIME_SECONDS,
+				"\"expires_in\":30"));
+		});
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		assertNotNull("a 30-second bearer is still usable", h.session.authorization());
+		assertEquals("its renewal waits half its lifetime, not zero", Duration.ofSeconds(15),
+			h.scheduler.delays.get(h.scheduler.delays.size() - 1));
+		h.settle();
+		assertEquals("no rotation loop", 1, h.refreshes.get());
+
+		h.clock.now += 14_999;
+		assertNotNull(h.session.authorization());
+		h.clock.now += 1;
+		assertNull("first use at the renewal point renews", h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 2);
+	}
+
+	@Test public void checkAgainWaitsForTheRetryAfterDeadline() throws Exception
+	{
+		connected();
+		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(429, "{}").header("Retry-After", "30"));
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(Phase.UNREACHABLE);
+		assertEquals(1, h.refreshes.get());
+		int timers = h.scheduler.tasks.size();
+
+		h.clock.now += 29_999;
+		h.session.recheck();
+		h.settle();
+		assertEquals("no refresh inside the server's delay", 1, h.refreshes.get());
+		assertEquals(Phase.UNREACHABLE, h.last().phase());
+		assertFalse("the automatic retry stays armed", h.scheduler.cancelled.get(timers - 1));
+
+		h.clock.now += 1;
+		h.session.recheck();
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 2);
+	}
+
+	@Test public void anEarlyAutomaticRetryWaitsForTheRetryAfterDeadline() throws Exception
+	{
+		connected();
+		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(429, "{}").header("Retry-After", "30"));
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(Phase.UNREACHABLE);
+		h.clock.now += 10_000;
+		h.scheduler.fireLast();
+		h.settle();
+		assertEquals(1, h.refreshes.get());
+		assertEquals("rearmed for the rest of the delay", Duration.ofSeconds(20),
+			h.scheduler.delays.get(h.scheduler.delays.size() - 1));
+	}
+
+	@Test public void aTransientRenewalCarriesTheVerifiedBindingThroughout() throws Exception
+	{
+		connected();
+		SessionView before = h.last();
+		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(503, "{}"));
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(Phase.UNREACHABLE);
+		h.scheduler.fireLast();
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 2);
+		boolean sawUnreachable = false;
+		for (SessionView view : h.views.subList(h.views.indexOf(before) + 1, h.views.size() - 1))
+		{
+			assertTrue(view.toString(), view.renewing());
+			assertEquals(before.accountId(), view.accountId());
+			assertEquals(before.deviceId(), view.deviceId());
+			assertEquals(before.origin(), view.origin());
+			sawUnreachable |= view.phase() == Phase.UNREACHABLE;
+		}
+		assertTrue(sawUnreachable);
 	}
 }

@@ -9,7 +9,11 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.PersonalRecommendations;
+import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.RecommendationSet;
+import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
@@ -76,6 +80,7 @@ public class LoginReconciliationTest
 {
 	private static final String SLOTS = "/api/slots";
 	private static final String OBSERVATIONS = "/api/offer-observations";
+	private static final String DECISIONS = "/api/decisions";
 	private static final Duration WAIT = Duration.ofSeconds(20);
 	private static final long NOW = 1_700_000_000_000L;
 	private static final Reply UNAVAILABLE = new Reply(503, "{\"detail\":\"later\",\"code\":\"unavailable\"}");
@@ -616,6 +621,101 @@ public class LoginReconciliationTest
 		device.logout();
 		device.login(slots(Map.of()));
 		assertEquals(2, device.h.server.requests(SLOTS).size());
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	// --- an in-place renewal while in the game ---------------------------------------------
+
+	@Test
+	public void anInGameRenewalThroughAnOutageKeepsRecordingReadsNoSlotsAgainAndSendsTheHeldDecision()
+		throws Exception
+	{
+		device.login(slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		assertEquals(1, device.recorded().size());
+		assertTrue(device.tracker.isRecording());
+
+		// The plugin's EDT side: every snapshot goes to the Offer Tracker, and a connected
+		// one lets held Decisions go out (FlipCopilotPlugin.onSessionView).
+		PersonalRecommendations feed = new PersonalRecommendations(new FlipApiClient(device.h.http, new Gson(),
+			null), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
+			new PersonalRecommendations.Context()
+			{
+				@Override
+				public long generation()
+				{
+					return 1;
+				}
+
+				@Override
+				public int horizonMinutes()
+				{
+					return 240;
+				}
+			}, new PersonalRecommendations.Listener()
+			{
+				@Override
+				public void onRecommendations(RecommendationSet set)
+				{
+				}
+
+				@Override
+				public void onUnavailable()
+				{
+				}
+
+				@Override
+				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
+				{
+					throw new AssertionError("the Decision was refused: " + why);
+				}
+			});
+		int[] routed = {device.h.views.size()};
+		Runnable route = () -> {
+			for (; routed[0] < device.h.views.size(); routed[0]++)
+			{
+				SessionView view = device.h.views.get(routed[0]);
+				assertFalse("the renewal is not a new identity", device.tracker.sessionChanged(view));
+				if (view.phase() == Phase.CONNECTED)
+				{
+					feed.resumePending();
+				}
+			}
+		};
+
+		device.h.server.script(DECISIONS, new Reply(401, "{\"detail\":\"expired\",\"code\":\"invalid_token\"}"));
+		device.h.server.byDefault(DECISIONS, new Reply(200, "{\"recorded\":true}"));
+		device.h.server.script(OkHttpTokenExchange.TOKEN_PATH, UNAVAILABLE);
+		DecisionSubmission decision = new DecisionSubmission("0d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", 42, 554,
+			DecisionSubmission.ACCEPT, 5, 7, 10, 1.5);
+		feed.decide(decision);
+		device.h.untilRequested(DECISIONS, 1);
+		SessionView waiting = device.h.until(Phase.UNREACHABLE);
+		route.run();
+		assertTrue(waiting.renewing());
+		assertNull(device.h.session.authorization());
+
+		assertTrue("recording goes on during the outage", device.tracker.isRecording());
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
+		assertEquals(2, device.recorded().size());
+		assertObservation(device.recorded().get(1), "fill_change", device.recorded().get(0).parent.uuid, 1, 3,
+			"BUYING");
+
+		device.h.scheduler.fireLast();
+		device.h.until(Phase.CONNECTED);
+		route.run();
+		device.h.untilRequested(DECISIONS, 2);
+		device.h.settle();
+		device.client.runAll();
+
+		List<Seen> sent = device.h.server.requests(DECISIONS);
+		assertEquals("the original decision_id, once more", sent.get(0).body, sent.get(1).body);
+		assertTrue(sent.get(1).body.contains(decision.decisionId()));
+		assertNotEquals(sent.get(0).authorization, sent.get(1).authorization);
+		assertEquals("no second slot read", 1, device.h.server.requests(SLOTS).size());
+		assertTrue(device.tracker.isRecording());
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10));
+		assertEquals("the same recording continues", 3, device.recorded().size());
 		device.assertNoGrandExchangeInteraction();
 	}
 

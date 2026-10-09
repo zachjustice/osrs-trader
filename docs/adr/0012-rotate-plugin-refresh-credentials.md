@@ -150,8 +150,11 @@ the session. Closing RuneLite during refresh must not discard recovery state.
 The Plugin refreshes before access expiry and checks expiry again before use
 and after sleep. Concurrent callers share one refresh operation within a
 process, with the filesystem lock coordinating processes. A 401 from the
-current access credential triggers at most one silent refresh before requiring
-Reconnect; a late 401 for a replaced credential cannot sign out its successor.
+current access credential triggers at most one immediate silent refresh; if
+the verified successor is refused too within a minute, personal traffic pauses
+with the saved credential kept and the next check waits a growing, bounded
+backoff, because neither `invalid_grant` nor an identity mismatch has occurred.
+A late 401 for a replaced credential cannot sign out its successor.
 Successful recovery does not blindly replay personal writes: retries follow
 each operation's existing idempotency contract.
 

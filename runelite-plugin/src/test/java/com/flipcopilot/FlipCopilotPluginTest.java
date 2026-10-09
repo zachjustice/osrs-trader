@@ -297,6 +297,20 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void anInPlaceRenewalKeepsTheBindingAndAStartupResumeHasNone()
+	{
+		String connected = FlipCopilotPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", null));
+		for (SessionView.Phase phase : new SessionView.Phase[]{SessionView.Phase.RESUMING, SessionView.Phase.UNREACHABLE})
+		{
+			assertEquals("a renewal keeps the Account's numbers on screen", connected,
+				FlipCopilotPlugin.bindingOf(SessionViews.renewing(phase, SessionView.Outcome.NONE)));
+			assertNull("a startup resume binds nothing yet",
+				FlipCopilotPlugin.bindingOf(SessionViews.of(phase, SessionView.Outcome.NONE)));
+		}
+	}
+
+	@Test
 	public void bindingIsNullWhenNoAccountIsBoundAndLocalWhenThereIsNoOrigin()
 	{
 		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
