@@ -76,6 +76,10 @@ public class OfferTracker
 	private volatile PartitionedOfferEvidence authenticatedEvidence;
 	private volatile String[] connectedPartition;
 	private volatile String[] recordingPartition;
+	// True from the character login the connected Account's binding refused until
+	// anything that ends that login (a game logout, a disconnect, another identity).
+	// The Sidebar and every personal request read it from other threads.
+	private volatile boolean characterMismatch;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
 	// The login's slot read, cancelled by anything that ends that login's
@@ -163,6 +167,7 @@ public class OfferTracker
 			return false;
 		}
 		recordingPartition = null;
+		characterMismatch = false;
 		connectedPartition = new String[]{origin, userId, deviceId};
 		cancelSlotRead();
 		deliverEvidence();
@@ -206,6 +211,7 @@ public class OfferTracker
 	{
 		connectedPartition = null;
 		recordingPartition = null;
+		characterMismatch = false;
 		cancelSlotRead();
 	}
 
@@ -219,6 +225,7 @@ public class OfferTracker
 	{
 		cancelSlotRead();
 		reconciliation = null;
+		characterMismatch = false;
 		if (authenticatedEvidence == null || connectedPartition == null)
 		{
 			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
@@ -238,8 +245,12 @@ public class OfferTracker
 			}
 			else
 			{
+				// Nothing of this login is recorded, and nothing recorded under
+				// the refused partition stays in memory for the Sidebar.
+				characterMismatch = authenticatedEvidence.mismatch();
 				log.info("Authenticated Offer evidence not started: character known={}, mismatch={}",
-					character != null && !character.trim().isEmpty(), authenticatedEvidence.mismatch());
+					character != null && !character.trim().isEmpty(), characterMismatch);
+				refreshHoldings();
 			}
 		}
 		catch (IOException | IllegalArgumentException e)
@@ -338,6 +349,7 @@ public class OfferTracker
 		cancelSlotRead();
 		reconciliation = null;
 		recordingPartition = null;
+		characterMismatch = false;
 		authenticatedEvidence.logout();
 		refreshHoldings();
 	}
@@ -365,9 +377,15 @@ public class OfferTracker
 		}
 	}
 
+	/**
+	 * True while the character in the game is not the one the connected Account
+	 * records on this installation: the login was refused, so nothing of it is
+	 * recorded and the plugin makes no personal request. Cleared by a game logout,
+	 * a disconnect or a newly connected identity. Safe to call from any thread.
+	 */
 	public boolean characterMismatch()
 	{
-		return authenticatedEvidence != null && authenticatedEvidence.mismatch();
+		return characterMismatch;
 	}
 
 	Path authenticatedOutboxPath()

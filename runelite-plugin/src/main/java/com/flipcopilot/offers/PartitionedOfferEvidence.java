@@ -50,7 +50,8 @@ import net.runelite.api.GrandExchangeOfferState;
  * evidence to another character. Delivery remains separate: a connected
  * original Account and Linked device can read, checkpoint and drain its
  * already queued evidence under that binding. The old key still opens the
- * partition. Explicit rebinding is #206's. {@code OfferTrackerTest} pins
+ * partition. There is no rebinding: another character records only under
+ * another Account, through Log out and Connect. {@code OfferTrackerTest} pins
  * this.
  *
  * <p>{@link #select} and {@link Partition} are the exception to the client

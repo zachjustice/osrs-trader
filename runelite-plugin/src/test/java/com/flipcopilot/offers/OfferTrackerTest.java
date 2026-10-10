@@ -303,6 +303,56 @@ public class OfferTrackerTest
 		assertTrue(tracker.characterMismatch());
 	}
 
+	@Test
+	public void aMismatchEndsWithTheGameLogoutADisconnectOrAnotherIdentity() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		tracker.characterLogout();
+		assertFalse(tracker.characterMismatch());
+
+		login(tracker, "Character B");
+		assertTrue(tracker.characterMismatch());
+		assertFalse(tracker.isRecording());
+		// A renewal of the same identity is not a new one: the pause stays.
+		assertFalse(tracker.connected("https://example.com", "account-a", "device-a"));
+		assertTrue(tracker.characterMismatch());
+
+		// Logging out of the Account leaves nothing to be unlinked from.
+		tracker.disconnected();
+		assertFalse(tracker.characterMismatch());
+
+		// Another Account has no binding here yet, so the character binds to it.
+		assertTrue(tracker.connected("https://example.com", "account-b", "device-b"));
+		login(tracker, "Character B");
+		assertFalse(tracker.characterMismatch());
+		assertTrue(tracker.isRecording());
+
+		// The Account bound to the other character pauses it again, until the next game logout.
+		tracker.disconnected();
+		assertTrue(tracker.connected("https://example.com", "account-a", "device-a"));
+		login(tracker, "Character B");
+		assertTrue(tracker.characterMismatch());
+		tracker.characterLogout();
+		assertFalse(tracker.characterMismatch());
+	}
+
+	@Test
+	public void aMismatchedLoginHoldsNoPriceFromTheBoundCharacter() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A", offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+
+		tracker.characterLogout();
+		login(tracker, "Character B");
+
+		assertNull(tracker.heldBuyPrice(554));
+	}
+
 	/** Every file under {@code root}, by relative path, with its bytes: the store as it stands on disk. */
 	private static java.util.Map<String, String> storeContents(Path root) throws IOException
 	{

@@ -515,7 +515,27 @@ binding). Rules a change must keep:
   does not migrate, relabel or assign the old evidence to another character.
   Normal delivery remains separate: the original Account and Linked device can
   read, checkpoint and drain its already queued evidence under that binding.
-  Rebinding is a later, explicit workflow (#206).
+  There is no rebinding: the first character to record under an Account on an
+  installation is its character (a local digest, never sent), and the only way
+  to record another is Log out and Connect the Account for that character.
+- A mismatch (`OfferTracker.characterMismatch()`, set by the refused login and
+  cleared by a game logout, a disconnect or a newly connected identity) pauses
+  everything personal for the connected Account (#206). `FlipCopilotPlugin.personalAllowed()`
+  is the one gate: `currentLiveContext()` (so every Recommendation poll and
+  Quote, including the in-game highlighters' through `QuoteCache`),
+  `reportDecision`, `fetchFlipStats` and the `LastBuyPriceCache` source all
+  ask it, and a slot read only ever starts from a recording login. A newly
+  connected identity is also held (`characterUnchecked`) until the client
+  thread has run `recordIfInGame`, so a Connect made in the game cannot send
+  a request for a character it has not checked. The Sidebar drops the shortlist,
+  Quotes, last buys, Stats and slot count (`applyCharacterCheck`, which bumps
+  the session generation and resets the Portfolio and Quotes so a reply asked
+  before the change is dropped), then shows "This character isn't linked to
+  *Account*. Log out and connect the Account for this character." There is no
+  picker or rebind control. Delivery of the bound partition's queued evidence
+  goes on. A world hop changes none of this. The check that passes asks again
+  for what the pause held back. `CharacterChangeTest` drives the real plugin
+  wiring through these cases.
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.
   An occupied slot continues the furthest-progressed compatible listed Offer,

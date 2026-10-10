@@ -106,7 +106,7 @@ public class FlipCopilotPanel extends PluginPanel
 	private boolean quoteUnreachable;
 	private boolean portfolioUnreachable;
 	private final JLabel decisionNotice = new JLabel();
-	private final JLabel characterNotice = new JLabel("OFFER RECORDING PAUSED: DIFFERENT CHARACTER");
+	private final JLabel characterNotice = new JLabel();
 	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
 	private final JLabel unresolvedNotice = new JLabel();
 
@@ -303,7 +303,8 @@ public class FlipCopilotPanel extends PluginPanel
 		column.add(buildOfflineNotice());
 		characterNotice.setFont(PanelTheme.EYEBROW);
 		characterNotice.setForeground(PanelTheme.LOSS);
-		characterNotice.setToolTipText(PanelTheme.tooltip("This Account is bound to another local character profile. Offer recording has stopped."));
+		characterNotice.setToolTipText(PanelTheme.tooltip("This Account records one character only. "
+			+ "The plugin records nothing and asks for no advice until the matching Account connects."));
 		characterNotice.setVisible(false);
 		column.add(row(characterNotice));
 		unresolvedNotice.setFont(PanelTheme.EYEBROW);
@@ -851,10 +852,27 @@ public class FlipCopilotPanel extends PluginPanel
 		setBody(messageCard);
 	}
 
-	/** A persistent notice while the connected Account's character binding does not match. */
-	public void showCharacterMismatch(boolean mismatch)
+	/**
+	 * A persistent notice while the character in the game is not the one the
+	 * connected Account records. {@code account} is the Account's display name;
+	 * null hides the notice. There is no control here: Log out and Connect on the
+	 * connection card is the only way to change Account.
+	 */
+	public void showCharacterMismatch(@Nullable String account)
 	{
-		characterNotice.setVisible(mismatch);
+		if (account != null)
+		{
+			characterNotice.setText(wrapped("This character isn't linked to <i>" + ConnectionCard.escape(account)
+				+ "</i>. Log out and connect the Account for this character."));
+		}
+		characterNotice.setVisible(account != null);
+	}
+
+	/** Shown instead of a candidate while the character in the game is not the connected Account's. */
+	public void showCharacterNotLinked()
+	{
+		setConnected(true);
+		showMessage("Character not linked", "Nothing is recorded and no advice is asked for until the matching Account connects.");
 	}
 
 	/**
