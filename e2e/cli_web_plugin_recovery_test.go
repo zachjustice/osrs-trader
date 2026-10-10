@@ -93,14 +93,14 @@ func TestWebPluginRecoversALostRefreshAcrossServerRestarts(t *testing.T) {
 	refreshRows := journalCount(t, w, `SELECT count(*) FROM plugin_refresh_tokens`)
 
 	proc.Stop()
-	clock.Set(t, 60*60)
+	clock.Set(t, 30*60)
 	proc = w.StartWeb(t, env)
 	recovered := mustRefreshWithID(t, proc, connected.RefreshToken, pending)
 	if recovered.AccessToken != lost.AccessToken || recovered.RefreshToken != lost.RefreshToken || recovered.Scope != lost.Scope {
 		t.Fatal("the retry after a server restart did not recover the same pair")
 	}
-	if recovered.ExpiresIn != 11*60*60 {
-		t.Errorf("recovered expires_in = %d, want the remaining 11 hours: recovery never extends access", recovered.ExpiresIn)
+	if recovered.ExpiresIn != 30*60 {
+		t.Errorf("recovered expires_in = %d, want the remaining 30 minutes: recovery never extends access", recovered.ExpiresIn)
 	}
 	status, me := meAsPluginE2E(t, proc, recovered.AccessToken)
 	if status != http.StatusOK || pluginDeviceIDFromMe(t, me) != device {
@@ -119,10 +119,10 @@ func TestWebPluginRecoversALostRefreshAcrossServerRestarts(t *testing.T) {
 	assertJournalHasNoPlaintext(t, db, lost.AccessToken, lost.RefreshToken, connected.RefreshToken, pending)
 	db.Close()
 
-	// Past the 12-hour access lifetime the answer carries the refresh
+	// Past the one-hour access lifetime the answer carries the refresh
 	// credential alone; the Plugin rotates it again before /api/me.
 	proc.Stop()
-	clock.Set(t, 13*60*60)
+	clock.Set(t, 2*60*60)
 	proc = w.StartWeb(t, env)
 	status, body, _ := refreshWithID(t, proc, connected.RefreshToken, pending)
 	if status != http.StatusOK {

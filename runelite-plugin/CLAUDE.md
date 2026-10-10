@@ -204,7 +204,7 @@ server's response type together.
 
 **Browser authorization.** `auth/BrowserAuthorization` is the RuneLite half
 of Authorization Code + S256 PKCE for the public client
-`flip-runelite` (12-hour access; the server half is `GET /api/auth/authorize`
+`flip-runelite` (one-hour access; the server half is `GET /api/auth/authorize`
 and `POST /api/auth/token`).
 `connect(origin)` binds one ephemeral numeric-loopback listener (`127.0.0.1`,
 then `[::1]`; never a wildcard), opens the authorization URL through

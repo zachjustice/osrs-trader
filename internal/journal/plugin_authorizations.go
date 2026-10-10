@@ -34,7 +34,7 @@ const (
 	pluginRequestTTL   = int64(30 * 60 * 1000)
 	pluginCodeTTL      = int64(2 * 60 * 1000)
 
-	pluginAccessTTL = int64(12 * 60 * 60 * 1000)
+	pluginAccessTTL = int64(60 * 60 * 1000)
 	// pluginRefreshIdleTTL and pluginSessionAbsoluteTTL are ADR 0012's
 	// product choices: a session ends 30 days after its last rotation and
 	// 90 days after Browser approval, whichever is first. expires_at_ms on

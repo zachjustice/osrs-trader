@@ -211,8 +211,8 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 	if issued.AccessToken == "" || issued.AccessToken == code {
 		t.Errorf("access_token = %q, want a fresh credential distinct from the code", issued.AccessToken)
 	}
-	if issued.TokenType != "Bearer" || issued.ExpiresIn != 43200 {
-		t.Errorf("token_type/expires_in = %q/%d, want Bearer/43200", issued.TokenType, issued.ExpiresIn)
+	if issued.TokenType != "Bearer" || issued.ExpiresIn != 3600 {
+		t.Errorf("token_type/expires_in = %q/%d, want Bearer/3600", issued.TokenType, issued.ExpiresIn)
 	}
 	if issued.Scope != "recommendations:read trades:read offers:write decisions:write" {
 		t.Errorf("scope = %q, want the granted scope", issued.Scope)
@@ -247,15 +247,15 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The session is the refresh family: its idle deadline is 30 days out,
-	// while the access credential keeps its 12-hour lifetime.
+	// while the access credential lasts one hour.
 	if owner != previewOwnerA || deviceID == "" || expiresAtMs-createdAtMs != 30*24*60*60*1000 {
 		t.Errorf("session = owner %q device %q lifetime %dms, want the approving Account and 30 days",
 			owner, deviceID, expiresAtMs-createdAtMs)
 	}
 	var accessLifetimeMs int64
 	if err := db.QueryRow(`SELECT expires_at_ms - created_at_ms FROM plugin_access_tokens`).Scan(&accessLifetimeMs); err != nil ||
-		accessLifetimeMs != 12*60*60*1000 {
-		t.Errorf("access lifetime = %dms, %v; want 12 hours", accessLifetimeMs, err)
+		accessLifetimeMs != 60*60*1000 {
+		t.Errorf("access lifetime = %dms, %v; want one hour", accessLifetimeMs, err)
 	}
 
 	// The audit event: its own type, a coarse outcome, and allowlisted

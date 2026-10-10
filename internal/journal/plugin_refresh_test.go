@@ -31,8 +31,6 @@ func connectedPluginSession(t *testing.T, j *Journal, nowMs int64) IssuedPluginS
 	return issued
 }
 
-// A new Plugin opts into short access on Connect. An installed memory-only
-// client keeps its original access lifetime, including after a refresh.
 func newRequestID(t *testing.T) string {
 	t.Helper()
 	raw := make([]byte, auth.RefreshRequestIDBytes)
@@ -93,9 +91,9 @@ func TestExchangeIssuesARefreshCredentialInsideTheSession(t *testing.T) {
 	if got, want := issued.Session.ExpiresAtMs, 1_000+30*testDayMs; got != want {
 		t.Errorf("session idle deadline = %d, want 30 days after approval (%d)", got, want)
 	}
-	// The access lifetime is unchanged by this ticket: 12 hours.
-	if got, want := issued.AccessExpiresAtMs, 1_000+12*testHourMs; got != want {
-		t.Errorf("access expiry = %d, want 12 hours (%d)", got, want)
+	// Access lasts one hour.
+	if got, want := issued.AccessExpiresAtMs, 1_000+testHourMs; got != want {
+		t.Errorf("access expiry = %d, want one hour (%d)", got, want)
 	}
 	if n := refreshRows(t, j, `SELECT count(*) FROM plugin_refresh_tokens WHERE token_hash = ? AND session_id = ? AND consumed_at_ms IS NULL`,
 		string(issued.RefreshToken.Hash()), issued.Session.ID); n != 1 {
@@ -126,8 +124,8 @@ func TestRefreshRotatesWithinTheSameFamily(t *testing.T) {
 	if got, want := second.Session.ExpiresAtMs, now+30*testDayMs; got != want {
 		t.Errorf("idle deadline = %d, want now + 30 days (%d)", got, want)
 	}
-	if got, want := second.AccessExpiresAtMs, now+12*testHourMs; got != want {
-		t.Errorf("access expiry = %d, want now + 12 hours (%d)", got, want)
+	if got, want := second.AccessExpiresAtMs, now+testHourMs; got != want {
+		t.Errorf("access expiry = %d, want now + one hour (%d)", got, want)
 	}
 	if n := refreshRows(t, j, `SELECT count(*) FROM plugin_sessions`); n != 1 {
 		t.Errorf("plugin_sessions = %d after refresh, want the one family", n)

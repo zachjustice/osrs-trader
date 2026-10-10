@@ -100,8 +100,8 @@ func TestTokenExchangeReturnsTheExactClosedCredentialShape(t *testing.T) {
 	if got.TokenType != "Bearer" {
 		t.Errorf("token_type = %q, want Bearer", got.TokenType)
 	}
-	if got.ExpiresIn != 43200 {
-		t.Errorf("expires_in = %d, want 43200 (12 hours)", got.ExpiresIn)
+	if got.ExpiresIn != 3600 {
+		t.Errorf("expires_in = %d, want 3600 (one hour)", got.ExpiresIn)
 	}
 	if got.Scope != journal.PluginDefaultScope {
 		t.Errorf("scope = %q, want the granted scope %q", got.Scope, journal.PluginDefaultScope)

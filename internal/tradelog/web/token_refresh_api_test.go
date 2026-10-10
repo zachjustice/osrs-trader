@@ -82,8 +82,8 @@ func TestTokenExchangeAlsoIssuesARefreshCredential(t *testing.T) {
 	if issued.RefreshToken == "" || issued.RefreshToken == issued.AccessToken {
 		t.Fatalf("exchange refresh_token = %q, want a credential distinct from the access token", issued.RefreshToken)
 	}
-	if issued.ExpiresIn != 43200 {
-		t.Errorf("expires_in = %d, want the unchanged 12-hour access lifetime", issued.ExpiresIn)
+	if issued.ExpiresIn != 3600 {
+		t.Errorf("expires_in = %d, want one-hour access", issued.ExpiresIn)
 	}
 }
 
@@ -107,8 +107,8 @@ func TestRefreshGrantRotatesWithinTheSamePluginIdentity(t *testing.T) {
 		second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
 		t.Fatal("refresh did not return a fresh access and refresh credential")
 	}
-	if second.TokenType != "Bearer" || second.ExpiresIn != 43200 || second.Scope != first.Scope {
-		t.Errorf("refresh = %s/%d/%q, want Bearer, 12 hours and the session's scope %q",
+	if second.TokenType != "Bearer" || second.ExpiresIn != 3600 || second.Scope != first.Scope {
+		t.Errorf("refresh = %s/%d/%q, want Bearer, one hour and the session's scope %q",
 			second.TokenType, second.ExpiresIn, second.Scope, first.Scope)
 	}
 	body := rr.Body.String()
@@ -273,7 +273,7 @@ func TestRefreshGrantRetryRecoversTheSamePair(t *testing.T) {
 	}
 	lost := decode[tokenResponse](t, rr.Body.Bytes())
 
-	setNowMs(t, start+2*60*60*1000)
+	setNowMs(t, start+30*60*1000)
 	rr = postToken(t, s, refreshForm(first.RefreshToken, id).Encode(), nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("retry = %d: %s", rr.Code, rr.Body.String())
@@ -286,7 +286,7 @@ func TestRefreshGrantRetryRecoversTheSamePair(t *testing.T) {
 		t.Fatal("retry did not recover the same pair")
 	}
 	// The remaining lifetime is recalculated, never extended.
-	if want := lost.ExpiresIn - 2*60*60 + 1; recovered.ExpiresIn != want {
+	if want := lost.ExpiresIn - 30*60 + 1; recovered.ExpiresIn != want {
 		t.Errorf("recovered expires_in = %d, want the remaining %d", recovered.ExpiresIn, want)
 	}
 	if me := meWithBearer(t, s, recovered.AccessToken); me.Code != http.StatusOK {

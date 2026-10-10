@@ -150,7 +150,7 @@ enters only through the run-once `cmd/import-offer-history`.
   an older version for 24 hours after adding a newer one. A missing, removed or
   replaced version is a retryable 503, never `invalid_grant`. Deployment and
   rotation steps are in [`local-https-runelite.md`](local-https-runelite.md#3-configure-and-start-flip-web).
-- **Plugin access lasts 12 hours and renews by refresh.** The Plugin is the one
+- **Plugin access lasts one hour and renews by refresh.** The Plugin is the one
   public client `flip-runelite`. A reconnect creates a new 30-day idle, 90-day
   absolute family; a normal refresh moves only the idle deadline. An
   interrupted committed refresh can recover for at most 24 hours. Neither

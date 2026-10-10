@@ -136,15 +136,15 @@ func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {
 	saved := connected.RefreshToken
 
 	proc.Stop()
-	clock.Set(t, 13*60*60) // past the 12-hour access lifetime
+	clock.Set(t, 2*60*60) // past the one-hour access lifetime
 	proc = w.StartWeb(t, env)
 
 	if status, _ := meAsPluginE2E(t, proc, connected.AccessToken); status != http.StatusUnauthorized {
 		t.Fatalf("the expired access credential still authenticates: %d", status)
 	}
 	refreshed := mustRefreshPlugin(t, proc, saved)
-	if refreshed.TokenType != "Bearer" || refreshed.ExpiresIn != 12*60*60 || refreshed.Scope != connected.Scope {
-		t.Errorf("refresh = %+v, want Bearer, 12 hours and the Connect scope", refreshed)
+	if refreshed.TokenType != "Bearer" || refreshed.ExpiresIn != 60*60 || refreshed.Scope != connected.Scope {
+		t.Errorf("refresh = %+v, want Bearer, one hour and the Connect scope", refreshed)
 	}
 	status, me = meAsPluginE2E(t, proc, refreshed.AccessToken)
 	if status != http.StatusOK {

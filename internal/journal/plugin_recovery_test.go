@@ -76,7 +76,7 @@ func TestRetryOfACommittedRefreshRecoversTheSamePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { restarted.Close() })
-	at := 2_000 + 3*testHourMs
+	at := 2_000 + testHourMs/2
 	recovered, err := refreshAt(restarted, first.RefreshToken, id, at)
 	if err != nil {
 		t.Fatalf("recovery: %v", err)
