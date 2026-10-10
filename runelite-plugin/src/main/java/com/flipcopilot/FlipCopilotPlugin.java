@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -311,6 +312,7 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile boolean characterUnchecked = true;
 	private final Object characterCheckLock = new Object();
 	private long characterCheckGeneration;
+	private long pendingCharacterRetry = -1;
 	// The Account the Sidebar says the character is not linked to; null while it
 	// is, or none is connected. The Sidebar's card and notice follow it. EDT-only.
 	private String unlinkedAccount;
@@ -1450,6 +1452,7 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		boolean mismatch;
 		boolean verified;
+		boolean retry;
 		synchronized (characterCheckLock)
 		{
 			if (check != characterCheckGeneration)
@@ -1459,6 +1462,38 @@ public class FlipCopilotPlugin extends Plugin
 			mismatch = offerTracker.characterMismatch();
 			verified = offerTracker.characterVerified();
 			characterUnchecked = !verified;
+			retry = offerTracker.bindingBusy() && pendingCharacterRetry != check;
+			if (retry)
+			{
+				pendingCharacterRetry = check;
+			}
+		}
+		if (retry)
+		{
+			// A lock held by another RuneLite must never park the client thread.
+			// The callback and the check itself both reject a replaced login.
+			ScheduledExecutorService executor = evidenceExecutor;
+			if (executor != null)
+			{
+				try
+				{
+					executor.schedule(() -> clientThread.invokeLater(() -> {
+						synchronized (characterCheckLock)
+						{
+							if (check != characterCheckGeneration)
+							{
+								return;
+							}
+							pendingCharacterRetry = -1;
+						}
+						recordIfInGame(check);
+					}), 250, TimeUnit.MILLISECONDS);
+				}
+				catch (RejectedExecutionException ignored)
+				{
+					// Shutdown has ended this check.
+				}
+			}
 		}
 		if (mismatch || verified)
 		{

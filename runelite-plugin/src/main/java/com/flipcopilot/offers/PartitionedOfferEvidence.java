@@ -6,6 +6,7 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -22,7 +23,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntFunction;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
@@ -72,7 +72,6 @@ final class PartitionedOfferEvidence
 	private static final String MARKER_FILE = "character-binding.json";
 	private static final String ACCOUNT_MARKER_FILE = "account-character-binding.json";
 	private static final String ACCOUNT_LOCK_FILE = "account-character-binding.lock";
-	private static final Map<Path, Object> ACCOUNT_LOCKS = new ConcurrentHashMap<>();
 	private static final String OUTBOX_FILE = "offer-observations.outbox.jsonl";
 	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
 	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
@@ -96,6 +95,11 @@ final class PartitionedOfferEvidence
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
 	private boolean mismatch;
+
+	/** A second client is still deciding this Account's character; retry later. */
+	static final class BindingBusyException extends IOException
+	{
+	}
 
 	PartitionedOfferEvidence(Path root, IntFunction<String> itemName)
 	{
@@ -209,14 +213,26 @@ final class PartitionedOfferEvidence
 	{
 		Path accountMarker = root.resolve(digest(binding.origin + "\n" + binding.userId))
 			.resolve(ACCOUNT_MARKER_FILE);
-		// The JVM monitor prevents overlapping locks in one process. The file lock
-		// serializes other processes and survives atomic marker replacement.
+		// The stable file lock serializes processes and survives atomic marker replacement.
+		// A busy lock must leave the client thread free to retry later.
 		createDirectoryDurably(accountMarker.getParent());
 		Path lockPath = accountMarker.getParent().toRealPath().resolve(ACCOUNT_LOCK_FILE);
-		synchronized (ACCOUNT_LOCKS.computeIfAbsent(lockPath, ignored -> new Object()))
+		try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE))
 		{
-			try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-				FileLock ignored = channel.lock())
+			FileLock lock;
+			try
+			{
+				lock = channel.tryLock();
+			}
+			catch (OverlappingFileLockException e)
+			{
+				lock = null;
+			}
+			if (lock == null)
+			{
+				throw new BindingBusyException();
+			}
+			try (FileLock ignored = lock)
 			{
 				if (Files.exists(marker))
 				{

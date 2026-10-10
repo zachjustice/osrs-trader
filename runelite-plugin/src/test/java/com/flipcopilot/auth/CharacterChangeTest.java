@@ -27,20 +27,27 @@ import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -86,6 +93,7 @@ public class CharacterChangeTest
 	private OfferTracker tracker;
 	private Path root;
 	private ScheduledExecutorService sessionExecutor;
+	private ScheduledExecutorService evidenceExecutor;
 	private int fed;
 
 	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A);
@@ -96,8 +104,8 @@ public class CharacterChangeTest
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
 	private int slotReads;
-	private boolean holdClientChecks;
-	private final List<Runnable> clientChecks = new ArrayList<>();
+	private volatile boolean holdClientChecks;
+	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
 
 	@Before
 	public void setUp() throws Exception
@@ -110,6 +118,7 @@ public class CharacterChangeTest
 		h.start();
 		root = temp.getRoot().toPath().resolve("authenticated");
 		sessionExecutor = Executors.newSingleThreadScheduledExecutor();
+		evidenceExecutor = Executors.newSingleThreadScheduledExecutor();
 
 		Client client = (Client) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Client.class },
 			(proxy, method, args) -> {
@@ -167,6 +176,7 @@ public class CharacterChangeTest
 		set("offerTracker", tracker);
 		set("pluginSession", h.session);
 		set("sessionExecutor", sessionExecutor);
+		set("evidenceExecutor", evidenceExecutor);
 		set("apiClient", countingApi());
 		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
@@ -181,6 +191,7 @@ public class CharacterChangeTest
 	public void tearDown()
 	{
 		sessionExecutor.shutdownNow();
+		evidenceExecutor.shutdownNow();
 		h.close();
 	}
 
@@ -374,6 +385,68 @@ public class CharacterChangeTest
 		assertEquals("the next login reconciles the slots again", readsBefore + 1, slotReads);
 		assertFalse(noticeShown());
 		assertEquals("advice is asked for once the game has been read", 1, count("recommendations"));
+	}
+
+	@Test
+	public void anotherProcessHoldingTheAccountLockDoesNotFreezeLoginAndRecordingRetries() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		gameLogout();
+		Path lock;
+		try (Stream<Path> files = Files.walk(root))
+		{
+			lock = files.filter(path -> path.getFileName().toString().equals("account-character-binding.lock"))
+				.findFirst().orElseThrow(AssertionError::new);
+		}
+		Path java = Paths.get(System.getProperty("java.home"), "bin", "java");
+		Process holder = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
+			AccountBindingLockHolder.class.getName(), lock.toString()).redirectErrorStream(true).start();
+		ExecutorService client = Executors.newSingleThreadExecutor();
+		try
+		{
+			BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
+			assertEquals("LOCKED", output.readLine());
+			Future<?> login = client.submit(() -> {
+				try
+				{
+					logIn(CHARACTER_A);
+				}
+				catch (Exception e)
+				{
+					throw new AssertionError(e);
+				}
+			});
+			login.get(2, TimeUnit.SECONDS);
+			assertFalse("binding stays closed during contention", tracker.characterVerified());
+			assertFalse("a busy lock is not a character mismatch", tracker.characterMismatch());
+			assertEquals(0, count("recommendations"));
+			holdClientChecks = true;
+			holder.getOutputStream().close();
+			assertTrue(holder.waitFor(5, TimeUnit.SECONDS));
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+			while (clientChecks.isEmpty() && System.nanoTime() < deadline)
+			{
+				Thread.sleep(20);
+			}
+			assertFalse("retry returns through the client-thread callback", clientChecks.isEmpty());
+			assertFalse("recording waits for that callback", tracker.isRecording());
+			Runnable oldRetry = clientChecks.get(0);
+			holdClientChecks = false;
+			runClientChecks();
+			assertTrue("recording resumes without another login", tracker.isRecording());
+			deliverEmptySlots();
+			offerArrives(0, GrandExchangeOfferState.BUYING, 554);
+			assertTrue(storeContents(root).keySet().stream()
+				.anyMatch(path -> path.endsWith("offer-observations.outbox.jsonl")));
+			gameLogout();
+			oldRetry.run();
+			assertFalse("a callback from the old login cannot restart recording", tracker.isRecording());
+		}
+		finally
+		{
+			holder.destroyForcibly();
+			client.shutdownNow();
+		}
 	}
 
 	@Test
@@ -724,8 +797,12 @@ public class CharacterChangeTest
 
 	private void runClientChecks()
 	{
-		List<Runnable> ready = new ArrayList<>(clientChecks);
-		clientChecks.clear();
+		List<Runnable> ready;
+		synchronized (clientChecks)
+		{
+			ready = new ArrayList<>(clientChecks);
+			clientChecks.clear();
+		}
 		for (Runnable task : ready) task.run();
 	}
 

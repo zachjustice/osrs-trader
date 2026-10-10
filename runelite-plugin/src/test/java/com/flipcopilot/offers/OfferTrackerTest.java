@@ -704,17 +704,26 @@ public class OfferTrackerTest
 				Future<Boolean> a = clients.submit(() -> {
 					ready.countDown();
 					start.await();
-					return first.login("Character A");
+					return loginOrBusy(first, "Character A");
 				});
 				Future<Boolean> b = clients.submit(() -> {
 					ready.countDown();
 					start.await();
-					return second.login("Character B");
+					return loginOrBusy(second, "Character B");
 				});
 				assertTrue(ready.await(5, TimeUnit.SECONDS));
 				start.countDown();
-				boolean boundA = a.get(10, TimeUnit.SECONDS);
-				boolean boundB = b.get(10, TimeUnit.SECONDS);
+				Boolean boundA = a.get(10, TimeUnit.SECONDS);
+				Boolean boundB = b.get(10, TimeUnit.SECONDS);
+				// A nonblocking loser retries after both first attempts have released the lock.
+				if (boundA == null)
+				{
+					boundA = first.login("Character A");
+				}
+				if (boundB == null)
+				{
+					boundB = second.login("Character B");
+				}
 				assertTrue("exactly one character may bind the Account", boundA ^ boundB);
 				assertTrue("the other client's login is a mismatch", boundA ? second.mismatch() : first.mismatch());
 				try (java.util.stream.Stream<Path> files = Files.walk(root))
@@ -727,6 +736,18 @@ public class OfferTrackerTest
 		finally
 		{
 			clients.shutdownNow();
+		}
+	}
+
+	private static Boolean loginOrBusy(PartitionedOfferEvidence evidence, String character) throws IOException
+	{
+		try
+		{
+			return evidence.login(character);
+		}
+		catch (PartitionedOfferEvidence.BindingBusyException e)
+		{
+			return null;
 		}
 	}
 

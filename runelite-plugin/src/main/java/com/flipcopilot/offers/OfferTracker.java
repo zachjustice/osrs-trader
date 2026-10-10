@@ -83,6 +83,8 @@ public class OfferTracker
 	private volatile boolean characterMismatch;
 	// Only a completed, successful binding check permits personal traffic.
 	private volatile boolean characterVerified;
+	// A busy Account lock is temporary; the Plugin retries while this login is current.
+	private volatile boolean bindingBusy;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
 	// The login's slot read, cancelled by anything that ends that login's
@@ -109,6 +111,7 @@ public class OfferTracker
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
 		characterVerified = false;
 		characterMismatch = false;
+		bindingBusy = false;
 		heldBuyPrices = Map.of();
 	}
 
@@ -174,6 +177,7 @@ public class OfferTracker
 		recordingPartition = null;
 		characterMismatch = false;
 		characterVerified = false;
+		bindingBusy = false;
 		connectedPartition = new String[]{origin, userId, deviceId};
 		cancelSlotRead();
 		deliverEvidence();
@@ -219,6 +223,7 @@ public class OfferTracker
 		recordingPartition = null;
 		characterMismatch = false;
 		characterVerified = false;
+		bindingBusy = false;
 		cancelSlotRead();
 	}
 
@@ -234,6 +239,7 @@ public class OfferTracker
 		reconciliation = null;
 		characterMismatch = false;
 		characterVerified = false;
+		bindingBusy = false;
 		if (authenticatedEvidence == null || connectedPartition == null)
 		{
 			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
@@ -261,6 +267,13 @@ public class OfferTracker
 					character != null && !character.trim().isEmpty(), characterMismatch);
 				refreshHoldings();
 			}
+		}
+		catch (PartitionedOfferEvidence.BindingBusyException e)
+		{
+			authenticatedEvidence.logout();
+			recordingPartition = null;
+			bindingBusy = true;
+			refreshHoldings();
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
@@ -360,6 +373,7 @@ public class OfferTracker
 		recordingPartition = null;
 		characterMismatch = false;
 		characterVerified = false;
+		bindingBusy = false;
 		authenticatedEvidence.logout();
 		refreshHoldings();
 	}
@@ -402,6 +416,12 @@ public class OfferTracker
 	public boolean characterVerified()
 	{
 		return characterVerified;
+	}
+
+	/** True when the Account marker lock was busy during this login. */
+	public boolean bindingBusy()
+	{
+		return bindingBusy;
 	}
 
 	Path authenticatedOutboxPath()
