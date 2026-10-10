@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
 
@@ -173,9 +174,15 @@ type orderOutcome struct {
 	Unresolved map[string]string
 }
 
-func deliverInOrder(t *testing.T, batches []deliveryBatch, order []int) orderOutcome {
+func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, order []int) orderOutcome {
 	t.Helper()
-	f := newMergeFixture(t)
+	// Reuse the schema and authenticated devices, but start every permutation
+	// with an empty offer history. Deleting all Offers also cascades their
+	// Observations, including unresolved evidence and retry identities. Each
+	// batch still runs and commits through the production merge transaction.
+	if _, err := f.j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice'`); err != nil {
+		t.Fatalf("clear offer history: %v", err)
+	}
 	for _, idx := range order {
 		b := batches[idx]
 		w := f.a
@@ -270,7 +277,8 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 		orders = append(orders, keepAdoptionOrder(batches, rng.Perm(len(batches))))
 	}
 
-	want := deliverInOrder(t, batches, orders[0])
+	f := newMergeFixture(t)
+	want := deliverInOrder(t, f, batches, orders[0])
 
 	// Pin the natural order's result itself, so agreement is agreement on
 	// the right answer.
@@ -310,11 +318,24 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 		t.Fatalf("unresolved = %v", want.Unresolved)
 	}
 
-	for _, order := range orders[1:] {
-		got := deliverInOrder(t, batches, order)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("order %v diverged:\n got %s\nwant %s", order, describe(got), describe(want))
-		}
+	// Two independent file-backed journals let hosted runners use both CPUs
+	// without creating a database (and retaining its pool) for every order.
+	// Each worker resets only its own history; all permutations and production
+	// transaction boundaries are retained. Respect a single-CPU environment and
+	// testing's -parallel limit rather than starting unbounded goroutines.
+	workers := min(2, runtime.GOMAXPROCS(0))
+	for worker := range workers {
+		t.Run(fmt.Sprintf("worker-%d", worker), func(t *testing.T) {
+			t.Parallel()
+			f := newMergeFixture(t)
+			for idx := worker + 1; idx < len(orders); idx += workers {
+				order := orders[idx]
+				got := deliverInOrder(t, f, batches, order)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("order %v diverged:\n got %s\nwant %s", order, describe(got), describe(want))
+				}
+			}
+		})
 	}
 }
 
