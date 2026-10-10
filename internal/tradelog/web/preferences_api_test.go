@@ -9,12 +9,12 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
 
 const (
@@ -47,7 +47,7 @@ func preferencesServer(t *testing.T) (*Server, *bytes.Buffer) {
 	cfg.DefaultTradeHorizonMinutes = 15
 	var logs bytes.Buffer
 	s := mustNewServer(t, Config{
-		JournalPath: filepath.Join(t.TempDir(), "journal.db"),
+		JournalPath: journaltest.Fresh(t, createFreshJournal),
 		Cfg:         &cfg,
 		Logger:      log.New(&logs, "", 0),
 	})

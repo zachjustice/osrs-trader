@@ -114,6 +114,33 @@ jobs:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
         run: go test ./...
 
+  go-race:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # checkptr is off: it doubles the CPU of the transpiled SQLite driver and
+      # checks no unsafe code of ours. The race detector stays on.
+      - name: Race tests
+        shell: bash
+        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 5m ./internal/... ./cmd/... | tee race.json
+
+      - name: Upload race results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: race-results
+          path: race.json
+
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -172,6 +199,14 @@ jobs:
 
       - name: Build and test
         run: ./gradlew build
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runelite-plugin-test-report
+          path: runelite-plugin/build/reports/tests
+          retention-days: 7
 
   scripts:
     needs: changes
