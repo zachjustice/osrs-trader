@@ -65,9 +65,9 @@ type openOptions struct {
 	templateExplicit bool
 }
 
-// WithPreferencesTemplate sets the deployment template that Bootstrap and
-// Register copy into each new Account's row, and that the v15 upgrade gives
-// every Account that predates it. Without it a journal uses
+// WithPreferencesTemplate sets the deployment template that Register copies
+// into each new Account's row, and that the v15 upgrade gives every Account
+// that predates it. Without it a journal uses
 // preferences.FallbackTemplate. The template is taken by copy; changing it
 // later (or opening another Journal with a different one) affects only
 // Accounts created afterward. A template that breaks the stored rules makes

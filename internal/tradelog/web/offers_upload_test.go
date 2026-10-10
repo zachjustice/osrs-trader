@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
@@ -307,6 +310,13 @@ func TestOfferUploadAccountBudgetIsSharedAcrossDevices(t *testing.T) {
 	const owner = auth.UserID("99999999-9999-4999-8999-999999999999")
 	seedCredential(t, s.journalPath, owner, "account-budget@example.com", authTestPassword, "active", true)
 	client := loginAs(t, s, "account-budget@example.com")
+
+	// The production bucket refills one token a second, so a slow runner
+	// could earn a 61st upload mid-test. Keep its burst and stop the refill
+	// mattering: the test is about the burst being shared, not the rate.
+	slowRefill := uploadAccountLimiterConfig
+	slowRefill.Rate = rate.Every(time.Hour)
+	s.limits.uploadAccount = ratelimit.NewRegistry(slowRefill)
 
 	admitted, refused := 0, 0
 	for d := 0; d < 17 && refused == 0; d++ {

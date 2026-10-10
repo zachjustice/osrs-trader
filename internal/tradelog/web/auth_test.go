@@ -22,9 +22,9 @@ import (
 const authTestPassword = "correct horse battery staple 42"
 
 // seedCredential inserts a users row plus a real Argon2id password_credentials
-// row directly (bypassing bootstrap, which mints at most one Account), so
-// login tests can exercise every status/verification combination against a
-// server that never needed to authenticate to create its own fixtures.
+// row directly (bypassing registration), so login tests can exercise every
+// status/verification combination against a server that never needed to
+// authenticate to create its own fixtures.
 func seedCredential(t *testing.T, journalPath string, userID auth.UserID, email, password, status string, verified bool) {
 	t.Helper()
 	hash, err := auth.HashPassword([]byte(password))

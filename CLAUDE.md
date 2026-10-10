@@ -46,6 +46,8 @@ refused at startup rather than ignored; there is no unauthenticated mode.
   loudly. Strategy constants live in their owning packages.
 - **Model changes stay auditable** through `evaluate.Evaluate` and `flip explain`.
 - **Package doc comments** record invariants and intentional divergences.
+- **Comments explain why** the code is as it is, for a reader who never saw
+  the PR; the case for a change belongs in the PR body.
 - **Contracts:** frozen numeric fixtures, the Plugin DTO goldens, and the
   authorize page fixtures change only deliberately (regenerate with `-update`).
   CLI output or filter changes need e2e coverage; API changes need regenerated

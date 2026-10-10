@@ -4,12 +4,12 @@ package accounts
 // POST /api/auth/register (issue #77) accepts, and in what order it is
 // turned into something internal/journal can durably write.
 //
-// It is deliberately TWO steps rather than one PrepareBootstrap-shaped
-// call, and the split is where the Argon2id cost sits relative to the abuse
-// budget. ValidateRegistration applies every shared policy and costs
-// nothing; the caller then takes its send budget keyed by the normalized
-// address the validation produced, and only a request that cleared that
-// budget reaches Prepare, which hashes. One combined call would make every
+// It is deliberately TWO steps rather than one validate-and-hash call, and
+// the split is where the Argon2id cost sits relative to the abuse budget.
+// ValidateRegistration applies every shared policy and costs nothing; the
+// caller then takes its send budget keyed by the normalized address the
+// validation produced, and only a request that cleared that budget reaches
+// Prepare, which hashes. One combined call would make every
 // refused submission pay tens of milliseconds and 64 MiB before the limiter
 // ever looked at it -- an amplifier, not a policy.
 //
@@ -61,15 +61,15 @@ type ValidatedRegistration struct {
 // RegistrationWrite is one pending Account, already validated, normalized,
 // hashed and minted, ready for internal/journal to write.
 //
-// Like BootstrapWrite it carries NO PASSWORD BYTES: the storage layer handed
-// one of these has nothing left to hash, so the Argon2id cost cannot end up
-// inside the transaction that holds SQLite's write lock.
+// It carries NO PASSWORD BYTES: the storage layer handed one of these has
+// nothing left to hash, so the Argon2id cost cannot end up inside the
+// transaction that holds SQLite's write lock.
 //
-// It carries no security-event identifier either, unlike BootstrapWrite. A
-// registration commits one of two different events depending on state only
-// the transaction can observe -- a new Account was created, or an existing
-// pending one was sent a fresh verification -- so the id is minted beside
-// the event that is actually written rather than guessed here.
+// It carries no security-event identifier either. A registration commits one
+// of two different events depending on state only the transaction can
+// observe -- a new Account was created, or an existing pending one was sent
+// a fresh verification -- so the id is minted beside the event that is
+// actually written rather than guessed here.
 type RegistrationWrite struct {
 	UserID      auth.UserID
 	Email       auth.NormalizedEmail
@@ -100,11 +100,10 @@ var ErrRegistrationTimeOutOfRange = errors.New("accounts: registration time must
 // copies of their bounds: api.md step 04 states each rule once for every
 // endpoint that applies it, so registration enforcing its own numbers would
 // be the place they drift. Notably the display-name rule is
-// ValidateProfileDisplayName's 1-80 characters rather than
-// MaxDisplayNameBytes, because a person registering through the API is
-// choosing the same self-service label PUT /api/me/profile lets them change
-// afterwards -- it would be strange for the name they registered with to be
-// one the profile endpoint then refuses.
+// ValidateProfileDisplayName's 1-80 characters, because a person
+// registering through the API is choosing the same self-service label
+// PUT /api/me/profile lets them change afterwards -- it would be strange for
+// the name they registered with to be one the profile endpoint then refuses.
 //
 // The password is neither trimmed, case-folded, nor re-encoded. Surrounding
 // spaces are content (api.md step 04: "permit spaces/paste, and are not

@@ -2,9 +2,7 @@ package harness
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,24 +183,13 @@ func formatNow(now float64) string {
 // = this workdir, and env = Workdir.Env(apiBase, now). apiBase and now may
 // be "" / 0 if the case under test doesn't need the fake wiki or a frozen
 // clock (e.g. `flip explain --help`); pass real values for anything that talks
-// to the wiki or cares about wall-clock-derived output.
+// to the wiki or cares about wall-clock-derived output. Standard input is an
+// immediately-closed pipe, never the developer's terminal, which would hang
+// the suite.
 func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string) Result {
 	t.Helper()
-	return w.RunStdin(t, nil, apiBase, now, args...)
-}
-
-// RunStdin is Run with standard input attached to stdin's bytes (nil means
-// no input at all, i.e. an immediately-closed pipe -- not the developer's
-// terminal, which would hang the suite).
-//
-// This is the seam for a command that must NOT take a value on the command
-// line: `flip accounts bootstrap` reads its password from standard input
-// precisely so it never reaches argv, and a harness that could only pass
-// arguments would have had to defeat that property to test it.
-func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float64, args ...string) Result {
-	t.Helper()
 	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
-	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Stdin = bytes.NewReader(nil)
 	return result(t, cmd, cmd.Run(), stdout, stderr)
 }
 
@@ -284,8 +271,7 @@ func replaceEnv(env []string, key, value string) []string {
 
 // command builds the exec.Cmd one invocation runs, with cwd and env already
 // pointed at this workdir's sandbox and its output captured, and with the
-// default owner supplied for owner-scoped subcommands. Callers attach
-// standard input and then either Run (RunStdin) or Start (StartStdinPipe) it.
+// default owner supplied for owner-scoped subcommands.
 func (w *Workdir) command(t *testing.T, apiBase string, now float64, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	owned := withDefaultOwner(args)
@@ -338,64 +324,6 @@ func result(t *testing.T, cmd *exec.Cmd, err error, stdout, stderr *bytes.Buffer
 		Stderr:   StripANSI(stderr.String()),
 		ExitCode: exitCode,
 	}
-}
-
-// Process is a flip invocation that is still running, with its standard
-// input still open. It lets tests release several invocations onto the same
-// database at once.
-type Process struct {
-	t      *testing.T
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bytes.Buffer
-	stderr *bytes.Buffer
-}
-
-// StartStdinPipe starts flip with a writable standard input and returns
-// before it finishes. A command that reads standard input to end-of-input
-// blocks until CloseStdin, which is what makes it observable while alive --
-// and what lets a test line several invocations up and release them together.
-func (w *Workdir) StartStdinPipe(t *testing.T, apiBase string, now float64, args ...string) *Process {
-	t.Helper()
-	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %v: %v", cmd.Args, err)
-	}
-	p := &Process{t: t, cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}
-	t.Cleanup(func() {
-		stdin.Close()
-		_ = cmd.Wait()
-	})
-	return p
-}
-
-// Write sends bytes to the running process's standard input WITHOUT closing
-// it, so a process reading to end-of-input stays blocked.
-func (p *Process) Write(b []byte) {
-	p.t.Helper()
-	if _, err := p.stdin.Write(b); err != nil {
-		p.t.Fatalf("write stdin: %v", err)
-	}
-}
-
-// CloseStdin closes standard input, releasing a command that is reading to
-// end-of-input.
-func (p *Process) CloseStdin() {
-	p.t.Helper()
-	if err := p.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-		p.t.Fatalf("close stdin: %v", err)
-	}
-}
-
-// Wait blocks until the process exits and returns what it produced. The
-// t.Cleanup StartStdinPipe registered makes a second Wait harmless.
-func (p *Process) Wait() Result {
-	p.t.Helper()
-	return result(p.t, p.cmd, p.cmd.Wait(), p.stdout, p.stderr)
 }
 
 // RunTimed is Run but also returns how long the invocation took -- useful

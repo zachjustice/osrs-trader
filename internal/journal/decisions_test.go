@@ -226,22 +226,29 @@ func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
 	if _, err := j.db.Exec("DELETE FROM recommendations WHERE user_id = 'u1' AND recommendation_id = ?", runID); err != nil {
 		t.Fatalf("clear the run row: %v", err)
 	}
-	go func() {
-		time.Sleep(30 * time.Millisecond)
+	// The run row lands during InsertDecision's first wait, as it does when
+	// the scheduler's journal write trails its publish by a few milliseconds.
+	pauses := 0
+	restore := pauseForDecisionRun
+	t.Cleanup(func() { pauseForDecisionRun = restore })
+	pauseForDecisionRun = func(d time.Duration) {
+		pauses++
+		if pauses != 1 {
+			return
+		}
 		if _, err := j.db.Exec(
 			`INSERT INTO recommendations (recommendation_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
 			 VALUES (?, 'u1', 1000, 'recommendation', 'sha', 6, '{}')`, runID,
 		); err != nil {
-			t.Errorf("background run insert: %v", err)
+			t.Errorf("late run insert: %v", err)
 		}
-	}()
+	}
 
-	start := time.Now()
 	if err := u.InsertDecision(mkDecision(runID, 554, "accept")); err != nil {
 		t.Fatalf("InsertDecision should have waited for the racing run row to land, got: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
-		t.Errorf("InsertDecision returned in %v without ever waiting; the run row was seeded 30ms late on purpose", elapsed)
+	if pauses != 1 {
+		t.Errorf("InsertDecision paused %d times, want exactly 1: it must wait for the missing run row, then stop once it lands", pauses)
 	}
 }
 
@@ -252,9 +259,22 @@ func TestInsertDecisionGivesUpWhenRunNeverAppears(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
+	pauses := 0
+	restore := pauseForDecisionRun
+	t.Cleanup(func() { pauseForDecisionRun = restore })
+	pauseForDecisionRun = func(d time.Duration) {
+		pauses++
+		if d != decisionRunWaitInterval {
+			t.Errorf("paused %v, want %v", d, decisionRunWaitInterval)
+		}
+	}
+
 	err := u.InsertDecision(mkDecision(999999, 554, "skip"))
 	if !errors.Is(err, ErrRecommendationNotFound) {
 		t.Fatalf("expected ErrRecommendationNotFound for a run that never appears, got: %v", err)
+	}
+	if want := decisionRunWaitAttempts - 1; pauses != want {
+		t.Errorf("InsertDecision paused %d times before giving up, want the bounded %d", pauses, want)
 	}
 
 	decisions, allErr := u.AllDecisions()

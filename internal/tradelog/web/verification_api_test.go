@@ -586,9 +586,8 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 }
 
 // TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse is criterion
-// 8's redemption half: the administrator `flip accounts bootstrap` created
-// proves its address through the same route, with the same token, and gains
-// nothing from its role.
+// 8's redemption half: a pending administrator proves its address through
+// the same route, with the same token, and gains nothing from its role.
 func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 	s, sink := registrationServer(t)
 	const adminEmail = "operator@example.com"
@@ -664,9 +663,10 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"an expired link", func(t *testing.T) string {
 			token := registerAndToken(t, s, sink, "verify-expired@example.com", "Expired")
 			db := openJournalFile(t, s.journalPath)
-			if _, err := db.Exec(`UPDATE account_actions SET expires_at_ms = ?
-				WHERE user_id = (SELECT user_id FROM users WHERE email_key = 'verify-expired@example.com')`,
-				time.Now().UnixMilli()-1); err != nil {
+			// Age both timestamps so creation precedes expiry even when
+			// registration finishes within the same millisecond it started.
+			if _, err := db.Exec(`UPDATE account_actions SET created_at_ms = 1000, expires_at_ms = 2000
+				WHERE user_id = (SELECT user_id FROM users WHERE email_key = 'verify-expired@example.com')`); err != nil {
 				t.Fatalf("age the action: %v", err)
 			}
 			return token

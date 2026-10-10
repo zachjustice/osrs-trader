@@ -259,54 +259,6 @@ func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 	}
 }
 
-// TestWebPreferencesBootstrapCopiesTheOperatorTemplate creates the
-// administrator through the real `flip accounts bootstrap` under one
-// configuration, then changes that configuration before the server starts:
-// the Account keeps the values it was created with, and only
-// available_horizons follows the server's current tier list.
-func TestWebPreferencesBootstrapCopiesTheOperatorTemplate(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	members := false
-	minProfit := int64(1234)
-	margin := 0.02
-	def := 60
-	w.WriteConfig(t, harness.Config{
-		Members: &members, MinProfitPerSlot: &minProfit, MinNetMargin: &margin,
-		TradeHorizonMinutes: []int{30, 60}, DefaultTradeHorizonMinutes: &def,
-		BlacklistIDs: []int{4151, 2, 4151},
-	})
-	res := w.RunStdin(t, []byte(loginFixturePassword), "", bootstrapNow,
-		"accounts", "bootstrap", "--email", "admin-prefs@example.com", "--display-name", "Admin", "--password-stdin")
-	if res.ExitCode != 0 {
-		t.Fatalf("bootstrap exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	out := parseBootstrapOutput(t, res)
-	// Bootstrap creates a pending administrator; verify it so a Browser can
-	// read, exactly as completing email verification would.
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms = 1, status = 'active' WHERE user_id = ?`, out.UserID); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	// A later template: a different configuration in every trading value.
-	members, minProfit, margin, def = true, 999, 0.5, 120
-	w.WriteConfig(t, harness.Config{
-		Members: &members, MinProfitPerSlot: &minProfit, MinNetMargin: &margin,
-		TradeHorizonMinutes: []int{120, 480}, DefaultTradeHorizonMinutes: &def,
-	})
-
-	proc := w.StartWeb(t, nil)
-	resp, raw := getPreferences(t, loggedInClient(t, proc, "admin-prefs@example.com"), proc.BaseURL, "", "")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET = %d: %s", resp.StatusCode, raw)
-	}
-	want := `{"default_horizon_minutes":60,"members":false,"blacklist_ids":[4151,2],"min_profit_per_slot":1234,"min_net_margin":0.02,"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":1,"updated_at_ms":1787273002000,"available_horizons":[120,480]}`
-	if got := strings.TrimSpace(raw); got != want {
-		t.Errorf("body =\n%s\nwant\n%s", got, want)
-	}
-}
-
 // TestWebRefusesAConfigurationThatCannotSeedPreferences: a template no
 // preferences row could hold fails closed before a port is bound.
 func TestWebRefusesAConfigurationThatCannotSeedPreferences(t *testing.T) {

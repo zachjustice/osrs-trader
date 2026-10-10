@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"testing"
 
 	// Pinned in go.mod at v0.55.0: a golang.org/x project module,
 	// BSD-3-Clause license (the same terms as the Go standard library),
@@ -73,6 +74,22 @@ var passwordProfiles = []passwordProfile{
 	},
 }
 
+// activePasswordProfiles is selected once for the binary. Tests in this package
+// may temporarily replace it with passwordProfiles to exercise production costs.
+var activePasswordProfiles = func() []passwordProfile {
+	if !testing.Testing() {
+		return passwordProfiles
+	}
+	profiles := append([]passwordProfile(nil), passwordProfiles...)
+	for i := range profiles {
+		// Preserve the profile order, salt/key lengths, and distinct dummy
+		// salts, but keep Argon2's memory traffic small under the race detector.
+		profiles[i].params.MemoryKiB = 8 * uint32(i+1)
+		profiles[i].params.Iterations = 1
+	}
+	return profiles
+}()
+
 // MaxPasswordBytes bounds candidate password input to HashPassword and
 // VerifyPassword. Argon2id's cost is independent of input length, but an
 // unbounded input still means unbounded allocation and preprocessing work.
@@ -127,7 +144,7 @@ func hashPasswordWithProfile(password []byte, profileIndex int) (EncodedHash, er
 	if len(password) > MaxPasswordBytes {
 		return "", &PasswordTooLargeError{Bytes: len(password)}
 	}
-	if profileIndex < 0 || profileIndex >= len(passwordProfiles) {
+	if profileIndex < 0 || profileIndex >= len(activePasswordProfiles) {
 		return "", fmt.Errorf("auth: internal password profile index %d is invalid", profileIndex)
 	}
 	release, err := acquireHashSlot()
@@ -136,7 +153,7 @@ func hashPasswordWithProfile(password []byte, profileIndex int) (EncodedHash, er
 	}
 	defer release()
 
-	p := passwordProfiles[profileIndex].params
+	p := activePasswordProfiles[profileIndex].params
 	salt := make([]byte, p.SaltLength)
 	if _, err := readRandom(salt); err != nil {
 		return "", &PasswordSaltError{}
@@ -205,7 +222,7 @@ func decode(h EncodedHash) (int, []byte, []byte, error) {
 		SaltLength:  uint32(len(salt)),
 		KeyLength:   uint32(len(key)),
 	}
-	for i, profile := range passwordProfiles {
+	for i, profile := range activePasswordProfiles {
 		if params == profile.params {
 			return i, salt, key, nil
 		}
@@ -254,7 +271,7 @@ func VerifyPassword(password []byte, stored *EncodedHash) (VerifyResult, error) 
 	defer release()
 
 	matched := 0
-	for i, profile := range passwordProfiles {
+	for i, profile := range activePasswordProfiles {
 		salt, expected := profile.dummySalt, profile.dummyKey
 		isStoredProfile := i == storedProfile
 		if isStoredProfile {

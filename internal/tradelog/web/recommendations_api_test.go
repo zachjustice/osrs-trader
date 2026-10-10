@@ -16,7 +16,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -200,7 +200,7 @@ func newRecFixture(t *testing.T) *recFixture {
 	market := &recMarket{}
 	var logs bytes.Buffer
 	s := mustNewServer(t, Config{
-		JournalPath: filepath.Join(t.TempDir(), "journal.db"),
+		JournalPath: journaltest.Fresh(t, createFreshJournal),
 		Cfg:         &cfg,
 		Market:      market,
 		Logger:      log.New(&logs, "", 0),

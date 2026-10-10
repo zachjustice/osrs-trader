@@ -185,8 +185,8 @@ var lifecycleEventTypes = map[LifecycleEventType]bool{
 var ErrUnknownLifecycleEvent = errors.New("journal: unknown account lifecycle event type")
 
 // lifecycleMetadata IS the allowlist for a lifecycle event's
-// security_events.metadata_json, in the same way bootstrapMetadata is for
-// the bootstrap event: a closed struct whose only field is filled from the
+// security_events.metadata_json, in the same way registrationMetadata is for
+// the registration events: a closed struct whose only field is filled from the
 // registry rather than from a caller, so "never raw request bodies, email,
 // credentials, IPs, or cookies" (schema.md step 01) holds by construction
 // and not by review.
@@ -207,7 +207,7 @@ type lifecycleMetadata struct {
 // are a different event with a different actor, and will say so explicitly
 // rather than reusing this.
 //
-// request_id stays NULL, exactly as the bootstrap event's does. Nothing in
+// request_id stays NULL, exactly as the registration events' does. Nothing in
 // this build correlates a durable write with an HTTP request, and inventing
 // a value for the column would assert a correlation that does not exist.
 func recordLifecycleEvent(

@@ -184,7 +184,7 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 	}
 	defer conn.Close()
 
-	// BEGIN IMMEDIATE, matching Accounts.writeBootstrap: the capacity count
+	// BEGIN IMMEDIATE, as withImmediateTx uses: the capacity count
 	// below must be read under the write lock, or two concurrent logins for
 	// the same Account can both count 19 and both insert a 20th.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {

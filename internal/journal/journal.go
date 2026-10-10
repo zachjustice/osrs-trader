@@ -960,12 +960,9 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 // makes the very first physical connection -- the one Conn() opens inside
 // initialize() -- the one place in this package a busy timeout does not protect.
 //
-// Independent `flip` processes do open this file at the same moment; several
-// concurrent `flip accounts bootstrap` invocations racing to create a fresh
-// journal is the case that found this. Waiting the contention out here is
-// what keeps that race resolvable by the bootstrap transaction (where one
-// contender wins and the rest are told the journal is already bootstrapped)
-// instead of surfacing a raw driver lock error to an operator.
+// Independent `flip` processes do open this file at the same moment, racing
+// to create a fresh journal. Waiting the contention out here keeps that race
+// from surfacing a raw driver lock error to an operator.
 const (
 	openBusyTimeout    = 5 * time.Second
 	openBusyRetryDelay = 25 * time.Millisecond

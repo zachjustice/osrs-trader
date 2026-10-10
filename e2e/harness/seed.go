@@ -790,7 +790,7 @@ func SeedAccountActionsRows(t *testing.T, db *sql.DB, actions []AccountAction) {
 // User is one journal.db `users` row (step 01 of
 // plans/userlogin/contracts/schema.md), seeded directly at the DB level so
 // CLI tests over `flip accounts list` exercise the read path independent
-// of any bootstrap/write command.
+// of any write path.
 type User struct {
 	UserID      string
 	Email       string

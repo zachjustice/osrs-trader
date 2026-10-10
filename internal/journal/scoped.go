@@ -97,7 +97,7 @@ func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *
 	if account == nil {
 		j.Close()
 		return nil, nil, fmt.Errorf(
-			"no account %s exists in %s. List the accounts with `flip accounts list`, or create the first one with `flip accounts bootstrap`.",
+			"no account %s exists in %s. List the accounts with `flip accounts list`.",
 			userID, journalPath)
 	}
 	u, err := j.ForUser(account.UserID)

@@ -30,21 +30,31 @@ func template(minProfit int64) preferences.Preferences {
 	return p
 }
 
-func TestBootstrapCreatesTheVersionOneRowFromTheTemplate(t *testing.T) {
+// registerAccount creates one Account through registration at nowMS and
+// returns its id.
+func registerAccount(t *testing.T, j *Journal, nowMS int64) auth.UserID {
+	t.Helper()
+	write := registrationWrite(t, "operator@example.com", "Operator", nowMS)
+	res, err := j.Accounts().Register(context.Background(), write)
+	if err != nil || res.Outcome != RegistrationCreated {
+		t.Fatalf("register: %v %v", res.Outcome, err)
+	}
+	return write.UserID
+}
+
+func TestRegistrationCreatesTheVersionOneRowFromTheTemplate(t *testing.T) {
 	j, err := Open(filepath.Join(t.TempDir(), "journal.db"), WithPreferencesTemplate(template(777)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	res, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
+	const nowMS = 1_700_000_000_000
+	userID := registerAccount(t, j, nowMS)
+	got, err := prefsFor(t, j, string(userID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := prefsFor(t, j, string(res.UserID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Version != 1 || got.UpdatedAtMS != validBootstrapRequest().NowMS {
+	if got.Version != 1 || got.UpdatedAtMS != nowMS {
 		t.Errorf("version/updated = %d/%d", got.Version, got.UpdatedAtMS)
 	}
 	if got.MinProfitPerSlot != 777 || len(got.BlacklistIDs) != 2 || got.BlacklistIDs[0] != 4151 || got.BlacklistIDs[1] != 2 {
@@ -93,10 +103,6 @@ func TestRegistrationCreatesAnIndependentCopyOfTheTemplateAtItsOwnTime(t *testin
 
 func TestAccountCreationLeavesNoAccountWhenThePreferenceRowCannotBeWritten(t *testing.T) {
 	for name, create := range map[string]func(*Journal) error{
-		"bootstrap": func(j *Journal) error {
-			_, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
-			return err
-		},
 		"registration": func(j *Journal) error {
 			_, err := j.Accounts().Register(context.Background(), registrationWrite(t, "x@example.com", "X", 1))
 			return err
@@ -121,31 +127,9 @@ func TestAccountCreationLeavesNoAccountWhenThePreferenceRowCannotBeWritten(t *te
 	}
 }
 
-func TestBootstrapIsAtomicAroundThePreferenceRow(t *testing.T) {
-	j := newTestJournal(t)
-	bootstrapStageHook = func(s bootstrapStage) error {
-		if s == bootstrapStageAfterPrefs {
-			return errors.New("injected")
-		}
-		return nil
-	}
-	t.Cleanup(func() { bootstrapStageHook = nil })
-	if _, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest()); err == nil {
-		t.Fatal("want the injected failure")
-	}
-	for _, q := range []string{`SELECT count(*) FROM users`, `SELECT count(*) FROM user_preferences`} {
-		if n := countRegistrationRows(t, j, q); n != 0 {
-			t.Errorf("%s = %d, want 0", q, n)
-		}
-	}
-}
-
 func TestDeletingAnAccountRemovesItsPreferenceRow(t *testing.T) {
 	j := newTestJournal(t)
-	res, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
+	userID := registerAccount(t, j, 1)
 	// Every physical connection must enforce the cascade, not just one.
 	var conns []*sql.Conn
 	for i := 0; i < 3; i++ {
@@ -160,7 +144,7 @@ func TestDeletingAnAccountRemovesItsPreferenceRow(t *testing.T) {
 			t.Fatalf("connection %d foreign_keys = %d, %v", i, on, err)
 		}
 	}
-	if _, err := conns[2].ExecContext(context.Background(), `DELETE FROM users WHERE user_id = ?`, string(res.UserID)); err != nil {
+	if _, err := conns[2].ExecContext(context.Background(), `DELETE FROM users WHERE user_id = ?`, string(userID)); err != nil {
 		t.Fatal(err)
 	}
 	if n := countRegistrationRows(t, j, `SELECT count(*) FROM user_preferences`); n != 0 {
@@ -203,14 +187,11 @@ func TestReadFailsLoudlyOnCorruptStoredData(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newTestJournal(t)
-			res, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
-			if err != nil {
-				t.Fatal(err)
-			}
+			userID := registerAccount(t, j, 1)
 			if _, err := j.db.Exec(`UPDATE user_preferences SET ` + set); err != nil {
 				t.Fatal(err)
 			}
-			_, err = prefsFor(t, j, string(res.UserID))
+			_, err := prefsFor(t, j, string(userID))
 			var corrupt *CorruptPreferencesError
 			if !errors.As(err, &corrupt) {
 				t.Fatalf("err = %v, want *CorruptPreferencesError", err)
@@ -325,11 +306,7 @@ func TestReplaceComparesTheVersionAndIncrementsItOnEverySuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	a, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ua, err := j.ForUser(a.UserID)
+	ua, err := j.ForUser(registerAccount(t, j, 1))
 	if err != nil {
 		t.Fatal(err)
 	}

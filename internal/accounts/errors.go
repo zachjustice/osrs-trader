@@ -1,22 +1,6 @@
 package accounts
 
-import (
-	"errors"
-	"fmt"
-)
-
-// ErrAlreadyBootstrapped reports that this journal already has its one
-// initial administrator: bootstrap_state's singleton row is present, so the
-// caller's attempt changed nothing. It is the result both of a plain repeat
-// invocation and of losing a race to a concurrent contender -- the two are
-// deliberately indistinguishable, because the durable end state they leave
-// behind is identical and no caller should branch on which one happened.
-//
-// It is declared here, rather than beside the transaction in
-// internal/journal that returns it, because it is part of this aggregate's
-// vocabulary: `flip accounts bootstrap` branches on it to choose an exit
-// status, and that contract should not move every time storage does.
-var ErrAlreadyBootstrapped = errors.New("accounts: this journal already has its initial administrator")
+import "fmt"
 
 // InvalidDisplayNameReason is the closed set of reasons a display name is
 // rejected. Callers branch on these values rather than on error text.
@@ -35,24 +19,4 @@ type InvalidDisplayNameError struct {
 
 func (e *InvalidDisplayNameError) Error() string {
 	return fmt.Sprintf("accounts: invalid display name: %s", e.Reason)
-}
-
-// InvalidPasswordError reports that no password was supplied at all. Every
-// other password policy -- the size bound, the prohibition on rewriting
-// password bytes -- belongs to internal/auth and surfaces as its errors.
-// This package refuses only the empty credential, which would otherwise
-// create an administrator nobody can prove they are.
-type InvalidPasswordError struct{}
-
-func (e *InvalidPasswordError) Error() string {
-	return "accounts: password is empty"
-}
-
-// IdentifierGenerationError reports that the system could not obtain random
-// bytes for a new row identifier. It intentionally does not expose the
-// entropy source's error text.
-type IdentifierGenerationError struct{}
-
-func (e *IdentifierGenerationError) Error() string {
-	return "accounts: cannot generate identifier"
 }

@@ -160,10 +160,9 @@ var (
 	redeemActionStages = []actionStage{actionStageAfterConsume, actionStageAfterMutation}
 )
 
-// actionStageHook is a test seam at each boundary of the action writes,
-// mirroring bootstrapStageHook in accounts.go. It is nil in production;
-// returning an error from one stage proves the surrounding transaction rolls
-// every earlier statement back.
+// actionStageHook is a test seam at each boundary of the action writes. It
+// is nil in production; returning an error from one stage proves the
+// surrounding transaction rolls every earlier statement back.
 //
 // It is one mutable package-level variable, so a test that sets it must not
 // call t.Parallel and must restore it with t.Cleanup.
@@ -564,9 +563,8 @@ func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action
 // Hash is an already-encoded auth.EncodedHash because Argon2id at this
 // product's profile costs tens of milliseconds and 64 MiB, and holding
 // SQLite's write lock across that would turn every concurrent contender's
-// wait into a busy timeout -- the same reason accounts.PrepareBootstrap
-// hashes before the bootstrap transaction opens. The caller hashes first,
-// then redeems.
+// wait into a busy timeout -- the same reason registration hashes before its
+// transaction opens. The caller hashes first, then redeems.
 //
 // The write is an upsert because an Account may legitimately have no
 // credential row yet, and a reset that failed for that reason would be a

@@ -23,6 +23,20 @@ type accountsJSON struct {
 	Users []accountJSON `json:"users"`
 }
 
+// TestAccountsBootstrapRemoved: the one-time administrator bootstrap is gone,
+// so `flip accounts` no longer offers it and its flags are unknown.
+func TestAccountsBootstrapRemoved(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	help := w.RunRaw(t, "", 0, "accounts", "--help")
+	if help.ExitCode != 0 || strings.Contains(help.Stdout, "bootstrap") {
+		t.Fatalf("accounts help: exit=%d stdout=%q", help.ExitCode, help.Stdout)
+	}
+	result := w.RunRaw(t, "", 0, "accounts", "bootstrap", "--password-stdin")
+	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "unknown flag") {
+		t.Fatalf("removed bootstrap command: exit=%d stderr=%q", result.ExitCode, result.Stderr)
+	}
+}
+
 // TestAccountsListEmpty: `flip accounts list --json` against a journal with
 // no users must print {"users":[]}, not an error and not a null array.
 func TestAccountsListEmpty(t *testing.T) {
