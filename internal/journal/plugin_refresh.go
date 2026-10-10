@@ -88,12 +88,8 @@ func pluginIdleDeadline(createdAtMs, nowMs int64) int64 {
 }
 
 // pluginAccessDeadline keeps an access credential inside its session.
-func pluginAccessDeadline(nowMs, sessionExpiresAtMs int64, clientID string) int64 {
-	ttl := pluginAccessTTL
-	if clientID == PluginPersistentClientID {
-		ttl = pluginPersistentAccessTTL
-	}
-	return min(nowMs+ttl, sessionExpiresAtMs)
+func pluginAccessDeadline(nowMs, sessionExpiresAtMs int64) int64 {
+	return min(nowMs+pluginAccessTTL, sessionExpiresAtMs)
 }
 
 func insertPluginRefreshDigest(ctx context.Context, conn *sql.Conn, token auth.PluginRefreshToken, userID auth.UserID, sessionID string, nowMs int64) error {
@@ -175,7 +171,7 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 		var consumedRequestHash sql.NullString
 		var userID, status string
 		err := conn.QueryRowContext(ctx, `SELECT r.user_id, r.session_id, r.consumed_at_ms, r.consumed_request_hash,
-				s.device_id, s.client_id, s.scope, s.created_at_ms, s.expires_at_ms, s.revoked_at_ms,
+				s.device_id, s.scope, s.created_at_ms, s.expires_at_ms, s.revoked_at_ms,
 				d.revoked_at_ms, u.status, u.email_verified_at_ms
 			FROM plugin_refresh_tokens r
 			JOIN plugin_sessions s ON s.user_id = r.user_id AND s.session_id = r.session_id
@@ -183,7 +179,7 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 			JOIN users u ON u.user_id = r.user_id
 			WHERE r.token_hash = ?`, string(token.Hash())).Scan(
 			&userID, &s.ID, &consumedAt, &consumedRequestHash,
-			&s.DeviceID, &s.ClientID, &s.Scope, &s.CreatedAtMs, &s.ExpiresAtMs, &sessionRevokedAt,
+			&s.DeviceID, &s.Scope, &s.CreatedAtMs, &s.ExpiresAtMs, &sessionRevokedAt,
 			&deviceRevokedAt, &status, &verifiedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidPluginRefresh
@@ -270,7 +266,7 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 		if err := pluginCredentialWritten("refresh_session"); err != nil {
 			return err
 		}
-		accessExpiresAtMs := pluginAccessDeadline(req.NowMs, s.ExpiresAtMs, s.ClientID)
+		accessExpiresAtMs := pluginAccessDeadline(req.NowMs, s.ExpiresAtMs)
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
 			(token_hash, user_id, session_id, created_at_ms, expires_at_ms)
 			VALUES (?, ?, ?, ?, ?)`, string(access.Hash()), userID, s.ID, req.NowMs, accessExpiresAtMs); err != nil {

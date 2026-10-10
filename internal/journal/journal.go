@@ -171,7 +171,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -640,7 +640,6 @@ CREATE TABLE IF NOT EXISTS plugin_sessions (
     expires_at_ms   INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
     revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
     revoke_reason   TEXT CHECK (revoke_reason IS NULL OR revoked_at_ms IS NOT NULL),
-    client_id       TEXT NOT NULL DEFAULT 'flip-runelite' CHECK (client_id IN ('flip-runelite', 'flip-runelite-persistent')),
     UNIQUE (user_id, session_id),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 );
@@ -742,7 +741,7 @@ CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_session
 const pluginAuthorizationSchema = `
 CREATE TABLE IF NOT EXISTS plugin_authorizations (
     request_id           TEXT NOT NULL PRIMARY KEY,
-    client_id            TEXT NOT NULL CHECK (client_id IN ('flip-runelite', 'flip-runelite-persistent')),
+    client_id            TEXT NOT NULL CHECK (client_id = 'flip-runelite'),
     redirect_uri         TEXT NOT NULL,
     code_challenge       TEXT NOT NULL,
     scope                TEXT NOT NULL,

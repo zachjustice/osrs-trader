@@ -77,7 +77,7 @@ public class CompiledWebSessionTest
 		signal("saved", "");
 		await("restarted-1");
 
-		// The original access expired at one hour. A new Plugin process must
+		// The original access expired at twelve hours. A new Plugin process must
 		// resume through its saved refresh credential and the real token grant.
 		AtomicBoolean loseNextRefresh = new AtomicBoolean();
 		AtomicReference<AccessToken> committed = new AtomicReference<>();
@@ -85,10 +85,10 @@ public class CompiledWebSessionTest
 		String pendingId;
 		try (SessionHarness first = new SessionHarness(hintFile, origin, http))
 		{
-			first.clock.now = TimeUnit.HOURS.toMillis(1);
+			first.clock.now = TimeUnit.HOURS.toMillis(12);
 			first.start();
 			assertEquals(device, first.until(Phase.CONNECTED).deviceId());
-			assertEquals(Duration.ofSeconds(3540), first.scheduler.delays.get(first.scheduler.delays.size() - 1));
+			assertEquals(Duration.ofSeconds(43_140), first.scheduler.delays.get(first.scheduler.delays.size() - 1));
 			assertNotEquals(initial.refreshToken(), first.saved(origin).refreshToken());
 			personalTraffic(first);
 
@@ -129,7 +129,7 @@ public class CompiledWebSessionTest
 		}).build();
 		try (SessionHarness recovered = new SessionHarness(hintFile, origin, http))
 		{
-			recovered.clock.now = TimeUnit.HOURS.toMillis(2);
+			recovered.clock.now = TimeUnit.HOURS.toMillis(24);
 			recovered.start();
 			assertEquals(device, recovered.until(Phase.CONNECTED).deviceId());
 			assertEquals("restart retries the Plugin's durable operation", pendingId, retriedId.get());
@@ -158,7 +158,7 @@ public class CompiledWebSessionTest
 		http = loopbackClient();
 		try (SessionHarness next = new SessionHarness(hintFile, origin, http))
 		{
-			next.clock.now = TimeUnit.HOURS.toMillis(2);
+			next.clock.now = TimeUnit.HOURS.toMillis(24);
 			next.start();
 			assertNull(next.saved(origin));
 			next.connect();

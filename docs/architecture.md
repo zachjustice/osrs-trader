@@ -150,16 +150,11 @@ enters only through the run-once `cmd/import-offer-history`.
   an older version for 24 hours after adding a newer one. A missing, removed or
   replaced version is a retryable 503, never `invalid_grant`. Deployment and
   rotation steps are in [`local-https-runelite.md`](local-https-runelite.md#3-configure-and-start-flip-web).
-- **Plugin access compatibility is selected at Browser approval.** Installed
-  clients using `flip-runelite` retain 12-hour access, including when a newer
-  Plugin refreshes their saved family. New connections from the persistent
-  Plugin use `flip-runelite-persistent` and one-hour access. A reconnect
-  creates a new 30-day idle, 90-day absolute family; a normal refresh moves
-  only the idle deadline. An interrupted committed refresh can recover for
-  at most 24 hours. Neither retry nor recovery moves a deadline. Existing
-  pre-refresh sessions receive no refresh credential by migration and end at
-  their original expiry. Keep the legacy client ID available during rollout;
-  removing it requires a separate supported-upgrade decision.
+- **Plugin access lasts 12 hours and renews by refresh.** The Plugin is the one
+  public client `flip-runelite`. A reconnect creates a new 30-day idle, 90-day
+  absolute family; a normal refresh moves only the idle deadline. An
+  interrupted committed refresh can recover for at most 24 hours. Neither
+  retry nor recovery moves a deadline.
 - **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
 - **There is no unauthenticated mode.** The loopback local mode and its
   `FLIP_WEB_LOCAL_USER_ID` switch are gone: `flip web` serves only

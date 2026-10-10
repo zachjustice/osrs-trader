@@ -86,19 +86,19 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	signal("approved-1", "")
 	wait("saved")
 	proc.Stop()
-	clock.Set(t, 3600)
+	clock.Set(t, 12*3600)
 	proc = w.StartWebAt(t, addr, env)
 	signal("restarted-1", "")
 	if pending := strings.TrimSpace(wait("lost")); pending == "" {
 		t.Fatal("Plugin did not retain a pending refresh request ID")
 	}
 	proc.Stop()
-	clock.Set(t, 7200)
+	clock.Set(t, 24*3600)
 	proc = w.StartWebAt(t, addr, env)
 	signal("restarted-2", "")
 	loggedOut := strings.TrimSpace(wait("logged-out"))
 	form := refreshTokenForm(loggedOut, newE2ERefreshRequestID(t))
-	form.Set("client_id", "flip-runelite-persistent")
+	form.Set("client_id", "flip-runelite")
 	status, body, _ := exchangeToken(t, independentWebClient(t), proc.BaseURL, form)
 	assertInvalidGrant(t, status, body)
 	signal("revoked", "")
@@ -128,7 +128,7 @@ func approveCompiledPluginConnect(t *testing.T, proc *harness.WebProcess, browse
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened.Scheme+"://"+opened.Host != proc.BaseURL || opened.Path != "/api/auth/authorize" || opened.Query().Get("client_id") != "flip-runelite-persistent" {
+	if opened.Scheme+"://"+opened.Host != proc.BaseURL || opened.Path != "/api/auth/authorize" || opened.Query().Get("client_id") != "flip-runelite" {
 		t.Fatalf("unexpected Plugin authorization URL: %s", rawURL)
 	}
 	status, body := authorizeAt(t, browser, proc.BaseURL, opened.RawQuery)

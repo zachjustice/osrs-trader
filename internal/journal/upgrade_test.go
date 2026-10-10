@@ -448,6 +448,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	17: seedV17Rows,
 	18: seedV18Rows,
 	19: seedV19Rows,
+	20: seedV18Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -708,6 +709,11 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	var renames map[string]string
 	if from == 15 {
 		renames = map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
+	}
+	// v19 to v20 drops plugin_sessions.client_id, so the digest compares the
+	// columns that remain.
+	if from == 19 {
+		oldColumns["plugin_sessions"] = slices.DeleteFunc(oldColumns["plugin_sessions"], func(c string) bool { return c == "client_id" })
 	}
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)

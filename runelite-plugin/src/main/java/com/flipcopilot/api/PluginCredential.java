@@ -4,7 +4,7 @@ import okhttp3.HttpUrl;
 
 /**
  * What the authenticated transport needs to speak for one Linked device: the
- * deployment origin, the one-hour bearer access token, and the Linked device
+ * deployment origin, the bearer access token, and the Linked device
  * the token was minted for. Nothing here selects an Account -- the server
  * resolves that from the token on every request.
  *

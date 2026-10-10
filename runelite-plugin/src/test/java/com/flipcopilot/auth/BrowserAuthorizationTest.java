@@ -187,7 +187,7 @@ public class BrowserAuthorizationTest
 		assertTrue(url, url.startsWith(ORIGIN + "/api/auth/authorize?"));
 		Map<String, String> params = h.authorizationParams();
 		assertEquals("code", params.get("response_type"));
-		assertEquals("flip-runelite-persistent", params.get("client_id"));
+		assertEquals("flip-runelite", params.get("client_id"));
 		assertEquals("S256", params.get("code_challenge_method"));
 		assertEquals("Test PC", params.get("device_name"));
 		assertEquals(43, params.get("code_challenge").length());
