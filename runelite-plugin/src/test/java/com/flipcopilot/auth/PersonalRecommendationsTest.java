@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalRecommendations;
+import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
@@ -35,6 +36,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import javax.swing.SwingUtilities;
@@ -88,6 +90,7 @@ public class PersonalRecommendationsTest
 	private long generation = 1;
 	private long liveRevision;
 	private int horizon = 240;
+	private final AtomicBoolean characterAllowed = new AtomicBoolean(true);
 
 	@Before
 	public void setUp() throws Exception
@@ -134,7 +137,7 @@ public class PersonalRecommendationsTest
 				{
 					refusals.add(why);
 				}
-			});
+			}, characterAllowed::get);
 		baseline = h.scheduler.tasks.size();
 	}
 
@@ -198,6 +201,37 @@ public class PersonalRecommendationsTest
 	}
 
 	// --- retries ---------------------------------------------------------
+
+	@Test
+	public void queuedRetryDoesNotSendAfterCharacterPermissionCloses() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
+		untilNotice(1);
+		untilTimers(1);
+		characterAllowed.set(false);
+		fireRetry();
+		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
+	}
+
+	@Test
+	public void renewalDecisionWaitsForMatchingCharacterCheck() throws Exception
+	{
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		feed.decide(decision("character-check", 42));
+		h.storage.held = false;
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		characterAllowed.set(false);
+		feed.resumePending();
+		h.settle();
+		assertEquals(0, h.server.requests(DECISIONS).size());
+		characterAllowed.set(true);
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+		feed.resumePending();
+		h.untilRequested(DECISIONS, 1);
+	}
 
 	@Test
 	public void aTransportRetryReusesTheKeyAndBodyAndOnlyThatRetryDoes() throws Exception
@@ -754,6 +788,12 @@ public class PersonalRecommendationsTest
 			}
 		};
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		OfferTracker tracker = new OfferTracker(null, null);
+		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("cadence-evidence"));
+		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
+		tracker.characterLogin("Character A");
+		setPluginField(plugin, "offerTracker", tracker);
+		setPluginField(plugin, "characterUnchecked", false);
 		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
 			h.scheduler, new PersonalRecommendations.Context()
 			{

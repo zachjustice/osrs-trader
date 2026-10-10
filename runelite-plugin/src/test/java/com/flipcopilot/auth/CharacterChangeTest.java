@@ -21,6 +21,7 @@ import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.PersonalPortfolio;
+import com.flipcopilot.PersonalRecommendations;
 import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.ui.FlipCopilotPanel;
@@ -95,6 +96,8 @@ public class CharacterChangeTest
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
 	private int slotReads;
+	private boolean holdClientChecks;
+	private final List<Runnable> clientChecks = new ArrayList<>();
 
 	@Before
 	public void setUp() throws Exception
@@ -133,7 +136,8 @@ public class CharacterChangeTest
 			@Override
 			public void invokeLater(Runnable runnable)
 			{
-				runnable.run();
+				if (holdClientChecks) clientChecks.add(runnable);
+				else runnable.run();
 			}
 		};
 		tracker = new OfferTracker(client, null);
@@ -181,6 +185,130 @@ public class CharacterChangeTest
 	}
 
 	// --- the first binding, a genuine login, a world hop, a game logout ---------
+
+	@Test
+	public void restoredConnectionWaitsForItsCharacterCheckBeforeSending() throws Exception
+	{
+		holdClientChecks = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertFalse(tracker.characterVerified());
+		assertTrue(clientChecks.size() > 0);
+		call("fetchFlipStats");
+		askForAdvice();
+		assertEquals(List.of(), asked);
+		holdClientChecks = false;
+		runClientChecks();
+		flushEdt();
+		assertTrue(tracker.characterVerified());
+		assertTrue(count("recommendations") > 0);
+	}
+
+	@Test
+	public void missingCharacterAndUnreadableBindingKeepPersonalGateClosed() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		gameLogout();
+		logIn(-1);
+		asked.clear();
+		call("fetchFlipStats");
+		askForAdvice();
+		assertFalse(tracker.characterVerified());
+		assertEquals(List.of(), asked);
+
+		Path marker;
+		try (Stream<Path> files = Files.walk(root))
+		{
+			marker = files.filter(path -> path.getFileName().toString().equals("character-binding.json"))
+				.findFirst().orElseThrow(AssertionError::new);
+		}
+		Files.writeString(marker, "broken metadata");
+		gameLogout();
+		logIn(CHARACTER_A);
+		asked.clear();
+		call("fetchFlipStats");
+		askForAdvice();
+		assertFalse(tracker.characterVerified());
+		assertEquals(List.of(), asked);
+	}
+
+	@Test
+	public void olderClientCheckCannotOpenNewAccountsGate() throws Exception
+	{
+		holdClientChecks = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		List<Runnable> old = new ArrayList<>(clientChecks);
+		clientChecks.clear();
+		switchAccount(2, "Op Beta", DEVICE_B);
+		assertTrue(clientChecks.size() > 0);
+		for (Runnable task : old) task.run();
+		flushEdt();
+		assertFalse(tracker.characterVerified());
+		asked.clear();
+		call("fetchFlipStats");
+		assertEquals(List.of(), asked);
+		holdClientChecks = false;
+		runClientChecks();
+		flushEdt();
+		assertTrue(tracker.characterVerified());
+	}
+
+	@Test
+	public void olderEdtCheckCannotMarkTheNextAccountUnlinked() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		switchCharacter(CHARACTER_B);
+		assertTrue(noticeShown());
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
+			new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.connect();
+		h.approve("code-" + h.browser.opened.size());
+		SessionView view = h.until(v -> v.phase() == Phase.CONNECTED || v.phase() == Phase.DEVICE_CHANGED);
+		if (view.phase() == Phase.DEVICE_CHANGED)
+		{
+			h.session.acceptDeviceChange();
+			view = h.until(v -> v.phase() == Phase.CONNECTED && "Op Beta".equals(v.accountName()));
+		}
+		final SessionView next = view;
+		Method settle = FlipCopilotPlugin.class.getDeclaredMethod("settleCharacter", long.class);
+		settle.setAccessible(true);
+		Method sessionView = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
+		sessionView.setAccessible(true);
+		long oldCheck = (Long) get("characterCheckGeneration");
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				settle.invoke(plugin, oldCheck); // queues A's mismatch result on the EDT
+				sessionView.invoke(plugin, next); // B connects before that queued result runs
+			}
+			catch (ReflectiveOperationException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		flushEdt();
+		assertTrue(tracker.characterVerified());
+		assertFalse(noticeShown());
+	}
+
+	@Test
+	public void renewalDecisionWaitsWhileTrackerHasDetectedCharacterSwitch() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		feedViews();
+		((PersonalRecommendations) get("personal")).decide(new DecisionSubmission(
+			"00000000-0000-0000-0000-000000000001", 42, 555, DecisionSubmission.SKIP, 4, 7, 100, 2.5));
+		tracker.characterLogin("account:" + CHARACTER_B);
+		assertTrue(tracker.characterMismatch());
+		h.storage.held = false;
+		h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feedViews();
+		assertEquals("the renewed bearer cannot send before the Sidebar catches up", 0, count("decision"));
+	}
 
 	@Test
 	public void theFirstCharacterToRecordBindsTheAccountAndNothingRawLeavesTheMachine() throws Exception
@@ -564,6 +692,13 @@ public class CharacterChangeTest
 		gameLogout();
 		logIn(hash);
 		deliverEmptySlots();
+	}
+
+	private void runClientChecks()
+	{
+		List<Runnable> ready = new ArrayList<>(clientChecks);
+		clientChecks.clear();
+		for (Runnable task : ready) task.run();
 	}
 
 	private void gameLogout() throws Exception

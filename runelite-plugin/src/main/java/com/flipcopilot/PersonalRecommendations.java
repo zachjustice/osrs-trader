@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -104,6 +105,7 @@ public final class PersonalRecommendations
 	private final Scheduler scheduler;
 	private final Context context;
 	private final Listener listener;
+	private final BooleanSupplier personalAllowed;
 
 	/** Identifies the newest logical poll; ui-confined. */
 	private long pollSeq;
@@ -139,12 +141,19 @@ public final class PersonalRecommendations
 	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Context context, Listener listener)
 	{
+		this(api, session, ui, scheduler, context, listener, () -> true);
+	}
+
+	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
+		Context context, Listener listener, BooleanSupplier personalAllowed)
+	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.scheduler = scheduler;
 		this.context = context;
 		this.listener = listener;
+		this.personalAllowed = personalAllowed;
 	}
 
 	/**
@@ -220,6 +229,10 @@ public final class PersonalRecommendations
 	 */
 	public void resumePending()
 	{
+		if (!personalAllowed.getAsBoolean())
+		{
+			return;
+		}
 		SessionAuthorization current = session.authorization();
 		if (current == null || pendingRenewalDecisions.isEmpty())
 		{
@@ -257,6 +270,10 @@ public final class PersonalRecommendations
 
 	private void sendPoll(Poll poll, int attempt)
 	{
+		if (!personalAllowed.getAsBoolean())
+		{
+			return;
+		}
 		if (pollCoolingDown)
 		{
 			pendingPoll = () -> {
@@ -345,6 +362,10 @@ public final class PersonalRecommendations
 	private void sendDecision(SessionAuthorization auth, DecisionSubmission decision, long generation,
 		int horizonMinutes, int attempt)
 	{
+		if (!personalAllowed.getAsBoolean())
+		{
+			return;
+		}
 		if (!currentDecision(auth, generation, horizonMinutes))
 		{
 			return;

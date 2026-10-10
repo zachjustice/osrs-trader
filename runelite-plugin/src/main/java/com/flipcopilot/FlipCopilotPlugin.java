@@ -308,7 +308,9 @@ public class FlipCopilotPlugin extends Plugin
 	// personal request goes out, since a Connect made in the game could be for a
 	// character the Account does not record. Written on the client thread and
 	// the EDT, read by every request path.
-	private volatile boolean characterUnchecked;
+	private volatile boolean characterUnchecked = true;
+	private final Object characterCheckLock = new Object();
+	private long characterCheckGeneration;
 	// The Account the Sidebar says the character is not linked to; null while it
 	// is, or none is connected. The Sidebar's card and notice follow it. EDT-only.
 	private String unlinkedAccount;
@@ -911,7 +913,7 @@ public class FlipCopilotPlugin extends Plugin
 							: "The server refused this choice.");
 					}
 				}
-			});
+			}, this::personalAllowed);
 	}
 
 	/**
@@ -1003,7 +1005,7 @@ public class FlipCopilotPlugin extends Plugin
 						panel.clearPortfolioUnreachable();
 					}
 				}
-			});
+			}, this::personalAllowed);
 		lastBuyPriceCache.setPersonalSource(new LastBuyPriceCache.PersonalSource()
 		{
 			@Override
@@ -1064,7 +1066,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private boolean personalAllowed()
 	{
-		return !characterUnchecked && (offerTracker == null || !offerTracker.characterMismatch());
+		return !characterUnchecked && offerTracker != null && offerTracker.characterVerified();
 	}
 
 	/**
@@ -1131,11 +1133,28 @@ public class FlipCopilotPlugin extends Plugin
 	private void onSessionView(SessionView view)
 	{
 		panel.showSession(view);
-		if (offerTracker.sessionChanged(view))
+		boolean newlyConnected;
+		long check;
+		synchronized (characterCheckLock)
 		{
-			characterUnchecked = true;
+			if (view.phase() == SessionView.Phase.CONNECTED
+				&& (!Objects.equals(bindingOf(view), shownBinding) || !offerTracker.characterVerified()))
+			{
+				characterUnchecked = true;
+				characterCheckGeneration++;
+			}
+			else if (view.phase() != SessionView.Phase.CONNECTED && !view.renewing())
+			{
+				characterUnchecked = true;
+				characterCheckGeneration++;
+			}
+			newlyConnected = offerTracker.sessionChanged(view);
+			check = characterCheckGeneration;
+		}
+		if (newlyConnected)
+		{
 			personalResumeNeeded = true;
-			clientThread.invokeLater(this::recordIfInGame);
+			clientThread.invokeLater(() -> recordIfInGame(check));
 		}
 		if (view.phase() != SessionView.Phase.CONNECTED && !view.renewing())
 		{
@@ -1145,7 +1164,7 @@ public class FlipCopilotPlugin extends Plugin
 		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
 		boolean wasConnected = sessionWasConnected;
 		sessionWasConnected = connected;
-		if (connected && personal != null)
+		if (connected && personal != null && personalAllowed())
 		{
 			personal.resumePending();
 		}
@@ -1347,6 +1366,11 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (current == GameState.LOGIN_SCREEN)
 		{
+			synchronized (characterCheckLock)
+			{
+				characterUnchecked = true;
+				characterCheckGeneration++;
+			}
 			// The next login's coins are not these coins.
 			goldKnown = false;
 			resetClientGeState();
@@ -1355,8 +1379,14 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (isNewLogin(previous, current))
 		{
-			offerTracker.characterLogin(character());
-			settleCharacter();
+			long check;
+			synchronized (characterCheckLock)
+			{
+				characterUnchecked = true;
+				check = ++characterCheckGeneration;
+				offerTracker.characterLogin(character());
+				settleCharacter(check);
+			}
 			clientThread.invokeLater(this::readCurrentInventory);
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
@@ -1412,17 +1442,42 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Client thread, after the Offer Tracker has checked the character in the
-	 * game against the connected Account's binding: opens the gate every
-	 * personal request passes (or keeps it shut on a mismatch) and hands the
-	 * Sidebar the result. The tracker's flag is set before this runs, so the
-	 * request paths on other threads never see a stale "matches".
+	 * Client thread, after the Offer Tracker has checked the character against
+	 * the connected Account's binding. Only a successful check for this
+	 * connection opens personal traffic. The EDT also rejects a result if a
+	 * newer connection or login has replaced the check that produced it.
 	 */
-	private void settleCharacter()
+	private void settleCharacter(long check)
 	{
-		characterUnchecked = false;
-		boolean mismatch = offerTracker.characterMismatch();
-		SwingUtilities.invokeLater(() -> applyCharacterCheck(mismatch));
+		boolean mismatch;
+		boolean verified;
+		synchronized (characterCheckLock)
+		{
+			if (check != characterCheckGeneration)
+			{
+				return;
+			}
+			mismatch = offerTracker.characterMismatch();
+			verified = offerTracker.characterVerified();
+			characterUnchecked = !verified;
+		}
+		if (mismatch || verified)
+		{
+			SwingUtilities.invokeLater(() -> {
+				synchronized (characterCheckLock)
+				{
+					if (check != characterCheckGeneration)
+					{
+						return;
+					}
+					applyCharacterCheck(mismatch);
+					if (verified && personal != null)
+					{
+						personal.resumePending();
+					}
+				}
+			});
+		}
 	}
 
 	/**
@@ -1492,14 +1547,21 @@ public class FlipCopilotPlugin extends Plugin
 	 * the plugin started after login. Either way the identity's character is
 	 * settled here, which is what lets personal requests go out for it.
 	 */
-	private void recordIfInGame()
+	private void recordIfInGame(long check)
 	{
-		if (inGame(client.getGameState()) && !offerTracker.isRecording())
+		synchronized (characterCheckLock)
 		{
-			log.info("Connected while in the game; starting Offer recording");
-			offerTracker.connectedInGame(character());
+			if (check != characterCheckGeneration)
+			{
+				return;
+			}
+			if (inGame(client.getGameState()) && !offerTracker.isRecording())
+			{
+				log.info("Connected while in the game; starting Offer recording");
+				offerTracker.connectedInGame(character());
+			}
+			settleCharacter(check);
 		}
-		settleCharacter();
 	}
 
 	/**
@@ -2569,7 +2631,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentGoldCount = 0;
 		goldKnown = false;
 		lastGameState = null;
-		characterUnchecked = false;
+		characterUnchecked = true;
 		unlinkedAccount = null;
 		boundAccountName = null;
 		personalResumeNeeded = false;

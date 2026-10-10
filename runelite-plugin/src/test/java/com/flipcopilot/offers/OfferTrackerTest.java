@@ -654,6 +654,52 @@ public class OfferTrackerTest
 		assertEquals(1, new OfferObservationOutbox().readAll(second).size());
 	}
 
+	@Test
+	public void oneAccountKeepsSeparateDeviceEvidenceButOneCharacterBinding() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		assertTrue(tracker.characterVerified());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		Path first = tracker.authenticatedOutboxPath();
+
+		tracker.connected("https://example.com", "account-a", "device-b");
+		login(tracker, "Character A");
+		assertTrue(tracker.characterVerified());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
+		Path second = tracker.authenticatedOutboxPath();
+		assertFalse(first.equals(second));
+		assertTrue(Files.exists(first));
+		assertTrue(Files.exists(second));
+
+		tracker.connected("https://example.com", "account-a", "device-c");
+		login(tracker, "Character B");
+		assertFalse(tracker.isRecording());
+		assertFalse(tracker.characterVerified());
+		assertTrue(tracker.characterMismatch());
+		assertNull(PartitionedOfferEvidence.select(root, "https://example.com", "account-a", "device-c"));
+	}
+
+	@Test
+	public void firstAccountMarkerRejectsConflictingOlderDeviceMarker() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		try (java.util.stream.Stream<Path> files = Files.walk(root))
+		{
+			Files.delete(files.filter(path -> path.getFileName().toString().equals("account-character-binding.json"))
+				.findFirst().orElseThrow(AssertionError::new));
+		}
+		tracker.connected("https://example.com", "account-a", "device-b");
+		login(tracker, "Character B");
+		assertFalse(tracker.characterVerified());
+		assertTrue(tracker.characterMismatch());
+	}
+
 	/**
 	 * The files the removed no-login mode kept sit beside the partitions root,
 	 * where an old install left them. A full recording cycle neither reads nor

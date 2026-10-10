@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,6 +92,7 @@ public final class PersonalPortfolio
 	private final Clock clock;
 	private final Scheduler scheduler;
 	private final Listener listener;
+	private final BooleanSupplier personalAllowed;
 
 	private final Object lock = new Object();
 	private String binding;
@@ -113,12 +115,19 @@ public final class PersonalPortfolio
 	public PersonalPortfolio(FlipApiClient api, PluginSession session, Executor ui, Clock clock,
 		Scheduler scheduler, Listener listener)
 	{
+		this(api, session, ui, clock, scheduler, listener, () -> true);
+	}
+
+	public PersonalPortfolio(FlipApiClient api, PluginSession session, Executor ui, Clock clock,
+		Scheduler scheduler, Listener listener, BooleanSupplier personalAllowed)
+	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.clock = clock;
 		this.scheduler = scheduler;
 		this.listener = listener;
+		this.personalAllowed = personalAllowed;
 	}
 
 	/**
@@ -222,6 +231,10 @@ public final class PersonalPortfolio
 
 	private void sendLastBuy(SessionAuthorization auth, int itemId)
 	{
+		if (!personalAllowed.getAsBoolean())
+		{
+			return;
+		}
 		long sent = epoch;
 		lastBuysInFlight.add(itemId);
 		try
@@ -308,6 +321,10 @@ public final class PersonalPortfolio
 
 	private void sendFlips(SessionAuthorization auth)
 	{
+		if (!personalAllowed.getAsBoolean())
+		{
+			return;
+		}
 		long sent = epoch;
 		flipsInFlight = true;
 		flipsAgain = false;

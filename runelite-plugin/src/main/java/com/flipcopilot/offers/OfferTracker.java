@@ -30,8 +30,9 @@ import net.runelite.client.game.ItemManager;
  * all 8 slots (not just Flip Copilot's own suggestions), matching what the
  * server's FIFO matching assumes: full account history.
  *
- * {@link PartitionedOfferEvidence} owns recording: one durable partition per
- * Account, Linked device and character, under a root the plugin names with
+ * {@link PartitionedOfferEvidence} owns recording: one durable character
+ * binding per Account, with a separate evidence partition per Linked device,
+ * under a root the plugin names with
  * {@link #configureAuthenticated}. Nothing is recorded before a Plugin session
  * is connected, so with no Server address (or no connection) the tracker keeps
  * nothing and writes no file. Recording starts only after a connected session
@@ -80,6 +81,8 @@ public class OfferTracker
 	// anything that ends that login (a game logout, a disconnect, another identity).
 	// The Sidebar and every personal request read it from other threads.
 	private volatile boolean characterMismatch;
+	// Only a completed, successful binding check permits personal traffic.
+	private volatile boolean characterVerified;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
 	// The login's slot read, cancelled by anything that ends that login's
@@ -104,6 +107,8 @@ public class OfferTracker
 		recordingPartition = null;
 		connectedPartition = null;
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
+		characterVerified = false;
+		characterMismatch = false;
 		heldBuyPrices = Map.of();
 	}
 
@@ -168,6 +173,7 @@ public class OfferTracker
 		}
 		recordingPartition = null;
 		characterMismatch = false;
+		characterVerified = false;
 		connectedPartition = new String[]{origin, userId, deviceId};
 		cancelSlotRead();
 		deliverEvidence();
@@ -212,6 +218,7 @@ public class OfferTracker
 		connectedPartition = null;
 		recordingPartition = null;
 		characterMismatch = false;
+		characterVerified = false;
 		cancelSlotRead();
 	}
 
@@ -226,6 +233,7 @@ public class OfferTracker
 		cancelSlotRead();
 		reconciliation = null;
 		characterMismatch = false;
+		characterVerified = false;
 		if (authenticatedEvidence == null || connectedPartition == null)
 		{
 			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
@@ -239,6 +247,7 @@ public class OfferTracker
 			if (authenticatedEvidence.login(character))
 			{
 				recordingPartition = selected;
+				characterVerified = true;
 				log.info("Authenticated Offer evidence started; reconciling slots");
 				refreshHoldings();
 				reconcileSlots(selected);
@@ -350,6 +359,7 @@ public class OfferTracker
 		reconciliation = null;
 		recordingPartition = null;
 		characterMismatch = false;
+		characterVerified = false;
 		authenticatedEvidence.logout();
 		refreshHoldings();
 	}
@@ -386,6 +396,12 @@ public class OfferTracker
 	public boolean characterMismatch()
 	{
 		return characterMismatch;
+	}
+
+	/** A binding check succeeded for the currently connected identity. */
+	public boolean characterVerified()
+	{
+		return characterVerified;
 	}
 
 	Path authenticatedOutboxPath()
