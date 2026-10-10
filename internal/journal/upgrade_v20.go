@@ -6,10 +6,24 @@ import (
 	"fmt"
 )
 
-// upgradeV19ToV20 removes the second Plugin client ID. plugin_sessions no
-// longer records a client, and plugin_authorizations accepts only
-// flip-runelite; any other stored authorization is rewritten to it. The
-// statements are frozen at version 20.
+// upgradeV19ToV20 leaves flip-runelite as the only Plugin client, so the
+// schema can no longer represent flip-runelite-persistent.
+//
+// plugin_sessions.client_id is dropped because it no longer carries
+// information: the server picks one access lifetime for every session, and
+// stored session expiries are left as they are.
+//
+// plugin_authorizations.client_id gains a CHECK for the single client, which
+// would reject any row still holding the old value. Those rows are relabelled
+// rather than deleted so the approval history, device bindings and statuses
+// survive; this also means an unexpired pending or approved authorization
+// from the old client becomes exchangeable as flip-runelite. That is
+// acceptable because authorizations are short-lived. SQLite cannot add a
+// CHECK in place, hence the copy, drop and rename.
+//
+// A Plugin build that still sends flip-runelite-persistent is rejected with
+// invalid_client on refresh and must reconnect. The statements are frozen at
+// version 20.
 func upgradeV19ToV20(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error {
 	for _, stmt := range []string{
 		`ALTER TABLE plugin_sessions DROP COLUMN client_id`,
