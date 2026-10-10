@@ -45,7 +45,7 @@ final class SessionHarness implements AutoCloseable
 {
 	static final String DEVICE_A = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 	static final String DEVICE_B = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
-	static final long LIFETIME_SECONDS = 43_200;
+	static final long LIFETIME_SECONDS = 3_600;
 	private static final Duration WAIT = Duration.ofSeconds(20);
 
 	/** One request as the scripted server saw it. */

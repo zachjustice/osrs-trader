@@ -42,7 +42,7 @@ public class OkHttpTokenExchangeTest
 	private OkHttpClient client;
 	private final List<Seen> seen = new CopyOnWriteArrayList<>();
 	private volatile int status = 200;
-	private volatile String reply = "{\"access_token\":\"bearer-secret\",\"token_type\":\"Bearer\",\"expires_in\":43200,"
+	private volatile String reply = "{\"access_token\":\"bearer-secret\",\"token_type\":\"Bearer\",\"expires_in\":3600,"
 		+ "\"scope\":\"recommendations:read trades:read\"}";
 	private volatile String location;
 
@@ -169,7 +169,7 @@ public class OkHttpTokenExchangeTest
 		AccessToken token = outcome.token.get();
 		assertNotNull(token);
 		assertEquals("bearer-secret", token.value());
-		assertEquals(43200, token.expiresInSeconds());
+		assertEquals(3600, token.expiresInSeconds());
 		assertEquals("recommendations:read trades:read", token.scope());
 		assertTrue(!token.toString().contains("bearer-secret"));
 	}
