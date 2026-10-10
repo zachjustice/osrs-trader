@@ -64,7 +64,9 @@ export function validate(fields, available) {
   const errors = {}
   for (const name of fieldOrder) if (checks[name][1]) errors[name] = checks[name][1]
   if (Object.keys(errors).length) return { errors }
-  const body = { gold: checks.gold[0], slots: checks.slots[0] }
+  // The Browser cannot see the Grand Exchange, so it always states an empty
+  // active Offer snapshot; Skip and Holding exclude items by hand.
+  const body = { gold: checks.gold[0], slots: checks.slots[0], active_offers: [] }
   if (checks.skip[0].length) body.skip = checks.skip[0]
   if (checks.holding[0].length) body.holding = checks.holding[0]
   body.horizon_minutes = checks.horizon[0]

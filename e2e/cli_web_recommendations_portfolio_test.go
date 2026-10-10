@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
 	b := loggedInClient(t, proc, recEmailB)
-	initial := waitForSnapshot(t, a, proc.BaseURL, `{"gold":1000000000,"slots":8}`)
+	initial := waitForSnapshot(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000000,"slots":8}`)
 	if !slices.Contains(initial.ids(), recWater) {
 		t.Fatalf("fixture has no Water rune: %v", initial.ids())
 	}
@@ -40,9 +41,9 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	// An independent gold cap gives the expected final quote at each exact
 	// quantity, including its recomputed profit and score.
 	wantFive := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(
-		`{"gold":%d,"slots":1,"skip":[%d,%d,%d]}`, 5*buy, recEarth, recArrow, recScales))
+		`{"active_offers":[],"gold":%d,"slots":1,"skip":[%d,%d,%d]}`, 5*buy, recEarth, recArrow, recScales))
 	wantTen := mustRecommend(t, b, proc.BaseURL, fmt.Sprintf(
-		`{"gold":%d,"slots":1,"skip":[%d,%d,%d]}`, 10*buy, recEarth, recArrow, recScales))
+		`{"active_offers":[],"gold":%d,"slots":1,"skip":[%d,%d,%d]}`, 10*buy, recEarth, recArrow, recScales))
 	if len(wantFive.Items) != 1 || wantFive.Items[0].Qty != 5 || len(wantTen.Items) != 1 || wantTen.Items[0].Qty != 10 {
 		t.Fatalf("gold cap fixtures: five=%+v ten=%+v", wantFive.Items, wantTen.Items)
 	}
@@ -98,8 +99,9 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 
 	// Earth and Arrow are server-known holdings for A and B respectively.
 	// The request holding set independently removes Scales.
-	bodyA := fmt.Sprintf(`{"gold":1000000000,"slots":8,"holding":[%d]}`, recScales)
-	bodyB := bodyA
+	bodyA := fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":7,"holding":[%d]}`, recScales)
+	bodyA = strings.Replace(bodyA, `"active_offers":[]`, fmt.Sprintf(`"active_offers":[{"slot":3,"item_id":%d,"is_buy":true}]`, recArrow), 1)
+	bodyB := strings.Replace(bodyA, fmt.Sprint(recArrow), fmt.Sprint(recEarth), 1)
 	check := func(name string, got e2eRecommendation, owner string, slots, qty, limit, lastBuy, lastSell int64, want e2eRecommendationItem) {
 		t.Helper()
 		if got.UserID != owner || got.RemainingSlots != int(slots) || got.OpenOffers != 1 || !slices.Equal(got.ids(), []int64{recWater}) {
@@ -116,15 +118,15 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 				item.EProfit, item.Score, want.EProfit, want.Score)
 		}
 	}
-	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 6, 5, 5, 71, 91, wantFive.Items[0])
-	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 5, 10, 10, 171, 191, wantTen.Items[0])
+	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 7, 5, 5, 71, 91, wantFive.Items[0])
+	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 7, 10, 10, 171, 191, wantTen.Items[0])
 	withDuplicate := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(
-		`{"gold":1000000000,"slots":8,"holding":[%d,%d]}`, recEarth, recScales))
+		`{"active_offers":[{"slot":3,"item_id":892,"is_buy":true}],"gold":1000000000,"slots":7,"holding":[%d,%d]}`, recEarth, recScales))
 	if !slices.Equal(withDuplicate.ids(), []int64{recWater}) {
 		t.Errorf("duplicate server/request holding changed items: %v", withDuplicate.ids())
 	}
 	// A plausible net-free claim is used as sent, never reduced by occupancy.
-	plausible := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":2}`)
+	plausible := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000000,"slots":2}`)
 	if plausible.RemainingSlots != 2 {
 		t.Errorf("plausible free Slots = %d, want 2", plausible.RemainingSlots)
 	}
@@ -165,7 +167,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	}
 	w.SeedOffers(t, remaining)
 	full := mustRecommend(t, a, proc.BaseURL, bodyA)
-	if full.RemainingSlots != 0 || len(full.Items) != 0 || full.OpenOffers != 1 {
-		t.Errorf("fully occupied Portfolio = %+v, want zero free Slots and one open Offer", full)
+	if full.RemainingSlots != 7 || len(full.Items) != 1 || full.OpenOffers != 1 {
+		t.Errorf("fully occupied Portfolio = %+v, want the client’s seven free Slots and one active Offer", full)
 	}
 }

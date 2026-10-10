@@ -255,7 +255,7 @@ func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
 	a := loggedInClient(t, proc, prefsEmailA)
 	// The scheduler's own first tick fetches; wait for it to publish before
 	// counting, so only the PUT is measured.
-	waitForSnapshot(t, a, proc.BaseURL, `{"gold":0,"slots":0}`)
+	waitForSnapshot(t, a, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":0}`)
 	before := wiki.Requests()
 	recsBefore, _ := countRecommendationRows(t, w)
 

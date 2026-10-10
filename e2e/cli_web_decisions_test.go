@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	decisionBodyA = `{"gold":1000000000,"slots":8}`
+	decisionBodyA = `{"active_offers":[],"gold":1000000000,"slots":8}`
 	// decisionBodyB buys one Slot's worth: only Water clears B's floors.
-	decisionBodyB = `{"gold":100000,"slots":1}`
+	decisionBodyB = `{"active_offers":[],"gold":100000,"slots":1}`
 )
 
 type decisionsFixture struct {

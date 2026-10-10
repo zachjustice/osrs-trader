@@ -139,6 +139,19 @@ could not read its original revision treats any saved connection as newer.
 The first revision of a new saved connection is random, so a removed file
 saved again does not repeat a revision another process still holds.
 
+The revision check cannot protect a newer connection from a reauthorization.
+Reauthorization revokes the device's earlier sessions when the Browser approves
+it, before the Plugin receives a callback. If two processes Connect at once
+with the same device hint, and the earlier request is approved after the other
+process has saved its connection, that approval revokes the saved connection.
+The obsolete process then resumes it, so both processes are disconnected and
+the next Connect restores them. Nothing crosses an Account or Linked device
+boundary. We accept this (issue #256). Operators ordinarily approve one client
+and then Connect the next, which does not trigger it. Preventing it would mean
+deferring revocation until the code exchange or adding a provisional approval
+that the Plugin activates. Either would change the reauthorization and
+session-capacity contract to cover a rare case.
+
 We use a private file for the first release to keep the Java Plugin portable.
 OS credential stores can reduce exposure from copied files and backups and
 remain a possible improvement; they are not dismissed as useless. This choice

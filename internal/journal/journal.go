@@ -48,6 +48,12 @@
 // Journal.PluginCredentials, respectively; each owns its SQL and this package
 // exposes no connection pool at all.
 //
+// HoldingQuantities derives unsold purchases from counted Offers and trusted
+// cumulative evidence, mapping paired UUIDs to one physical Offer. Sales consume
+// only earlier purchases; departure and local omission never erase held stock.
+// Served Recommendation config JSON may carry personal_context metadata. Readers
+// retain unknown JSON members and tolerate its absence on historical rows.
+//
 // # Recommendation IDs are opaque; time lives in its own columns
 //
 // recommendations.recommendation_id is a database-generated AUTOINCREMENT integer and carries no

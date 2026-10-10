@@ -55,7 +55,7 @@ const (
 	// workspaceMarkupName replaces Earth rune's name in the served mapping.
 	workspaceMarkupName = `Earth <img src=x onerror=alert(185)> rune`
 	// workspaceQuoteQuery is a Quote at the Account's saved default Horizon.
-	workspaceQuoteQuery = "horizon=240&gold=10000000&slots=8"
+	workspaceQuoteQuery = "active_offers=[]&horizon=240&gold=10000000&slots=8"
 )
 
 // workspaceMapping is the fixture mapping with Earth rune renamed to markup.
@@ -158,7 +158,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	live.record(t, "preferences_unadvertised_default", resp.StatusCode, raw)
 
 	// -- 503 until the first tick has published -----------------------------
-	const body = `{"gold":10000000,"slots":8,"horizon_minutes":240}`
+	const body = `{"active_offers":[],"gold":10000000,"slots":8,"horizon_minutes":240}`
 	status, raw := postRecommendations(t, browser, proc.BaseURL, body)
 	if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
 		t.Fatalf("before the first tick = %d %s, want 503 not_ready", status, raw)
@@ -174,7 +174,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 	live.record(t, "quote_unavailable", status, raw)
 	close(open)
-	waitForSnapshot(t, stale, proc.BaseURL, `{"gold":0,"slots":0,"horizon_minutes":480}`)
+	waitForSnapshot(t, stale, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":0,"horizon_minutes":480}`)
 
 	// -- success: every field, with and without the Account's last prices ---
 	key := newIdempotencyKey(t)
@@ -209,7 +209,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		t.Errorf("same key and body = %d %s, want the stored run byte for byte", status, replay)
 	}
 	changed := call
-	changed.body = `{"gold":10000001,"slots":8,"horizon_minutes":240}`
+	changed.body = `{"active_offers":[],"gold":10000001,"slots":8,"horizon_minutes":240}`
 	status, raw, _ = changed.send(t)
 	if status != http.StatusConflict || !strings.Contains(raw, `"code":"idempotency_key_reused"`) {
 		t.Fatalf("same key, changed gold = %d %s, want 409 idempotency_key_reused", status, raw)
@@ -220,14 +220,14 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 
 	// -- empty: zero gold is a successful run with no Suggestions ------------
-	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"gold":0,"slots":8,"horizon_minutes":240}`)
+	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8,"horizon_minutes":240}`)
 	if empty := decodeRecommendation(t, status, raw); len(empty.Items) != 0 || !strings.Contains(raw, `"items":[]`) {
 		t.Fatalf("zero gold = %s, want an empty items array", raw)
 	}
 	live.record(t, "recommendations_empty", status, raw)
 
 	// -- 422: the server's own validation, saving nothing --------------------
-	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"gold":10000000,"slots":8,"horizon_minutes":60}`)
+	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"active_offers":[],"gold":10000000,"slots":8,"horizon_minutes":60}`)
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("unadvertised horizon = %d %s, want 422", status, raw)
 	}
@@ -346,11 +346,11 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	if rejected.rejection() != "mean_reversion" || rejected.Buy == nil || rejected.LastBuyPrice != nil {
 		t.Fatalf("rejected Quote = %+v, want mean_reversion, still priced", rejected)
 	}
-	capped := record("quote_live_capped", recWater, "horizon=240&gold=0&slots=8")
+	capped := record("quote_live_capped", recWater, "active_offers=[]&horizon=240&gold=0&slots=8")
 	if !capped.LiveCapped || capped.Qty == nil || *capped.Qty != 0 || capped.FullQty == nil || *capped.FullQty == 0 {
 		t.Fatalf("zero-gold Quote = %+v, want zero qty beside a full_qty, live_capped", capped)
 	}
-	partial := record("quote_partially_capped", recWater, "horizon=240&gold=100&slots=8")
+	partial := record("quote_partially_capped", recWater, "active_offers=[]&horizon=240&gold=100&slots=8")
 	if !partial.LiveCapped || partial.Qty == nil || *partial.Qty <= 0 || partial.FullQty == nil || *partial.Qty >= *partial.FullQty {
 		t.Fatalf("partially capped Quote = %+v, want a positive qty below full_qty, live_capped", partial)
 	}
@@ -364,7 +364,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		want int
 	}{
 		"quote_not_found": {"/api/quote/999999?" + workspaceQuoteQuery, http.StatusNotFound},
-		"quote_invalid":   {"/api/quote/" + fmt.Sprint(recWater) + "?horizon=60&gold=10000000&slots=8", http.StatusUnprocessableEntity},
+		"quote_invalid":   {"/api/quote/" + fmt.Sprint(recWater) + "?active_offers=[]&horizon=60&gold=10000000&slots=8", http.StatusUnprocessableEntity},
 	} {
 		status, raw, _ := getQuotePath(t, browser, proc.BaseURL, c.path, "")
 		if status != c.want {

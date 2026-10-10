@@ -210,7 +210,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	var sawPlan, sawNoPlan bool
 	for _, tc := range quotes {
 		what := fmt.Sprintf("quote %d", tc.item)
-		path := fmt.Sprintf("/api/quote/%d?horizon=240&gold=1000000&slots=3", tc.item)
+		path := fmt.Sprintf("/api/quote/%d?active_offers=[]&horizon=240&gold=1000000&slots=3", tc.item)
 		status, body, _ := getQuotePath(t, nil, proc.BaseURL, path, token)
 		if status != http.StatusOK {
 			t.Fatalf("GET %s = %d: %s", path, status, body)
@@ -270,11 +270,11 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	// One idempotency key answering different inputs is the 409 the Plugin
 	// must tell apart from a transport failure.
 	reused := recommendationsCall{baseURL: proc.BaseURL, bearer: token, key: newIdempotencyKey(t)}
-	reused.body = `{"gold":1000,"slots":1}`
+	reused.body = `{"active_offers":[],"gold":1000,"slots":1}`
 	if status, raw, _ := reused.send(t); status != http.StatusOK {
 		t.Fatalf("first use of the key = %d: %s", status, raw)
 	}
-	reused.body = `{"gold":2000,"slots":1}`
+	reused.body = `{"active_offers":[],"gold":2000,"slots":1}`
 	status, raw, _ = reused.send(t)
 	if status != http.StatusConflict {
 		t.Fatalf("the same key with other inputs = %d: %s, want 409", status, raw)
@@ -310,11 +310,11 @@ func TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads(t *testing.T) {
 
 	// And the converse: decisions:write alone cannot read a Recommendation or a Quote.
 	writeOnly := issuePluginBearer(t, proc, recEmailB, "decisions:write")
-	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, body: `{"gold":1,"slots":1}`, bearer: writeOnly, key: newIdempotencyKey(t)}.send(t)
+	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, body: `{"active_offers":[],"gold":1,"slots":1}`, bearer: writeOnly, key: newIdempotencyKey(t)}.send(t)
 	if status != http.StatusForbidden || !strings.Contains(raw, "insufficient_scope") {
 		t.Errorf("Recommendation with decisions:write only = %d: %s, want 403 insufficient_scope", status, raw)
 	}
-	status, raw, _ = getQuotePath(t, nil, proc.BaseURL, "/api/quote/"+strconv.Itoa(recWater)+"?horizon=240&gold=1&slots=1", writeOnly)
+	status, raw, _ = getQuotePath(t, nil, proc.BaseURL, "/api/quote/"+strconv.Itoa(recWater)+"?active_offers=[]&horizon=240&gold=1&slots=1", writeOnly)
 	if status != http.StatusForbidden || !strings.Contains(raw, "insufficient_scope") {
 		t.Errorf("Quote with decisions:write only = %d: %s, want 403 insufficient_scope", status, raw)
 	}
@@ -331,19 +331,19 @@ func TestWebPluginRefusesTheLegacyShapes(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	token := issuePluginBearer(t, proc, recEmailA, "")
 
-	status, never, _ := getQuotePath(t, nil, proc.BaseURL, "/api/never-registered?gold=1000000&horizon=480", token)
-	status2, legacy, _ := getQuotePath(t, nil, proc.BaseURL, "/api/recommendations?gold=1000000&horizon=480&skip=1,2", token)
+	status, never, _ := getQuotePath(t, nil, proc.BaseURL, "/api/never-registered?gold=1000000&active_offers=[]&horizon=480", token)
+	status2, legacy, _ := getQuotePath(t, nil, proc.BaseURL, "/api/recommendations?gold=1000000&active_offers=[]&horizon=480&skip=1,2", token)
 	if status2 != status || legacy != never || strings.Contains(legacy, `"items"`) {
 		t.Errorf("GET /api/recommendations = %d: %s, want it answered like an unregistered path (%d: %s)", status2, legacy, status, never)
 	}
 
 	for name, call := range map[string]recommendationsCall{
-		"comma-separated skip string": {body: `{"gold":1000,"slots":1,"skip":"1,2"}`},
-		"comma-separated holding":     {body: `{"gold":1000,"slots":1,"holding":"3,4"}`},
-		"skip in the query":           {path: "/api/recommendations?skip=1,2", body: `{"gold":1000,"slots":1}`},
-		"gold in the query":           {path: "/api/recommendations?gold=1000", body: `{"gold":1000,"slots":1}`},
-		"seconds-based timestamp":     {body: `{"gold":1000,"slots":1,"generated_at":1787273002}`},
-		"slots omitted":               {body: `{"gold":1000}`},
+		"comma-separated skip string": {body: `{"active_offers":[],"gold":1000,"slots":1,"skip":"1,2"}`},
+		"comma-separated holding":     {body: `{"active_offers":[],"gold":1000,"slots":1,"holding":"3,4"}`},
+		"skip in the query":           {path: "/api/recommendations?skip=1,2", body: `{"active_offers":[],"gold":1000,"slots":1}`},
+		"gold in the query":           {path: "/api/recommendations?gold=1000", body: `{"active_offers":[],"gold":1000,"slots":1}`},
+		"seconds-based timestamp":     {body: `{"active_offers":[],"gold":1000,"slots":1,"generated_at":1787273002}`},
+		"slots omitted":               {body: `{"active_offers":[],"gold":1000}`},
 	} {
 		call.baseURL, call.bearer, call.key = proc.BaseURL, token, newIdempotencyKey(t)
 		if got, raw, _ := call.send(t); got != http.StatusUnprocessableEntity {
@@ -351,7 +351,7 @@ func TestWebPluginRefusesTheLegacyShapes(t *testing.T) {
 		}
 	}
 	// No Idempotency-Key is a 422 too: the Plugin cannot poll unkeyed.
-	if got, raw, _ := (recommendationsCall{baseURL: proc.BaseURL, bearer: token, body: `{"gold":1000,"slots":1}`}).send(t); got != http.StatusUnprocessableEntity {
+	if got, raw, _ := (recommendationsCall{baseURL: proc.BaseURL, bearer: token, body: `{"active_offers":[],"gold":1000,"slots":1}`}).send(t); got != http.StatusUnprocessableEntity {
 		t.Errorf("unkeyed POST /api/recommendations = %d: %s, want 422", got, raw)
 	}
 

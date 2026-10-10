@@ -7,6 +7,7 @@ import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
@@ -389,6 +390,20 @@ public class FlipCopilotPluginTest
 			states[i] = i < occupied ? fill : GrandExchangeOfferState.EMPTY;
 		}
 		return slotsOf(states);
+	}
+
+	@Test
+	public void completeActiveSnapshotCountsBuysAndSellsButOmitsUncollectedTerminals()
+	{
+		GrandExchangeOffer[] offers = slotsOf(
+			GrandExchangeOfferState.BUYING, GrandExchangeOfferState.SELLING,
+			GrandExchangeOfferState.BOUGHT, GrandExchangeOfferState.SOLD,
+			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL,
+			GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY);
+		assertEquals(List.of(new ActiveOffer(0, 1, true), new ActiveOffer(1, 1, false)),
+			FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, offers));
+		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGIN_SCREEN, offers));
+		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, new GrandExchangeOffer[8]));
 	}
 
 	@Test

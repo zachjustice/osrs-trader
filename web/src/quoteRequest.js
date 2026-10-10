@@ -25,6 +25,7 @@ export function validateQuote(fields, available) {
   const errors = {}
   for (const name of quoteFieldOrder) if (checks[name][1]) errors[name] = checks[name][1]
   if (Object.keys(errors).length) return { errors }
-  const query = new URLSearchParams({ horizon: checks.horizon[0], gold: checks.gold[0], slots: checks.slots[0] })
+  // The Browser cannot see the Grand Exchange: it states no active Offers.
+  const query = new URLSearchParams({ horizon: checks.horizon[0], gold: checks.gold[0], slots: checks.slots[0], active_offers: '[]' })
   return { path: `/api/quote/${checks.item[0]}?${query}` }
 }

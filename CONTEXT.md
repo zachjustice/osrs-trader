@@ -85,6 +85,20 @@ The operator-specific result derived from a Market Snapshot using current
 constraints and preferences. It may be empty.
 _Avoid_: global shortlist
 
+**Personal context**:
+What personal Recommendations and Quotes apply beyond the market: the game's
+spendable gold, free Slots and Active Offers as the Plugin reads them now, plus
+Holdings and the buy-limit estimate derived from the Portfolio. Both paths use
+the same one.
+_Avoid_: portfolio state, live state
+
+**Capacity reason**:
+A stable name for one personal constraint that reduces a Quote's quantity
+below its proposal: a Holding, an Active Offer, Slots, gold or the buy-limit
+estimate. It says why this Account cannot take the whole Quote, not whether the
+Quote is good; that is a rejection.
+_Avoid_: rejection, filter
+
 **Recommendation**:
 A **Recommendation** is one saved result shown to one Account. Its items are
 Suggestions. The journal stores it in the `recommendations` table, identified by

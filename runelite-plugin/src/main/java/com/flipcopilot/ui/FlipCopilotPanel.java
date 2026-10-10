@@ -15,6 +15,8 @@ import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import javax.annotation.Nullable;
@@ -709,10 +711,19 @@ public class FlipCopilotPanel extends PluginPanel
 		eyebrow.setToolTipText(PanelTheme.tooltip(kickerHelp));
 		itemName.setText(view.name);
 
-		caveat.setVisible(view.rejected != null);
+		List<String> notices = new ArrayList<>();
 		if (view.rejected != null)
 		{
-			caveat.setText(wrapped("Unvetted price — this item fails " + view.rejected + "."));
+			notices.add("Unvetted price — this item fails " + view.rejected + ".");
+		}
+		for (CapacityReason reason : view.capacityReasons)
+		{
+			notices.add(reason.notice());
+		}
+		caveat.setVisible(!notices.isEmpty());
+		if (!notices.isEmpty())
+		{
+			caveat.setText(wrapped(String.join(" ", notices)));
 		}
 
 		Long breakEvenPrice = breakEvenPrice(view.itemId, view.breakEvenBasis);

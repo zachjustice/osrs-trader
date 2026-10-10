@@ -217,7 +217,7 @@ function RunResult({ data, headingRef }) {
 
 const labels = {
   gold: ['Spendable gold', 'Coins you can spend now, already net of anything committed.'],
-  slots: ['Free Slots', 'Grand Exchange Slots free right now, 0 to 8.'],
+  slots: ['Free Slots', 'Grand Exchange Slots free right now, 0 to 8. The Browser cannot see your offers, so list items you are trading under Skip.'],
   skip: ['Skip item ids (optional)', 'Item ids never to suggest, separated by commas or spaces.'],
   holding: ['Holding item ids (optional)', 'Item ids you already hold, separated by commas or spaces.'],
   horizon: ['Horizon'],

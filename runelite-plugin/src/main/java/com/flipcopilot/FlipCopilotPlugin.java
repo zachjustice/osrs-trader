@@ -2,6 +2,7 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.ShortlistItem;
@@ -44,8 +45,11 @@ import java.time.Clock;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -407,18 +411,11 @@ public class FlipCopilotPlugin extends Plugin
 	// (fetchRecommendations), so the SERVER excludes them from the
 	// portfolio (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "The
 	// server must not suggest them at all", replacing the old client-side
-	// ensureCandidateEligible). Recomputed every GameTick
-	// (collectStandingBuyItemIds(), client thread, cheap: 8 slots) and
-	// written unconditionally there, AND ALSO recomputed synchronously at
-	// the top of onGrandExchangeOfferChanged (also client thread) -- that
-	// handler's own fetchRecommendations() call, moments later on the EDT,
-	// must see a `holding` set that already reflects the state change that
-	// just fired it, or the server has no way to know to exclude the item
-	// that just started buying and can hand it straight back as the
-	// response's first item, which gets re-pinned (RecommendationSession
-	// adopts a fresh response's first item whenever nothing is pinned) --
-	// the sidebar then looks like it "didn't advance" after a real accept.
-	// Waiting for the next GameTick's copy was too late for that call.
+	// ensureCandidateEligible). Local mode only: an authenticated poll
+	// sends the complete active Offer snapshot instead. Recomputed by
+	// refreshClientGeState (client thread, cheap: 8 slots) on every GameTick
+	// and GE offer change, before the refresh those changes request goes
+	// out, so it already reflects the transition that asked for it.
 	// volatile so fetchRecommendations (EDT) can read it safely, same
 	// cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
@@ -432,6 +429,49 @@ public class FlipCopilotPlugin extends Plugin
 	// Written on the client thread beside standingBuyItemIds, read on the
 	// EDT by fetchRecommendations.
 	private volatile Integer clientFreeSlots;
+	// Published together: never mix the free count from one read with Offers from another.
+	private volatile LiveOffers liveOffers;
+	// Serializes publication, cache invalidation and request capture across client/UI threads.
+	private final Object personalContextLock = new Object();
+	// Advances whenever the active Offer snapshot, free Slots or accepted
+	// shared history change, so Quotes and Recommendations asked earlier are
+	// stale (see invalidatePersonalContext).
+	private final AtomicLong personalContextRevision = new AtomicLong();
+	// Set by every change that should refresh personal advice; the next
+	// GameTick sends one poll for all of them. An Offer transition and the
+	// coin change it causes land in the same tick, so they are one request
+	// against both, not two against the 60/minute allowance.
+	private final AtomicBoolean adviceRefreshPending = new AtomicBoolean();
+
+	/** One complete read of the GE: free Slots and active Offers. Fill progress is not part of it. */
+	static final class LiveOffers
+	{
+		final int freeSlots;
+		final List<ActiveOffer> active;
+
+		LiveOffers(int freeSlots, List<ActiveOffer> active)
+		{
+			this.freeSlots = freeSlots;
+			this.active = active;
+		}
+
+		@Override
+		public boolean equals(Object other)
+		{
+			if (!(other instanceof LiveOffers))
+			{
+				return false;
+			}
+			LiveOffers o = (LiveOffers) other;
+			return freeSlots == o.freeSlots && active.equals(o.active);
+		}
+
+		@Override
+		public int hashCode()
+		{
+			return Objects.hash(freeSlots, active);
+		}
+	}
 
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
@@ -737,7 +777,10 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Delivers each partition's Offer evidence under its own Linked device:
 	 * on every UTC five-minute boundary, when an identity connects, and on
-	 * game login and logout (through the Offer Tracker). A genuine game login,
+	 * game login and logout, completion, cancellation, collection, replacement
+	 * and discovered reconciliation history (through the Offer Tracker).
+	 * Posting and continuing partial fills wait for the next scheduled upload
+	 * or another delivery trigger. A genuine game login,
 	 * or a Connect made while in the game, also reads the server's slots for
 	 * reconciliation; the read and its retries run off the client thread and
 	 * answer on it. Without a connected session nothing is read or sent.
@@ -766,6 +809,13 @@ public class FlipCopilotPlugin extends Plugin
 			&& session.isCurrent(status.authorization()))
 		{
 			panel.showUnresolvedEvidence(status.unresolved());
+			if (status.acceptedChanges())
+			{
+				// The server's holdings and buy-limit estimate may have moved.
+				invalidatePersonalContext();
+				adviceRefreshPending.set(true);
+				onPersonalQuoteChanged();
+			}
 		}
 	}
 
@@ -798,6 +848,12 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
+				public long liveRevision()
+				{
+					return personalContextRevision.get();
+				}
+
+				@Override
 				public int horizonMinutes()
 				{
 					return tradeHorizonTier.minutes();
@@ -813,6 +869,10 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
+					if (personalQuotes != null)
+					{
+						personalQuotes.reset();
+					}
 					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
 						set.getScoreGeneratedAtMs() / 1000.0);
 				}
@@ -964,21 +1024,53 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * The Account's Quote for {@code itemId} under what the game shows now
-	 * (coins and free Slots), asking the server when none is fresh. Null until
+	 * (coins, free Slots, active Offers and accepted history), asking when none is fresh. Null until
 	 * the first complete Grand Exchange and coin read after login, which are
 	 * never guessed, and until a Quote is known. Safe from the client thread
-	 * and the EDT: it only reads volatile fields and never blocks.
+	 * and the EDT: it captures the context under a short lock and never blocks
+	 * on HTTP.
 	 */
 	@Nullable
 	private ItemQuote personalQuote(int itemId, int horizonMinutes)
 	{
 		PersonalQuotes quotes = personalQuotes;
-		Integer freeSlots = clientFreeSlots;
-		if (quotes == null || freeSlots == null || !goldKnown)
+		LiveContext live = currentLiveContext();
+		if (quotes == null || live == null)
 		{
 			return null;
 		}
-		return quotes.get(itemId, horizonMinutes, currentGoldCount, freeSlots);
+		return quotes.get(itemId, horizonMinutes, live);
+	}
+
+	/**
+	 * The context a personal request is asked under, captured in one piece, or
+	 * null until the first complete Grand Exchange and coin reads since login.
+	 */
+	@Nullable
+	private LiveContext currentLiveContext()
+	{
+		synchronized (personalContextLock)
+		{
+			LiveOffers live = liveOffers;
+			if (live == null || !goldKnown)
+			{
+				return null;
+			}
+			return new LiveContext(currentGoldCount, live.freeSlots, live.active, personalContextRevision.get());
+		}
+	}
+
+	/** Makes every cached Quote and every reply in flight stale: the context they were asked under has changed. */
+	private void invalidatePersonalContext()
+	{
+		synchronized (personalContextLock)
+		{
+			personalContextRevision.incrementAndGet();
+			if (personalQuotes != null)
+			{
+				personalQuotes.reset();
+			}
+		}
 	}
 
 	/** A Quote landed (or a call ended without one): redraw what depends on it. EDT-only. */
@@ -1223,6 +1315,7 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			// The next login's coins are not these coins.
 			goldKnown = false;
+			resetClientGeState();
 			offerTracker.characterLogout();
 			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(false));
 		}
@@ -1425,12 +1518,12 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchRecommendations()
 	{
-		Integer freeSlots = clientFreeSlots;
-		if (personal == null || freeSlots == null || !goldKnown)
+		LiveContext live = currentLiveContext();
+		if (personal == null || live == null)
 		{
 			return;
 		}
-		personal.poll(currentGoldCount, freeSlots, session.skipIds(), standingBuyItemIds);
+		personal.poll(live, session.skipIds());
 	}
 
 	/**
@@ -1687,14 +1780,11 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			readCurrentInventory();
 		}
-		// Recomputed every tick purely to keep the `holding` query parameter
-		// fetchRecommendations sends accurate -- the server excludes held
-		// items itself now (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md
-		// removed the old client-side ensureCandidateEligible), so unlike
-		// the old code this set changing no longer needs to trigger a
-		// re-render or a re-query on its own: onGrandExchangeOfferChanged
-		// already re-queries for every state transition that can change it.
+		// Every change since the last tick -- an Offer transition, a first
+		// complete read, accepted evidence, an accept -- refreshes advice
+		// once, after this tick's GE and coin reads are current.
 		refreshClientGeState();
+		flushAdviceRefresh();
 
 		if (repaintSearchSuggestionNextTick)
 		{
@@ -1823,21 +1913,50 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshClientGeState()
 	{
-		Integer before = clientFreeSlots;
-		standingBuyItemIds = collectStandingBuyItemIds();
-		clientFreeSlots = clientFreeSlotsFor(client.getGameState(), client.getGrandExchangeOffers());
-		if (before == null && clientFreeSlots != null)
+		synchronized (personalContextLock)
 		{
-			// The first complete read of the offers since login: the poll
-			// that was waiting for it can go out now.
+			Integer before = clientFreeSlots;
+			standingBuyItemIds = collectStandingBuyItemIds();
+			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+			clientFreeSlots = clientFreeSlotsFor(client.getGameState(), offers);
+			LiveOffers previous = liveOffers;
+			List<ActiveOffer> active = activeOffersFor(client.getGameState(), offers);
+			liveOffers = active == null || clientFreeSlots == null ? null : new LiveOffers(clientFreeSlots, active);
+			if (previous != null && !previous.equals(liveOffers))
+			{
+				// An Offer was placed, finished, cancelled or collected. A
+				// partial fill changes neither the snapshot nor what advice
+				// says, so it waits for its evidence like any observation.
+				invalidatePersonalContext();
+				adviceRefreshPending.set(true);
+			}
+			if (before == null && clientFreeSlots != null)
+			{
+				// The first complete read of the offers since login: the poll
+				// that was waiting for it can go out now.
+				adviceRefreshPending.set(true);
+			}
+		}
+	}
+
+	/** Sends the one refresh every change since the last tick asked for. Client-thread-only. */
+	private void flushAdviceRefresh()
+	{
+		if (adviceRefreshPending.getAndSet(false))
+		{
 			SwingUtilities.invokeLater(this::fetchRecommendations);
 		}
 	}
 
 	private void resetClientGeState()
 	{
-		standingBuyItemIds = Collections.emptySet();
-		clientFreeSlots = null;
+		synchronized (personalContextLock)
+		{
+			standingBuyItemIds = Collections.emptySet();
+			clientFreeSlots = null;
+			liveOffers = null;
+			invalidatePersonalContext();
+		}
 	}
 
 	/**
@@ -1875,6 +1994,40 @@ public class FlipCopilotPlugin extends Plugin
 			}
 		}
 		return free;
+	}
+
+	/** Complete live snapshot; unknown state waits for another read. Terminal Offers are occupied but inactive. */
+	static List<ActiveOffer> activeOffersFor(GameState state, GrandExchangeOffer[] offers)
+	{
+		if (clientFreeSlotsFor(state, offers) == null)
+		{
+			return null;
+		}
+		List<ActiveOffer> active = new ArrayList<>();
+		for (int slot = 0; slot < offers.length; slot++)
+		{
+			GrandExchangeOffer offer = offers[slot];
+			switch (offer.getState())
+			{
+				case BUYING:
+				case SELLING:
+					if (offer.getItemId() < 1)
+					{
+						return null;
+					}
+					active.add(new ActiveOffer(slot, offer.getItemId(), offer.getState() == GrandExchangeOfferState.BUYING));
+					break;
+				case EMPTY:
+				case BOUGHT:
+				case SOLD:
+				case CANCELLED_BUY:
+				case CANCELLED_SELL:
+					break;
+				default:
+					return null;
+			}
+		}
+		return ActiveOffer.snapshot(active);
 	}
 
 	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client) -- called from onGameTick and, for a same-tick-fresh read, from onGrandExchangeOfferChanged. */
@@ -2035,16 +2188,24 @@ public class FlipCopilotPlugin extends Plugin
 		boolean firstRead = !goldKnown;
 		currentGoldCount = inventory.count(COINS_ITEM_ID);
 		goldKnown = true;
+		// Only the first read asks: the poll that waited for it can go out.
+		// A later coin change rides with the next refresh -- flipping moves
+		// coins together with an Offer transition or a collection, which
+		// refresh on their own, while alching or shopping must not spend the
+		// request allowance. Quotes key on gold, so theirs never go stale.
 		if (firstRead)
 		{
-			SwingUtilities.invokeLater(this::fetchRecommendations);
+			adviceRefreshPending.set(true);
 		}
 	}
 
 	/**
-	 * Re-queries on every GE offer state change -- "the operator places an
-	 * offer" and "an offer fills or the operator cancels it", two of the
-	 * events Change 3 of plans/done/2026_08_22-recommendation-query-layer.md names. Also
+	 * Refreshes the live GE read, which re-queries on the next tick when the
+	 * change placed, finished, cancelled or collected an Offer -- "the
+	 * operator places an offer" and "an offer fills or the operator cancels
+	 * it", two of the events Change 3 of
+	 * plans/done/2026_08_22-recommendation-query-layer.md names. A partial
+	 * fill changes no advice and sends nothing. Also
 	 * unpins if a buy offer for the pinned candidate appears:
 	 * placing a buy for the item on screen is a clearer "I'm done with this
 	 * one" signal than remembering to press Skip (preserves the old
@@ -2068,15 +2229,12 @@ public class FlipCopilotPlugin extends Plugin
 		GrandExchangeOfferState state = offer.getState();
 		int itemId = offer.getItemId();
 		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
-		// Recomputed here, synchronously, on the client thread this event
-		// subscriber already runs on -- NOT left for the next GameTick.
-		// fetchRecommendations() below fires within moments on the EDT and
-		// must send a `holding` set that already reflects THIS transition,
-		// or the item that just started buying goes out un-excluded, the
-		// server can hand it straight back as the response's first item,
-		// and applyResponse() re-pins it (nothing is pinned right after
-		// clearPin() below) -- the sidebar then looks like it never
-		// advanced past a genuinely accepted suggestion.
+		// Recomputed here, on the client thread this subscriber runs on, so
+		// cached Quotes stop answering for the old snapshot at once. The
+		// refresh itself waits for the next GameTick, whose read already
+		// includes this transition: the item that just started buying is
+		// excluded, so the server cannot hand it straight back to be
+		// re-pinned after the accept below.
 		refreshClientGeState();
 		SwingUtilities.invokeLater(() -> {
 			boolean buyOffer = state == GrandExchangeOfferState.BUYING
@@ -2087,8 +2245,9 @@ public class FlipCopilotPlugin extends Plugin
 				RecommendationSession.PendingDecision pending = session.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");
+				// The pin is gone; the next card comes with the next refresh.
+				adviceRefreshPending.set(true);
 			}
-			fetchRecommendations();
 		});
 	}
 

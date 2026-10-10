@@ -57,6 +57,10 @@ import net.runelite.api.GrandExchangeOfferState;
  * thread: {@link EvidenceDelivery} uses them on its own thread to find and
  * drain a partition from the connected identity alone. They share the queue
  * with this recorder only under {@link OfferObservationOutbox#LOCK}.
+ * Recording and delivery triggers are separate: every observation is durable,
+ * but only terminal and departed observations advance {@link #promptDeliveryChanges()}.
+ * Posting, continuing fills and ordinary snapshots wait for scheduled batching;
+ * reconciliation uses {@link #recordedChanges()} to deliver discovered history promptly.
  */
 final class PartitionedOfferEvidence
 {
@@ -73,6 +77,10 @@ final class PartitionedOfferEvidence
 	private Binding binding;
 	private String characterBinding;
 	private Path outboxPath;
+	private long recordedChanges;
+	long recordedChanges() { return recordedChanges; }
+	private long promptDeliveryChanges;
+	long promptDeliveryChanges() { return promptDeliveryChanges; }
 	private Path sequencePath;
 	private Path snapshotPath;
 	private final Map<Integer, KnownOffer> slots = new HashMap<>();
@@ -468,6 +476,11 @@ final class PartitionedOfferEvidence
 			outbox.append(outboxPath, pending);
 			highWater.put(parent.uuid, event.offerSeq);
 			writeSequenceCheckpoint(sequencePath, characterBinding);
+			recordedChanges++;
+			if ("terminal".equals(kind) || OfferObservation.KIND_DEPARTED.equals(kind))
+			{
+				promptDeliveryChanges++;
+			}
 		}
 	}
 

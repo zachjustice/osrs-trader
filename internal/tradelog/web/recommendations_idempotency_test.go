@@ -28,7 +28,7 @@ import (
 func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const body = `{"gold":1000000,"slots":4}`
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
 	key := uuid.NewString()
 	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
 	for name, headers := range map[string][]string{
@@ -87,7 +87,7 @@ func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
 func TestRecommendationRetriesReplayTheStoredBytes(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const body = `{"gold":1000000000,"slots":8,"skip":[104]}`
+	const body = `{"active_offers":[],"gold":1000000000,"slots":8,"skip":[104]}`
 	key := uuid.NewString()
 	first := postRecsKeyed(f.a, key, body)
 	if first.Code != http.StatusOK {
@@ -137,7 +137,7 @@ func TestRecommendationRetriesReplayTheStoredBytes(t *testing.T) {
 
 	f.nowMs.Store(recScoreMs)
 	for i := 0; ; i++ {
-		rr := postRecs(f.a, `{"gold":1,"slots":1}`)
+		rr := postRecs(f.a, `{"active_offers":[],"gold":1,"slots":1}`)
 		if rr.Code == http.StatusTooManyRequests {
 			break
 		}
@@ -177,29 +177,29 @@ func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
 		return recommendationRequestHash(req, tier, version)
 	}
 	def := tiers[0]
-	base := hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4)
+	base := hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4)
 	for _, same := range []string{
-		`{"slots":3,"gold":500,"holding":[9],"skip":[7,3]}`,
-		` { "gold" : 500 ,
+		`{"active_offers":[],"slots":3,"gold":500,"holding":[9],"skip":[7,3]}`,
+		` { "active_offers":[], "gold" : 500 ,
 		    "slots":3, "skip":[3, 7], "holding":[9] } `,
-		fmt.Sprintf(`{"gold":500,"slots":3,"skip":[3,7],"holding":[9],"horizon_minutes":%d}`, def),
+		fmt.Sprintf(`{"active_offers":[],"gold":500,"slots":3,"skip":[3,7],"holding":[9],"horizon_minutes":%d}`, def),
 	} {
 		if got := hash(same, def, 4); got != base {
 			t.Errorf("%s hashes differently from the base request", same)
 		}
 	}
-	if hash(`{"gold":500,"slots":3}`, def, 4) != hash(`{"gold":500,"slots":3,"skip":[],"holding":[]}`, def, 4) {
+	if hash(`{"active_offers":[],"gold":500,"slots":3}`, def, 4) != hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[],"holding":[]}`, def, 4) {
 		t.Error("omitted and empty exclusion arrays hash differently")
 	}
 	for name, got := range map[string]string{
-		"gold":                hash(`{"gold":501,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4),
-		"slots":               hash(`{"gold":500,"slots":2,"skip":[7,3],"holding":[9]}`, def, 4),
-		"skip":                hash(`{"gold":500,"slots":3,"skip":[7],"holding":[9]}`, def, 4),
-		"holding":             hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9,10]}`, def, 4),
-		"skip versus holding": hash(`{"gold":500,"slots":3,"skip":[9],"holding":[7,3]}`, def, 4),
-		"horizon":             hash(fmt.Sprintf(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9],"horizon_minutes":%d}`, tiers[1]), def, 4),
-		"saved default":       hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, tiers[1], 4),
-		"preferences version": hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 5),
+		"gold":                hash(`{"active_offers":[],"gold":501,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4),
+		"slots":               hash(`{"active_offers":[],"gold":500,"slots":2,"skip":[7,3],"holding":[9]}`, def, 4),
+		"skip":                hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7],"holding":[9]}`, def, 4),
+		"holding":             hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9,10]}`, def, 4),
+		"skip versus holding": hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[9],"holding":[7,3]}`, def, 4),
+		"horizon":             hash(fmt.Sprintf(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9],"horizon_minutes":%d}`, tiers[1]), def, 4),
+		"saved default":       hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, tiers[1], 4),
+		"preferences version": hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 5),
 	} {
 		if got == base {
 			t.Errorf("a changed %s hashes like the base request", name)
@@ -214,14 +214,14 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
 	key := uuid.NewString()
-	stored := postRecsKeyed(f.a, key, `{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
+	stored := postRecsKeyed(f.a, key, `{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
 	if stored.Code != http.StatusOK {
 		t.Fatalf("first = %d: %s", stored.Code, stored.Body.String())
 	}
 	// A's saved default is 30 minutes.
 	for _, same := range []string{
-		`{"holding":[1],"skip":[105,104],"slots":4,"gold":1000000}`,
-		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`,
+		`{"active_offers":[],"holding":[1],"skip":[105,104],"slots":4,"gold":1000000}`,
+		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`,
 	} {
 		if rr := postRecsKeyed(f.a, key, same); rr.Code != http.StatusOK || rr.Body.String() != stored.Body.String() {
 			t.Errorf("equivalent %s = %d %s, want the stored bytes", same, rr.Code, rr.Body.String())
@@ -243,11 +243,11 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 		}
 	}
 	conflicts("changed",
-		`{"gold":999999,"slots":4,"skip":[104,105],"holding":[1]}`,
-		`{"gold":1000000,"slots":3,"skip":[104,105],"holding":[1]}`,
-		`{"gold":1000000,"slots":4,"skip":[104],"holding":[1]}`,
-		`{"gold":1000000,"slots":4,"skip":[104,105]}`,
-		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":120}`,
+		`{"active_offers":[],"gold":999999,"slots":4,"skip":[104,105],"holding":[1]}`,
+		`{"active_offers":[],"gold":1000000,"slots":3,"skip":[104,105],"holding":[1]}`,
+		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104],"holding":[1]}`,
+		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105]}`,
+		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":120}`,
 	)
 	if rr := putPrefs(f.a, "/api/preferences", putRecPrefsBody(2)); rr.Code != http.StatusOK {
 		t.Fatalf("PUT /api/preferences = %d: %s", rr.Code, rr.Body.String())
@@ -255,9 +255,9 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	// Version 3 also moves A's default to 120 minutes; spelling the old
 	// tier out still differs by version alone.
 	conflicts("after a preferences change",
-		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`)
+		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`)
 
-	b := postRecsKeyed(f.b, key, `{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
+	b := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
 	if b.Code != http.StatusOK {
 		t.Fatalf("B's use of A's key = %d: %s", b.Code, b.Body.String())
 	}
@@ -265,7 +265,7 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	if got.UserID != recOwnerB || b.Body.String() == stored.Body.String() {
 		t.Errorf("B's answer = %s, want its own", b.Body.String())
 	}
-	if again := postRecsKeyed(f.b, key, `{"gold":1000000,"slots":4,"holding":[1],"skip":[105,104]}`); again.Body.String() != b.Body.String() {
+	if again := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":4,"holding":[1],"skip":[105,104]}`); again.Body.String() != b.Body.String() {
 		t.Errorf("B's retry = %s, want B's stored %s", again.Body.String(), b.Body.String())
 	}
 }
@@ -280,8 +280,8 @@ func TestConcurrentFirstAttemptsWithOneKeyConverge(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
 	read := issuePluginBearer(t, f.s, f.a, "recommendations:read")
-	const body = `{"gold":1000000000,"slots":8}`
-	const conflicting = `{"gold":5,"slots":8}`
+	const body = `{"active_offers":[],"gold":1000000000,"slots":8}`
+	const conflicting = `{"active_offers":[],"gold":5,"slots":8}`
 	key := uuid.NewString()
 
 	const callers = 9
@@ -342,7 +342,7 @@ func TestConcurrentFirstAttemptsWithOneKeyConverge(t *testing.T) {
 
 	// The whole burst cost one token: nine more new requests are admitted.
 	for i := 0; i < recommendationLimiterConfig.Burst-1; i++ {
-		if rr := postRecs(f.a, `{"gold":1,"slots":1}`); rr.Code != http.StatusOK {
+		if rr := postRecs(f.a, `{"active_offers":[],"gold":1,"slots":1}`); rr.Code != http.StatusOK {
 			t.Fatalf("new request %d after the concurrent burst = %d, want 200: %s", i, rr.Code, rr.Body.String())
 		}
 	}
@@ -386,7 +386,7 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 			}
 			var secondBuilt atomic.Int64
 			secondServer.recommendationAbsent = func() { secondBuilt.Add(1) }
-			const body = `{"gold":1000000,"slots":4}`
+			const body = `{"active_offers":[],"gold":1000000,"slots":4}`
 			key := uuid.NewString()
 			firstDone := make(chan *httptest.ResponseRecorder, 1)
 			go func() { firstDone <- postRecsKeyed(f.a, key, body) }()
@@ -446,10 +446,10 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 func TestRecommendationAllowanceIsPerAccountAcrossSessions(t *testing.T) {
 	f := newRecFixture(t)
 	for i := 0; i < 2*recommendationLimiterConfig.Burst; i++ {
-		if rr := postRecs(f.a, `{"gold":1,"slots":1}`); rr.Code != http.StatusServiceUnavailable {
+		if rr := postRecs(f.a, `{"active_offers":[],"gold":1,"slots":1}`); rr.Code != http.StatusServiceUnavailable {
 			t.Fatalf("before the first tick = %d, want 503", rr.Code)
 		}
-		if rr := postRecs(f.a, `{"gold":-1,"slots":1}`); rr.Code != http.StatusUnprocessableEntity {
+		if rr := postRecs(f.a, `{"active_offers":[],"gold":-1,"slots":1}`); rr.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("invalid body = %d, want 422", rr.Code)
 		}
 	}
@@ -460,11 +460,11 @@ func TestRecommendationAllowanceIsPerAccountAcrossSessions(t *testing.T) {
 		var rr *httptest.ResponseRecorder
 		switch i % 3 {
 		case 0:
-			rr = postRecs(f.a, `{"gold":1,"slots":1}`)
+			rr = postRecs(f.a, `{"active_offers":[],"gold":1,"slots":1}`)
 		case 1:
-			rr = postRecs(second, `{"gold":1,"slots":1}`)
+			rr = postRecs(second, `{"active_offers":[],"gold":1,"slots":1}`)
 		default:
-			rr = postRecsAsPlugin(f.s, read, `{"gold":1,"slots":1}`)
+			rr = postRecsAsPlugin(f.s, read, `{"active_offers":[],"gold":1,"slots":1}`)
 		}
 		if rr.Code != http.StatusOK {
 			t.Fatalf("new request %d = %d, want 200 within the burst: %s", i+1, rr.Code, rr.Body.String())
@@ -472,8 +472,8 @@ func TestRecommendationAllowanceIsPerAccountAcrossSessions(t *testing.T) {
 	}
 	before := countRows(t, f.s.journalPath, "recommendations")
 	for name, rr := range map[string]*httptest.ResponseRecorder{
-		"Browser": postRecs(second, `{"gold":1,"slots":1}`),
-		"Plugin":  postRecsAsPlugin(f.s, read, `{"gold":1,"slots":1}`),
+		"Browser": postRecs(second, `{"active_offers":[],"gold":1,"slots":1}`),
+		"Plugin":  postRecsAsPlugin(f.s, read, `{"active_offers":[],"gold":1,"slots":1}`),
 	} {
 		if rr.Code != http.StatusTooManyRequests || !strings.Contains(rr.Body.String(), `"code":"rate_limited"`) {
 			t.Errorf("%s past the burst = %d %s, want 429 rate_limited", name, rr.Code, rr.Body.String())
@@ -485,7 +485,7 @@ func TestRecommendationAllowanceIsPerAccountAcrossSessions(t *testing.T) {
 	if got := countRows(t, f.s.journalPath, "recommendations"); got != before {
 		t.Errorf("limited requests saved %d Recommendations", got-before)
 	}
-	if rr := postRecs(f.b, `{"gold":1,"slots":1}`); rr.Code != http.StatusOK {
+	if rr := postRecs(f.b, `{"active_offers":[],"gold":1,"slots":1}`); rr.Code != http.StatusOK {
 		t.Errorf("B while A is limited = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }
