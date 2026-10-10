@@ -293,7 +293,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 	status, body, _ = exchangeToken(t, plugin, proc.BaseURL, tokenForm(oldCode, oldCallback.RedirectURI, oldVerifier))
 	assertInvalidGrant(t, status, body)
 
-	// Exchange: exactly one new usable 12-hour session, with the returning
+	// Exchange: exactly one new usable session, with the returning
 	// request's distinct verifier and its own loopback redirect.
 	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, tokenForm(newCode, cb.RedirectURI, returningVerifier))
 	if status != http.StatusOK {

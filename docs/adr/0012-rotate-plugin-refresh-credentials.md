@@ -240,7 +240,7 @@ client provides no such detection. An attacker can also extend the idle deadline
 up to the absolute cap. Copying pending recovery state or repeatedly reading
 updated files further weakens detection. The credential grants the Plugin's
 scoped read/write access to personal trading data, never Browser access or the
-password. Short access lifetime alone does not bound theft of a refresh
+password. A one-hour access lifetime does not limit a stolen refresh
 credential to one hour.
 
 - **Long-lived access credential alone:** persistence could solve restarts,
@@ -261,9 +261,10 @@ credential to one hour.
 ## Delivery and acceptance
 
 Ship server support and Plugin persistence, recovery, expiry handling and
-logout before reducing access lifetime to one hour. Existing clients must not
-suddenly require hourly reconnects. Retain the initial Browser approval for
-users upgrading from memory-only credentials.
+logout before reducing access lifetime to one hour. One operator runs both the
+Plugin and the server and upgrades them together, so older Plugin builds are
+unsupported rather than given a compatibility path; an older installation
+reconnects once after upgrading.
 
 Implementation updates the journal schema and goldens, token and revocation
 contracts, Swagger, Plugin auth invariants and documentation. Longer sessions
