@@ -27,9 +27,13 @@ public class ConnectionCardTest
 	private static final String OLD_DEVICE = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
 
 	@Test
-	public void localModeShowsNoCard()
+	public void noServerAddressShowsDisconnectedWithNothingToPress()
 	{
-		assertFalse(ConnectionCard.describe(SessionViews.of(Phase.LOCAL, Outcome.NONE)).visible);
+		Content content = ConnectionCard.describe(SessionViews.noOrigin());
+		assertTrue(content.visible);
+		assertEquals("Not connected", content.title);
+		assertTrue(content.body, content.body.contains("Server address"));
+		assertTrue("Connect cannot work without an origin", content.actions.isEmpty());
 	}
 
 	@Test
@@ -238,7 +242,7 @@ public class ConnectionCardTest
 				SessionView view = phase == Phase.INVALID_ORIGIN
 					? SessionViews.invalid("Use an https:// server address.")
 					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
-				if (phase == Phase.LOCAL || phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
+				if (phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
 				{
 					view = SessionViews.of(phase, outcome);
 				}
@@ -262,7 +266,7 @@ public class ConnectionCardTest
 				SessionView view = phase == Phase.INVALID_ORIGIN
 					? SessionViews.invalid("Use an https:// server address.")
 					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
-				if (phase == Phase.LOCAL || phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
+				if (phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
 				{
 					view = SessionViews.of(phase, outcome);
 				}

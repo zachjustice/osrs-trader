@@ -93,14 +93,12 @@
 // same-owner Recommendation like suggestions, plus the buy/sell/qty/net_unit numbers
 // that were actually on screen at the moment of the choice -- not
 // re-derived from suggestions afterward, because the operator's gold/skip
-// state means a live GET /api/recommendations response can size the same
-// item differently than what `suggestions` journaled for that Recommendation (see
-// journalScoreRun's own doc comment in internal/tradelog/web/shortlist.go
-// for why suggestions journals the SCORE, not any one caller's SIZE).
-// offer_uuid starts NULL and is filled in later by
-// BackfillDecisionOfferUUID once the accepted offer reaches a GE slot and
-// is pushed to POST /api/offers -- see that function's doc comment for the
-// exact match rule.
+// state means a served recommendation can size the same
+// item differently than what `suggestions` journaled for that Recommendation
+// (suggestions journals the SCORE, not any one caller's SIZE).
+// offer_uuid starts NULL and is filled in later by backfillDecisionOffer
+// once the accepted offer reaches a GE slot and the Plugin uploads it -- see
+// that function's doc comment for the exact match rule.
 //
 // # Invariants
 //

@@ -112,63 +112,6 @@ type scoreKey struct {
 	horizonH float64
 }
 
-// TestTickFetchesOnceAndScoresEachItemOncePerTier is the scheduler tick's
-// cost contract: one market fetch, one model pass per item per tier, and
-// both the Market Snapshot and the live shortlist come out of that pass.
-func TestTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
-	cfg := tickConfig()
-	in := tickInputs(t)
-
-	fetches := 0
-	scores := map[scoreKey]int{}
-	hooks := &localWebHooks{
-		cfg: cfg,
-		fetch: func(context.Context) (*snapshot.Inputs, error) {
-			fetches++
-			return in, nil
-		},
-		score: func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
-			scores[scoreKey{item.ID, c.HorizonHours}]++
-			return evaluate.EvaluateGlobal(item, s5m, s1h, latest, c, now)
-		},
-	}
-
-	scored, err := hooks.RunPipelineTiers(context.Background(), cfg.TradeHorizonMinutes)
-	if err != nil {
-		t.Fatalf("RunPipelineTiers: %v", err)
-	}
-	if fetches != 1 {
-		t.Errorf("market fetches per tick = %d, want 1", fetches)
-	}
-	if want := len(in.Measurements) * len(cfg.TradeHorizonMinutes); len(scores) != want {
-		t.Errorf("scored %d (item, tier) pairs, want %d", len(scores), want)
-	}
-	for k, n := range scores {
-		if n != 1 {
-			t.Errorf("item %d at %vh scored %d times, want once", k.item, k.horizonH, n)
-		}
-	}
-
-	for _, tier := range cfg.TradeHorizonMinutes {
-		ts, ok := scored[tier]
-		if !ok || ts == nil {
-			t.Fatalf("tier %d: no Market Snapshot", tier)
-		}
-		if ts.Tier() != tier || ts.GeneratedAtMs() != int64(tickNow*1000) {
-			t.Errorf("tier %d: snapshot tier %d generated %d", tier, ts.Tier(), ts.GeneratedAtMs())
-		}
-		// Global admission: every item is in the shared Snapshot, including
-		// the members and blacklisted items the operator's own profile
-		// excludes from its shortlist.
-		for _, id := range []int64{freeItemID, membersItemID, blacklistedItemID, thinItemID} {
-			if _, ok := ts.Evaluation(id); !ok {
-				t.Errorf("tier %d: snapshot is missing item %d", tier, id)
-			}
-		}
-
-	}
-}
-
 // TestTickShortlistMatchesDirectEvaluation pins that deriving the live
 // shortlist from the Market Snapshot changes nothing: the evaluated set and
 // the allocated picks are exactly what the Prefilter and Evaluate under the
@@ -188,9 +131,13 @@ func TestTickShortlistMatchesDirectEvaluation(t *testing.T) {
 			cfg := tickConfig()
 			edit(cfg)
 			recentBuys := map[int64]int64{freeItemID: 1_000}
-			scored, err := scoreTiers(in, cfg, evaluate.EvaluateGlobal, cfg.TradeHorizonMinutes)
-			if err != nil {
-				t.Fatalf("scoreTiers: %v", err)
+			scored := map[int]*snapshot.Snapshot{}
+			for _, tier := range cfg.TradeHorizonMinutes {
+				snap, err := snapshot.Score(*in, cfg, tier, evaluate.EvaluateGlobal)
+				if err != nil {
+					t.Fatalf("snapshot.Score(%d): %v", tier, err)
+				}
+				scored[tier] = snap
 			}
 			candidates, err := evaluate.Prefilter(mapping, oneHour, cfg, nil, tickNow)
 			if err != nil {
@@ -304,10 +251,9 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 		t.Errorf("a failed fetch = %v, want it reported", err)
 	}
 
-	// fetchStage keeps a per-item Wiki failure out of Inputs so the localhost
-	// compatibility scheduler can refresh the remainder of its legacy
-	// shortlist. Production must reject those partial inputs before it scores
-	// or publishes a shared Snapshot.
+	// fetchStage keeps a per-item Wiki failure out of Inputs. The scheduler
+	// must reject those partial inputs before it scores or publishes a shared
+	// Snapshot.
 	partial := tickInputs(t)
 	delete(partial.Series, freeItemID)
 	partialScores := 0

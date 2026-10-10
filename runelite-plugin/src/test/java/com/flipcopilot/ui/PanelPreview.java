@@ -81,7 +81,7 @@ public class PanelPreview
 		}
 		else if ("offline".equals(mode))
 		{
-			panel.showShortlistUnreachable();
+			panel.showPersonalUnreachable();
 		}
 		else if ("offline-session".equals(mode))
 		{

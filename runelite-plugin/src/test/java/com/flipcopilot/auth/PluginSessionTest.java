@@ -647,7 +647,7 @@ public class PluginSessionTest
 	}
 
 	@Test
-	public void anInvalidOriginRefusesConnectAndAnEmptyOneIsLocalMode() throws Exception
+	public void anInvalidOriginRefusesConnectAndAnEmptyOneIsDisconnectedWithNoOrigin() throws Exception
 	{
 		h.start("http://flip.example");
 		assertEquals(Phase.INVALID_ORIGIN, h.last().phase());
@@ -661,7 +661,8 @@ public class PluginSessionTest
 
 		h.session.configure("");
 		h.settle();
-		assertEquals(Phase.LOCAL, h.last().phase());
+		assertEquals(Phase.DISCONNECTED, h.last().phase());
+		assertNull(h.last().origin());
 		h.session.connect();
 		h.settle();
 		assertTrue(h.browser.opened.isEmpty());

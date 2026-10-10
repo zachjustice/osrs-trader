@@ -59,7 +59,7 @@ public class PersonalQuotesTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui, h.clock,
+		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.clock,
 			new PersonalQuotes.Listener()
 			{
 				@Override

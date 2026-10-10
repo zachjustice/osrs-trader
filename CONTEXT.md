@@ -90,8 +90,7 @@ A **Recommendation** is one saved result shown to one Account. Its items are
 Suggestions. The journal stores it in the `recommendations` table, identified by
 an opaque `recommendation_id`. Shortlists journaled by the CLI live in the same
 table, distinguished by `source = cli`. The word "run" describes scheduler
-activity, not this record. The shipped RuneLite Plugin and the local-mode
-routes still call its identity `run_id` on the wire.
+activity, not this record.
 _Avoid_: run
 
 **Suggestion**:
@@ -145,10 +144,10 @@ card, offline notice, trade card (or message card), and Stats card.
 _Avoid_: Plugin Panel
 
 **Connection card**:
-The Sidebar's top card while a server address is set: which Account and
+The Sidebar's top card: which Account and
 Linked device this RuneLite feeds, and the one control that moves its Plugin
 session on (Connect, Cancel, Reconnect, a device choice, or Check again).
-Hidden in local mode.
+With no server address set it says so and offers nothing to press.
 _Avoid_: login panel, account card
 
 **Trade card**:

@@ -791,7 +791,7 @@ func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
 	if got := linkedOfferUUID(t, f.u); got != "p" {
 		t.Fatalf("Decision linked to %q, want the counted Offer p", got)
 	}
-	if updated, err := f.u.BackfillDecisionOfferUUID(561, "d"); err != nil || updated {
+	if updated, err := backfill(t, f.u, 561, "d"); err != nil || updated {
 		t.Fatalf("backfill onto a duplicate = %v (%v), want refused", updated, err)
 	}
 }

@@ -16,8 +16,7 @@
 //
 // What it is NOT is a weaker server mode. It configures the ordinary
 // production path (real TLS, a complete validated FLIP_WEB_*/FLIP_MAIL_*
-// environment, no FLIP_WEB_LOCAL_USER_ID) and would fail closed alongside a
-// real deployment. See e2e/README.md.
+// environment) and would fail closed alongside a real deployment. See e2e/README.md.
 package main
 
 import (

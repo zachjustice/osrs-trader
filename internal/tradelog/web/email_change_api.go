@@ -65,9 +65,9 @@ type messageResponse struct {
 	Message string `json:"message"`
 }
 
-// maxEmailChangeBodyBytes is a per-route cap far smaller than
-// maxRequestBody, exactly like maxLoginBodyBytes and maxProfileBodyBytes:
-// both bodies here are one or two short strings.
+// maxEmailChangeBodyBytes is a small per-route cap, exactly like
+// maxLoginBodyBytes and maxProfileBodyBytes: both bodies here are one or two
+// short strings.
 const maxEmailChangeBodyBytes = 4 << 10
 
 // emailChangeAcceptedMessage is the ONE answer POST /api/me/email gives to

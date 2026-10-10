@@ -159,24 +159,22 @@ func TestSessionKeepsTheWorkdirWhenAsked(t *testing.T) {
 	}
 }
 
-// TestSessionIgnoresAnInheritedInsecureLocalModeAndFrozenClock pins the two
-// inherited variables that would quietly make a QA pass meaningless.
+// TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock pins the two
+// inherited variables that would break or quietly cheapen a QA pass.
 //
-// FLIP_WEB_LOCAL_USER_ID is the sharp one: a developer who used the temporary
-// RuneLite compatibility adapter and left it exported would otherwise get
-// plain HTTP on 127.0.0.1:8000 with authentication bypassed, and would be
-// QA-ing something that is not the product. FLIP_NOW would freeze the clock,
-// so every action token and session in the run would share one instant.
-func TestSessionIgnoresAnInheritedInsecureLocalModeAndFrozenClock(t *testing.T) {
+// FLIP_WEB_LOCAL_USER_ID is retired and `flip web` refuses to start with it
+// set, so a developer who left it exported would otherwise see the session
+// fail to come up. FLIP_NOW would freeze the clock, so every action token and
+// session in the run would share one instant.
+func TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock(t *testing.T) {
 	t.Setenv("FLIP_WEB_LOCAL_USER_ID", "11111111-1111-4111-8111-111111111111")
 	t.Setenv("FLIP_NOW", "0")
 
-	// Starting at all is most of the proof: the insecure adapter binds plain
-	// HTTP on its own fixed port, so it could never answer the HTTPS readiness
-	// probe at this session's address.
+	// Starting at all is most of the proof: the binary refuses a set
+	// FLIP_WEB_LOCAL_USER_ID, so the session could not come up with it set.
 	session, err := startSession(options{Log: io.Discard})
 	if err != nil {
-		t.Fatalf("startSession with an inherited local-mode variable: %v", err)
+		t.Fatalf("startSession with an inherited removed variable: %v", err)
 	}
 	t.Cleanup(session.close)
 

@@ -18,8 +18,6 @@ import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.offers.EvidenceDelivery;
-import com.flipcopilot.offers.OfferHistoryFile;
-import com.flipcopilot.offers.OfferHistoryWal;
 import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.offers.OfferObservationOutbox;
 import com.flipcopilot.offers.OfferTracker;
@@ -637,8 +635,7 @@ public class LoginReconciliationTest
 
 		// The plugin's EDT side: every snapshot goes to the Offer Tracker, and a connected
 		// one lets held Decisions go out (FlipCopilotPlugin.onSessionView).
-		PersonalRecommendations feed = new PersonalRecommendations(new FlipApiClient(device.h.http, new Gson(),
-			null), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
+		PersonalRecommendations feed = new PersonalRecommendations(new FlipApiClient(device.h.http, new Gson()), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
 			new PersonalRecommendations.Context()
 			{
 				@Override
@@ -1114,21 +1111,20 @@ public class LoginReconciliationTest
 					}
 				});
 			h.start();
-			delivery = new EvidenceDelivery(new FlipApiClient(h.http, new Gson(), null), h.session, root, h.work,
+			delivery = new EvidenceDelivery(new FlipApiClient(h.http, new Gson()), h.session, root, h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
 
 		private OfferTracker newTracker() throws Exception
 		{
-			OfferTracker built = new OfferTracker(game, null, new OfferHistoryFile(), new OfferHistoryWal(), null,
-				null, null);
+			OfferTracker built = new OfferTracker(game, null);
 			Field field = OfferTracker.class.getDeclaredField("clock");
 			field.setAccessible(true);
 			field.set(built, (LongSupplier) clock::get);
 			built.configureAuthenticated(root);
 			built.setEvidenceDelivery(delivery);
-			built.setSlotReader(new SessionSlotReader(new FlipApiClient(h.http, new Gson(), null), h.session,
+			built.setSlotReader(new SessionSlotReader(new FlipApiClient(h.http, new Gson()), h.session,
 				client, retries));
 			return built;
 		}

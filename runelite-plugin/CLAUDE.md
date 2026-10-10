@@ -71,9 +71,8 @@ same item. The server does this match and the plugin does not repeat it: the
 plugin reads `GET /api/flips` and keeps the lots in `ui/StatsLedger.java`,
 sorted by sell time with running totals. A range is then a search, not a
 scan, so a change of range makes no request. The plugin reads the server
-again only after the server accepts a finished offer
-(`OfferTracker.setOnOffersPushed`). A sale of an item the operator did not
-buy, such as loot, is not a flip. The card does not count it.
+again at startup and whenever a session connects. A sale of an item the
+operator did not buy, such as loot, is not a flip. The card does not count it.
 
 **Spread Rail.** See `CONTEXT.md` for what it shows (`ui/SpreadRail.java`).
 Grey ticks mark the wiki's insta-buy and insta-sell prices; a gold tick
@@ -123,8 +122,8 @@ that lists its tiers, and a tier the server does not have gets a 422 on
 purpose — do not make the plugin pick a near tier instead.
 
 A tier change is a new question, so the plugin drops the whole showing
-session before it asks again: the skip set, the pin, the shortlist, the run
-id, the viewing item's quote, and the quote cache. The plugin also bumps
+session before it asks again: the skip set, the pin, the shortlist, the
+viewing item's quote, and the quote cache. The plugin also bumps
 the session generation (`RecommendationSession.generation()`), so a reply
 already in flight under the old tier is dropped when it lands instead of
 writing the old tier's numbers under the new tier's label.
@@ -152,8 +151,7 @@ sell side's.
 **Last buy price.** See `CONTEXT.md`. Used to compute the sell-side
 break-even price.
 
-With a Server address set, `LastBuyPriceCache` and the Stats card read
-through `PersonalPortfolio`: `GET /api/last-buy/{item_id}` and `GET /api/flips`
+`LastBuyPriceCache` and the Stats card read through `PersonalPortfolio`: `GET /api/last-buy/{item_id}` and `GET /api/flips`
 (no query) with the session bearer and nothing that names an owner. Prices
 are cached until a reset or a buy the client saw complete; the Flips reply
 becomes the `StatsLedger`, so a Stats range still makes no request. An
@@ -163,16 +161,20 @@ network failure keep the last good display behind the Offline notice. A read's
 in-flight marker settles under the Portfolio epoch whatever its bearer, so a
 reply landing after a renewal never blocks the next read; only the current
 bearer's data applies. `GET /api/tax-config` stays public: it carries no
-credential, even while connected. Local mode is unchanged.
+credential, even while connected. With no Server address set, nothing is read
+and the rules cache stays empty.
 
-**Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin
-polls `flip web` every 12 seconds for live recommendations.
+**Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin asks
+the server for a Recommendation on the events that can change one (the panel
+opening, a skip, an offer placed, filled or cancelled, a login) and, as a
+catch-all, every ten minutes.
 
-**Authenticated transport.** `FlipApiClient`'s `PluginCredential` overloads
-speak the authenticated contracts beside the loopback ones above, which
-the running plugin uses for Recommendations and Decisions once a Server
-address is set (`PersonalRecommendations` and `PersonalQuotes`, below); its other calls still use
-the loopback ones until later #11 tickets move them:
+**Authenticated transport.** `FlipApiClient` is the plugin's only server
+transport, and every call but the public `GET /api/tax-config` carries a
+`PluginCredential` bearer. There is no unauthenticated request path and no
+host/port setting: the one server setting is the origin. The calls
+(`PersonalRecommendations`, `PersonalQuotes`, `PersonalPortfolio`,
+`EvidenceDelivery` and `SessionSlotReader` are their callers):
 
 - `fetchRecommendations(credential, RecommendationPoll, cb)` POSTs the strict
   body (`RecommendationRequest`: `gold`, `slots`, and `skip`, `holding`,
@@ -273,12 +275,12 @@ the invariants. Rules a change must keep:
   exchanger and clock) and never sleep.
 
 **Plugin session.** `auth/PluginSession` wraps `BrowserAuthorization` in the
-session lifecycle every personal API consumer will use. The **Server address**
-setting (`serverOrigin`) selects it: empty keeps the host/port local mode
-exactly as it was. With an address set, only the Recommendations poll,
-Decisions and Quotes go through the session (`PersonalRecommendations` and
-`PersonalQuotes`, below); the other loopback calls above run either way until
-later #11 tickets move them.
+session lifecycle every personal API consumer uses. The **Server address**
+setting (`serverOrigin`) names the origin it connects to and is the plugin's
+only server setting. Empty is a disconnected session with no origin
+(`Phase.DISCONNECTED`, `SessionView.origin()` null): the Sidebar says to set
+the address, Connect is unavailable, nothing is read from or sent to a server,
+and nothing is recorded. There is no unauthenticated mode.
 Rules a change must keep:
 
 - `ServerOrigin` is the only origin rule: https, or explicit http on
@@ -355,8 +357,7 @@ lock, observation, stale Connect and crash cases across real JVMs.
 
 **Personal Recommendations and Decisions.** `PersonalRecommendations` is the
 only caller of `POST /api/recommendations` and `POST /api/decisions` with the
-session's bearer; `FlipCopilotPlugin` calls it when `serverOrigin` is set and
-keeps the loopback path when it is empty. `PersonalRecommendationsTest` drives
+session's bearer. `PersonalRecommendationsTest` drives
 it through `SessionHarness`. Rules a change must keep:
 
 - Each logical poll is a new `RecommendationPoll` (a fresh `Idempotency-Key`);
@@ -391,17 +392,15 @@ it through `SessionHarness`. Rules a change must keep:
   drops the showing session (`resetShownRecommendations`, driven by
   `bindingOf`). A Connect in progress changes nothing until another Account
   binds; an in-place renewal changes nothing at all.
-- The pinned and viewing quotes come from `PersonalQuotes` (below), never from
-  the loopback one, which is not the Account's.
+- The pinned and viewing quotes come from `PersonalQuotes` (below).
 - Nothing here reads the game client or touches a Grand Exchange prompt. Fill
   and Focus stay direct-action-only (ADR-0004).
 
 **Personal Quotes.** `PersonalQuotes` is the only caller of `GET
-/api/quote/{item_id}` with the session's bearer. With a Server address set,
-`QuoteCache` (the in-game highlighters and the shifted-offer overlay) reads
-through it (`QuoteCache.PersonalSource`), and so do the Viewing item's and the
-pinned item's Quotes in `FlipCopilotPlugin`; with none set the loopback path
-is unchanged. `PersonalQuotesTest` drives it through `SessionHarness` with a
+/api/quote/{item_id}` with the session's bearer. `QuoteCache` (the in-game
+highlighters and the shifted-offer overlay) reads through it
+(`QuoteCache.PersonalSource`), and so do the Viewing item's and the pinned
+item's Quotes in `FlipCopilotPlugin`. `PersonalQuotesTest` drives it through `SessionHarness` with a
 hand-moved clock. Rules a change must keep:
 
 - The request carries `horizon`, `gold` and `slots` from the game (coins and
@@ -427,15 +426,20 @@ hand-moved clock. Rules a change must keep:
   applies only under the epoch and `PluginSession.isCurrent` it was sent under.
 - A Quote never reads the game client or touches a Grand Exchange prompt.
 
-**Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
-boundary, it snapshots every active offer on the client thread and
-triggers one shared batch for all slots — these are client observation
-times, not exact game-server fill times. Only a server acknowledgement
-removes an outbox event; a permanent rejection is written in full to the
-dead-letter JSONL first. See the root `CLAUDE.md` for the Offer History
-File and observation ledger.
+**Offer Tracker.** See `CONTEXT.md`. It records only into a connected
+partition (`PartitionedOfferEvidence`): one per Account, Linked device and
+character, under `~/.runelite/flipcopilot/authenticated`. With no connected
+session it keeps nothing and writes no file. It reads, writes and uploads no
+other file: the Offer History File (`trades.json`), its write-ahead log and the
+old unowned outbox, dead-letter and sequence files belong to the removed
+no-login mode, and the plugin ignores any an earlier install left behind
+(`OfferTrackerTest.recordingNeverTouchesTheFilesTheRemovedLocalModeKept`).
+Observation times are client observation times, not exact game-server fill
+times. Only a server acknowledgement removes a partition's queued event; a
+permanent rejection is written in full to the partition's dead letter first.
+See the root `CLAUDE.md` for the observation ledger.
 
-**Evidence delivery.** With a Server address set, `offers/EvidenceDelivery`
+**Evidence delivery.** `offers/EvidenceDelivery`
 drains each partition's queue (recorded by `PartitionedOfferEvidence`) to
 `POST /api/offer-observations` under that partition's own Linked device. It
 runs on every UTC five-minute boundary, when an identity connects, and on game

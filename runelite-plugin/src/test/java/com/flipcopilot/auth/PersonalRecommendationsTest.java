@@ -78,7 +78,7 @@ public class PersonalRecommendationsTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui,
+		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson()), h.session, h.ui,
 			h.scheduler, new PersonalRecommendations.Context()
 			{
 				@Override

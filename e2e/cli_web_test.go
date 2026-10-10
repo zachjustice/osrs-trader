@@ -73,23 +73,30 @@ func TestWebFailsClosedWithNoConfigurationAndCreatesNoJournal(t *testing.T) {
 	}
 }
 
-// The temporary local RuneLite bridge is selected only by an explicit,
-// validated Account id. This compiled-binary check pins the env switch at the
-// command edge without starting its live Wiki scheduler.
-func TestWebLocalCompatibilityRejectsMalformedOwner(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	w.WriteConfig(t, harness.Config{})
-	res := w.RunRawEnv(t, map[string]string{
-		"FLIP_WEB_LOCAL_USER_ID": "not-an-account-id",
-	}, "", 0, "web")
-	if res.ExitCode == 0 {
-		t.Fatalf("local compatibility mode accepted a malformed owner\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
-	}
-	if !contains(res.Stderr, "not an account id") {
-		t.Errorf("stderr does not explain the malformed local owner:\n%s", res.Stderr)
-	}
-	if contains(res.Stdout, "Serving on") {
-		t.Errorf("local compatibility mode announced a listener before owner validation:\n%s", res.Stdout)
+// The unauthenticated local RuneLite mode is gone. The compiled binary refuses
+// its old selector, naming it, rather than ignoring it or starting a listener,
+// whether the value was a real Account id or not.
+func TestWebRefusesTheRemovedLocalUserSetting(t *testing.T) {
+	for _, value := range []string{harness.DefaultOwnerID, "not-an-account-id"} {
+		t.Run(value, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			w.WriteConfig(t, harness.Config{})
+			res := w.RunRawEnv(t, map[string]string{
+				"FLIP_WEB_LOCAL_USER_ID": value,
+			}, "", 0, "web")
+			if res.ExitCode == 0 {
+				t.Fatalf("`flip web` accepted the removed FLIP_WEB_LOCAL_USER_ID\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+			}
+			if !contains(res.Stderr, "FLIP_WEB_LOCAL_USER_ID") || !contains(res.Stderr, "removed") {
+				t.Errorf("stderr does not explain the removed setting:\n%s", res.Stderr)
+			}
+			if contains(res.Stdout, "Serving on") {
+				t.Errorf("`flip web` announced a listener despite the removed setting:\n%s", res.Stdout)
+			}
+			if _, err := os.Stat(w.JournalPath()); !os.IsNotExist(err) {
+				t.Errorf("a refused `flip web` created %s (stat error: %v)", w.JournalPath(), err)
+			}
+		})
 	}
 }
 

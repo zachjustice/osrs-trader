@@ -24,7 +24,7 @@ import org.slf4j.LoggerFactory;
  * /api/quote/{item_id}} with the bearer {@link PluginSession} hands out. The
  * Viewing item's Quote, the pinned item's reason and every in-game
  * highlighter read through {@link #get}, which never blocks and never
- * touches the game. Local mode (no Server address) never reaches this class.
+ * touches the game.
  *
  * <b>Quota.</b> The server spends one allowance per Quote for an item its
  * Snapshot does not hold: 30 a minute with burst 10 per Account. The plugin

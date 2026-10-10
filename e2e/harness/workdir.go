@@ -87,15 +87,15 @@ func (w *Workdir) JournalPath() string { return w.Path("data", "journal.db") }
 // OPERATOR_KEYS), so the only way to isolate it between tests is CWD.
 func (w *Workdir) CacheDir() string { return w.Path(".cache") }
 
-// TradesPath is where the plugin's Offer History File lives under this
-// workdir's HOME: ~/.runelite/flipcopilot/trades.json (see
-// runelite-plugin/.../OfferHistoryFile.java: DATA_DIR_NAME="flipcopilot",
-// LIVE_FILE_NAME="trades.json").
+// TradesPath is where earlier plugin versions kept their Offer History File
+// under this workdir's HOME: ~/.runelite/flipcopilot/trades.json. The server
+// reads no such file; tests plant one here to prove it.
 func (w *Workdir) TradesPath() string {
 	return w.Path(".runelite", "flipcopilot", "trades.json")
 }
 
-// TradesBackupPath is the plugin's backup file: ~/.runelite/flipcopilot/trades.backup.json.
+// TradesBackupPath is where earlier plugin versions kept the Offer History
+// File's backup: ~/.runelite/flipcopilot/trades.backup.json.
 func (w *Workdir) TradesBackupPath() string {
 	return w.Path(".runelite", "flipcopilot", "trades.backup.json")
 }

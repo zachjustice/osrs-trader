@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName;
 import java.util.List;
 
 /**
- * Mirrors GET /api/tax-config in flip/tradelog/web.py. Field names match the
+ * Mirrors GET /api/tax-config. Field names match the
  * JSON keys via @SerializedName since flip.tax.py's constants are snake_case.
  */
 public class TaxConfig

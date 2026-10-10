@@ -12,6 +12,13 @@ public final class SessionViews
 		return new SessionView(phase, outcome, "https://flip.example", null, null, null, null, 1);
 	}
 
+	/** No server address is configured at all: disconnected, with no origin to connect to. */
+	public static SessionView noOrigin()
+	{
+		return new SessionView(SessionView.Phase.DISCONNECTED, SessionView.Outcome.NONE, null, null, null, null, null,
+			1);
+	}
+
 	public static SessionView invalid(String error)
 	{
 		return new SessionView(SessionView.Phase.INVALID_ORIGIN, SessionView.Outcome.NONE, null, error, null, null,

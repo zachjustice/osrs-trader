@@ -8,9 +8,6 @@ package web
 // POST /api/recommendations (recommendations_api.go) is its reader, and
 // GET /api/quote/{item_id} (quote_api.go) reads it too, falling back to
 // Market.EvaluateItem for an item the Snapshot does not hold.
-//
-// The loopback compatibility adapter keeps its own legacy tick
-// (RunPipelineTick, shortlist.go) until issue #157 moves it here too.
 
 import (
 	"context"

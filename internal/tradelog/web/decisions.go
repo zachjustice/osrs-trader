@@ -17,9 +17,6 @@ package web
 // write idempotent per Account: first valid use {recorded:true}, identical
 // retry {recorded:false}, any changed payload 409. The decision time is the
 // server's clock and the Linked device is the Principal's.
-//
-// Local-mode POST /api/decisions (insecure_local_decisions.go) is a separate
-// handler with the shipped Plugin's older contract and is unaffected.
 
 import (
 	"encoding/json"

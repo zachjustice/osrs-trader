@@ -51,8 +51,7 @@ import (
 // ownerless one: each tick fetches the market once and publishes a shared
 // Market Snapshot per tier (marketScorer), reading and writing no journal
 // row, and POST /api/recommendations derives each caller's Recommendations
-// from it. The temporary FLIP_WEB_LOCAL_USER_ID adapter is isolated in
-// web_local.go.
+// from it.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
@@ -62,8 +61,8 @@ import (
 // never appear in command output. LoadSecurityConfig fails closed --
 // before this command opens anything or binds a port -- on any missing or
 // malformed setting, and does so identically whether FLIP_WEB_ADDR names a
-// loopback address or a public one. The explicitly insecure localhost
-// compatibility adapter branches before this production configuration path.
+// loopback address or a public one. There is no unauthenticated mode: the
+// retired FLIP_WEB_LOCAL_USER_ID is refused by LoadSecurityConfig, not ignored.
 //
 // Account lifecycle mail (issue #75) reads its own FLIP_MAIL_* variables
 // through mail.LoadOptionalConfig, which is optional at startup and
@@ -89,10 +88,7 @@ func newWebCmd() *cobra.Command {
 			"Account lifecycle mail is configured separately through FLIP_MAIL_*; " +
 			"setting none of those variables starts normally and answers the " +
 			"email-dependent routes 503. " +
-			"Reads and writes the shared journal.db at its default location. " +
-			"Temporary local RuneLite compatibility can be enabled by setting " +
-			"FLIP_WEB_LOCAL_USER_ID to an existing Account id; this bypasses authentication " +
-			"and serves plain HTTP on numeric loopback only.",
+			"Reads and writes the shared journal.db at its default location.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWeb(cmd)
@@ -101,10 +97,6 @@ func newWebCmd() *cobra.Command {
 }
 
 func runWeb(cmd *cobra.Command) error {
-	if userID := localWebUserID(); userID != "" {
-		return runInsecureLocalWeb(cmd, userID)
-	}
-
 	secCfg, err := tlweb.LoadSecurityConfig(os.Getenv)
 	if err != nil {
 		return err
@@ -150,7 +142,6 @@ func runWeb(cmd *cobra.Command) error {
 		Cfg:            cfg,
 		Market:         &marketScorer{cfg: cfg},
 		MarketInterval: marketTickSeam(),
-		Semantics:      scoringSemantics,
 	})
 	defer srv.Close()
 

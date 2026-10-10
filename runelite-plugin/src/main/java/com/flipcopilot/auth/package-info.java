@@ -12,7 +12,7 @@
  * <li>The server origin is {@link com.flipcopilot.auth.ServerOrigin}: https,
  * or explicit http on {@code 127.0.0.1} or {@code [::1]}, with no user info,
  * query, fragment or path. Equivalent spellings are one origin. An empty
- * setting is local mode, which this package leaves exactly as it was.</li>
+ * setting is no origin: the session stays disconnected and cannot Connect.</li>
  * <li>The listener binds only explicit {@code 127.0.0.1} then {@code [::1]},
  * port 0, never a wildcard or a name. It answers {@code GET /callback} only,
  * and only a callback with exactly {@code state} and one {@code code} or

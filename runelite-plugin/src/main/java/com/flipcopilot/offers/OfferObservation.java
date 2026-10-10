@@ -19,11 +19,8 @@ import java.util.List;
  * is a cumulative value the client saw at {@code observedAtMs}; it is not a
  * claim that one game-server fill happened at that exact time.
  *
- * Two grammars share these types. The authenticated contract (POST
- * /api/offers, POST /api/offer-observations, GET /api/slots) is the target:
- * every Parent carries {@code origin}. The shipped loopback grammar has no
- * {@code origin}; {@link ParentOffer#withoutOrigin()} is how the pusher
- * projects a queued Parent onto it without touching the queued copy.
+ * They are the authenticated contract's wire types (POST /api/offers, POST
+ * /api/offer-observations, GET /api/slots): every Parent carries {@code origin}.
  */
 public final class OfferObservation
 {
@@ -51,9 +48,9 @@ public final class OfferObservation
 		public String uuid;
 		/**
 		 * How the plugin first came to know the Offer: posted, adopted or
-		 * imported. Null only on a Parent queued before this field existed
-		 * (or one built for the loopback grammar); the authenticated route
-		 * requires it and never has it invented for an old queued event.
+		 * imported. Null only on a Parent queued before this field existed; the
+		 * authenticated route requires it and never has it invented for an old
+		 * queued event.
 		 */
 		public String origin;
 		@SerializedName("item_id")
@@ -74,50 +71,12 @@ public final class OfferObservation
 		@SerializedName("posted_at_ms")
 		public Long postedAtMs;
 		public Long spent;
-
-		static ParentOffer fromRecord(String itemName, OfferHistoryFile.OfferRecord record, String origin)
-		{
-			ParentOffer parent = new ParentOffer();
-			parent.uuid = record.uuid;
-			parent.origin = origin;
-			parent.itemId = record.id;
-			parent.itemName = itemName == null ? "" : itemName;
-			parent.buy = record.buy;
-			parent.price = record.price;
-			parent.qtyFilled = record.qtyFilled;
-			parent.qtyTotal = record.qtyTotal;
-			parent.slot = record.slot;
-			parent.state = record.state;
-			parent.completedAtMs = record.completedAtMs;
-			parent.postedAtMs = record.tradeStartedAt;
-			parent.spent = record.spent;
-			return parent;
-		}
-
-		/** A copy for the loopback grammar, which has no origin. The receiver is not changed. */
-		public ParentOffer withoutOrigin()
-		{
-			ParentOffer copy = new ParentOffer();
-			copy.uuid = uuid;
-			copy.itemId = itemId;
-			copy.itemName = itemName;
-			copy.buy = buy;
-			copy.price = price;
-			copy.qtyFilled = qtyFilled;
-			copy.qtyTotal = qtyTotal;
-			copy.slot = slot;
-			copy.state = state;
-			copy.completedAtMs = completedAtMs;
-			copy.postedAtMs = postedAtMs;
-			copy.spent = spent;
-			return copy;
-		}
 	}
 
 	/**
 	 * Writes a Parent with its three nullable members always present (null
 	 * when unknown), and with {@code origin} and {@code spent} omitted when
-	 * null: the loopback grammar has no origin, and spent is optional in both.
+	 * null: spent is optional.
 	 * Reading is the plain reflective mapping.
 	 */
 	static final class ParentWireFormat implements TypeAdapterFactory
@@ -201,8 +160,7 @@ public final class OfferObservation
 
 	/**
 	 * Durable acknowledgement returned only after the server commits.
-	 * {@code unresolvedEvents} is null on the loopback grammar's response;
-	 * on the authenticated one it repeats the acknowledged events the server
+	 * {@code unresolvedEvents} repeats the acknowledged events the server
 	 * retained but does not count, each with its reason.
 	 */
 	public static class BatchResponse

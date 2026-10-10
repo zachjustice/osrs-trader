@@ -6,7 +6,7 @@ import java.util.List;
 import javax.annotation.Nullable;
 
 /**
- * Mirrors GET /api/flips in flip/tradelog/web.py: every FIFO-matched lot the
+ * Mirrors GET /api/flips: every FIFO-matched lot the
  * server derived from the account's offer history, grouped by item.
  *
  * Only the three per-lot figures the Stats card needs are declared -- Gson

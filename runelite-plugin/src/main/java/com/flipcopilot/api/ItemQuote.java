@@ -4,8 +4,8 @@ import com.google.gson.annotations.SerializedName;
 import javax.annotation.Nullable;
 
 /**
- * Mirrors GET /api/quote/{item_id} in flip/tradelog/web.py -- an on-demand
- * buy/sell/qty suggestion for one item, independent of the live shortlist.
+ * Mirrors GET /api/quote/{item_id} -- an on-demand buy/sell/qty suggestion
+ * for one item, independent of the Account's Recommendations.
  * Used for the sidebar's "viewing item" view when the open "Set up offer"
  * screen is for an item that isn't in the current shortlist at all (e.g.
  * birdhouse loot the operator is offloading).
@@ -77,7 +77,7 @@ public class ItemQuote
 	@SerializedName("remaining_buy_limit")
 	private int remainingBuyLimit;
 
-	/** For Gson, which builds the loopback transport's answer field by field. */
+	/** For Gson, which builds the answer field by field. */
 	private ItemQuote()
 	{
 	}

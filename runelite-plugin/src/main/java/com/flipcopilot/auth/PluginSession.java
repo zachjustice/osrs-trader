@@ -161,7 +161,7 @@ public final class PluginSession
 
 	private ServerOrigin origin;
 	private String originError;
-	private SessionView.Phase phase = SessionView.Phase.LOCAL;
+	private SessionView.Phase phase = SessionView.Phase.DISCONNECTED;
 	private SessionView.Outcome outcome = SessionView.Outcome.NONE;
 	private long generation;
 	/** The Browser attempt this session follows; 0 when none. */
@@ -255,7 +255,7 @@ public final class PluginSession
 
 	// -- operator actions (EDT or config thread; the work runs on `work`) ----
 
-	/** Applies the server-origin setting: empty is local mode, anything else must be an accepted origin. */
+	/** Applies the server-origin setting: empty leaves the session disconnected, anything else must be an accepted origin. */
 	public void configure(String rawOrigin)
 	{
 		parts.work.execute(() -> applyOrigin(rawOrigin));
@@ -456,7 +456,7 @@ public final class PluginSession
 	{
 		ServerOrigin next = null;
 		String error = null;
-		if (!ServerOrigin.isLocalMode(raw))
+		if (!ServerOrigin.isUnset(raw))
 		{
 			try
 			{
@@ -1383,7 +1383,7 @@ public final class PluginSession
 	{
 		if (origin == null)
 		{
-			return originError != null ? SessionView.Phase.INVALID_ORIGIN : SessionView.Phase.LOCAL;
+			return originError != null ? SessionView.Phase.INVALID_ORIGIN : SessionView.Phase.DISCONNECTED;
 		}
 		return parts.hints.hint(hintKey()) != null
 			? SessionView.Phase.RECONNECT_REQUIRED : SessionView.Phase.DISCONNECTED;

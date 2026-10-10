@@ -2,9 +2,7 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
-import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ItemQuote;
-import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
@@ -30,7 +28,6 @@ import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.EvidenceDelivery;
 import com.flipcopilot.offers.OfferTracker;
-import com.flipcopilot.offers.OfferHistoryFile;
 import com.flipcopilot.offers.SessionSlotReader;
 import com.flipcopilot.ui.ConnectionCard;
 import com.flipcopilot.ui.FlipCopilotPanel;
@@ -42,13 +39,13 @@ import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Clock;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -78,7 +75,6 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
-import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
@@ -100,21 +96,22 @@ import okhttp3.OkHttpClient;
 )
 public class FlipCopilotPlugin extends Plugin
 {
-	// Polls GET /api/recommendations. Recommendations are also fetched on
+	// Polls POST /api/recommendations. Recommendations are also fetched on
 	// every event plans/done/2026_08_22-recommendation-query-layer.md's Change 3 names --
 	// the panel opening, a skip, an offer placed/filled/cancelled, and
 	// login (see every fetchRecommendations() call site below) -- so this
-	// interval only has to be a catch-all: it makes sure a new server-side
-	// score run (RunPipelineTick, every LiveShortlistIntervalSeconds in
-	// internal/tradelog/web/shortlist.go) is noticed even while the
+	// interval only has to be a catch-all: it makes sure a new shared Market
+	// Snapshot (every MarketSnapshotIntervalSeconds in
+	// internal/tradelog/web/scheduler.go) is noticed even while the
 	// operator does nothing at all.
 	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
 
 	// A recommendations response's numbers are marked stale once its
-	// generated_at is older than this. Matches LiveShortlistIntervalSeconds
-	// (internal/tradelog/web/shortlist.go) -- past this age, more than one
-	// scheduler tick has been missed, so the prices on screen are
-	// guaranteed to be at least one whole tick old.
+	// score_generated_at_ms is older than this. Matches
+	// MarketSnapshotIntervalSeconds (internal/tradelog/web/scheduler.go) --
+	// past this age, more than one Market Snapshot refresh has been missed,
+	// so the prices on screen are guaranteed to be at least one whole
+	// refresh old.
 	static final int STALE_AFTER_SECONDS = 300;
 
 	// Redraws the Stats card so its rolling ranges (1hr and up) keep moving
@@ -123,9 +120,9 @@ public class FlipCopilotPlugin extends Plugin
 	// short enough that a stale figure is never worth noticing.
 	private static final int STATS_REDRAW_SECONDS = 30;
 
-	// fetchTaxConfig()'s startup call can lose a race against `flip web`
-	// itself starting (e.g. the operator opens the client before running
-	// `flip web`), in which case taxConfigCache stays permanently null and
+	// fetchTaxConfig()'s startup call can lose a race against the server
+	// being reachable (or the Server address not being set yet), in which case
+	// taxConfigCache stays null and
 	// all three break-even highlighters (SellOfferHighlighter, BuyOfferHighlighter,
 	// GeOverviewHighlighter) silently stop coloring anything for the rest of the session -- see
 	// TaxConfigCache's own doc comment, which already promises this "periodic
@@ -149,8 +146,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	// The "Coins" item id, stable across the game's whole item namespace.
 	// ItemContainer.count(int) sums every stack of this id in the inventory,
-	// which is what currentGoldCount below (and every /api/recommendations
-	// request's `gold` parameter) reports.
+	// which is what currentGoldCount below (and every POST
+	// /api/recommendations request's `gold` field) reports.
 	private static final int COINS_ITEM_ID = 995;
 
 	// GE "Offer status" screen -- opens when the player clicks an
@@ -247,9 +244,6 @@ public class FlipCopilotPlugin extends Plugin
 	private OfferTracker offerTracker;
 
 	@Inject
-	private DecisionReporter decisionReporter;
-
-	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -278,8 +272,7 @@ public class FlipCopilotPlugin extends Plugin
 	// The one owner of the website Account credential and its Linked device
 	// (auth/PluginSession). With a Server address set, the Sidebar's
 	// Recommendations and the operator's Decisions go through it
-	// (PersonalRecommendations); the other loopback calls above still run
-	// whatever the server-address setting says, until later #11 tickets.
+	// (PersonalRecommendations).
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
 	// Delivers each partition's Offer evidence on its own thread, so fsyncs
@@ -298,15 +291,14 @@ public class FlipCopilotPlugin extends Plugin
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
 
-	// What the Sidebar's recommendations currently belong to: LOCAL_BINDING in
-	// local mode, "origin|account|device" while an Account is bound, null when
-	// nothing is. A different value drops the showing session (another
-	// Account's numbers must never stay on screen). EDT-only.
-	private static final String LOCAL_BINDING = "local";
-	private String shownBinding = LOCAL_BINDING;
+	// What the Sidebar's recommendations currently belong to:
+	// "origin|account|device" while an Account is bound, null when nothing is.
+	// A different value drops the showing session (another Account's numbers
+	// must never stay on screen). EDT-only.
+	private String shownBinding;
 	private boolean shownFirstSessionView;
 	private boolean sessionWasConnected;
-	private SessionView.Phase sessionPhase = SessionView.Phase.LOCAL;
+	private SessionView.Phase sessionPhase = SessionView.Phase.DISCONNECTED;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -314,12 +306,10 @@ public class FlipCopilotPlugin extends Plugin
 	private ScheduledFuture<?> statsRedrawTask;
 	private ScheduledFuture<?> taxConfigPollTask;
 
-	// The Stats card's data, all owned here so the panel stays a renderer.
-	// The ledger is swapped whole on each fetch (built off-thread, in the
-	// OkHttp callback) and only ever read to slice a range, so a reader can
-	// never see a half-built one. statsWindow is written on the EDT (the
-	// picker) and read wherever a redraw starts; sessionStartMs is written
-	// on the client thread at login. volatile on all three for the same
+	// The Stats card's range state, owned here so the panel stays a renderer
+	// (its ledger is PersonalPortfolio's). statsWindow is written on the EDT
+	// (the picker) and read wherever a redraw starts; sessionStartMs is
+	// written on the client thread at login. volatile on both for the same
 	// reason as currentItems below: several threads, one writer each.
 	// Written on the client thread each ClientTick, read on the EDT by
 	// keyPressed -- Widget reads assert the client thread, so keyPressed must
@@ -331,7 +321,6 @@ public class FlipCopilotPlugin extends Plugin
 	// only (its writer and its reader are both client-thread events), so
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
-	private volatile StatsLedger statsLedger = StatsLedger.empty();
 	private final Object taxConfigLock = new Object();
 	private String taxConfigOrigin;
 	private long taxConfigGeneration;
@@ -351,7 +340,7 @@ public class FlipCopilotPlugin extends Plugin
 	// under the operator mid-flip. Client thread only.
 	private GameState lastGameState;
 
-	// The most recent GET /api/recommendations response's raw items, used
+	// The most recent POST /api/recommendations response's raw items, used
 	// ONLY to look up whatever item the "Set up offer"/"Offer status"
 	// screen has open (findCandidateByItemId, viewingItemId's whole
 	// mechanism) -- NOT the pin FlipCopilotPlugin shows as the main
@@ -364,10 +353,8 @@ public class FlipCopilotPlugin extends Plugin
 	// shortlisted item against whatever offer screen is open can't itself
 	// hop to the EDT and back without the whole GameTick handler turning
 	// into a multi-tick state machine, so this makes the EDT's writes
-	// visible to that one other reader instead. currentRunId has no
-	// cross-thread reader, so it stays plain.
+	// visible to that one other reader instead.
 	private volatile List<ShortlistItem> currentItems = Collections.emptyList();
-	private Long currentRunId;
 	// Same EDT-write discipline as currentItems above -- lets renderCurrentCandidate
 	// tell "no candidates because every slot is busy" from "no candidates, shortlist
 	// came back empty" without a client-thread reader, so plain volatile is enough.
@@ -379,8 +366,9 @@ public class FlipCopilotPlugin extends Plugin
 	// threading rule.
 	private final RecommendationSession session = new RecommendationSession();
 
-	// generated_at (unix seconds) of the last GET /api/recommendations
-	// response, so the stale badge's age can be recomputed on a timer (see
+	// score_generated_at_ms (as unix seconds) of the last POST
+	// /api/recommendations response, so the stale badge's age can be
+	// recomputed on a timer (see
 	// renderStaleness) and not just when a fresh response lands. Null until
 	// the first response. EDT-only write, same discipline as currentItems.
 	private volatile Double lastGeneratedAt;
@@ -415,7 +403,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
-	// the `holding` query parameter on every /api/recommendations request
+	// the `holding` field of every POST /api/recommendations request
 	// (fetchRecommendations), so the SERVER excludes them from the
 	// portfolio (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "The
 	// server must not suggest them at all", replacing the old client-side
@@ -447,7 +435,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
-	// GET /api/recommendations request, never suppressed when unchanged
+	// POST /api/recommendations request, never suppressed when unchanged
 	// (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send it
 	// unconditionally"). 0 until the first inventory read lands.
 	// Client-thread-only write (onItemContainerChanged), volatile so
@@ -616,10 +604,7 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
-		if (!ServerOrigin.isLocalMode(config.serverOrigin()))
-		{
-			offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
-		}
+		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
 
@@ -635,9 +620,6 @@ public class FlipCopilotPlugin extends Plugin
 		buyOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
 		overlayManager.add(shiftedOfferOverlay);
-		// Set before register(), which can replay a crashed session's WAL and
-		// push it straight away.
-		offerTracker.setOnOffersPushed(this::fetchFlipStats);
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
@@ -680,10 +662,10 @@ public class FlipCopilotPlugin extends Plugin
 					onSessionView(view);
 				}
 			});
-		shownBinding = ServerOrigin.isLocalMode(config.serverOrigin()) ? LOCAL_BINDING : null;
+		shownBinding = null;
 		shownFirstSessionView = false;
 		sessionWasConnected = false;
-		sessionPhase = SessionView.Phase.LOCAL;
+		sessionPhase = SessionView.Phase.DISCONNECTED;
 		startPersonalRecommendations();
 		startPersonalQuotes();
 		startEvidenceDelivery();
@@ -737,13 +719,19 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private static Path savedConnectionsDirectory()
 	{
-		return OfferHistoryFile.defaultLivePath().getParent().resolve("connections");
+		return dataDirectory().resolve("connections");
 	}
 
 	/** Where authenticated Offer evidence is recorded, one partition per Account, Linked device and character. */
 	private static Path authenticatedEvidenceRoot()
 	{
-		return OfferHistoryFile.defaultLivePath().getParent().resolve("authenticated");
+		return dataDirectory().resolve("authenticated");
+	}
+
+	/** The plugin's folder under RuneLite's own directory; everything it keeps on disk lives below it. */
+	private static Path dataDirectory()
+	{
+		return Paths.get(System.getProperty("user.home"), ".runelite", "flipcopilot");
 	}
 
 	/**
@@ -752,8 +740,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * game login and logout (through the Offer Tracker). A genuine game login,
 	 * or a Connect made while in the game, also reads the server's slots for
 	 * reconciliation; the read and its retries run off the client thread and
-	 * answer on it. Local mode never has a connected session, so nothing is
-	 * read or sent there.
+	 * answer on it. Without a connected session nothing is read or sent.
 	 */
 	private void startEvidenceDelivery()
 	{
@@ -788,23 +775,10 @@ public class FlipCopilotPlugin extends Plugin
 		if (FlipCopilotConfig.GROUP.equals(event.getGroup())
 			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
 		{
-			if (ServerOrigin.isLocalMode(event.getNewValue()))
-			{
-				clientThread.invokeLater(offerTracker::useLocalMode);
-			}
-			else
-			{
-				offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
-			}
+			offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 			pluginSession.configure(event.getNewValue());
 			fetchTaxConfig(event.getNewValue());
 		}
-	}
-
-	/** True with no Server address set: every call goes to the loopback `flip web`, exactly as before the Plugin session. */
-	private boolean localMode()
-	{
-		return ServerOrigin.isLocalMode(config.serverOrigin());
 	}
 
 	/**
@@ -868,7 +842,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Builds the authenticated Quote path and routes {@link QuoteCache} through
-	 * it while a Server address is set. A reply redraws the Sidebar on the EDT.
+	 * it. A reply redraws the Sidebar on the EDT.
 	 */
 	private void startPersonalQuotes()
 	{
@@ -905,12 +879,6 @@ public class FlipCopilotPlugin extends Plugin
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
-			public boolean active()
-			{
-				return !localMode();
-			}
-
-			@Override
 			@Nullable
 			public ItemQuote quote(int itemId, int horizonMinutes)
 			{
@@ -931,7 +899,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Builds the authenticated Portfolio path and routes {@link LastBuyPriceCache}
-	 * and the Stats card through it while a Server address is set.
+	 * and the Stats card through it.
 	 */
 	private void startPersonalPortfolio()
 	{
@@ -964,12 +932,6 @@ public class FlipCopilotPlugin extends Plugin
 			});
 		lastBuyPriceCache.setPersonalSource(new LastBuyPriceCache.PersonalSource()
 		{
-			@Override
-			public boolean active()
-			{
-				return !localMode();
-			}
-
 			@Override
 			@Nullable
 			public Long get(int itemId)
@@ -1037,7 +999,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * and not: draws the connection card, and drops the showing session when the
 	 * recommendations on screen no longer belong to what is bound (another
 	 * Account, another Linked device or origin, a logout, a renewal that ended
-	 * the binding, or a return to local mode). A Connect in progress changes
+	 * the binding, or a cleared Server address). A Connect in progress changes
 	 * nothing yet: the Account on screen is only replaced once another one is
 	 * bound. An in-place renewal ({@link SessionView#renewing()}) keeps the
 	 * binding, the last good display, the Offer Tracker's recording and any
@@ -1089,7 +1051,7 @@ public class FlipCopilotPlugin extends Plugin
 			panel.setShortlistAge(lastGeneratedAt);
 			renderStaleness();
 		}
-		if ((connected && (changed || !wasConnected)) || (changed && LOCAL_BINDING.equals(binding)))
+		if (connected && (changed || !wasConnected))
 		{
 			fetchRecommendations();
 			fetchFlipStats();
@@ -1103,7 +1065,6 @@ public class FlipCopilotPlugin extends Plugin
 	private void resetPortfolio()
 	{
 		lastBuyPriceCache.clear();
-		statsLedger = StatsLedger.empty();
 		if (panel != null)
 		{
 			panel.clearPortfolioUnreachable();
@@ -1116,8 +1077,6 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		switch (view.phase())
 		{
-			case LOCAL:
-				return LOCAL_BINDING;
 			case CONNECTED:
 			case PAUSED:
 				return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
@@ -1130,44 +1089,17 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Refetches the whole flip log. Called at startup and then only when the
-	 * server has just accepted an observation batch containing parent offers (see
-	 * {@link com.flipcopilot.offers.OfferTracker#setOnOffersPushed}) -- that
-	 * is the only moment the answer can have changed, so there is no poll.
+	 * Refetches the whole flip log over the Plugin session. Called at startup
+	 * and when a session becomes connected; the portfolio refreshes itself
+	 * when the server has accepted new evidence, so there is no poll.
 	 */
 	private void fetchFlipStats()
 	{
-		if (!localMode())
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio != null)
 		{
-			PersonalPortfolio portfolio = personalPortfolio;
-			if (portfolio != null)
-			{
-				portfolio.refreshFlips();
-			}
-			return;
+			portfolio.refreshFlips();
 		}
-		apiClient.fetchFlips(new FlipApiClient.FlipStatsCallback()
-		{
-			@Override
-			public void onSuccess(FlipStats flipStats)
-			{
-				statsLedger = StatsLedger.of(flipStats);
-				renderStats();
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				// The last good ledger is kept and stays on screen; only the
-				// card's note degrades, same rule as the offline notice.
-				SwingUtilities.invokeLater(() -> {
-					if (panel != null)
-					{
-						panel.showStatsUnavailable("The plugin cannot read your flip log. Check that `flip web` runs.");
-					}
-				});
-			}
-		});
 	}
 
 	/**
@@ -1193,14 +1125,9 @@ public class FlipCopilotPlugin extends Plugin
 	 * shortlist itself, the viewing item's quote, the search-suggestion row,
 	 * and QuoteCache's in-game quotes.
 	 *
-	 * currentRunId matters most of all: a decision posted after the switch
-	 * would otherwise be filed against the previous tier's run, which is a
-	 * silently wrong row in the journal rather than a visibly missing one.
-	 *
 	 * session.startNewSession() also bumps the session generation, which is
-	 * what makes an /api/recommendations response already in flight under the
-	 * previous tier get dropped instead of overwriting the new tier's state
-	 * (see applyRecommendations).
+	 * what makes a recommendations response already in flight under the
+	 * previous tier get dropped instead of overwriting the new tier's state.
 	 *
 	 * The config write comes first, because QuoteCache reads the tier from
 	 * config rather than from here.
@@ -1238,7 +1165,6 @@ public class FlipCopilotPlugin extends Plugin
 			personal.reset();
 		}
 		currentItems = Collections.emptyList();
-		currentRunId = null;
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
 		viewingItemQuote = null;
@@ -1267,7 +1193,7 @@ public class FlipCopilotPlugin extends Plugin
 				StatsWindow window = statsWindow;
 				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
 				PersonalPortfolio portfolio = personalPortfolio;
-				StatsLedger ledger = localMode() || portfolio == null ? statsLedger : portfolio.ledger();
+				StatsLedger ledger = portfolio == null ? StatsLedger.empty() : portfolio.ledger();
 				StatsView view = ledger.slice(startMs);
 				panel.showStats(window, view);
 			}
@@ -1381,28 +1307,6 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Closing the window never stops plugins, so shutDown's final outbox
-	 * flush would not run: local mode flushes here instead, on the client
-	 * thread, and RuneLite waits up to ten seconds for it before exiting.
-	 */
-	@Subscribe
-	public void onClientShutdown(ClientShutdown event)
-	{
-		CompletableFuture<Void> flushed = new CompletableFuture<>();
-		clientThread.invoke(() -> {
-			try
-			{
-				offerTracker.flushBeforeExit();
-			}
-			finally
-			{
-				flushed.complete(null);
-			}
-		});
-		event.waitFor(flushed);
-	}
-
-	/**
 	 * The local character identity that selects an authenticated evidence
 	 * partition. A Jagex account login leaves {@code getUsername()} empty, which
 	 * would bind no character and record nothing, so the account hash is
@@ -1452,7 +1356,7 @@ public class FlipCopilotPlugin extends Plugin
 		synchronized (taxConfigLock)
 		{
 			rawOrigin = originSource.get();
-			origin = ServerOrigin.isLocalMode(rawOrigin) ? LOCAL_BINDING : rawOrigin.trim();
+			origin = rawOrigin == null ? "" : rawOrigin.trim();
 			if (!Objects.equals(origin, taxConfigOrigin))
 			{
 				taxConfigOrigin = origin;
@@ -1484,66 +1388,20 @@ public class FlipCopilotPlugin extends Plugin
 				// be redundant.
 			}
 		};
-		if (LOCAL_BINDING.equals(origin))
+		if (origin.isEmpty())
 		{
-			apiClient.fetchTaxConfig(callback);
 			return;
 		}
 		// The rules are public: the configured origin is asked with no
 		// credential, even while a session is connected.
 		try
 		{
-			apiClient.fetchTaxConfig(ServerOrigin.parse(rawOrigin).url(), callback);
+			apiClient.fetchTaxConfig(ServerOrigin.parse(origin).url(), callback);
 		}
 		catch (IllegalArgumentException e)
 		{
 			log.debug("tax config not fetched: {}", e.getMessage());
 		}
-	}
-
-	/**
-	 * Fetches GET /api/recommendations with the plugin's own session state
-	 * -- live gold, the skip set, and the items already being bought -- and
-	 * applies the result on the EDT. Called on every event Change 3 of
-	 * plans/done/2026_08_22-recommendation-query-layer.md names as a reason to ask again
-	 * (the panel opening, a skip, an offer placed/filled/cancelled, login)
-	 * plus, as a catch-all, every RECOMMENDATIONS_IDLE_POLL_SECONDS.
-	 *
-	 * EDT-only: it reads session's skip set and pin (see that class's own
-	 * threading rule) and currentGoldCount/standingBuyItemIds (client-thread
-	 * writers, read here via their `volatile`). Every call site above hops
-	 * to the EDT via SwingUtilities.invokeLater before calling this, even
-	 * ones already running there, matching the file's existing style.
-	 */
-	private void fetchRecommendations()
-	{
-		if (!localMode())
-		{
-			fetchPersonalRecommendations();
-			return;
-		}
-		long gold = currentGoldCount;
-		Set<Integer> skip = session.skipIds();
-		Set<Integer> holding = standingBuyItemIds;
-		Integer freeSlots = clientFreeSlots;
-		// Captured here, checked in applyRecommendations: a response is only
-		// applied to the session that asked for it.
-		final long requested = session.generation();
-		apiClient.fetchRecommendations(gold, tradeHorizonTier.minutes(), skip, holding, freeSlots,
-			new FlipApiClient.RecommendationsCallback()
-		{
-			@Override
-			public void onSuccess(LiveShortlist recommendations)
-			{
-				SwingUtilities.invokeLater(() -> applyRecommendations(requested, recommendations));
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				SwingUtilities.invokeLater(() -> panel.showShortlistUnreachable());
-			}
-		});
 	}
 
 	/**
@@ -1553,8 +1411,19 @@ public class FlipCopilotPlugin extends Plugin
 	 * read that completes them asks again, see refreshClientGeState and
 	 * onItemContainerChanged). Zero gold and zero free slots are real values
 	 * and are sent as they are. Nothing is sent unless an Account is connected.
+	 *
+	 * Called on every event Change 3 of
+	 * plans/done/2026_08_22-recommendation-query-layer.md names as a reason to ask again
+	 * (the panel opening, a skip, an offer placed/filled/cancelled, login)
+	 * plus, as a catch-all, every RECOMMENDATIONS_IDLE_POLL_SECONDS.
+	 *
+	 * EDT-only: it reads session's skip set and pin (see that class's own
+	 * threading rule) and currentGoldCount/standingBuyItemIds (client-thread
+	 * writers, read here via their `volatile`). Every call site hops to the
+	 * EDT via SwingUtilities.invokeLater before calling this, even ones
+	 * already running there, matching the file's existing style.
 	 */
-	private void fetchPersonalRecommendations()
+	private void fetchRecommendations()
 	{
 		Integer freeSlots = clientFreeSlots;
 		if (personal == null || freeSlots == null || !goldKnown)
@@ -1565,28 +1434,10 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Merges a GET /api/recommendations response into session (see
-	 * RecommendationSession.applyResponse for the merge rule) and renders the
-	 * result. EDT-only, like every other write of session's state.
-	 */
-	private void applyRecommendations(long requestedGeneration, LiveShortlist response)
-	{
-		if (requestedGeneration != session.generation())
-		{
-			// The session was restarted (a login, or a trade-horizon change)
-			// while this request was out. The response describes the previous
-			// tier's shortlist, so applying it would put the wrong numbers,
-			// and the wrong run id, under the new tier's label.
-			return;
-		}
-		currentRunId = response.getRunId();
-		applyShortlist(response.getItems(), null, response.getRemainingSlots(), response.getGeneratedAt());
-	}
-
-	/**
-	 * The merge and render both transports share. {@code sourceId} is the saved
-	 * Recommendation an authenticated answer is (a Decision echoes it back),
-	 * null for the loopback answer.
+	 * Merges an answer into session (see RecommendationSession.applyResponse
+	 * for the merge rule) and renders the result. {@code sourceId} is the saved
+	 * Recommendation the answer is (a Decision echoes it back). EDT-only, like
+	 * every other write of session's state.
 	 */
 	private void applyShortlist(List<ShortlistItem> items, @Nullable Long sourceId, int remainingSlots,
 		@Nullable Double generatedAt)
@@ -1605,9 +1456,9 @@ public class FlipCopilotPlugin extends Plugin
 			// Change 4: never remove the card. Its last known numbers stay
 			// on screen (session.pinnedItem() is untouched by a DROPPED
 			// outcome) while a fresh, on-demand quote is fetched for a
-			// reason -- /api/recommendations only ever returns allocated
+			// reason -- POST /api/recommendations only ever returns allocated
 			// items, so it can't itself say why one stopped qualifying.
-			fetchPinnedItemQuote(session.pinnedItemId());
+			applyPersonalPinQuote(session.pinnedItemId());
 		}
 
 		panel.setShortlistAge(lastGeneratedAt);
@@ -1618,48 +1469,6 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			panel.flashUpdated();
 		}
-	}
-
-	/**
-	 * Refreshes the pinned item's numbers (and rejection reason, if any)
-	 * once it has dropped out of a recommendations response -- mirrors
-	 * fetchViewingItemQuote below, using the same GET /api/quote/{item_id}
-	 * mechanism.
-	 */
-	private void fetchPinnedItemQuote(int itemId)
-	{
-		if (!localMode())
-		{
-			applyPersonalPinQuote(itemId);
-			return;
-		}
-		final long requested = session.generation();
-		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
-		{
-			@Override
-			public void onSuccess(ItemQuote quote)
-			{
-				SwingUtilities.invokeLater(() -> {
-					if (requested != session.generation())
-					{
-						// Priced under a tier the operator has left; the pin
-						// it described is gone with the session anyway.
-						return;
-					}
-					session.applyPinQuote(itemId, quote);
-					renderCurrentCandidate();
-				});
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				// Keep the pin's last known numbers on screen -- a failed
-				// lookup for the reason is not a reason to blank a card
-				// that already has something to show (same rule as
-				// fetchViewingItemQuote's onFailure below).
-			}
-		});
 	}
 
 	/**
@@ -1720,7 +1529,7 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * True once a recommendations response's generated_at is more than
+	 * True once a recommendations response's score_generated_at_ms is more than
 	 * STALE_AFTER_SECONDS old. Static and Swing-free so it is directly
 	 * unit-testable (see FlipCopilotPluginTest).
 	 */
@@ -1760,35 +1569,15 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Fire-and-forget, per DecisionReporter's own doc comment -- never
-	 * awaited, never allowed to affect the recommendations flow. A no-op if
-	 * there is nothing to report (pending null) or no run_id is known yet
-	 * (currentRunId null, e.g. before the first recommendations response
-	 * ever lands).
+	 * Fire-and-forget -- never awaited, never allowed to affect the
+	 * recommendations flow. A no-op if there is nothing to report (pending
+	 * null). The Decision is for the Plugin session: the Recommendation that
+	 * showed the numbers ({@code pending.sourceId}, not the newest one), and
+	 * those numbers as shown. Never sent without that Recommendation.
 	 */
 	private void reportDecision(@Nullable RecommendationSession.PendingDecision pending, String action)
 	{
-		if (pending != null && !localMode())
-		{
-			reportPersonalDecision(pending, action);
-			return;
-		}
-		Long runId = currentRunId;
-		if (pending == null || runId == null)
-		{
-			return;
-		}
-		decisionReporter.report(runId, pending, action);
-	}
-
-	/**
-	 * The Decision for a Plugin session: the Recommendation that showed the
-	 * numbers ({@code pending.sourceId}, not the newest one), and those numbers
-	 * as shown. Never sent without that Recommendation.
-	 */
-	private void reportPersonalDecision(RecommendationSession.PendingDecision pending, String action)
-	{
-		if (personal == null || pending.sourceId == null)
+		if (pending == null || personal == null || pending.sourceId == null)
 		{
 			return;
 		}
@@ -2037,7 +1826,7 @@ public class FlipCopilotPlugin extends Plugin
 		Integer before = clientFreeSlots;
 		standingBuyItemIds = collectStandingBuyItemIds();
 		clientFreeSlots = clientFreeSlotsFor(client.getGameState(), client.getGrandExchangeOffers());
-		if (before == null && clientFreeSlots != null && !localMode())
+		if (before == null && clientFreeSlots != null)
 		{
 			// The first complete read of the offers since login: the poll
 			// that was waiting for it can go out now.
@@ -2108,67 +1897,15 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Fetches an on-demand quote for `itemId` (a "Set up offer" screen open
-	 * for an item that isn't a current shortlist candidate) and stores it in
-	 * viewingItemQuote once it lands. Safe to call from the client thread
-	 * (onGameTick does) -- FlipApiClient.fetchQuote is fire-and-forget over
-	 * OkHttp's own dispatcher, same as fetchRecommendations.
+	 * Refreshes the on-demand quote for `itemId` (a "Set up offer" screen open
+	 * for an item that isn't a current shortlist candidate) and redraws once it
+	 * lands. Safe to call from the client thread (onGameTick does): the session
+	 * answers from its cache and any request is fire-and-forget.
 	 */
 	private void fetchViewingItemQuote(int itemId)
 	{
-		if (!localMode())
-		{
-			refreshPersonalViewingQuote(itemId);
-			SwingUtilities.invokeLater(this::renderCurrentCandidate);
-			return;
-		}
-		// The generation guard is NOT redundant with the viewingItemId
-		// check below. A trade-horizon switch clears viewingItemQuote but
-		// deliberately KEEPS viewingItemId -- the operator is still looking
-		// at the same offer screen -- so an old-tier reply in flight would
-		// pass the id check and write its numbers under the new tier's
-		// label. trackViewingItem short-circuits on an unchanged id, so
-		// nothing would refetch and the wrong quote would stay on screen.
-		final long requested = session.generation();
-		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
-		{
-			@Override
-			public void onSuccess(ItemQuote quote)
-			{
-				SwingUtilities.invokeLater(() -> {
-					if (requested != session.generation())
-					{
-						return;
-					}
-					if (viewingItemId != itemId)
-					{
-						// The player already moved on to a different item
-						// (or closed the screen) before this landed --
-						// drop it rather than clobbering the current view.
-						return;
-					}
-					viewingItemQuote = quote;
-					renderCurrentCandidate();
-				});
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				SwingUtilities.invokeLater(() -> {
-					if (requested != session.generation())
-					{
-						return;
-					}
-					if (viewingItemId != itemId)
-					{
-						return;
-					}
-					viewingItemQuoteFailed = true;
-					renderCurrentCandidate();
-				});
-			}
-		});
+		refreshPersonalViewingQuote(itemId);
+		SwingUtilities.invokeLater(this::renderCurrentCandidate);
 	}
 
 	/**
@@ -2262,7 +1999,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Updates currentGoldCount from the player's real inventory coin count
-	 * whenever it changes -- the figure every /api/recommendations request
+	 * whenever it changes -- the figure every POST /api/recommendations request
 	 * sizes against (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send
 	 * it unconditionally; do not suppress the request when the count is
 	 * unchanged" -- there is no separate push to suppress here, only this
@@ -2298,7 +2035,7 @@ public class FlipCopilotPlugin extends Plugin
 		boolean firstRead = !goldKnown;
 		currentGoldCount = inventory.count(COINS_ITEM_ID);
 		goldKnown = true;
-		if (firstRead && !localMode())
+		if (firstRead)
 		{
 			SwingUtilities.invokeLater(this::fetchRecommendations);
 		}
@@ -2434,7 +2171,7 @@ public class FlipCopilotPlugin extends Plugin
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
-			if (matched == null && !localMode())
+			if (matched == null)
 			{
 				refreshPersonalViewingQuote(viewingItemId);
 			}
@@ -2458,7 +2195,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (session.pinnedItemId() == RecommendationSession.NO_ITEM)
 		{
-			if (!localMode() && sessionPhase != SessionView.Phase.CONNECTED)
+			if (sessionPhase != SessionView.Phase.CONNECTED)
 			{
 				panel.showNotConnected();
 				return;
@@ -2548,7 +2285,6 @@ public class FlipCopilotPlugin extends Plugin
 			taxConfigPollTask.cancel(true);
 			taxConfigPollTask = null;
 		}
-		offerTracker.setOnOffersPushed(null);
 		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		buyOfferHighlighter.unregister(eventBus);
@@ -2557,7 +2293,6 @@ public class FlipCopilotPlugin extends Plugin
 		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
-		currentRunId = null;
 		session.startNewSession();
 		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
@@ -2566,7 +2301,6 @@ public class FlipCopilotPlugin extends Plugin
 		resetClientGeState();
 		currentGoldCount = 0;
 		goldKnown = false;
-		statsLedger = StatsLedger.empty();
 		lastGameState = null;
 		panel = null;
 	}

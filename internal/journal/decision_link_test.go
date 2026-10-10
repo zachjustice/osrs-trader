@@ -291,7 +291,7 @@ func TestDecisionBackfillRacesCaptureTakeover(t *testing.T) {
 			return err
 		})
 		run(2, func() error {
-			_, err := handles[2].BackfillDecisionOfferUUID(561, uuid)
+			_, err := backfill(t, handles[2], 561, uuid)
 			return err
 		})
 		start.Done()

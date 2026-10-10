@@ -254,8 +254,8 @@ In RuneLite's Flip Copilot settings set **Server address** to exactly
 only, no path or credentials, and plain `http` is accepted only for
 `127.0.0.1`/`[::1]`). Restart RuneLite after the keystore import so the JVM
 re-reads it. Confirm the browser-trust check in step 4 has passed, then use the
-Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID` is the old plain-HTTP loopback
-bridge; do not set it for this path.
+Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID`, the old plain-HTTP loopback
+bridge, was removed; `flip web` refuses to start while it is set.
 
 After the first approval, closing and reopening RuneLite reconnects silently
 for up to 30 days without use (90 days at most after the approval). One case is

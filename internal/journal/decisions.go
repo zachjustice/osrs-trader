@@ -7,17 +7,13 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
 
-// ErrRecommendationNotFound is InsertDecision's error when the decision's Recommendation never
-// appeared in `recommendations` within the bounded wait -- see InsertDecision's doc
-// comment for why that wait exists and why giving up after it is the right
-// call. Callers (internal/tradelog/web's POST /api/decisions handler) log
-// this distinctly from a genuine write failure.
+// ErrRecommendationNotFound is InsertDecision's error when this Account has
+// no Recommendation with the decision's recommendation_id.
 var ErrRecommendationNotFound = errors.New("journal: recommendation_id not found for decision")
 
 // -- decisions ---------------------------------------------------------------
@@ -25,7 +21,7 @@ var ErrRecommendationNotFound = errors.New("journal: recommendation_id not found
 // Decision is one `decisions` row: this Account's accept/skip choice for one
 // item shown on one of its recommendations, with the numbers that were actually on
 // screen at that moment. OfferUUID is filled in later by
-// BackfillDecisionOfferUUID.
+// backfillDecisionOffer.
 //
 // DecisionID is nil for a client that has no identity of its own to send
 // (the pre-decision-id plugin builds). The column itself is NOT NULL and
@@ -48,135 +44,60 @@ type Decision struct {
 	DeviceID         *string
 }
 
-// decisionRunWaitAttempts/decisionRunWaitInterval bound how long
-// InsertDecision waits for the decision's `recommendations` row to exist before giving
-// up. Total worst case: (decisionRunWaitAttempts-1) * decisionRunWaitInterval
-// = 80ms -- see InsertDecision's doc comment for why this wait exists and
-// why giving up after it is the right call, not a compromise.
-const (
-	decisionRunWaitAttempts = 5
-	decisionRunWaitInterval = 20 * time.Millisecond
-)
-
-// pauseForDecisionRun is how InsertDecision sleeps between those checks. It
-// is a variable only so tests can land the racing run row, or count the
-// bounded waits, without depending on the wall clock.
-var pauseForDecisionRun = time.Sleep
-
-// InsertDecision inserts one `decisions` row, first waiting briefly for its
-// Recommendation to exist within this Account.
+// InsertDecision writes one `decisions` row as given, without
+// RecordDecision's check against the saved Suggestion. It writes the row
+// shapes RecordDecision refuses but the journal still holds and grading
+// still reads: decisions with no decision id of their own, and values that
+// differ from the Suggestion. Fixtures seed decisions with it; the HTTP path
+// is RecordDecision.
 //
-// That wait is not defensive padding; it closes a real ordering race.
-// internal/tradelog/web's RunPipelineTick publishes the live shortlist --
-// and with it, the Recommendation id the plugin will send back on this very call --
-// around the same moment it journals that tick's `recommendations` row. The gap is
-// normally a fraction of a millisecond, but it is real, and an operator
-// decision -- or a test -- fast enough can land inside it. A hard INSERT
-// with no wait would reject that decision purely on timing, even though the
-// Recommendation it names is about to exist.
-//
-// If the row never appears at all, decisionRunWaitAttempts is not "try a
-// little harder" -- it is the signal that the tick's own journal write
-// failed outright, a case that path already treats as logged and swallowed
-// rather than fatal (the operator's shortlist must never be held up by a
-// journal problem). In that case there is nothing for a decision to
-// correlate with anyway -- that Recommendation's suggestions never landed either, so a
-// decisions row naming it would be exactly the orphan the foreign key
-// exists to prevent. Returning ErrRecommendationNotFound and dropping the decision
-// matches a loss already accepted for the Recommendation it belongs to.
+// The Recommendation must already exist within this Account, otherwise
+// ErrRecommendationNotFound. A client-supplied decision id this Account
+// already holds writes nothing. A nil DecisionID gets a minted UUID (see
+// Decision).
 func (u *UserJournal) InsertDecision(d Decision) error {
-	_, err := u.insertDecision(d, false)
-	return err
-}
-
-// InsertDecisionRecorded inserts a decision and reports whether a row was
-// written, applying the legacy accept-deduplication rule for clients that
-// send no decision id of their own.
-func (u *UserJournal) InsertDecisionRecorded(d Decision) (bool, error) {
-	return u.insertDecision(d, true)
-}
-
-func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
 	ctx := context.Background()
-	clientSuppliedID := d.DecisionID != nil
-	if clientSuppliedID {
+	if d.DecisionID != nil {
 		b := []byte(*d.DecisionID)
 		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
-			return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
+			return fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
 		}
 	}
-	for attempt := 0; ; attempt++ {
-		var one int
-		err := u.j.db.QueryRowContext(ctx,
-			"SELECT 1 FROM recommendations WHERE user_id = ? AND recommendation_id = ?", string(u.userID), d.RecommendationID,
-		).Scan(&one)
-		if err == nil {
-			break // the Recommendation exists for this Account; proceed to the insert below.
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("journal: check recommendation_id %d exists before insert_decision: %w", d.RecommendationID, err)
-		}
-		if attempt >= decisionRunWaitAttempts-1 {
-			return false, ErrRecommendationNotFound
-		}
-		pauseForDecisionRun(decisionRunWaitInterval)
+	var one int
+	err := u.j.db.QueryRowContext(ctx,
+		"SELECT 1 FROM recommendations WHERE user_id = ? AND recommendation_id = ?", string(u.userID), d.RecommendationID,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRecommendationNotFound
 	}
-
-	if clientSuppliedID {
-		// The duplicate check and insert must share the same write lock.
-		// A process-local mutex would not protect concurrent web requests in
-		// separate Journal instances, while BEGIN IMMEDIATE does.
-		recorded := false
-		err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-			var one int
-			err := conn.QueryRowContext(ctx,
-				"SELECT 1 FROM decisions WHERE user_id = ? AND decision_id = ? LIMIT 1",
-				string(u.userID), *d.DecisionID,
-			).Scan(&one)
-			if err == nil {
-				return nil // already recorded for this Account.
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("journal: check decision_id: %w", err)
-			}
-			if err := u.execInsertDecision(ctx, conn, d, *d.DecisionID); err != nil {
-				return err
-			}
-			recorded = true
-			return nil
-		})
-		if err != nil {
-			return false, err
-		}
-		return recorded, nil
-	}
-
-	if dedupeLegacy && d.Action == "accept" {
-		var one int
-		err := u.j.db.QueryRowContext(ctx,
-			`SELECT 1 FROM decisions
-			 WHERE user_id=? AND recommendation_id=? AND item_id=? AND action='accept'
-			   AND buy=? AND sell=? AND qty=? AND net_unit=?
-			   AND decided_at_ms BETWEEN ? AND ? LIMIT 1`,
-			string(u.userID), d.RecommendationID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit,
-			d.DecidedAtMs-2000, d.DecidedAtMs+2000,
-		).Scan(&one)
-		if err == nil {
-			return false, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("journal: check legacy accept duplicate: %w", err)
-		}
-	}
-
-	mintedID, err := uuid.NewRandom()
 	if err != nil {
-		return false, fmt.Errorf("journal: mint decision id: %w", err)
+		return fmt.Errorf("journal: check recommendation_id %d exists before insert_decision: %w", d.RecommendationID, err)
 	}
-	if err := u.execInsertDecision(ctx, u.j.db, d, mintedID.String()); err != nil {
-		return false, err
+
+	if d.DecisionID == nil {
+		mintedID, err := uuid.NewRandom()
+		if err != nil {
+			return fmt.Errorf("journal: mint decision id: %w", err)
+		}
+		return u.execInsertDecision(ctx, u.j.db, d, mintedID.String())
 	}
-	return true, nil
+	// The duplicate check and insert must share the same write lock.
+	// A process-local mutex would not protect concurrent writers holding
+	// separate Journal instances, while BEGIN IMMEDIATE does.
+	return u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var one int
+		err := conn.QueryRowContext(ctx,
+			"SELECT 1 FROM decisions WHERE user_id = ? AND decision_id = ? LIMIT 1",
+			string(u.userID), *d.DecisionID,
+		).Scan(&one)
+		if err == nil {
+			return nil // already recorded for this Account.
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("journal: check decision_id: %w", err)
+		}
+		return u.execInsertDecision(ctx, conn, d, *d.DecisionID)
+	})
 }
 
 func (u *UserJournal) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
@@ -227,15 +148,16 @@ func (u *UserJournal) AllDecisions() ([]Decision, error) {
 	return out, rows.Err()
 }
 
-// BackfillDecisionOfferUUID fills offer_uuid on this Account's newest
-// `accept` decision for itemID that doesn't have one yet.
+// backfillDecisionOffer fills offer_uuid on owner's newest `accept` decision
+// for itemID that doesn't have one yet, inside conn's transaction, so the
+// upload that justifies the link commits it atomically (see
+// Offers.linkAcceptedDecisions).
 //
 // This two-step fill exists because the plugin doesn't know an offer's uuid
 // at the moment of the operator's click -- OfferTracker only assigns one
-// once the offer actually appears in a GE slot. So the plugin's next offer
-// push (POST /api/offers) after an accept carries the uuid, and this method
-// is the server-side match: called once per BUY offer record in that push
-// (see internal/tradelog/web's handlePushOffers).
+// once the offer actually appears in a GE slot. So the plugin's next upload
+// after an accept carries the uuid, and this is the server-side match:
+// called once per BUY Offer in that upload.
 //
 // The match is precise on purpose, per all four of its WHERE clauses:
 // user_id must equal, so a decision belonging to another Account is
@@ -253,31 +175,16 @@ func (u *UserJournal) AllDecisions() ([]Decision, error) {
 //
 // Returns whether a row was actually updated. False is not an error -- it
 // just means there was no unmatched accept decision for this item right
-// now (a sell offer, an offer for an item the operator bought without ever
-// seeing a recommendation for it, or an accept whose uuid was already
-// filled by an earlier push), or the uuid is a paired or ambiguous duplicate
+// now (an offer for an item the operator bought without ever seeing a
+// recommendation for it, or an accept whose uuid was already filled by an
+// earlier upload), or the uuid is a paired or ambiguous duplicate
 // Offer (issue #123): a Decision attaches only to the Offer that is counted
 // for a physical order, never to a second UUID for it.
-func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
-	updated := false
-	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		var err error
-		updated, err = backfillDecisionOffer(ctx, conn, string(u.userID), itemID, offerUUID)
-		return err
-	})
-	if err != nil {
-		return false, err
-	}
-	return updated, nil
-}
-
-// backfillDecisionOffer is BackfillDecisionOfferUUID inside conn's
-// transaction, so the upload that justifies a link can commit it atomically
-// (see Offers.linkAcceptedDecisions). It only ever writes offer_uuid: the
-// Decision's device_id, decided_at_ms and every other column are provenance of
-// who decided and stay exactly as RecordDecision stored them, whichever
-// Linked device later uploads the Offer's evidence or becomes its latest
-// writer.
+//
+// It only ever writes offer_uuid: the Decision's device_id, decided_at_ms and
+// every other column are provenance of who decided and stay exactly as
+// RecordDecision stored them, whichever Linked device later uploads the
+// Offer's evidence or becomes its latest writer.
 func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, itemID int64, offerUUID string) (bool, error) {
 	var duplicate int
 	err := conn.QueryRowContext(ctx,
@@ -383,7 +290,7 @@ func (e *DecisionValueError) Error() string {
 // d.DecisionID is required. d.DecidedAtMs and d.DeviceID are provenance the
 // caller supplies from the server's clock and the authenticated Principal;
 // d.OfferUUID is ignored (it is only ever filled later by
-// BackfillDecisionOfferUUID).
+// backfillDecisionOffer).
 //
 // Order, so each refusal is independent of the others' state:
 //
