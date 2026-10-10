@@ -5,6 +5,7 @@ import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntFunction;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
@@ -69,6 +71,8 @@ final class PartitionedOfferEvidence
 	private static final int FORMAT_VERSION = 1;
 	private static final String MARKER_FILE = "character-binding.json";
 	private static final String ACCOUNT_MARKER_FILE = "account-character-binding.json";
+	private static final String ACCOUNT_LOCK_FILE = "account-character-binding.lock";
+	private static final Map<Path, Object> ACCOUNT_LOCKS = new ConcurrentHashMap<>();
 	private static final String OUTBOX_FILE = "offer-observations.outbox.jsonl";
 	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
 	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
@@ -124,79 +128,9 @@ final class PartitionedOfferEvidence
 		Path selectedSequences = accountDirectory.resolve(selectedCharacter).resolve(SEQUENCES_FILE);
 		Path selectedSnapshot = accountDirectory.resolve(selectedCharacter).resolve("offers.json");
 		Path marker = accountDirectory.resolve(MARKER_FILE);
-		if (Files.exists(marker))
+		if (!bindCharacter(accountDirectory, marker, selectedCharacter))
 		{
-			Marker saved = readMarker(marker);
-			if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
-				|| !selectedCharacter.equals(saved.characterBinding))
-			{
-				mismatch = true;
-				return false;
-			}
-		}
-		Path accountMarker = root.resolve(digest(binding.origin + "\n" + binding.userId))
-			.resolve(ACCOUNT_MARKER_FILE);
-		if (Files.exists(accountMarker))
-		{
-			AccountMarker saved = readAccountMarker(accountMarker);
-			if (saved == null || saved.formatVersion != FORMAT_VERSION
-				|| !binding.origin.equals(saved.origin) || !binding.userId.equals(saved.userId)
-				|| !selectedCharacter.equals(saved.characterBinding))
-			{
-				mismatch = true;
-				return false;
-			}
-		}
-		else
-		{
-			// Older installations have only device markers. Inspect all of them before
-			// establishing the Account binding; a conflict or unreadable marker
-			// cannot be silently claimed by the new device.
-			if (Files.exists(root))
-			{
-				try (java.util.stream.Stream<Path> children = Files.list(root))
-				{
-					for (Path child : (Iterable<Path>) children::iterator)
-					{
-						Path old = child.resolve(MARKER_FILE);
-						if (!Files.exists(old))
-						{
-							continue;
-						}
-						Marker saved = readMarker(old);
-						if (saved == null || saved.formatVersion != FORMAT_VERSION || saved.origin == null
-							|| saved.userId == null || saved.deviceId == null || saved.characterBinding == null
-							|| !old.equals(accountDirectory(root, new Binding(saved.origin, saved.userId, saved.deviceId))
-								.resolve(MARKER_FILE)))
-						{
-							throw new IOException("invalid existing character-binding metadata");
-						}
-						if (binding.origin.equals(saved.origin) && binding.userId.equals(saved.userId)
-							&& !selectedCharacter.equals(saved.characterBinding))
-						{
-							mismatch = true;
-							return false;
-						}
-					}
-				}
-			}
-			createDirectoryDurably(accountMarker.getParent());
-			writeAtomic(accountMarker, GSON.toJson(new AccountMarker(binding, selectedCharacter)));
-		}
-		// All components, including character, are selected before this read.
-		if (Files.exists(marker))
-		{
-			Marker saved = readMarker(marker);
-			if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
-				|| !selectedCharacter.equals(saved.characterBinding))
-			{
-				mismatch = true;
-				return false;
-			}
-		}
-		else
-		{
-			writeMarker(marker, new Marker(binding, selectedCharacter));
+			return false;
 		}
 		createDirectoryDurably(selectedOutbox.getParent());
 
@@ -269,6 +203,95 @@ final class PartitionedOfferEvidence
 		writeSnapshot();
 		mismatch = false;
 		return true;
+	}
+
+	private boolean bindCharacter(Path accountDirectory, Path marker, String selectedCharacter) throws IOException
+	{
+		Path accountMarker = root.resolve(digest(binding.origin + "\n" + binding.userId))
+			.resolve(ACCOUNT_MARKER_FILE);
+		// The JVM monitor prevents overlapping locks in one process. The file lock
+		// serializes other processes and survives atomic marker replacement.
+		createDirectoryDurably(accountMarker.getParent());
+		Path lockPath = accountMarker.getParent().toRealPath().resolve(ACCOUNT_LOCK_FILE);
+		synchronized (ACCOUNT_LOCKS.computeIfAbsent(lockPath, ignored -> new Object()))
+		{
+			try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+				FileLock ignored = channel.lock())
+			{
+				if (Files.exists(marker))
+				{
+					Marker saved = readMarker(marker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				if (Files.exists(accountMarker))
+				{
+					AccountMarker saved = readAccountMarker(accountMarker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION
+						|| !binding.origin.equals(saved.origin) || !binding.userId.equals(saved.userId)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				else
+				{
+					// Older installations have only device markers. Inspect all of them before
+					// establishing the Account binding; a conflict or unreadable marker
+					// cannot be silently claimed by the new device.
+					if (Files.exists(root))
+					{
+						try (java.util.stream.Stream<Path> children = Files.list(root))
+						{
+							for (Path child : (Iterable<Path>) children::iterator)
+							{
+								Path old = child.resolve(MARKER_FILE);
+								if (!Files.exists(old))
+								{
+									continue;
+								}
+								Marker saved = readMarker(old);
+								if (saved == null || saved.formatVersion != FORMAT_VERSION || saved.origin == null
+									|| saved.userId == null || saved.deviceId == null || saved.characterBinding == null
+									|| !old.equals(accountDirectory(root, new Binding(saved.origin, saved.userId, saved.deviceId))
+										.resolve(MARKER_FILE)))
+								{
+									throw new IOException("invalid existing character-binding metadata");
+								}
+								if (binding.origin.equals(saved.origin) && binding.userId.equals(saved.userId)
+									&& !selectedCharacter.equals(saved.characterBinding))
+								{
+									mismatch = true;
+									return false;
+								}
+							}
+						}
+					}
+					writeAtomic(accountMarker, GSON.toJson(new AccountMarker(binding, selectedCharacter)));
+				}
+				// All components, including character, are selected before this read.
+				if (Files.exists(marker))
+				{
+					Marker saved = readMarker(marker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				else
+				{
+					writeMarker(marker, new Marker(binding, selectedCharacter));
+				}
+				return true;
+			}
+		}
 	}
 
 	void logout()

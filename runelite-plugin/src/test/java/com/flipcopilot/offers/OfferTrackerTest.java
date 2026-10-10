@@ -12,6 +12,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -680,6 +684,50 @@ public class OfferTrackerTest
 		assertFalse(tracker.characterVerified());
 		assertTrue(tracker.characterMismatch());
 		assertNull(PartitionedOfferEvidence.select(root, "https://example.com", "account-a", "device-c"));
+	}
+
+	@Test
+	public void concurrentClientsBindOnlyOneCharacterToAnAccount() throws Exception
+	{
+		ExecutorService clients = Executors.newFixedThreadPool(2);
+		try
+		{
+			for (int round = 0; round < 8; round++)
+			{
+				Path root = tmp.getRoot().toPath().resolve("concurrent-" + round);
+				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root, id -> "");
+				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root, id -> "");
+				first.connected("https://example.com", "account-a", "device-a");
+				second.connected("https://example.com", "account-a", "device-b");
+				CountDownLatch ready = new CountDownLatch(2);
+				CountDownLatch start = new CountDownLatch(1);
+				Future<Boolean> a = clients.submit(() -> {
+					ready.countDown();
+					start.await();
+					return first.login("Character A");
+				});
+				Future<Boolean> b = clients.submit(() -> {
+					ready.countDown();
+					start.await();
+					return second.login("Character B");
+				});
+				assertTrue(ready.await(5, TimeUnit.SECONDS));
+				start.countDown();
+				boolean boundA = a.get(10, TimeUnit.SECONDS);
+				boolean boundB = b.get(10, TimeUnit.SECONDS);
+				assertTrue("exactly one character may bind the Account", boundA ^ boundB);
+				assertTrue("the other client's login is a mismatch", boundA ? second.mismatch() : first.mismatch());
+				try (java.util.stream.Stream<Path> files = Files.walk(root))
+				{
+					assertEquals("only the winner has a device marker", 1, files.filter(path ->
+						path.getFileName().toString().equals("character-binding.json")).count());
+				}
+			}
+		}
+		finally
+		{
+			clients.shutdownNow();
+		}
 	}
 
 	@Test

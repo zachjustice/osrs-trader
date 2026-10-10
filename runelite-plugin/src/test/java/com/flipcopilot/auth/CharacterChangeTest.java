@@ -204,6 +204,34 @@ public class CharacterChangeTest
 	}
 
 	@Test
+	public void repeatedConnectedViewKeepsTheQueuedCharacterCheck() throws Exception
+	{
+		holdClientChecks = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertFalse(tracker.characterVerified());
+		long queuedGeneration = (Long) get("characterCheckGeneration");
+		Method onSessionView = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
+		onSessionView.setAccessible(true);
+		SessionView repeated = h.views.get(h.views.size() - 1);
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				onSessionView.invoke(plugin, repeated);
+			}
+			catch (ReflectiveOperationException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		assertEquals("the pending check still belongs to this identity", queuedGeneration,
+			((Long) get("characterCheckGeneration")).longValue());
+		holdClientChecks = false;
+		runClientChecks();
+		flushEdt();
+		assertTrue(tracker.characterVerified());
+	}
+
+	@Test
 	public void missingCharacterAndUnreadableBindingKeepPersonalGateClosed() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);

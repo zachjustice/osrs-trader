@@ -1137,8 +1137,8 @@ public class FlipCopilotPlugin extends Plugin
 		long check;
 		synchronized (characterCheckLock)
 		{
-			if (view.phase() == SessionView.Phase.CONNECTED
-				&& (!Objects.equals(bindingOf(view), shownBinding) || !offerTracker.characterVerified()))
+			newlyConnected = offerTracker.sessionChanged(view);
+			if (newlyConnected)
 			{
 				characterUnchecked = true;
 				characterCheckGeneration++;
@@ -1148,7 +1148,6 @@ public class FlipCopilotPlugin extends Plugin
 				characterUnchecked = true;
 				characterCheckGeneration++;
 			}
-			newlyConnected = offerTracker.sessionChanged(view);
 			check = characterCheckGeneration;
 		}
 		if (newlyConnected)
