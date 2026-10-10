@@ -87,6 +87,14 @@ public final class EvidenceDelivery
 	public static final long PASS_BUDGET_MS = 20_000;
 	/** A request with no answer by then is treated as lost; its events stay queued. */
 	public static final long REQUEST_TIMEOUT_MS = 15_000;
+
+	/**
+	 * Delays before each retry of a pass that left evidence queued; its length
+	 * bounds the retries between two cadence passes. A rate-limited pass waits
+	 * for Retry-After instead, at least {@link #MIN_RATE_LIMITED_RETRY_MS}.
+	 */
+	static final long[] RETRY_DELAYS_MS = {2_000, 5_000, 15_000};
+	static final long MIN_RATE_LIMITED_RETRY_MS = 1_000;
 	/** The device's upload burst: a pass sends at most this many batches. */
 	public static final int MAX_BATCHES_PER_PASS = 4;
 	static final long DEFAULT_RETRY_AFTER_SECONDS = 60;
@@ -150,17 +158,22 @@ public final class EvidenceDelivery
 		private final SessionAuthorization authorization;
 		private final int pending;
 		private final int unresolved;
-		private boolean acceptedChanges;
+		private final boolean acceptedChanges;
 
-		Status(Outcome outcome, SessionAuthorization authorization, int pending, int unresolved)
+		Status(Outcome outcome, SessionAuthorization authorization, int pending, int unresolved, boolean acceptedChanges)
 		{
 			this.outcome = outcome;
 			this.authorization = authorization;
 			this.pending = pending;
 			this.unresolved = unresolved;
+			this.acceptedChanges = acceptedChanges;
 		}
 
-		public boolean acceptedChanges() { return acceptedChanges; }
+		/** True when the server accepted at least one event, so personal advice may have changed. */
+		public boolean acceptedChanges()
+		{
+			return acceptedChanges;
+		}
 
 		public Outcome outcome()
 		{
@@ -268,7 +281,11 @@ public final class EvidenceDelivery
 	/** Starts a bounded pass now, or once the running one ends. Returns at once. */
 	public void deliver()
 	{
-		hop(() -> { retryAttempts = 0; cancelRetry(); startPass(); });
+		hop(() -> {
+			retryAttempts = 0;
+			cancelRetry();
+			startPass();
+		});
 	}
 
 	/** Stops the cadence and drops any reply still in flight. Queued events stay queued. */
@@ -323,7 +340,7 @@ public final class EvidenceDelivery
 		SessionAuthorization authorization = session.authorization();
 		if (authorization == null)
 		{
-			publish(new Status(Outcome.NOT_CONNECTED, null, 0, 0));
+			publish(new Status(Outcome.NOT_CONNECTED, null, 0, 0, false));
 			return;
 		}
 		pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization);
@@ -654,21 +671,15 @@ public final class EvidenceDelivery
 				}
 			}
 		}
-		Status status = new Status(outcome, owner, pending, unresolved);
-		status.acceptedChanges = ended.acceptedChanges;
-		publish(status);
-		if (!shutDown && owner != null && (outcome == Outcome.RETRY || outcome == Outcome.TIMED_OUT || outcome == Outcome.PARTIAL || outcome == Outcome.RATE_LIMITED) && retryAttempts < 3)
+		publish(new Status(outcome, owner, pending, unresolved, ended.acceptedChanges));
+		if (!shutDown && owner != null && retryable(outcome) && retryAttempts < RETRY_DELAYS_MS.length)
 		{
-			long delay = outcome == Outcome.RATE_LIMITED ? Math.max(1000, notBeforeMs - clock.millis()) : new long[]{2000, 5000, 15000}[retryAttempts];
-			retryAttempts++;
-			SessionAuthorization expected = owner;
-			cancelRetry();
-			retry = scheduler.schedule(() -> hop(() -> {
-				retry = null;
-				if (session.isCurrent(expected)) startPass();
-			}), Duration.ofMillis(delay));
+			scheduleRetry(outcome, owner);
 		}
-		else if (outcome == Outcome.DELIVERED || outcome == Outcome.IDLE) retryAttempts = 0;
+		else if (outcome == Outcome.DELIVERED || outcome == Outcome.IDLE)
+		{
+			retryAttempts = 0;
+		}
 		if (again)
 		{
 			again = false;
@@ -676,9 +687,37 @@ public final class EvidenceDelivery
 		}
 	}
 
+	/** A pass that left evidence queued for a reason a later attempt can clear. */
+	private static boolean retryable(Outcome outcome)
+	{
+		return outcome == Outcome.RETRY || outcome == Outcome.TIMED_OUT || outcome == Outcome.PARTIAL
+			|| outcome == Outcome.RATE_LIMITED;
+	}
+
+	/** Starts another pass for {@code owner} after the next back-off, unless its session ends first. */
+	private void scheduleRetry(Outcome outcome, SessionAuthorization owner)
+	{
+		long delay = outcome == Outcome.RATE_LIMITED
+			? Math.max(MIN_RATE_LIMITED_RETRY_MS, notBeforeMs - clock.millis())
+			: RETRY_DELAYS_MS[retryAttempts];
+		retryAttempts++;
+		cancelRetry();
+		retry = scheduler.schedule(() -> hop(() -> {
+			retry = null;
+			if (session.isCurrent(owner))
+			{
+				startPass();
+			}
+		}), Duration.ofMillis(delay));
+	}
+
 	private void cancelRetry()
 	{
-		if (retry != null) { retry.cancel(); retry = null; }
+		if (retry != null)
+		{
+			retry.cancel();
+			retry = null;
+		}
 	}
 
 	private void cancelTimeout()

@@ -15,6 +15,8 @@ import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import javax.annotation.Nullable;
@@ -739,23 +741,20 @@ public class FlipCopilotPanel extends PluginPanel
 		eyebrow.setToolTipText(PanelTheme.tooltip(kickerHelp));
 		itemName.setText(view.name);
 
-		java.util.List<String> notices = new java.util.ArrayList<>();
-		if (view.rejected != null) notices.add("Unvetted price — this item fails " + view.rejected + ".");
-		for (String reason : view.capacityReasons)
+		List<String> notices = new ArrayList<>();
+		if (view.rejected != null)
 		{
-			switch (reason)
-			{
-				case "held_item": notices.add("You still hold purchased units."); break;
-				case "open_offer": notices.add("This item has an active Offer."); break;
-				case "gold": notices.add("Spendable gold limits this buy."); break;
-				case "slots": notices.add("No free Slots for a new buy."); break;
-				case "buy_limit_estimate": notices.add("The estimated four-hour buy limit reduces this buy."); break;
-				case "min_profit": notices.add("The sized buy falls below your minimum profit."); break;
-				default: break;
-			}
+			notices.add("Unvetted price — this item fails " + view.rejected + ".");
+		}
+		for (CapacityReason reason : view.capacityReasons)
+		{
+			notices.add(reason.notice());
 		}
 		caveat.setVisible(!notices.isEmpty());
-		if (!notices.isEmpty()) caveat.setText(wrapped(String.join(" ", notices)));
+		if (!notices.isEmpty())
+		{
+			caveat.setText(wrapped(String.join(" ", notices)));
+		}
 
 		Long breakEvenPrice = breakEvenPrice(view.itemId, view.breakEvenBasis);
 		if (view.buy != null && view.sell != null)

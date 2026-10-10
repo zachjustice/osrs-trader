@@ -165,8 +165,10 @@ observed; unrelated earlier sales do not cancel later purchases. Collection,
 banking, cancellation with fills, logout, and omission from one device's files
 do not erase units. The remaining buy limit is still the server's trailing
 four-hour purchase **estimate**. Last prices still come from recorded history.
-Activity never recorded or delivered cannot be reconstructed, and clocks on
-separate devices do not guarantee perfect event timing.
+Activity never recorded or delivered cannot be reconstructed. "Earlier" is each
+device's own observed time, as in Flip matching: a sale stamped before the
+purchase it sold, by a device whose clock runs behind, counts as an unrelated
+earlier sale, and those units stay held until a later sale.
 
 The Plugin durably queues every observation immediately. Finishing, cancelling,
 collecting or replacing an Offer requests prompt upload of the normal queued
@@ -177,18 +179,27 @@ Partial fills can join an allowed delivery pass but do not start one, request
 another pass or reset retries. Server fill history may lag between uploads.
 Failed delivery retains evidence and retries after 2, 5 and 15 seconds, honoring
 Retry-After and Account/device isolation; the five-minute cadence also supplies
-recovery. Accepted evidence refreshes advice and invalidates cached and
-in-flight quotes. Live state and accepted-history revisions also guard replies.
+recovery. Accepted evidence invalidates cached and in-flight quotes and
+refreshes advice. The Plugin refreshes advice when the active Offer snapshot or
+free Slots change, at most once per game tick, so a transition and its coin
+change are one request; a partial fill changes neither and sends none. A coin
+change alone waits for the next refresh. Live state and accepted-history
+revisions also guard replies.
 A new device uses the server's shared history without the old device's files.
 
 Recommendations exclude held and active items, then jointly allocate gold and
 Slots. Quotes retain the market proposal and prices but set new-buy capacity to
 zero for those items. Quote `capacity_reasons` distinguishes `held_item`,
-`open_offer`, `gold`, `slots`, `buy_limit_estimate`, and `min_profit` from the
-market/profile `rejected` check. A null plan means no market proposal; a
-non-null `full_qty` with zero `qty` means a proposal with zero personal capacity.
+`open_offer`, `slots`, `gold`, and `buy_limit_estimate` from the market/profile
+`rejected` check. A cap that drops the plan below `min_profit` is explained by
+the `gold` or `buy_limit_estimate` reason that caused it. A null plan means no
+market proposal; a non-null `full_qty` with zero `qty` means a proposal with
+zero personal capacity.
 Manual `skip` and `holding` request sets remain additional exclusions; `holding`
-is never an authoritative inventory snapshot and the Plugin no longer sends it.
+is never an authoritative inventory snapshot and the Plugin does not send it.
+Free `slots` plus active Offers never exceeds eight; uncollected terminal Offers
+fill the difference. The Browser cannot see the Grand Exchange and always sends
+an empty active Offer snapshot.
 
 Served Recommendations save the applied preferences/configuration and effective
 personal context (live Offers, holdings quantities, recent-buy estimates, and

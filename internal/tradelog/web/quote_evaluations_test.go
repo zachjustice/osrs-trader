@@ -666,7 +666,8 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	tokenA := issuePluginBearer(t, f.s, f.a, "recommendations:read")
 	tokenB := issuePluginBearer(t, f.s, f.b, "recommendations:read")
 
-	liveA := strings.Replace(quoteCacheQuery, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":2,"item_id":106,"is_buy":true}]`), 1)
+	liveA := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":2,"item_id":106,"is_buy":true}]`),
+		"slots=8", "slots=7").Replace(quoteCacheQuery)
 	var fromA, fromB []chan *httptest.ResponseRecorder
 	for range 5 {
 		fromA = append(fromA, quoteAsync(f.s, tokenA, recOutside, liveA))
@@ -678,7 +679,7 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 
 	assertA := func(q quoteResponse) {
 		t.Helper()
-		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 8 || q.LastSellPrice == nil ||
+		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 7 || q.LastSellPrice == nil ||
 			*q.LastSellPrice != 2_250 || q.Qty == nil || *q.Qty != 0 || !q.LiveCapped || q.Rejected != nil {
 			t.Errorf("A = %+v, want its own open Offer, sale and no rejection", q)
 		}

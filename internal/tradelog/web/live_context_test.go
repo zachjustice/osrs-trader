@@ -17,16 +17,16 @@ func TestPersonalAdviceUsesCompleteClientOffers(t *testing.T) {
 	seedOffersFor(t, f.s, recOwnerA, offerRecord("stale-open", true, 1000, 0, "BUYING", i64(1), recFree, "free"))
 	live := `[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":102,"is_buy":false}]`
 	// recFree is 101; the stale unfilled journal offer cannot exclude it.
-	got := decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":8,"active_offers":`+live+`}`))
-	if got.RemainingSlots != 8 || got.OpenOffers != 2 || !slices.Contains(recItemIDs(got), recFree) || slices.Contains(recItemIDs(got), int64(102)) {
+	got := decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":6,"active_offers":`+live+`}`))
+	if got.RemainingSlots != 6 || got.OpenOffers != 2 || !slices.Contains(recItemIDs(got), recFree) || slices.Contains(recItemIDs(got), int64(102)) {
 		t.Fatalf("live offers ignored: %+v", got)
 	}
 	for _, id := range []int64{recFree, 102} {
-		q := decodeQuote(t, getQuote(f.a, id, "horizon=30&gold=1000000000&slots=8&active_offers="+url.QueryEscape(live)))
+		q := decodeQuote(t, getQuote(f.a, id, "horizon=30&gold=1000000000&slots=6&active_offers="+url.QueryEscape(live)))
 		if slices.Contains(q.CapacityReasons, "open_offer") != (id == 102) {
 			t.Fatalf("wrong active-offer capacity reason: %+v", q)
 		}
-		if q.OpenOffers != 2 || q.RemainingSlots != 8 || q.Qty == nil || (id == 102 && *q.Qty != 0) || (id == recFree && *q.Qty == 0) {
+		if q.OpenOffers != 2 || q.RemainingSlots != 6 || q.Qty == nil || (id == 102 && *q.Qty != 0) || (id == recFree && *q.Qty == 0) {
 			t.Fatalf("quote disagrees: %+v", q)
 		}
 	}
@@ -47,6 +47,20 @@ func TestPersonalAdviceRequiresExplicitActiveOffers(t *testing.T) {
 		if rr := getQuote(f.a, recFree, "horizon=30&gold=1&slots=1"+query); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("quote accepts %q: %d", raw, rr.Code)
 		}
+	}
+}
+
+// Free Slots and active Offers come from one game-state read, so together
+// they never claim more than the Grand Exchange's eight Slots.
+func TestPersonalAdviceRejectsMoreSlotsThanExist(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	live := `[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":103,"is_buy":false}]`
+	if rr := postRecs(f.a, `{"gold":1,"slots":7,"active_offers":`+live+`}`); rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("recommendations accepts 7 free Slots beside 2 active Offers: %d", rr.Code)
+	}
+	if rr := getQuote(f.a, recFree, "horizon=30&gold=1&slots=7&active_offers="+url.QueryEscape(live)); rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("quote accepts 7 free Slots beside 2 active Offers: %d", rr.Code)
 	}
 }
 
@@ -81,7 +95,7 @@ func TestLiveOffersArePartOfRecommendationIdentity(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
 	const key = "26602660-2660-4660-8660-266026602660"
-	body := `{"gold":1000000000,"slots":8,"active_offers":[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":103,"is_buy":false}]}`
+	body := `{"gold":1000000000,"slots":6,"active_offers":[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":103,"is_buy":false}]}`
 	first := postRecsKeyed(f.a, key, body)
 	decodeRecs(t, first)
 	reordered := strings.Replace(body, `[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":103,"is_buy":false}]`, `[{"slot":2,"item_id":103,"is_buy":false},{"slot":1,"item_id":102,"is_buy":true}]`, 1)

@@ -10,7 +10,9 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -457,16 +459,17 @@ public class FlipApiClient
 
 	/**
 	 * GET /api/quote/{item_id}: one Account's Quote for one item. {@code horizon}
-	 * (a configured tier, in minutes), {@code gold} and {@code slots} are all
-	 * required by the server -- a Quote priced under an unstated window,
-	 * budget or Slot count would be indistinguishable from a correct one --
-	 * so there is no overload that omits one.
+	 * (a configured tier, in minutes), {@code gold}, {@code slots} and the
+	 * complete {@code activeOffers} snapshot are all required by the server --
+	 * a Quote priced under an unstated window, budget, Slot count or Offer set
+	 * would be indistinguishable from a correct one -- so there is no overload
+	 * that omits one.
 	 *
 	 * Beyond the recommendation failures: 404 NOT_FOUND is an item the server
 	 * does not list, and 503 UNAVAILABLE is no usable Snapshot or an item
 	 * whose history cannot be fetched right now.
 	 */
-	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, java.util.Collection<ActiveOffer> activeOffers,
+	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, Collection<ActiveOffer> activeOffers,
 		PersonalQuoteCallback callback)
 	{
 		if (itemId < 1 || horizonMinutes < 1 || gold < 0 || gold > RecommendationRequest.MAX_GOLD
@@ -474,8 +477,10 @@ public class FlipApiClient
 		{
 			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
 		}
+		String active = URLEncoder.encode(gson.toJson(ActiveOffer.snapshot(activeOffers)), StandardCharsets.UTF_8);
 		callAuthenticated(credential,
-			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots + "&active_offers=" + java.net.URLEncoder.encode(gson.toJson(ActiveOffer.snapshot(activeOffers)), java.nio.charset.StandardCharsets.UTF_8), null,
+			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots
+				+ "&active_offers=" + active, null,
 			Collections.emptyMap(), body -> parsePersonalQuote(itemId, body), callback::onSuccess, callback::onFailure);
 	}
 

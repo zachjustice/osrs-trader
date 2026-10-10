@@ -20,7 +20,7 @@ public final class ActiveOffer
 
 	public ActiveOffer(int slot, int itemId, boolean buy)
 	{
-		if (slot < 0 || slot >= 8 || itemId < 1)
+		if (slot < 0 || slot >= RecommendationRequest.MAX_SLOTS || itemId < 1)
 		{
 			throw new IllegalArgumentException("invalid active offer");
 		}
@@ -32,7 +32,7 @@ public final class ActiveOffer
 	/** Validate and freeze a complete snapshot. An absent snapshot is never an empty one. */
 	public static List<ActiveOffer> snapshot(Collection<ActiveOffer> offers)
 	{
-		if (offers == null || offers.size() > 8)
+		if (offers == null || offers.size() > RecommendationRequest.MAX_SLOTS)
 		{
 			throw new IllegalArgumentException("complete active offers required");
 		}

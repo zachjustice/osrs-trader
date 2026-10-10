@@ -352,7 +352,6 @@ test('the selected timezone formats timestamps on the settings and trading pages
   // The trading workspace shows its run's times in the same zone.
   await page.getByRole('link', { name: 'Workspace', exact: true }).click()
   await page.getByLabel('Spendable gold').fill('10000000')
-  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill('8')
   await page.getByRole('button', { name: 'Get Recommendations' }).click()
   const scored = page.locator('.run-facts .fact').filter({ hasText: 'Scored at' }).locator('time')

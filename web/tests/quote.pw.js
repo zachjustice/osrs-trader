@@ -40,7 +40,6 @@ async function open(page) {
 async function fill(page, { item = '555', gold = '10000000', slots = '8' } = {}) {
   await page.getByLabel('Quote item id').fill(item)
   await page.getByLabel('Quote gold').fill(gold)
-  await page.getByLabel('Quote live Offers').fill('[]')
   await page.getByLabel('Quote Slots').fill(slots)
 }
 
@@ -165,7 +164,6 @@ test('a Quote leaves the displayed run and sends no recommendation or Decision r
   const { sent } = api(page)
   await page.goto('/')
   await page.getByLabel('Spendable gold').fill('10000000')
-  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill('8')
   await page.getByRole('button', { name: 'Get Recommendations' }).click()
   const cards = page.locator('article.suggestion')
@@ -265,7 +263,6 @@ test('a changed input discards a reply still on its way', async ({ page }) => {
   await submit(page).click()
   await expect(submit(page)).toBeDisabled()
   await page.getByLabel('Quote gold').fill('5')
-  await page.getByLabel('Quote live Offers').fill('[]')
   await expect(submit(page)).toBeEnabled()
   release()
   await page.waitForTimeout(100)

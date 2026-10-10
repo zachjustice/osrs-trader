@@ -648,6 +648,12 @@ public class LoginReconciliationTest
 				}
 
 				@Override
+				public long liveRevision()
+				{
+					return 0;
+				}
+
+				@Override
 				public int horizonMinutes()
 				{
 					return 240;

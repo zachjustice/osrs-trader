@@ -362,12 +362,14 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	}
 	db.Close()
 
-	liveA := strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":561,"is_buy":true}]`), 1)
+	// One active Offer beside seven free Slots: one complete read.
+	liveA := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":561,"is_buy":true}]`),
+		"slots=8", "slots=7").Replace(quoteOpen)
 	gotA := mustQuote(t, a, proc.BaseURL, recWater, liveA)
 	gotB := mustQuote(t, b, proc.BaseURL, recWater, quoteOpen)
 	if gotA.LastBuyPrice == nil || *gotA.LastBuyPrice != 71 || gotA.LastSellPrice == nil || *gotA.LastSellPrice != 91 ||
 		gotA.RemainingBuyLimit != 5 || *gotA.Qty != 5 || *gotA.FullQty != 49_355 || !gotA.LiveCapped ||
-		gotA.OpenOffers != 1 || gotA.RemainingSlots != 8 {
+		gotA.OpenOffers != 1 || gotA.RemainingSlots != 7 {
 		t.Errorf("A = %+v, want its own 71/91 history, 5 units of limit left and one open Offer", gotA)
 	}
 	if gotB.LastBuyPrice == nil || *gotB.LastBuyPrice != 171 || gotB.LastSellPrice == nil || *gotB.LastSellPrice != 191 ||
@@ -385,7 +387,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 		}
 	}
 	// A's open Offer is on an on-demand item and still reaches its own Quote.
-	if n := mustQuote(t, a, proc.BaseURL, quoteNature, liveA); n.OpenOffers != 1 || n.RemainingSlots != 8 {
+	if n := mustQuote(t, a, proc.BaseURL, quoteNature, liveA); n.OpenOffers != 1 || n.RemainingSlots != 7 {
 		t.Errorf("A Nature rune = %+v, want its open Offer counted", n)
 	}
 	if n := mustQuote(t, b, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 0 || n.RemainingSlots != 8 {
@@ -435,7 +437,7 @@ func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
 
 	assertCapped("A holds Earth", mustQuote(t, a, proc.BaseURL, recEarth, quoteOpen))
 	assertAvailable("B departed Earth", mustQuote(t, b, proc.BaseURL, recEarth, quoteOpen))
-	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":892,"is_buy":true}]`), 1)))
+	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":892,"is_buy":true}]`), "slots=8", "slots=7").Replace(quoteOpen)))
 	assertAvailable("A has no Arrow", mustQuote(t, a, proc.BaseURL, recArrow, quoteOpen))
 }
 

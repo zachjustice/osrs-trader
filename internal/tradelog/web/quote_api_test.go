@@ -142,8 +142,8 @@ func TestQuoteShapeAndNullSemantics(t *testing.T) {
 		"zero Slots": "active_offers=[]&horizon=30&gold=1000000000&slots=0",
 	} {
 		q := decodeQuote(t, getQuote(f.a, recFree, query))
-		reason := map[string]string{"zero gold": "gold", "zero Slots": "slots"}[name]
-		if !slices.Equal(q.CapacityReasons, []string{reason}) || q.Rejected != nil {
+		reason := map[string]capacityReason{"zero gold": reasonGold, "zero Slots": reasonSlots}[name]
+		if !slices.Equal(q.CapacityReasons, []capacityReason{reason}) || q.Rejected != nil {
 			t.Errorf("%s capacity/rejection = %v/%v", name, q.CapacityReasons, q.Rejected)
 		}
 		if q.Buy == nil || *q.Buy != 1000 || *q.FullQty != 500 || *q.Qty != 0 || *q.EProfit != 0 || *q.Score != 0 || !q.LiveCapped {
@@ -454,5 +454,31 @@ func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	}
 	if got := recItemIDs(decodeRecs(t, postRecs(f.a, body))); !slices.Equal(got, before) {
 		t.Errorf("Recommendation items = %v after quoting an item outside the Prefilter, want %v", got, before)
+	}
+}
+
+// A cap that drops the plan below the Account's profit floor leaves no
+// quantity, explained by the constraint that capped it: min_profit is a
+// rejection of the proposal itself, never a capacity reason.
+func TestQuoteCappedBelowTheProfitFloorNamesOnlyTheCap(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const query = "active_offers=[]&horizon=30&gold=1000000000&slots=8"
+	full := decodeQuote(t, getQuote(f.a, recFree, query))
+	if full.Rejected != nil || full.EProfit == nil || *full.Qty != *full.FullQty {
+		t.Fatalf("uncapped Quote = %+v, want an admitted full plan", full)
+	}
+	db := openJournalFile(t, f.s.journalPath)
+	floor := int64(*full.EProfit / 2)
+	if _, err := db.Exec(`UPDATE user_preferences SET min_profit_per_slot = ? WHERE user_id = ?`, floor, string(recOwnerA)); err != nil {
+		t.Fatal(err)
+	}
+	// 9,990 of the 10,000 limit bought in the trailing window leaves 10.
+	seedOffersFor(t, f.s, recOwnerA, offerRecord("a-buy", true, 990, 9_990, "BOUGHT", i64(time.Now().UnixMilli()-60_000), recFree, "Free"),
+		offerRecord("a-sell", false, 1_160, 9_990, "SOLD", i64(time.Now().UnixMilli()-30_000), recFree, "Free"))
+	q := decodeQuote(t, getQuote(f.a, recFree, query))
+	if q.Rejected != nil || q.Qty == nil || *q.Qty != 0 || !slices.Equal(q.CapacityReasons, []capacityReason{reasonBuyLimitEstimate}) {
+		t.Errorf("capped below the floor = rejected %v qty %v reasons %v, want admitted, zero qty and only buy_limit_estimate",
+			q.Rejected, *q.Qty, q.CapacityReasons)
 	}
 }

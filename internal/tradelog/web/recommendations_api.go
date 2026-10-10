@@ -127,7 +127,7 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -245,9 +245,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)
 		}
-		portfolio, err := personalContext(offers, all, req.activeOffers, requestedAtMs)
+		portfolio, err := readPersonalContext(offers, all, req.activeOffers, requestedAtMs)
 		if err != nil {
-			return journal.ServedRecommendationDraft{}, err
+			return journal.ServedRecommendationDraft{}, fmt.Errorf("read personal context: %w", err)
 		}
 		slots := req.slots
 		exclude := make(map[int64]struct{}, len(req.exclude)+len(portfolio.holding)+len(portfolio.openItems))
@@ -480,6 +480,9 @@ func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest
 	if !ok {
 		return req, activeOffersDetail, false
 	}
+	if !slotsFit(req.slots, req.activeOffers) {
+		return req, slotsFitDetail, false
+	}
 	req.exclude = map[int64]struct{}{}
 	if rawSkip != nil {
 		req.skip, ok = parseItemIDSet(rawSkip)
@@ -563,52 +566,6 @@ func recommendationItems(picks []evaluate.Pick, offers *journal.Offers, recentBu
 		})
 	}
 	return items, nil
-}
-
-// personalContext reads only the caller's reconciled, counted history. Open
-// Offers and spendable resources come exclusively from the complete live request.
-type recommendationPortfolioState struct {
-	recentBuys map[int64]int64
-	holding    map[int64]int64
-	openItems  map[int64]struct{}
-	openOffers int
-}
-
-func personalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, nowMs int64) (recommendationPortfolioState, error) {
-	held, err := offers.HoldingQuantities()
-	if err != nil {
-		return recommendationPortfolioState{}, err
-	}
-	p := recommendationPortfolioState{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active)}
-	for _, o := range active {
-		p.openItems[o.ItemID] = struct{}{}
-	}
-	sinceMs := nowMs - int64(evaluate.BuyLimitWindowHours*60*60*1000)
-	for _, o := range all {
-		if o.IsBuy && o.QtyFilled > 0 && offerEffectiveAtMs(o) >= sinceMs {
-			p.recentBuys[o.ItemID] = min(journal.MaxSafeInteger, p.recentBuys[o.ItemID]+o.QtyFilled)
-		}
-	}
-	return p, nil
-}
-
-func offerEffectiveAtMs(o journal.Offer) int64 {
-	if o.CompletedAtMs != nil {
-		return *o.CompletedAtMs
-	}
-	if o.PostedAtMs != nil {
-		return *o.PostedAtMs
-	}
-	return 0
-}
-
-func appliedPersonalConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest, portfolio recommendationPortfolioState) map[string]any {
-	out := appliedConfig(tierCfg, p, req)
-	out["personal_context"] = map[string]any{
-		"active_offers": req.activeOffers, "holding_quantities": portfolio.holding,
-		"recent_buys_estimate": portfolio.recentBuys, "skip": sortedIDs(req.skip), "holding_exclusions": sortedIDs(req.holding),
-	}
-	return out
 }
 
 // suggestionRows are the saved Suggestions: exactly the returned picks, at

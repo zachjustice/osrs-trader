@@ -60,32 +60,32 @@ type quoteRequest struct {
 // quoteResponse is the exact 200 body. Every field is always present;
 // nullable ones appear as null.
 type quoteResponse struct {
-	UserID             auth.UserID `json:"user_id" binding:"required"`
-	ScoreGeneratedAtMs int64       `json:"score_generated_at_ms" binding:"required"`
-	ItemID             int64       `json:"item_id" binding:"required"`
-	Name               string      `json:"name" binding:"required"`
-	Buy                *int64      `json:"buy" binding:"required" extensions:"x-nullable"`
-	Sell               *int64      `json:"sell" binding:"required" extensions:"x-nullable"`
-	Qty                *int64      `json:"qty" binding:"required" extensions:"x-nullable"`
-	NetUnit            *float64    `json:"net_unit" binding:"required" extensions:"x-nullable"`
-	EProfit            *float64    `json:"e_profit" binding:"required" extensions:"x-nullable"`
-	Score              *float64    `json:"score" binding:"required" extensions:"x-nullable"`
-	FullQty            *int64      `json:"full_qty" binding:"required" extensions:"x-nullable"`
-	LiveCapped         bool        `json:"live_capped" binding:"required"`
-	CapacityReasons    []string    `json:"capacity_reasons" binding:"required"`
-	Rejected           *string     `json:"rejected" binding:"required" extensions:"x-nullable"`
-	InstaBuy           *int64      `json:"insta_buy" binding:"required" extensions:"x-nullable"`
-	InstaSell          *int64      `json:"insta_sell" binding:"required" extensions:"x-nullable"`
-	LastBuyPrice       *int64      `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
-	LastSellPrice      *int64      `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
-	RemainingGold      int64       `json:"remaining_gold" binding:"required"`
-	RemainingSlots     int         `json:"remaining_slots" binding:"required"`
-	OpenOffers         int         `json:"open_offers" binding:"required"`
-	RemainingBuyLimit  int64       `json:"remaining_buy_limit" binding:"required"`
+	UserID             auth.UserID      `json:"user_id" binding:"required"`
+	ScoreGeneratedAtMs int64            `json:"score_generated_at_ms" binding:"required"`
+	ItemID             int64            `json:"item_id" binding:"required"`
+	Name               string           `json:"name" binding:"required"`
+	Buy                *int64           `json:"buy" binding:"required" extensions:"x-nullable"`
+	Sell               *int64           `json:"sell" binding:"required" extensions:"x-nullable"`
+	Qty                *int64           `json:"qty" binding:"required" extensions:"x-nullable"`
+	NetUnit            *float64         `json:"net_unit" binding:"required" extensions:"x-nullable"`
+	EProfit            *float64         `json:"e_profit" binding:"required" extensions:"x-nullable"`
+	Score              *float64         `json:"score" binding:"required" extensions:"x-nullable"`
+	FullQty            *int64           `json:"full_qty" binding:"required" extensions:"x-nullable"`
+	LiveCapped         bool             `json:"live_capped" binding:"required"`
+	CapacityReasons    []capacityReason `json:"capacity_reasons" binding:"required"`
+	Rejected           *string          `json:"rejected" binding:"required" extensions:"x-nullable"`
+	InstaBuy           *int64           `json:"insta_buy" binding:"required" extensions:"x-nullable"`
+	InstaSell          *int64           `json:"insta_sell" binding:"required" extensions:"x-nullable"`
+	LastBuyPrice       *int64           `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
+	LastSellPrice      *int64           `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
+	RemainingGold      int64            `json:"remaining_gold" binding:"required"`
+	RemainingSlots     int              `json:"remaining_slots" binding:"required"`
+	OpenOffers         int              `json:"open_offers" binding:"required"`
+	RemainingBuyLimit  int64            `json:"remaining_buy_limit" binding:"required"`
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, gold, slots, buy_limit_estimate, min_profit. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -201,48 +201,96 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	portfolio, err := personalContext(offers, all, req.activeOffers, nowMS())
+	portfolio, err := readPersonalContext(offers, all, req.activeOffers, nowMS())
 	if err != nil {
+		s.logger.Printf("flip web: read personal context for quote: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	slots := req.slots
-	remainingBuyLimit := evaluate.RemainingBuyLimit(ev.Item.Limit, portfolio.recentBuys[ev.Item.ID])
-	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 	_, heldItem := portfolio.holding[ev.Item.ID]
 	_, openItem := portfolio.openItems[ev.Item.ID]
+	capacity := personalCapacity{
+		gold: req.gold, slots: req.slots,
+		buyLimit: evaluate.RemainingBuyLimit(ev.Item.Limit, portfolio.recentBuys[ev.Item.ID]),
+		held:     heldItem, open: openItem,
+	}
+	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 
 	response := quoteResponse{
 		UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
 		ItemID: ev.Item.ID, Name: ev.Item.Name,
 		Rejected: personal.Rejected(), InstaBuy: ev.LatestHigh, InstaSell: ev.LatestLow,
 		LastBuyPrice: lastBuy, LastSellPrice: lastSell,
-		RemainingGold: req.gold, RemainingSlots: slots,
-		OpenOffers: portfolio.openOffers, RemainingBuyLimit: remainingBuyLimit,
+		RemainingGold: req.gold, RemainingSlots: req.slots,
+		OpenOffers: portfolio.openOffers, RemainingBuyLimit: capacity.buyLimit,
 	}
-	response.CapacityReasons = capacityReasons(personal, profile, req.gold, slots, remainingBuyLimit, heldItem, openItem)
-	response.applyPlan(personal, profile, req.gold, slots, remainingBuyLimit, heldItem || openItem)
+	response.applyPlan(personal, profile, capacity)
 	writeJSON(w, http.StatusOK, response)
 }
 
-// applyPlan fills the response's market proposal and its sizing for this
-// Account. No Best Quote leaves every plan field null. Otherwise the
-// proposal's own buy, sell, net_unit and full_qty are always reported, and
-// qty, e_profit and score are the plan capped to the free Slots, gold,
-// remaining buy limit and item exclusion (evaluate.CapQuoteToBudget
-// re-checks the Account's min_profit floor after a budget cap): zero when
-// nothing fits, and live_capped whenever quantity differs from the full one.
-func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profile, gold int64, slots int, remainingBuyLimit int64, excluded bool) {
+// personalCapacity is what this Account can put into one new buy: the
+// client's spendable gold and free Slots, the estimated remaining buy limit,
+// and whether the item is already held or in an active Offer.
+type personalCapacity struct {
+	gold     int64
+	slots    int
+	buyLimit int64
+	held     bool
+	open     bool
+}
+
+// capacityReason names one personal constraint on a Quote's quantity. It is
+// separate from rejected, which names a market or profile check: a reason
+// explains why this Account cannot take the whole proposal, not whether the
+// proposal is good.
+type capacityReason string
+
+const (
+	reasonHeldItem         capacityReason = "held_item"
+	reasonOpenOffer        capacityReason = "open_offer"
+	reasonSlots            capacityReason = "slots"
+	reasonGold             capacityReason = "gold"
+	reasonBuyLimitEstimate capacityReason = "buy_limit_estimate"
+)
+
+// applyPlan fills the response's market proposal, its sizing for this
+// Account and the reasons that sizing is below the proposal. No Best Quote
+// leaves every plan field null and names no reason. Otherwise the proposal's
+// own buy, sell, net_unit and full_qty are always reported, and qty, e_profit
+// and score are the plan capped to the free Slots, gold, remaining buy limit
+// and item exclusion: zero when nothing fits, and live_capped whenever
+// quantity differs from the full one. evaluate.CapQuoteToBudget re-checks the
+// min_profit floor only after a gold or buy-limit cap, so a cap that drops the
+// plan below it is already explained by gold or buy_limit_estimate; an
+// uncapped min_profit failure is a rejection, not a reason.
+func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profile, c personalCapacity) {
+	q.CapacityReasons = []capacityReason{}
+	if c.held {
+		q.CapacityReasons = append(q.CapacityReasons, reasonHeldItem)
+	}
+	if c.open {
+		q.CapacityReasons = append(q.CapacityReasons, reasonOpenOffer)
+	}
+	if c.slots == 0 {
+		q.CapacityReasons = append(q.CapacityReasons, reasonSlots)
+	}
 	b := ev.Best
 	if b == nil {
 		return
 	}
 	buy, sell, netUnit, fullQty := int64(b.Buy), int64(b.Sell), b.NetUnit, int64(b.Qty)
 	q.Buy, q.Sell, q.NetUnit, q.FullQty = &buy, &sell, &netUnit, &fullQty
+	if c.gold/buy < fullQty {
+		q.CapacityReasons = append(q.CapacityReasons, reasonGold)
+	}
+	if c.buyLimit < fullQty {
+		q.CapacityReasons = append(q.CapacityReasons, reasonBuyLimitEstimate)
+	}
 
 	qty, eProfit, score := int64(0), 0.0, 0.0
-	if slots > 0 && !excluded {
-		if capped := evaluate.CapQuoteToBudget(ev, *b, gold, profile, &remainingBuyLimit); capped != nil {
+	if c.slots > 0 && !c.held && !c.open {
+		limit := c.buyLimit
+		if capped := evaluate.CapQuoteToBudget(ev, *b, c.gold, profile, &limit); capped != nil {
 			qty, eProfit, score = int64(capped.Qty), capped.EProfit(), capped.Score()
 		}
 	}
@@ -289,6 +337,9 @@ func (s *Server) decodeQuoteRequest(r *http.Request) (quoteRequest, string, bool
 	if !ok {
 		return req, activeOffersDetail, false
 	}
+	if !slotsFit(int(slots), req.activeOffers) {
+		return req, slotsFitDetail, false
+	}
 	req.tier, req.gold, req.slots = int(horizon), gold, int(slots)
 	return req, "", true
 }
@@ -303,30 +354,4 @@ func parseCanonicalInt(raw string) (int64, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-// Stable reasons explain personal capacity independently of market rejection.
-func capacityReasons(ev evaluate.Evaluation, profile evaluate.Profile, gold int64, slots int, limit int64, held, open bool) []string {
-	reasons := []string{}
-	if held {
-		reasons = append(reasons, "held_item")
-	}
-	if open {
-		reasons = append(reasons, "open_offer")
-	}
-	if slots == 0 {
-		reasons = append(reasons, "slots")
-	}
-	if ev.Best != nil {
-		if gold/int64(ev.Best.Buy) < int64(ev.Best.Qty) {
-			reasons = append(reasons, "gold")
-		}
-		if limit < int64(ev.Best.Qty) {
-			reasons = append(reasons, "buy_limit_estimate")
-		}
-		if slots > 0 && !held && !open && gold >= int64(ev.Best.Buy) && limit > 0 && evaluate.CapQuoteToBudget(ev, *ev.Best, gold, profile, &limit) == nil {
-			reasons = append(reasons, "min_profit")
-		}
-	}
-	return reasons
 }

@@ -3,7 +3,6 @@ package com.flipcopilot;
 import com.flipcopilot.api.DecisionAck;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
-import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationRequest;
 import com.flipcopilot.api.RecommendationSet;
@@ -83,11 +82,8 @@ public final class PersonalRecommendations
 		/** The selected Trade horizon in minutes. */
 		int horizonMinutes();
 
-		/** Changes with observed live state or accepted shared history. */
-		default long liveRevision()
-		{
-			return 0;
-		}
+		/** Changes with the active Offer snapshot, free Slots or accepted shared history. */
+		long liveRevision();
 	}
 
 	/** Receives results on {@code ui}. */
@@ -157,7 +153,7 @@ public final class PersonalRecommendations
 	 * strict request body. A no-op unless the session is connected. Zero gold
 	 * and zero free slots are valid.
 	 */
-	public void poll(long gold, int freeSlots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers)
+	public void poll(LiveContext live, Collection<Integer> skip)
 	{
 		reset();
 		SessionAuthorization auth = session.authorization();
@@ -169,8 +165,8 @@ public final class PersonalRecommendations
 		try
 		{
 			poll = new Poll(++pollSeq, auth, new RecommendationPoll(
-				new RecommendationRequest(gold, freeSlots, skip, activeOffers, context.horizonMinutes())),
-				context.generation(), context.horizonMinutes(), context.liveRevision());
+				new RecommendationRequest(live.gold(), live.freeSlots(), skip, live.activeOffers(), context.horizonMinutes())),
+				context.generation(), context.horizonMinutes(), live.revision());
 		}
 		catch (IllegalArgumentException e)
 		{

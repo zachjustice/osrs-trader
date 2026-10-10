@@ -1,6 +1,7 @@
 package com.flipcopilot.api;
 
 import com.google.gson.annotations.SerializedName;
+import java.util.List;
 import javax.annotation.Nullable;
 
 /**
@@ -68,8 +69,7 @@ public class PersonalQuote
 	private String rejected;
 
 	@SerializedName("capacity_reasons")
-	private java.util.List<String> capacityReasons;
-	public java.util.List<String> getCapacityReasons() { return capacityReasons; }
+	private List<String> capacityReasons;
 
 	@SerializedName("insta_buy")
 	@Nullable
@@ -227,6 +227,12 @@ public class PersonalQuote
 	public long getRemainingBuyLimit()
 	{
 		return remainingBuyLimit;
+	}
+
+	/** The server's stable names for the personal constraints on qty, in its order. */
+	public List<String> getCapacityReasons()
+	{
+		return capacityReasons;
 	}
 
 	/** True if the market has a priced buy/sell/qty plan for this item at all. */

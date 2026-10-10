@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // activeOffer is one active BUYING or SELLING Offer in the client's complete
@@ -18,6 +21,11 @@ type activeOffer struct {
 }
 
 const activeOffersDetail = "active_offers is required: an array of at most 8 active Offers, each exactly slot (0-7), item_id (positive safe integer) and is_buy (boolean), with distinct Slots."
+
+// slotsFitDetail rejects a request whose free Slots and active Offers
+// together claim more Slots than the Grand Exchange has. The Plugin reads
+// both from one game-state read, so only a contradictory client sends it.
+const slotsFitDetail = "slots plus the number of active_offers must not exceed 8."
 
 func parseActiveOffers(raw json.RawMessage) ([]activeOffer, bool) {
 	var entries []json.RawMessage
@@ -44,4 +52,65 @@ func parseActiveOffers(raw json.RawMessage) ([]activeOffer, bool) {
 	}
 	slices.SortFunc(out, func(a, b activeOffer) int { return a.Slot - b.Slot })
 	return out, true
+}
+
+// slotsFit reports whether free Slots and active Offers describe one
+// possible Grand Exchange. Terminal Offers awaiting collection occupy Slots
+// without being active, so the sum may be below eight but never above it.
+func slotsFit(slots int, active []activeOffer) bool {
+	return slots+len(active) <= maxFreeSlots
+}
+
+// personalContext is what Recommendations and Quotes share about the caller
+// beyond the market: unsold holdings by item, the trailing-four-hour buy
+// estimate, and the items and count of the client's active Offers.
+type personalContext struct {
+	recentBuys map[int64]int64
+	holding    map[int64]int64
+	openItems  map[int64]struct{}
+	openOffers int
+}
+
+// readPersonalContext reads only the caller's reconciled, counted history.
+// Open Offers and spendable resources come exclusively from the complete live
+// request, so a stale journal Offer can neither exclude an item nor count as
+// open.
+func readPersonalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, nowMs int64) (personalContext, error) {
+	held, err := offers.HoldingQuantities()
+	if err != nil {
+		return personalContext{}, err
+	}
+	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active)}
+	for _, o := range active {
+		p.openItems[o.ItemID] = struct{}{}
+	}
+	sinceMs := nowMs - int64(evaluate.BuyLimitWindowHours*60*60*1000)
+	for _, o := range all {
+		if o.IsBuy && o.QtyFilled > 0 && offerEffectiveAtMs(o) >= sinceMs {
+			p.recentBuys[o.ItemID] = min(journal.MaxSafeInteger, p.recentBuys[o.ItemID]+o.QtyFilled)
+		}
+	}
+	return p, nil
+}
+
+func offerEffectiveAtMs(o journal.Offer) int64 {
+	if o.CompletedAtMs != nil {
+		return *o.CompletedAtMs
+	}
+	if o.PostedAtMs != nil {
+		return *o.PostedAtMs
+	}
+	return 0
+}
+
+// appliedPersonalConfig is the saved configuration plus the effective personal
+// context, so a served Recommendation can be explained without replaying
+// history that has since advanced.
+func appliedPersonalConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest, personal personalContext) map[string]any {
+	out := appliedConfig(tierCfg, p, req)
+	out["personal_context"] = map[string]any{
+		"active_offers": req.activeOffers, "holding_quantities": personal.holding,
+		"recent_buys_estimate": personal.recentBuys, "skip": sortedIDs(req.skip), "holding_exclusions": sortedIDs(req.holding),
+	}
+	return out
 }

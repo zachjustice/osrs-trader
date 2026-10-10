@@ -53,6 +53,19 @@ found there with no Departure. It is independent of whether an Offer has a
 known terminal outcome.
 _Avoid_: offer history, slot state
 
+**Active Offer**:
+An Offer the game shows buying or selling right now, as the plugin reads it
+in one complete Grand Exchange read. A finished or cancelled Offer awaiting
+collection still fills a slot but is not active. Personal advice takes its
+open Offers from active Offers, never from Slot occupancy, which can lag.
+_Avoid_: open offer, standing offer, slot occupancy
+
+**Holding**:
+The unsold part of a tracked purchase, derived from this account's shared
+Offer evidence: buys add units, later sales consume them. Collection,
+banking, logout and absence from one device's files do not end it.
+_Avoid_: inventory, position, held set
+
 **Duplicate Offer**:
 An Offer shown to be the same physical order as another, because one device
 adopted what another posted. It keeps its evidence but is excluded from

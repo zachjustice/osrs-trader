@@ -47,7 +47,6 @@ const views = [
 async function runRecommendation(page) {
   const form = page.getByRole('form', { name: 'Request Recommendations' })
   await form.getByLabel('Spendable gold').fill('10000000')
-  await form.getByLabel('Active Offers').fill('[]')
   await form.getByLabel('Free Slots').fill('8')
   await form.getByRole('button', { name: 'Get Recommendations' }).click()
 }
@@ -56,7 +55,6 @@ async function lookUpQuote(page) {
   const form = page.getByRole('form', { name: 'Look up a Quote' })
   await form.getByLabel('Quote item id').fill('557')
   await form.getByLabel('Quote gold').fill('10000000')
-  await form.getByLabel('Quote live Offers').fill('[]')
   await form.getByLabel('Quote Slots').fill('8')
   await form.getByRole('button', { name: 'Look up Quote' }).click()
 }

@@ -40,7 +40,6 @@ function api(page, answers = {}) {
 
 async function fill(page, { gold = '10000000', slots = '8', skip = '', holding = '' } = {}) {
   await page.getByLabel('Spendable gold').fill(gold)
-  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill(slots)
   await page.getByLabel('Skip item ids (optional)').fill(skip)
   await page.getByLabel('Holding item ids (optional)').fill(holding)
@@ -254,8 +253,6 @@ test('editing an in-flight request invalidates its reply and lets a new request 
   await expect(page.getByRole('button', { name: 'Requesting…' })).toBeDisabled()
 
   await page.getByLabel('Spendable gold').fill('5000000')
-
-  await page.getByLabel('Active Offers').fill('[]')
   await expect(submit(page)).toBeEnabled()
   await expect(outcome(page)).toHaveCount(0)
   await submit(page).click()
@@ -389,9 +386,6 @@ test('the workspace works from the keyboard', async ({ page }) => {
   await page.keyboard.type('5000000')
   await page.keyboard.press('Tab')
   await page.keyboard.type('3')
-  await page.keyboard.press('Tab')
-  await page.keyboard.type('[]')
-  await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
   await expect(outcome(page).getByRole('heading', { name: `Recommendation ${run.recommendation_id}` })).toBeFocused()
   expect(JSON.parse(sent[0].body)).toEqual({ gold: 5000000, slots: 3, active_offers: [], horizon_minutes: preferences.default_horizon_minutes })

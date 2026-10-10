@@ -1,8 +1,6 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.FlipApiClient;
-import com.flipcopilot.api.ActiveOffer;
-import java.util.List;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.PersonalQuote;
 import com.flipcopilot.api.TransportException;
@@ -128,7 +126,7 @@ public final class PersonalQuotes
 	private final Map<Key, Flight> inFlight = new HashMap<>();
 	private final Map<String, Quota> quotas = new HashMap<>();
 	private Quota quota;
-	private Key liveContext;
+	private LiveContext liveContext;
 
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
 	{
@@ -146,22 +144,22 @@ public final class PersonalQuotes
 	 * null. Null with no call as well when no Account is connected.
 	 */
 	@Nullable
-	public ItemQuote get(int itemId, int horizonMinutes, long gold, int slots, List<ActiveOffer> activeOffers, long historyRevision)
+	public ItemQuote get(int itemId, int horizonMinutes, LiveContext context)
 	{
 		SessionAuthorization auth = session.authorization();
 		if (auth == null)
 		{
 			return null;
 		}
-		Key key = new Key(itemId, horizonMinutes, gold, slots, activeOffers, historyRevision);
+		Key key = new Key(itemId, horizonMinutes, context);
 		Slot slot = key.slot();
 		synchronized (lock)
 		{
 			bind(auth);
-			if (liveContext == null || !key.sameContext(liveContext))
+			if (!context.equals(liveContext))
 			{
 				dropCache();
-				liveContext = key;
+				liveContext = context;
 			}
 			long now = clock.millis();
 			prune(now);
@@ -208,7 +206,8 @@ public final class PersonalQuotes
 		inFlight.put(key, flight);
 		try
 		{
-			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, key.gold, key.slots, key.activeOffers,
+			LiveContext live = key.context;
+			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
 				new FlipApiClient.PersonalQuoteCallback()
 				{
 					@Override
@@ -433,29 +432,18 @@ public final class PersonalQuotes
 		}
 	}
 
-	/** One question: an item at a horizon under a gold and free-Slot context. The Account is the cache's binding. */
+	/** One question: an item at a horizon under one live context. The Account is the cache's binding. */
 	private static final class Key
 	{
 		final int itemId;
 		final int horizonMinutes;
-		final long gold;
-		final int slots;
-		final List<ActiveOffer> activeOffers;
-		final long historyRevision;
+		final LiveContext context;
 
-		Key(int itemId, int horizonMinutes, long gold, int slots, List<ActiveOffer> activeOffers, long historyRevision)
+		Key(int itemId, int horizonMinutes, LiveContext context)
 		{
 			this.itemId = itemId;
 			this.horizonMinutes = horizonMinutes;
-			this.gold = gold;
-			this.slots = slots;
-			this.activeOffers = ActiveOffer.snapshot(activeOffers);
-			this.historyRevision = historyRevision;
-		}
-
-		boolean sameContext(Key key)
-		{
-			return gold == key.gold && slots == key.slots && historyRevision == key.historyRevision && activeOffers.equals(key.activeOffers);
+			this.context = context;
 		}
 
 		Slot slot()
@@ -471,14 +459,13 @@ public final class PersonalQuotes
 				return false;
 			}
 			Key key = (Key) other;
-			return itemId == key.itemId && horizonMinutes == key.horizonMinutes && gold == key.gold
-				&& sameContext(key);
+			return itemId == key.itemId && horizonMinutes == key.horizonMinutes && context.equals(key.context);
 		}
 
 		@Override
 		public int hashCode()
 		{
-			return Objects.hash(itemId, horizonMinutes, gold, slots, activeOffers, historyRevision);
+			return Objects.hash(itemId, horizonMinutes, context);
 		}
 	}
 

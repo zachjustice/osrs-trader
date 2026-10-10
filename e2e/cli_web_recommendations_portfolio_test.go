@@ -99,7 +99,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 
 	// Earth and Arrow are server-known holdings for A and B respectively.
 	// The request holding set independently removes Scales.
-	bodyA := fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":8,"holding":[%d]}`, recScales)
+	bodyA := fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":7,"holding":[%d]}`, recScales)
 	bodyA = strings.Replace(bodyA, `"active_offers":[]`, fmt.Sprintf(`"active_offers":[{"slot":3,"item_id":%d,"is_buy":true}]`, recArrow), 1)
 	bodyB := strings.Replace(bodyA, fmt.Sprint(recArrow), fmt.Sprint(recEarth), 1)
 	check := func(name string, got e2eRecommendation, owner string, slots, qty, limit, lastBuy, lastSell int64, want e2eRecommendationItem) {
@@ -118,10 +118,10 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 				item.EProfit, item.Score, want.EProfit, want.Score)
 		}
 	}
-	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 8, 5, 5, 71, 91, wantFive.Items[0])
-	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 8, 10, 10, 171, 191, wantTen.Items[0])
+	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 7, 5, 5, 71, 91, wantFive.Items[0])
+	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 7, 10, 10, 171, 191, wantTen.Items[0])
 	withDuplicate := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(
-		`{"active_offers":[{"slot":3,"item_id":892,"is_buy":true}],"gold":1000000000,"slots":8,"holding":[%d,%d]}`, recEarth, recScales))
+		`{"active_offers":[{"slot":3,"item_id":892,"is_buy":true}],"gold":1000000000,"slots":7,"holding":[%d,%d]}`, recEarth, recScales))
 	if !slices.Equal(withDuplicate.ids(), []int64{recWater}) {
 		t.Errorf("duplicate server/request holding changed items: %v", withDuplicate.ids())
 	}
@@ -167,7 +167,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	}
 	w.SeedOffers(t, remaining)
 	full := mustRecommend(t, a, proc.BaseURL, bodyA)
-	if full.RemainingSlots != 8 || len(full.Items) != 1 || full.OpenOffers != 1 {
-		t.Errorf("fully occupied Portfolio = %+v, want client’s eight free Slots and one active Offer", full)
+	if full.RemainingSlots != 7 || len(full.Items) != 1 || full.OpenOffers != 1 {
+		t.Errorf("fully occupied Portfolio = %+v, want the client’s seven free Slots and one active Offer", full)
 	}
 }

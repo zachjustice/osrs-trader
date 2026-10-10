@@ -7,6 +7,7 @@ import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.TaxConfig;
@@ -417,7 +418,7 @@ public class FlipCopilotPluginTest
 			GrandExchangeOfferState.BOUGHT, GrandExchangeOfferState.SOLD,
 			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL,
 			GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY);
-		assertEquals(List.of(new com.flipcopilot.api.ActiveOffer(0, 1, true), new com.flipcopilot.api.ActiveOffer(1, 1, false)),
+		assertEquals(List.of(new ActiveOffer(0, 1, true), new ActiveOffer(1, 1, false)),
 			FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, offers));
 		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGIN_SCREEN, offers));
 		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, new GrandExchangeOffer[8]));
@@ -568,6 +569,54 @@ public class FlipCopilotPluginTest
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 	}
 
+	@Test
+	public void offerTransitionsRefreshOncePerTickAndPartialFillsNever() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		RecordingApiClient api = new RecordingApiClient();
+		setField(plugin, "apiClient", api);
+		setField(plugin, "config", localModeConfig());
+		FakeClient client = new FakeClient();
+		client.logIn();
+		setField(plugin, "client", client.asClient());
+		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
+		flush.setAccessible(true);
+		Runnable tick = () -> {
+			try
+			{
+				flush.invoke(plugin);
+				SwingUtilities.invokeAndWait(() -> { });
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+
+		// The first complete read is the baseline, not a change.
+		deliver(plugin, client, 1, offer(GrandExchangeOfferState.EMPTY, 0));
+		tick.run();
+		assertEquals(0, api.recommendationFetches);
+
+		// Placing a buy changes the snapshot: one refresh on the next tick.
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		tick.run();
+		tick.run();
+		assertEquals(1, api.recommendationFetches);
+
+		// Partial fills leave the snapshot as it was and send nothing.
+		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BUYING, 554, 3));
+		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BUYING, 554, 7));
+		tick.run();
+		assertEquals(1, api.recommendationFetches);
+
+		// Finishing and collecting in one tick are a single refresh.
+		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BOUGHT, 554, 10));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 0));
+		tick.run();
+		assertEquals(2, api.recommendationFetches);
+	}
+
 	/**
 	 * A trade-horizon switch clears the viewing item's quote but deliberately
 	 * KEEPS viewingItemId -- the operator is still on the same offer screen.
@@ -632,6 +681,17 @@ public class FlipCopilotPluginTest
 	private static final class FakeClient
 	{
 		private final net.runelite.api.GrandExchangeOffer[] offers = new net.runelite.api.GrandExchangeOffer[8];
+		private GameState gameState;
+
+		/** Logged in with every Slot read and empty: the first complete GE read. */
+		void logIn()
+		{
+			gameState = GameState.LOGGED_IN;
+			for (int slot = 0; slot < offers.length; slot++)
+			{
+				offers[slot] = offer(GrandExchangeOfferState.EMPTY, 0);
+			}
+		}
 
 		void place(int slot, net.runelite.api.GrandExchangeOffer offer)
 		{
@@ -647,6 +707,10 @@ public class FlipCopilotPluginTest
 					if ("getGrandExchangeOffers".equals(method.getName()))
 					{
 						return offers;
+					}
+					if ("getGameState".equals(method.getName()))
+					{
+						return gameState;
 					}
 					Class<?> returnType = method.getReturnType();
 					if (returnType == boolean.class)
@@ -686,21 +750,23 @@ public class FlipCopilotPluginTest
 
 	private static FakeOffer offer(GrandExchangeOfferState state, int itemId)
 	{
-		return new FakeOffer(state, itemId);
+		return new FakeOffer(state, itemId, 0);
 	}
 
 	private static final class FakeOffer implements GrandExchangeOffer
 	{
 		private final GrandExchangeOfferState state;
 		private final int itemId;
+		private final int quantitySold;
 
-		private FakeOffer(GrandExchangeOfferState state, int itemId)
+		private FakeOffer(GrandExchangeOfferState state, int itemId, int quantitySold)
 		{
 			this.state = state;
 			this.itemId = itemId;
+			this.quantitySold = quantitySold;
 		}
 
-		@Override public int getQuantitySold() { return 0; }
+		@Override public int getQuantitySold() { return quantitySold; }
 		@Override public int getItemId() { return itemId; }
 		@Override public int getTotalQuantity() { return 10; }
 		@Override public long getPrice() { return 100; }
@@ -711,6 +777,7 @@ public class FlipCopilotPluginTest
 	private static final class RecordingApiClient extends FlipApiClient
 	{
 		private int decisionCount;
+		private int recommendationFetches;
 		private ItemQuoteCallback capturedQuoteCallback;
 		private int capturedQuoteHorizon;
 
@@ -732,8 +799,8 @@ public class FlipCopilotPluginTest
 		public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
 			Integer freeSlots, RecommendationsCallback callback)
 		{
-			// The event handler's recommendation refresh is intentionally a
-			// no-op in this client-free test.
+			// Counted, never answered: these tests check when a refresh is sent.
+			recommendationFetches++;
 		}
 
 		@Override

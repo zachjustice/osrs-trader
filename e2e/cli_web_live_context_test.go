@@ -49,15 +49,21 @@ func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
 	// The server's stale open state cannot override a complete empty snapshot.
 	mustUploadParents(t, proc, tokens[1], e2eParent("stale-open", "BUYING", 0, map[string]any{"item_id": recArrow, "slot": 1}))
 	live := fmt.Sprintf(`[{"slot":2,"item_id":%d,"is_buy":true},{"slot":3,"item_id":%d,"is_buy":false}]`, recArrow, recArrow)
-	status, raw := postRecommendationsAsPlugin(t, proc.BaseURL, tokens[1], strings.Replace(body, `"active_offers":[]`, `"active_offers":`+live, 1))
+	liveBody := strings.NewReplacer(`"active_offers":[]`, `"active_offers":`+live, `"slots":8`, `"slots":6`).Replace(body)
+	status, raw := postRecommendationsAsPlugin(t, proc.BaseURL, tokens[1], liveBody)
 	rec := decodeRecommendation(t, status, raw)
-	if rec.OpenOffers != 2 || rec.RemainingSlots != 8 || slices.Contains(rec.ids(), int64(recArrow)) {
+	if rec.OpenOffers != 2 || rec.RemainingSlots != 6 || slices.Contains(rec.ids(), int64(recArrow)) {
 		t.Fatalf("live snapshot: %+v", rec)
 	}
-	statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, fmt.Sprintf("/api/quote/%d?%s", recArrow, strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(live), 1)), tokens[1])
+	liveQuery := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(live), "slots=8", "slots=6").Replace(quoteOpen)
+	statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, fmt.Sprintf("/api/quote/%d?%s", recArrow, liveQuery), tokens[1])
 	q := decodeQuote(t, statusQ, rawQ, headersQ)
-	if q.OpenOffers != 2 || q.RemainingSlots != 8 || q.Qty == nil || *q.Qty != 0 || !slices.Contains(q.CapacityReasons, "open_offer") {
+	if q.OpenOffers != 2 || q.RemainingSlots != 6 || q.Qty == nil || *q.Qty != 0 || !slices.Contains(q.CapacityReasons, "open_offer") {
 		t.Fatalf("active quote: %+v", q)
+	}
+	// Free Slots and active Offers come from one read: together at most eight.
+	if status, _ := postRecommendationsAsPlugin(t, proc.BaseURL, tokens[1], strings.Replace(liveBody, `"slots":6`, `"slots":7`, 1)); status != http.StatusUnprocessableEntity {
+		t.Fatalf("7 free Slots beside 2 active Offers: %d", status)
 	}
 	partial := parent("sell-part", "SOLD", 3, false, 2000)
 	adopted := parent("adopted-buy", "CANCELLED_BUY", 8, true, 1000)

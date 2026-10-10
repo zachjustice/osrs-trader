@@ -9,7 +9,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalQuotes;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -95,7 +97,7 @@ public class PersonalQuotesTest
 	{
 		script(555, 200);
 
-		assertNull("nothing known yet", quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull("nothing known yet", quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 1);
 		untilChanged(1);
 
@@ -106,7 +108,7 @@ public class PersonalQuotesTest
 		assertEquals("horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", seen.query);
 		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("user"));
 		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("owner"));
-		ItemQuote quote = quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		ItemQuote quote = quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		assertNotNull(quote);
 		assertEquals(555, quote.getItemId());
 		assertEquals(Integer.valueOf(4), quote.getBuy());
@@ -119,7 +121,7 @@ public class PersonalQuotesTest
 		h.session.logout();
 		h.until(Phase.RECONNECT_REQUIRED);
 
-		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull(quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.settle();
 
 		assertEquals(0, h.server.requests(path(555)).size());
@@ -131,18 +133,18 @@ public class PersonalQuotesTest
 		Reply held = reply(555, 200);
 		held.hold = new CountDownLatch(1);
 		h.server.script(path(555), held);
-		quotes.get(555, HORIZON, GOLD, SLOTS, List.of(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 1);
 		script(555, 200);
-		List<com.flipcopilot.api.ActiveOffer> active = List.of(new com.flipcopilot.api.ActiveOffer(0, 555, false));
-		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS, active, 0));
+		List<ActiveOffer> active = List.of(new ActiveOffer(0, 555, false));
+		assertNull(quotes.get(555, HORIZON, new LiveContext(GOLD, SLOTS, active, 0)));
 		h.untilRequested(path(555), 2);
 		untilChanged(1);
 		held.hold.countDown();
 		h.settle();
 		assertEquals("old live state cannot overwrite the new Quote", 1, changed.get());
 		script(555, 200);
-		assertNull("accepted fills invalidate unchanged gold and Slots", quotes.get(555, HORIZON, GOLD, SLOTS, active, 1));
+		assertNull("accepted fills invalidate unchanged gold and Slots", quotes.get(555, HORIZON, new LiveContext(GOLD, SLOTS, active, 1)));
 		h.untilRequested(path(555), 3);
 		untilChanged(2);
 	}
@@ -157,13 +159,13 @@ public class PersonalQuotesTest
 		fetch(555, 1);
 
 		h.clock.now += 59_999;
-		ItemQuote hit = quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		ItemQuote hit = quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		assertNotNull(hit);
 		h.settle();
 		assertEquals("a hit inside 60 seconds is silent", 1, h.server.requests(path(555)).size());
 
 		h.clock.now += 1;
-		assertSame("the last good Quote shows while it refreshes", hit, quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertSame("the last good Quote shows while it refreshes", hit, quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 2);
 		untilChanged(2);
 		assertEquals("a Quote is refetched once 60 seconds are over", 2, h.server.requests(path(555)).size());
@@ -178,11 +180,11 @@ public class PersonalQuotesTest
 		}
 		fetch(555, 1);
 
-		quotes.get(555, HORIZON, GOLD + 1, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD + 1, SLOTS));
 		untilChanged(2);
-		quotes.get(555, HORIZON, GOLD, SLOTS - 1, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS - 1));
 		untilChanged(3);
-		quotes.get(555, 60, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, 60, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 4);
 		untilChanged(4);
 
@@ -208,16 +210,16 @@ public class PersonalQuotesTest
 
 		for (int caller = 0; caller < 6; caller++)
 		{
-			quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		}
 		h.untilRequested(path(555), 1);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals("callers share the one call", 1, h.server.requests(path(555)).size());
 
 		hold.countDown();
 		untilChanged(1);
-		assertNotNull(quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNotNull(quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		assertEquals(1, h.server.requests(path(555)).size());
 		assertEquals("one reply, one redraw", 1, changed.get());
 	}
@@ -235,7 +237,7 @@ public class PersonalQuotesTest
 
 		for (int item = 1; item <= 8; item++)
 		{
-			assertNull(quotes.get(item, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+			assertNull(quotes.get(item, HORIZON, live(GOLD, SLOTS)));
 		}
 		for (int item = 1; item <= 8; item++)
 		{
@@ -247,7 +249,7 @@ public class PersonalQuotesTest
 		untilChanged(8);
 		for (int item = 1; item <= 8; item++)
 		{
-			assertNotNull(quotes.get(item, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+			assertNotNull(quotes.get(item, HORIZON, live(GOLD, SLOTS)));
 			assertEquals(1, h.server.requests(path(item)).size());
 		}
 	}
@@ -265,7 +267,7 @@ public class PersonalQuotesTest
 		for (int second = 0; second < 180; second += 12)
 		{
 			int before = h.server.requests(path(555)).size();
-			quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(GOLD, SLOTS));
 			polls++;
 			if (second % 60 == 0)
 			{
@@ -290,7 +292,7 @@ public class PersonalQuotesTest
 		}
 		for (int gold = 0; gold < 12; gold++)
 		{
-			quotes.get(555, HORIZON, 1_000 + gold, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(1_000 + gold, SLOTS));
 			if (gold < PersonalQuotes.BURST) untilChanged(gold + 1);
 		}
 		h.untilRequested(path(555), PersonalQuotes.BURST);
@@ -299,12 +301,12 @@ public class PersonalQuotesTest
 		assertEquals("only the burst goes out", PersonalQuotes.BURST, h.server.requests(path(555)).size());
 
 		h.clock.now += PersonalQuotes.REFILL_MS - 1;
-		quotes.get(555, HORIZON, 5_000, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(5_000, SLOTS));
 		h.settle();
 		assertEquals(PersonalQuotes.BURST, h.server.requests(path(555)).size());
 
 		h.clock.now += 1;
-		quotes.get(555, HORIZON, 5_000, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(5_000, SLOTS));
 		h.untilRequested(path(555), PersonalQuotes.BURST + 1);
 		assertEquals("one token came back", PersonalQuotes.BURST + 1, h.server.requests(path(555)).size());
 	}
@@ -317,25 +319,25 @@ public class PersonalQuotesTest
 		script(556, 200);
 		script(557, 200);
 
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 1);
 		untilChanged(1);
 		assertEquals("a rate limit is not an outage", 0, unavailable.get());
 
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		h.clock.now += 29_999;
-		quotes.get(557, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals("another item is held back too", 0, h.server.requests(path(556)).size());
 		assertEquals(0, h.server.requests(path(557)).size());
 		assertEquals("so is a retry of the same item", 1, h.server.requests(path(555)).size());
 
 		h.clock.now += 1;
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 2);
 	}
 
@@ -345,15 +347,15 @@ public class PersonalQuotesTest
 		h.server.script(path(555), reply(555, 429));
 		script(556, 200);
 
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 1);
 		untilChanged(1);
 
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals(0, h.server.requests(path(556)).size());
 		h.clock.now += 60_000;
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 	}
 
@@ -362,14 +364,14 @@ public class PersonalQuotesTest
 	{
 		h.server.script(path(555), reply(555, 429).header("Retry-After", "600"));
 		script(556, 200);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		untilChanged(1);
 		h.clock.now += 599_999;
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals(0, h.server.requests(path(556)).size());
 		h.clock.now++;
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 	}
 
@@ -382,11 +384,11 @@ public class PersonalQuotesTest
 		Reply held = reply(557, 200);
 		held.hold = hold;
 		h.server.script(path(557), held);
-		quotes.get(557, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(557), 1);
 		h.server.script(path(555), reply(555, 429).header("Retry-After", "600"));
 		script(556, 200);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		untilChanged(2);
 		h.session.logout();
 		h.until(Phase.RECONNECT_REQUIRED);
@@ -394,11 +396,11 @@ public class PersonalQuotesTest
 		h.connectAndApprove(Phase.DEVICE_CHANGED);
 		h.session.acceptDeviceChange();
 		h.until(Phase.CONNECTED);
-		assertNull("the old device's cached Quote is gone", quotes.get(554, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull("the old device's cached Quote is gone", quotes.get(554, HORIZON, live(GOLD, SLOTS)));
 		hold.countDown();
 		pumpUntilQuiet();
-		assertNull("the old device's held reply was dropped", quotes.get(557, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		assertNull("the old device's held reply was dropped", quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals("the device changed, but the Account's 429 still applies", 0, h.server.requests(path(556)).size());
 	}
@@ -409,7 +411,7 @@ public class PersonalQuotesTest
 		for (int i = 0; i < PersonalQuotes.BURST; i++)
 		{
 			script(555, 200);
-			quotes.get(555, HORIZON, GOLD + i, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(GOLD + i, SLOTS));
 			untilChanged(i + 1);
 		}
 		h.untilRequested(path(555), PersonalQuotes.BURST);
@@ -421,7 +423,7 @@ public class PersonalQuotesTest
 		h.session.acceptDeviceChange();
 		h.until(Phase.CONNECTED);
 		script(556, 200);
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op", "active", SessionHarness.DEVICE_A)));
 		h.session.logout();
@@ -430,7 +432,7 @@ public class PersonalQuotesTest
 		h.session.acceptDeviceChange();
 		h.until(Phase.CONNECTED);
 		script(557, 200);
-		quotes.get(557, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals("returning to A cannot restore A's spent burst", 0, h.server.requests(path(557)).size());
 	}
@@ -445,18 +447,18 @@ public class PersonalQuotesTest
 		h.server.script(path(555), reply(555, 503));
 		h.clock.now += PersonalQuotes.TTL_MS;
 
-		assertSame(good, quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertSame(good, quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 2);
 		awaitUi(() -> unavailable.get() == 1);
 
-		assertSame("the card keeps its last good numbers", good, quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertSame("the card keeps its last good numbers", good, quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		assertFalse("a good Quote is still shown", quotes.failed(555, HORIZON));
 		h.settle();
 		assertEquals("not asked again at once", 2, h.server.requests(path(555)).size());
 
 		h.clock.now += PersonalQuotes.FAILURE_COOLDOWN_MS;
 		script(555, 200);
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 3);
 		awaitUi(() -> available.get() == 2);
 	}
@@ -467,7 +469,7 @@ public class PersonalQuotesTest
 		for (int i = 0; i < 15; i++)
 		{
 			h.server.script(path(555), reply(555, i % 2 == 0 ? 503 : 404));
-			quotes.get(555, HORIZON, GOLD + i, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(GOLD + i, SLOTS));
 			untilChanged(i + 1);
 			untilChanged(i + 1);
 			h.clock.now += PersonalQuotes.TTL_MS;
@@ -478,7 +480,7 @@ public class PersonalQuotesTest
 		h.server.script(path(555), finalReply);
 		try
 		{
-			quotes.get(555, HORIZON, GOLD + 100, SLOTS, java.util.Collections.emptyList(), 0);
+			quotes.get(555, HORIZON, live(GOLD + 100, SLOTS));
 			h.untilRequested(path(555), 16);
 			Field field = PersonalQuotes.class.getDeclaredField("notBefore");
 			field.setAccessible(true);
@@ -495,12 +497,12 @@ public class PersonalQuotesTest
 	{
 		h.server.script(path(555), reply(555, 503));
 
-		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull(quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 1);
 		awaitUi(() -> unavailable.get() == 1);
 
 		assertTrue(quotes.failed(555, HORIZON));
-		assertNull(quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull(quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 	}
 
 	@Test
@@ -508,14 +510,14 @@ public class PersonalQuotesTest
 	{
 		h.server.script(path(999), reply(999, 404));
 
-		quotes.get(999, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(999, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(999), 1);
 		untilChanged(1);
 		assertEquals("a 404 is not an outage", 0, unavailable.get());
 		assertTrue(quotes.failed(999, HORIZON));
 
 		h.clock.now += PersonalQuotes.TTL_MS - 1;
-		quotes.get(999, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(999, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals(1, h.server.requests(path(999)).size());
 	}
@@ -526,11 +528,11 @@ public class PersonalQuotesTest
 		h.server.script(path(555), reply(555, 401));
 		script(556, 200);
 
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 1);
 		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
 
-		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(556), 1);
 		assertEquals("Bearer bearer-2", h.server.requests(path(556)).get(0).authorization);
 		assertEquals("no duplicate quote", 1, h.server.requests(path(555)).size());
@@ -542,17 +544,17 @@ public class PersonalQuotesTest
 		h.server.script(path(555), reply(555, 403));
 		script(556, 200);
 
-		quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(555), 1);
 		awaitUi(() -> !h.views.isEmpty() && h.last().phase() == Phase.PAUSED);
 
-		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
 		h.settle();
 		assertEquals("paused: nothing goes out", 0, h.server.requests(path(556)).size());
 
 		h.session.recheck();
 		h.until(Phase.CONNECTED);
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 	}
 
@@ -567,7 +569,7 @@ public class PersonalQuotesTest
 		Reply held = reply(556, 200);
 		held.hold = hold;
 		h.server.script(path(556), held);
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 
 		quotes.reset();
@@ -577,8 +579,8 @@ public class PersonalQuotesTest
 		assertEquals("the reply asked before the reset is dropped", 1, changed.get());
 		script(555, 200);
 		script(556, 200);
-		assertNull("nothing carries over a reset", quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
-		assertNull(quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull("nothing carries over a reset", quotes.get(555, HORIZON, live(GOLD, SLOTS)));
+		assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 2);
 		h.untilRequested(path(556), 2);
 	}
@@ -592,10 +594,10 @@ public class PersonalQuotesTest
 		Reply held = reply(556, 200);
 		held.hold = hold;
 		h.server.script(path(556), held);
-		quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
 		h.server.script(path(557), reply(557, 429).header("Retry-After", "300"));
-		quotes.get(557, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(557), 1);
 		untilChanged(2);
 
@@ -612,18 +614,24 @@ public class PersonalQuotesTest
 		int seenByA = changed.get();
 
 		script(555, 200);
-		assertNull("A's cached Quote is not B's", quotes.get(555, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull("A's cached Quote is not B's", quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(555), 2);
 		assertEquals("B's own call carries B's bearer", "Bearer bearer-2",
 			h.server.requests(path(555)).get(1).authorization);
 		script(556, 200);
-		assertNull("A's late reply never reached B", quotes.get(556, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0));
+		assertNull("A's late reply never reached B", quotes.get(556, HORIZON, live(GOLD, SLOTS)));
 		h.untilRequested(path(556), 2);
 		assertEquals("A's 429 does not hold B back", 2, h.server.requests(path(556)).size());
 		untilChanged(seenByA + 2);
 	}
 
 	// --- helpers ----------------------------------------------------------------
+
+	/** A live context with no active Offers and no accepted history. */
+	private static LiveContext live(long gold, int slots)
+	{
+		return new LiveContext(gold, slots, List.of(), 0);
+	}
 
 	private static String path(int item)
 	{
@@ -652,9 +660,9 @@ public class PersonalQuotesTest
 	/** Asks for {@code item} under the default context and waits for its {@code nth} reply to be applied. */
 	private ItemQuote fetch(int item, int nth) throws InterruptedException
 	{
-		quotes.get(item, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		quotes.get(item, HORIZON, live(GOLD, SLOTS));
 		untilChanged(nth);
-		ItemQuote quote = quotes.get(item, HORIZON, GOLD, SLOTS, java.util.Collections.emptyList(), 0);
+		ItemQuote quote = quotes.get(item, HORIZON, live(GOLD, SLOTS));
 		assertNotNull(quote);
 		return quote;
 	}

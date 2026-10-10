@@ -11,6 +11,12 @@ import (
 // duplicates and adopted Offers. Sales consume only purchases already observed;
 // unrelated earlier sales cannot cancel later buys. Missing local history and
 // Slot departure say nothing about ownership of purchased units.
+//
+// "Earlier" is each device's own observed time, the same ordering Flip
+// matching uses (tradelog/matching): server receipt time never stands in for
+// a client time. A sale stamped before the purchase it sold, by a device
+// whose clock runs behind by more than the gap between them, is therefore an
+// unrelated earlier sale, and those units stay held until a later sale.
 func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
 	all, err := s.AllOffers()
 	if err != nil {

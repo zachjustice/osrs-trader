@@ -104,8 +104,7 @@ function QuoteFailure({ error, headingRef }) {
 const labels = {
   item: ['Quote item id', 'The numeric id of any item, such as 561 for Nature rune.'],
   gold: ['Quote gold', 'Coins to size the plan with.'],
-  activeOffers: ['Quote live Offers', 'Complete active buy and sell snapshot as JSON. Enter [] for none. Each Offer: {"slot":0,"item_id":555,"is_buy":true}.'],
-  slots: ['Quote Slots', 'Grand Exchange Slots free for it, 0 to 8.'],
+  slots: ['Quote Slots', 'Grand Exchange Slots free for it, 0 to 8. The Browser cannot see your offers, so the Quote assumes none are active.'],
   horizon: ['Quote Horizon'],
 }
 
@@ -113,7 +112,7 @@ export default function QuoteLookup({ preferences }) {
   const available = preferences.available_horizons
   const savedDefault = preferences.default_horizon_minutes
   const defaultOffered = available.includes(savedDefault)
-  const [fields, setFields] = useState(() => ({ item: '', gold: '', slots: '', activeOffers: '', horizon: defaultOffered ? String(savedDefault) : '' }))
+  const [fields, setFields] = useState(() => ({ item: '', gold: '', slots: '', horizon: defaultOffered ? String(savedDefault) : '' }))
   const [errors, setErrors] = useState({})
   const [lookup, setLookup] = useState({ kind: 'idle' })
   const inputs = useRef({})
@@ -183,7 +182,6 @@ export default function QuoteLookup({ preferences }) {
     <form className="workspace-form" noValidate onSubmit={submit} aria-label="Look up a Quote">
       {field('item', <input {...control('item')} inputMode="numeric" autoComplete="off" />)}
       {field('gold', <input {...control('gold')} inputMode="numeric" autoComplete="off" />)}
-      {field('activeOffers', <textarea {...control('activeOffers')} rows={2} autoComplete="off" />)}
       {field('slots', <input {...control('slots')} inputMode="numeric" autoComplete="off" />)}
       {field('horizon', <select {...control('horizon')}>
         {!defaultOffered && <option value="" disabled>Choose a Horizon</option>}

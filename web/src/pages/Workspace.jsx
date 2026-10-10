@@ -217,8 +217,7 @@ function RunResult({ data, headingRef }) {
 
 const labels = {
   gold: ['Spendable gold', 'Coins you can spend now, already net of anything committed.'],
-  activeOffers: ['Active Offers', 'Complete active buy and sell snapshot as JSON. Enter [] for none. Each Offer: {"slot":0,"item_id":555,"is_buy":true}.'],
-  slots: ['Free Slots', 'Grand Exchange Slots free right now, 0 to 8.'],
+  slots: ['Free Slots', 'Grand Exchange Slots free right now, 0 to 8. The Browser cannot see your offers, so list items you are trading under Skip.'],
   skip: ['Skip item ids (optional)', 'Item ids never to suggest, separated by commas or spaces.'],
   holding: ['Holding item ids (optional)', 'Item ids you already hold, separated by commas or spaces.'],
   horizon: ['Horizon'],
@@ -228,7 +227,7 @@ function RecommendationForm({ preferences }) {
   const available = preferences.available_horizons
   const savedDefault = preferences.default_horizon_minutes
   const defaultOffered = available.includes(savedDefault)
-  const [fields, setFields] = useState(() => ({ gold: '', slots: '', activeOffers: '', skip: '', holding: '', horizon: defaultOffered ? String(savedDefault) : '' }))
+  const [fields, setFields] = useState(() => ({ gold: '', slots: '', skip: '', holding: '', horizon: defaultOffered ? String(savedDefault) : '' }))
   const [errors, setErrors] = useState({})
   // attempt is the current logical request -- { key, bodyText } -- that a
   // retry resends; any input change ends it.
@@ -315,7 +314,6 @@ function RecommendationForm({ preferences }) {
     <form className="workspace-form" noValidate onSubmit={submit} aria-label="Request Recommendations">
       {field('gold', <input {...control('gold')} inputMode="numeric" autoComplete="off" />)}
       {field('slots', <input {...control('slots')} inputMode="numeric" autoComplete="off" />)}
-      {field('activeOffers', <textarea {...control('activeOffers')} rows={2} autoComplete="off" />)}
       {field('skip', <input {...control('skip')} autoComplete="off" />)}
       {field('holding', <input {...control('holding')} autoComplete="off" />)}
       {field('horizon', <select {...control('horizon')}>
