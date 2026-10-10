@@ -23,6 +23,13 @@
 // request ID, neither of which is stored. That ciphertext is the only
 // recoverable credential material internal/journal holds.
 //
+// Password hashing intentionally uses cheap, distinct Argon2id profiles in
+// every go test binary, selected once at package initialization via
+// testing.Testing(). This keeps memory traffic affordable under the race
+// detector while preserving legacy/current detection and the fixed verification
+// schedule. Binaries built with go build retain production costs; this package's
+// tests explicitly select the production table to pin those parameters.
+//
 // This package is deliberately isolated from internal/store's rebuildable
 // market.db and from the scoring/evaluate code: it knows nothing about
 // items, prices, or runs, only about who an operator is, how their password is

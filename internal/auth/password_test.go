@@ -1,10 +1,79 @@
 package auth
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
 )
+
+func useProductionPasswordProfiles(t *testing.T) {
+	t.Helper()
+	orig := activePasswordProfiles
+	activePasswordProfiles = passwordProfiles
+	t.Cleanup(func() { activePasswordProfiles = orig })
+}
+
+func TestProductionPasswordProfiles(t *testing.T) {
+	want := []passwordParams{
+		{MemoryKiB: 8192, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},
+		{MemoryKiB: 65536, Iterations: 3, Parallelism: 1, SaltLength: 16, KeyLength: 32},
+	}
+	if len(passwordProfiles) != len(want) {
+		t.Fatalf("production profiles = %d, want %d", len(passwordProfiles), len(want))
+	}
+	for i, profile := range passwordProfiles {
+		if profile.params != want[i] {
+			t.Errorf("production profile %d = %+v, want %+v", i, profile.params, want[i])
+		}
+	}
+
+	useProductionPasswordProfiles(t)
+	hash, err := HashPassword([]byte("correct horse battery staple"))
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if !strings.HasPrefix(string(hash), "$argon2id$v=19$m=65536,t=3,p=1$") {
+		t.Fatalf("production override did not use the production current profile: %s", hash)
+	}
+}
+
+func TestTestPasswordProfilesPreserveStructure(t *testing.T) {
+	if len(activePasswordProfiles) != len(passwordProfiles) {
+		t.Fatalf("test profiles = %d, want %d", len(activePasswordProfiles), len(passwordProfiles))
+	}
+	for i, profile := range activePasswordProfiles {
+		production := passwordProfiles[i]
+		if profile.params.SaltLength != production.params.SaltLength ||
+			profile.params.KeyLength != production.params.KeyLength ||
+			len(profile.dummySalt) != len(production.dummySalt) ||
+			len(profile.dummyKey) != len(production.dummyKey) {
+			t.Errorf("test profile %d changed the production salt/key lengths", i)
+		}
+		if profile.params.MemoryKiB > 16 || profile.params.Iterations != 1 {
+			t.Errorf("test profile %d is not cheap: %+v", i, profile.params)
+		}
+		for j := 0; j < i; j++ {
+			other := activePasswordProfiles[j]
+			if profile.params == other.params {
+				t.Errorf("test profiles %d and %d have identical parameters", i, j)
+			}
+			if bytes.Equal(profile.dummySalt, other.dummySalt) {
+				t.Errorf("test profiles %d and %d have identical dummy salts", i, j)
+			}
+		}
+	}
+}
+
+func TestHashPasswordUsesCheapProfileInTestBinary(t *testing.T) {
+	hash, err := HashPassword([]byte("correct horse battery staple"))
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if !strings.HasPrefix(string(hash), "$argon2id$v=19$m=16,t=1,p=1$") {
+		t.Fatalf("test binary did not use the cheap current profile: %s", hash)
+	}
+}
 
 func TestHashPasswordUsesIndependentSalts(t *testing.T) {
 	pw := []byte("correct horse battery staple")
@@ -86,6 +155,7 @@ func TestVerifyPasswordRejectsUnsupportedEncoding(t *testing.T) {
 }
 
 func TestVerifyPasswordRejectsUnsafeEncodingsBeforeArgon2(t *testing.T) {
+	useProductionPasswordProfiles(t)
 	current := passwordProfiles[currentProfileIndex].params
 	salt := make([]byte, current.SaltLength)
 	key := make([]byte, current.KeyLength)
@@ -190,6 +260,14 @@ type argon2Call struct {
 // Argon2 calls rather than wall-clock timing. Unknown, current, and legacy
 // identities must all execute the same profiles in the same order.
 func TestVerifyPasswordIdentityCasesRunSameProfileSchedule(t *testing.T) {
+	t.Run("test profiles", testVerifyPasswordIdentityCasesRunSameProfileSchedule)
+	t.Run("production profiles", func(t *testing.T) {
+		useProductionPasswordProfiles(t)
+		testVerifyPasswordIdentityCasesRunSameProfileSchedule(t)
+	})
+}
+
+func testVerifyPasswordIdentityCasesRunSameProfileSchedule(t *testing.T) {
 	current, err := HashPassword([]byte("correct horse battery staple"))
 	if err != nil {
 		t.Fatalf("HashPassword: %v", err)
@@ -219,14 +297,14 @@ func TestVerifyPasswordIdentityCasesRunSameProfileSchedule(t *testing.T) {
 	legacyCalls := run("legacy identity", &legacy)
 	unknownCalls := run("unknown identity", nil)
 
-	if len(currentCalls) != len(passwordProfiles) {
-		t.Fatalf("current verification made %d Argon2 calls, want %d: %+v", len(currentCalls), len(passwordProfiles), currentCalls)
+	if len(currentCalls) != len(activePasswordProfiles) {
+		t.Fatalf("current verification made %d Argon2 calls, want %d: %+v", len(currentCalls), len(activePasswordProfiles), currentCalls)
 	}
 	if len(legacyCalls) != len(currentCalls) || len(unknownCalls) != len(currentCalls) {
 		t.Fatalf("verification schedules differ in length: current=%+v legacy=%+v unknown=%+v", currentCalls, legacyCalls, unknownCalls)
 	}
 	for i, got := range currentCalls {
-		p := passwordProfiles[i].params
+		p := activePasswordProfiles[i].params
 		want := argon2Call{p.Iterations, p.MemoryKiB, p.Parallelism, p.KeyLength, int(p.SaltLength)}
 		if got != want {
 			t.Errorf("profile call %d = %+v, want %+v", i, got, want)
