@@ -1,12 +1,15 @@
-import { expect, fulfill, loadFixtures, paths, test } from './support.js'
+import { expect, fulfill, held, loadFixtures, paths, test } from './support.js'
 
 // The history page's Flip Log, daily profit and cashflow graph, and Top
 // Earners (issue #189). Every /api/** response is a live server response
 // recorded by e2e/cli_web_history_views_test.go (history-responses.json); see
 // support.js. Regenerate it there with -update; never edit it by hand.
 //
-// The recording server ran in America/New_York, and so does this browser, so
-// a custom range of calendar days means the same instants on both sides.
+// The recorded series are America/New_York's days, and so is this browser's
+// zone, which the page falls back to (and sends as tz) until, or unless, the
+// Account's own zone is known. Days follow the Account's display timezone,
+// not the browser's (issue #219): the tests that give the Account another zone
+// answer /api/preferences with the recorded Tokyo and London preferences.
 test.use({ timezoneId: 'America/New_York' })
 
 const fixtures = loadFixtures('history-responses')
@@ -15,6 +18,7 @@ const series = fixtures.timeseries.body
 const top = fixtures.top_items.body
 const origin = 'http://127.0.0.1:5174'
 const historyReads = ['/api/flips', '/api/timeseries', '/api/top-items']
+const browserZone = 'America/New_York'
 const order = (a, b) => historyReads.indexOf(a.path) - historyReads.indexOf(b.path)
 
 // The custom range "2026-03-07 to 2026-03-09" the Go journey recorded, as the
@@ -73,6 +77,10 @@ async function open(page) {
   await page.goto('/history')
   await expect(status(page)).toHaveText('All views refreshed.')
 }
+
+// expected is the read the page sends for path under query: the graph's carries
+// the zone its days are read in, the other two never do.
+const expected = (path, query = {}, zone = browserZone) => ({ path, query: path === '/api/timeseries' ? { ...query, tz: zone } : query })
 
 // reads lists the history reads sent since index, as { path, query }.
 const reads = (requests, index = 0) => requests.slice(index)
@@ -192,14 +200,14 @@ test('history reads send only start_ms and end_ms, and item for flips alone', as
   await page.clock.setFixedTime(now)
   const answers = api(page)
   await open(page)
-  expect(reads(apiRequests).every(read => Object.keys(read.query).length === 0)).toBe(true)
+  for (const read of reads(apiRequests)) expect(read).toEqual(expected(read.path))
 
-  // A preset is the last N local days, today included.
+  // A preset is the last N days, today included.
   let before = apiRequests.length
   await page.getByRole('button', { name: '7 days' }).click()
   await expect(status(page)).toHaveText('All views refreshed.')
   const weekStart = String(Date.parse('2026-03-06T00:00:00-05:00'))
-  expect(reads(apiRequests, before).sort(order)).toEqual(historyReads.map(path => ({ path, query: { start_ms: weekStart } })))
+  expect(reads(apiRequests, before).sort(order)).toEqual(historyReads.map(path => expected(path, { start_ms: weekStart })))
 
   // A custom range of calendar days is the half-open interval of instants.
   answers['/api/flips'] = fixtures.flips_range
@@ -211,7 +219,7 @@ test('history reads send only start_ms and end_ms, and item for flips alone', as
   await page.getByRole('button', { name: 'Apply range' }).click()
   await expect(status(page)).toHaveText('All views refreshed.')
   const bounds = { start_ms: String(rangeStart), end_ms: String(rangeEnd) }
-  expect(reads(apiRequests, before).sort(order)).toEqual(historyReads.map(path => ({ path, query: bounds })))
+  expect(reads(apiRequests, before).sort(order)).toEqual(historyReads.map(path => expected(path, bounds)))
   await expect(graph(page).getByRole('img').locator('circle')).toHaveCount(fixtures.timeseries_range.body.days.length * 3)
   await expect(flipLog(page).locator('tbody')).toHaveCount(fixtures.flips_range.body.items.length)
   await expectAgreement(page, fixtures.flips_range.body.totals.profit)
@@ -223,9 +231,9 @@ test('history reads send only start_ms and end_ms, and item for flips alone', as
   await page.getByRole('button', { name: 'Apply item' }).click()
   await expect(status(page)).toHaveText('All views refreshed.')
   expect(reads(apiRequests, before).sort(order)).toEqual([
-    { path: '/api/flips', query: { item: 'Fire rune', ...bounds } },
-    { path: '/api/timeseries', query: bounds },
-    { path: '/api/top-items', query: bounds },
+    expected('/api/flips', { item: 'Fire rune', ...bounds }),
+    expected('/api/timeseries', bounds),
+    expected('/api/top-items', bounds),
   ])
   await expect(flipLog(page).locator('tbody')).toHaveCount(1)
   await expect(earners(page).locator('tbody tr')).toHaveCount(fixtures.top_items_range.body.items.length)
@@ -360,9 +368,9 @@ test('filters persist across Refresh and in-app navigation, but never reach brow
   await expect(status(page)).toHaveText('All views refreshed.')
   const monthStart = String(Date.parse('2026-02-11T00:00:00-05:00'))
   const filtered = [
-    { path: '/api/flips', query: { item: 'Fire rune', start_ms: monthStart } },
-    { path: '/api/timeseries', query: { start_ms: monthStart } },
-    { path: '/api/top-items', query: { start_ms: monthStart } },
+    expected('/api/flips', { item: 'Fire rune', start_ms: monthStart }),
+    expected('/api/timeseries', { start_ms: monthStart }),
+    expected('/api/top-items', { start_ms: monthStart }),
   ]
   const expectFiltered = async before => {
     await expect(status(page)).toHaveText('All views refreshed.')
@@ -397,7 +405,7 @@ test('filters persist across Refresh and in-app navigation, but never reach brow
   await expect(status(page)).toHaveText('All views refreshed.')
   await expect(page.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByLabel(/^Item/)).toHaveValue('')
-  expect(reads(apiRequests, before).every(read => Object.keys(read.query).length === 0)).toBe(true)
+  for (const read of reads(apiRequests, before)) expect(read).toEqual(expected(read.path))
 })
 
 test('another Account starts with no filters', async ({ page, apiRequests }) => {
@@ -419,7 +427,7 @@ test('another Account starts with no filters', async ({ page, apiRequests }) => 
   await expect(status(page)).toHaveText('All views refreshed.')
   await expect(page.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByLabel(/^Item/)).toHaveValue('')
-  expect(reads(apiRequests, before).every(read => Object.keys(read.query).length === 0)).toBe(true)
+  for (const read of reads(apiRequests, before)) expect(read).toEqual(expected(read.path))
 })
 
 test('an empty Portfolio has valid, empty history views', async ({ page }) => {
@@ -481,4 +489,129 @@ test('the page does not overflow the viewport; wide views scroll in their own re
   }
   const chart = await graph(page).getByRole('img').boundingBox()
   expect(chart.width).toBeLessThanOrEqual(width)
+})
+
+// -- days follow the Account's zone (issue #219) ------------------------------
+//
+// The Account's display timezone comes from the recorded preferences: Tokyo
+// (preferences_other) and London (preferences_resaved). Neither is this
+// browser's zone, and London changes to summer time on 2026-03-29. The server
+// builds the days from the request's tz (e2e/cli_web_history_test.go), so what
+// the page owes is the instants it asks for and the zone it names.
+
+const preferences = loadFixtures('preferences-responses')
+const tokyo = preferences.preferences_other
+const london = preferences.preferences_resaved
+const unknownZone = { ...preferences.preferences, body: { ...preferences.preferences.body, display: { ...preferences.preferences.body.display, timezone: 'Mars/Olympus' } } }
+
+// graphIn matches the graph's read in zone: the first sign the page has the Account's zone.
+const graphIn = zone => request => {
+  const url = new URL(request.url())
+  return url.pathname === '/api/timeseries' && url.searchParams.get('tz') === zone
+}
+
+// latest is the newest read of each history view since index. A zone that
+// arrives after the first round starts another, so a test looks at the round
+// its own action started, not at one still settling before it.
+function latest(requests, index) {
+  const newest = new Map()
+  for (const read of reads(requests, index)) newest.set(read.path, read)
+  return [...newest.values()].sort(order)
+}
+
+const inZone = (zone, query = {}) => historyReads.map(path => expected(path, query, zone))
+const midnight = (day, offset) => String(Date.parse(`${day}T00:00:00${offset}`))
+
+test("7 days and a custom range are the Account's days, not the browser's", async ({ page, apiRequests }) => {
+  await page.clock.setFixedTime(now) // 2026-03-12 16:00Z: still the 12th in New York, 01:00 on the 13th in Tokyo
+  api(page, { '/api/preferences': tokyo })
+  await page.goto('/history')
+  await page.waitForRequest(graphIn('Asia/Tokyo'))
+
+  let before = apiRequests.length
+  await page.getByRole('button', { name: '7 days' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  // Tokyo's week is the 7th through the 13th, from Tokyo midnight; New York's would start on the 6th.
+  expect(latest(apiRequests, before)).toEqual(inZone('Asia/Tokyo', { start_ms: midnight('2026-03-07', '+09:00') }))
+
+  before = apiRequests.length
+  await page.getByLabel('From', { exact: true }).fill('2026-03-07')
+  await page.getByLabel('To', { exact: true }).fill('2026-03-09')
+  await page.getByRole('button', { name: 'Apply range' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Asia/Tokyo', { start_ms: midnight('2026-03-07', '+09:00'), end_ms: midnight('2026-03-10', '+09:00') }))
+})
+
+test('a preset crossing a daylight saving change starts at its zone midnight', async ({ page, apiRequests }) => {
+  // 2026-03-31 12:00 in London, two days after it moved to summer time. Both
+  // presets begin before the change, at a GMT midnight: a fixed +01:00 would
+  // start them an hour early.
+  await page.clock.setFixedTime(Date.parse('2026-03-31T11:00:00Z'))
+  api(page, { '/api/preferences': london })
+  await page.goto('/history')
+  await page.waitForRequest(graphIn('Europe/London'))
+
+  let before = apiRequests.length
+  await page.getByRole('button', { name: '7 days' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Europe/London', { start_ms: midnight('2026-03-25', 'Z') }))
+
+  before = apiRequests.length
+  await page.getByRole('button', { name: '30 days' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Europe/London', { start_ms: midnight('2026-03-02', 'Z') }))
+
+  // A custom range across the change: the 29th is 23 hours long, so the
+  // exclusive end after it is 23 hours, not 24, past that midnight.
+  before = apiRequests.length
+  await page.getByLabel('From', { exact: true }).fill('2026-03-28')
+  await page.getByLabel('To', { exact: true }).fill('2026-03-30')
+  await page.getByRole('button', { name: 'Apply range' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Europe/London', { start_ms: midnight('2026-03-28', 'Z'), end_ms: midnight('2026-03-31', '+01:00') }))
+})
+
+test("a preset rolls over at the Account zone's midnight while the tab stays open", async ({ page, apiRequests }) => {
+  // 23:59:30 on 2026-03-12 in Tokyo, which is only 10:59 in New York: only the
+  // Account's midnight, 30 seconds away, moves the week.
+  const beforeMidnight = Date.parse('2026-03-12T14:59:30Z')
+  await page.clock.setFixedTime(beforeMidnight)
+  api(page, { '/api/preferences': tokyo })
+  await page.goto('/history')
+  await page.waitForRequest(graphIn('Asia/Tokyo'))
+  let before = apiRequests.length
+  await page.getByRole('button', { name: '7 days' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Asia/Tokyo', { start_ms: midnight('2026-03-06', '+09:00') }))
+
+  await page.clock.setFixedTime(beforeMidnight + 60_000)
+  before = apiRequests.length
+  await refresh(page).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Asia/Tokyo', { start_ms: midnight('2026-03-07', '+09:00') }))
+})
+
+test("the browser's zone is used and sent until the Account's preferences load", async ({ page, apiRequests }) => {
+  await page.clock.setFixedTime(now)
+  const pending = held(tokyo)
+  api(page, { '/api/preferences': pending.handle })
+  await page.goto('/history')
+  await pending.reached
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, 0)).toEqual(inZone(browserZone))
+
+  const before = apiRequests.length
+  pending.release()
+  await page.waitForRequest(graphIn('Asia/Tokyo'))
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, before)).toEqual(inZone('Asia/Tokyo'))
+})
+
+test("a zone this browser does not know falls back to the browser's", async ({ page, apiRequests }) => {
+  await page.clock.setFixedTime(now)
+  api(page, { '/api/preferences': unknownZone })
+  await open(page)
+  await page.getByRole('button', { name: '7 days' }).click()
+  await expect(status(page)).toHaveText('All views refreshed.')
+  expect(latest(apiRequests, 0)).toEqual(inZone(browserZone, { start_ms: midnight('2026-03-06', '-05:00') }))
 })

@@ -179,11 +179,14 @@ test('Refresh re-reads only the owned history APIs', async ({ page, apiRequests 
   await expect(status(page)).toHaveText('All views refreshed.')
   const during = apiRequests.slice(before)
   expect(during.length).toBeGreaterThan(0)
+  // The graph alone names the zone its days are read in; with no preferences
+  // answered here that is the browser's.
+  const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
   for (const request of during) {
     const url = new URL(request.url())
     expect(request.method()).toBe('GET')
     expect(ownedReads.has(url.pathname), url.pathname).toBe(true)
-    expect(url.search).toBe('')
+    expect(url.search).toBe(url.pathname === '/api/timeseries' ? `?tz=${encodeURIComponent(zone)}` : '')
     expect(request.postData()).toBeNull()
     expect(url.pathname).not.toContain('import')
   }

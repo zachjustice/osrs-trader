@@ -16,7 +16,8 @@ package e2e
 // scoping would each produce plausible numbers -- and every assertion below
 // would move.
 //
-// The server runs in America/New_York so server-local calendar days cross
+// The server runs in America/New_York and every journey but the last asks for
+// that zone's days (tz), so calendar days cross
 // both 2026 daylight-saving transitions (the 23-hour 2026-03-08 and the
 // 25-hour 2026-11-01), and FLIP_NOW freezes "today" at 2026-03-12 12:00
 // local for the open-ended presentation rule.
@@ -25,6 +26,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -220,6 +222,36 @@ func q(start, end *int64) string {
 	return "?" + strings.Join(parts, "&")
 }
 
+// historyTZ is the zone the journeys read days in: the server's own, so the
+// frozen numbers below hold. TestWebHistoryDaysFollowTheRequestedZone sends
+// others.
+const historyTZ = "America/New_York"
+
+// tsq is q plus the tz that /api/timeseries requires.
+func tsq(start, end *int64) string { return tsqIn(start, end, historyTZ) }
+
+func tsqIn(start, end *int64, zone string) string {
+	query := q(start, end)
+	if query == "" {
+		query = "?"
+	} else {
+		query += "&"
+	}
+	return query + "tz=" + zone
+}
+
+// historyPath is route?query for a read that must be judged on the query
+// alone: /api/timeseries gets the zone it requires, the others none.
+func historyPath(route, query string) string {
+	if route == "/api/timeseries" {
+		if query != "" {
+			query += "&"
+		}
+		query += "tz=" + historyTZ
+	}
+	return route + "?" + query
+}
+
 func assertExactKeys(t *testing.T, label string, m map[string]any, want ...string) {
 	t.Helper()
 	got := e2eSortedKeys(m)
@@ -410,7 +442,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	}
 
 	march7, march10 := ny(2026, 3, 7, 0, 0, 0, 0), ny(2026, 3, 10, 0, 0, 0, 0)
-	tsA := historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+q(&march7, &march10))
+	tsA := historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsq(&march7, &march10))
 	// The end at local midnight adds no 2026-03-10, and A2's sell exactly at
 	// that end is excluded; 2026-03-09 is a zero-filled gap.
 	assertDays("A [03-07, 03-10)", readDays("A timeseries", tsA), []day{
@@ -421,7 +453,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	if tsA["unrecognized_income"] != num(0) || tsA["unrecognized_spend"] != num(0) {
 		t.Errorf("A unrecognized = %v/%v, want 0/0: A's force_flip matched its unknown-time buy", tsA["unrecognized_income"], tsA["unrecognized_spend"])
 	}
-	tsB := historyOK(t, clientB, proc.BaseURL, "/api/timeseries"+q(&march7, &march10))
+	tsB := historyOK(t, clientB, proc.BaseURL, "/api/timeseries"+tsq(&march7, &march10))
 	assertDays("B [03-07, 03-10)", readDays("B timeseries", tsB), []day{
 		{"2026-03-07", 0, 0, 0},
 		{"2026-03-08", 196, 276, 0},
@@ -432,7 +464,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	}
 	// Unknown-time totals are all-history: equal bounds empty the dated
 	// series but leave them unchanged.
-	tsBEmpty := historyOK(t, clientB, proc.BaseURL, "/api/timeseries"+q(&march7, &march7))
+	tsBEmpty := historyOK(t, clientB, proc.BaseURL, "/api/timeseries"+tsq(&march7, &march7))
 	assertDays("B equal bounds", readDays("B equal", tsBEmpty), nil)
 	if tsBEmpty["unrecognized_income"] != num(588) || tsBEmpty["unrecognized_spend"] != num(135) {
 		t.Errorf("B unrecognized under equal bounds = %v/%v, want 588/135", tsBEmpty["unrecognized_income"], tsBEmpty["unrecognized_spend"])
@@ -518,16 +550,16 @@ func TestWebHistoryFilterContract(t *testing.T) {
 	march9 := ny(2026, 3, 9, 0, 0, 0, 0)
 	// Only start: zero-filled through "today" (FLIP_NOW, 2026-03-12), and the
 	// open end still admits the 2026-11-01 sale on its own day.
-	if got, want := dates("/api/timeseries"+q(&march9, nil)), []string{"2026-03-09", "2026-03-10", "2026-03-11", "2026-03-12", "2026-11-01"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if got, want := dates("/api/timeseries"+tsq(&march9, nil)), []string{"2026-03-09", "2026-03-10", "2026-03-11", "2026-03-12", "2026-11-01"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("start-only dates = %v, want %v", got, want)
 	}
 	// Only end: from the first active day through the day before a
 	// local-midnight end.
-	if got, want := dates("/api/timeseries"+q(nil, &march9)), []string{"2026-03-07", "2026-03-08"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if got, want := dates("/api/timeseries"+tsq(nil, &march9)), []string{"2026-03-07", "2026-03-08"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("end-only dates = %v, want %v", got, want)
 	}
 	// Neither: the first through the last active day, densely.
-	all := dates("/api/timeseries")
+	all := dates("/api/timeseries" + tsq(nil, nil))
 	if len(all) == 0 || all[0] != "2026-03-07" || all[len(all)-1] != "2026-11-01" {
 		t.Fatalf("unbounded dates = %v..., want 2026-03-07 through 2026-11-01", all)
 	}
@@ -543,7 +575,7 @@ func TestWebHistoryFilterContract(t *testing.T) {
 	if fallEnd-fallStart != 25*3600*1000 {
 		t.Fatalf("fixture premise: 2026-11-01 is %d ms long in New York", fallEnd-fallStart)
 	}
-	fall := asList(t, "fall", historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+q(&fallStart, &fallEnd))["days"])
+	fall := asList(t, "fall", historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsq(&fallStart, &fallEnd))["days"])
 	if len(fall) != 1 || fall[0]["date"] != "2026-11-01" || fall[0]["non_flip_income"] != num(490) {
 		t.Errorf("fall-back day = %v, want one 2026-11-01 bucket with 490 income", fall)
 	}
@@ -551,7 +583,7 @@ func TestWebHistoryFilterContract(t *testing.T) {
 	if springEnd-springStart != 23*3600*1000 {
 		t.Fatalf("fixture premise: 2026-03-08 is %d ms long in New York", springEnd-springStart)
 	}
-	spring := asList(t, "spring", historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+q(&springStart, &springEnd))["days"])
+	spring := asList(t, "spring", historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsq(&springStart, &springEnd))["days"])
 	if len(spring) != 1 || spring[0]["date"] != "2026-03-08" || spring[0]["flip_profit"] != num(1_990) {
 		t.Errorf("spring-forward day = %v, want one 2026-03-08 bucket with the 1990 flip", spring)
 	}
@@ -560,9 +592,9 @@ func TestWebHistoryFilterContract(t *testing.T) {
 	// safe 503 -- not a truncated or enormous 200 -- and so is an open start
 	// at 0, while equal bounds at the very top stay an empty 200.
 	for _, path := range []string{
-		"/api/timeseries" + q(msPtr(0), msPtr(maxSafeInteger)),
-		"/api/timeseries" + q(msPtr(0), nil),
-		"/api/timeseries" + q(msPtr(maxSafeInteger-1), msPtr(maxSafeInteger)),
+		"/api/timeseries" + tsq(msPtr(0), msPtr(maxSafeInteger)),
+		"/api/timeseries" + tsq(msPtr(0), nil),
+		"/api/timeseries" + tsq(msPtr(maxSafeInteger-1), msPtr(maxSafeInteger)),
 	} {
 		start := time.Now()
 		historyRefused(t, clientA, proc.BaseURL, path, http.StatusServiceUnavailable, "timeseries_too_large")
@@ -570,7 +602,7 @@ func TestWebHistoryFilterContract(t *testing.T) {
 			t.Errorf("GET %s took %v; the budget must be checked before span-sized work", path, elapsed)
 		}
 	}
-	top := historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+q(msPtr(maxSafeInteger), msPtr(maxSafeInteger)))
+	top := historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsq(msPtr(maxSafeInteger), msPtr(maxSafeInteger)))
 	if days := asList(t, "top days", top["days"]); len(days) != 0 {
 		t.Errorf("equal bounds at the safe maximum = %v, want []", days)
 	}
@@ -631,10 +663,10 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 	}
 	for _, route := range routes {
 		for _, query := range invalid {
-			historyRefused(t, clientA, proc.BaseURL, route+"?"+query, http.StatusUnprocessableEntity, "invalid_fields")
+			historyRefused(t, clientA, proc.BaseURL, historyPath(route, query), http.StatusUnprocessableEntity, "invalid_fields")
 		}
 		// A body on a read is refused too.
-		req, err := http.NewRequest(http.MethodGet, proc.BaseURL+route, strings.NewReader(`{"user_id":"`+historyUserB+`"}`))
+		req, err := http.NewRequest(http.MethodGet, proc.BaseURL+historyPath(route, ""), strings.NewReader(`{"user_id":"`+historyUserB+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -649,8 +681,19 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 	}
 	// item is /api/flips' alone, and must be a nonempty name given once.
 	for _, path := range []string{
-		"/api/timeseries?item=Fire+rune", "/api/top-items?item=Fire+rune",
+		"/api/timeseries?item=Fire+rune&tz=" + historyTZ, "/api/top-items?item=Fire+rune",
 		"/api/flips?item=", "/api/flips?item=Fire+rune&item=Fire+rune",
+	} {
+		historyRefused(t, clientA, proc.BaseURL, path, http.StatusUnprocessableEntity, "invalid_fields")
+	}
+	// tz is /api/timeseries' alone, and required there: missing, repeated,
+	// empty, "Local" (the server's own zone) and an offset are all refused
+	// rather than defaulted, and the other two reads, which never bucket by
+	// day, take none.
+	for _, path := range []string{
+		"/api/timeseries", "/api/timeseries?start_ms=0&end_ms=1000", "/api/timeseries?tz=",
+		"/api/timeseries?tz=Local", "/api/timeseries?tz=-04:00", "/api/timeseries?tz=Mars/Olympus",
+		"/api/timeseries?tz=UTC&tz=UTC", "/api/flips?tz=" + historyTZ, "/api/top-items?tz=" + historyTZ,
 	} {
 		historyRefused(t, clientA, proc.BaseURL, path, http.StatusUnprocessableEntity, "invalid_fields")
 	}
@@ -662,5 +705,74 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 	aFire := asList(t, "A Fire lots", asList(t, "A items", historyOK(t, clientA, proc.BaseURL, "/api/flips")["items"])[0]["lots"])[0]
 	if aFire["buy_price"] != num(95) {
 		t.Errorf("A Fire lot buy_price = %v, want A's own 95", aFire["buy_price"])
+	}
+}
+
+// Days are the request's zone, not the server's. The server here runs in
+// America/New_York and Account A's offers sit on New York wall-clock times,
+// yet a request for America/Los_Angeles days -- a range that crosses Los
+// Angeles' own 23-hour 2026-03-08 -- buckets, zero-fills and ends on Los
+// Angeles midnights. The same instants asked in New York's zone give the
+// New York series, so the response follows tz and nothing else.
+func TestWebHistoryDaysFollowTheRequestedZone(t *testing.T) {
+	w := seedHistoryWorkdir(t)
+	proc := startHistoryWeb(t, w)
+	clientA := historyLogin(t, proc, historyEmailA)
+
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(y int, mo time.Month, d, h int) int64 {
+		return time.Date(y, mo, d, h, 0, 0, 0, la).UnixMilli()
+	}
+	start, end := at(2026, 3, 7, 0), at(2026, 3, 10, 0)
+	if at(2026, 3, 9, 0)-at(2026, 3, 8, 0) != 23*3600*1000 {
+		t.Fatalf("fixture premise: 2026-03-08 is not a 23-hour day in Los Angeles")
+	}
+
+	type day struct {
+		date            string
+		profit, outcome float64
+	}
+	read := func(zone string) []day {
+		t.Helper()
+		var out []day
+		body := historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsqIn(&start, &end, zone))
+		for _, d := range asList(t, zone+" days", body["days"]) {
+			out = append(out, day{d["date"].(string), d["flip_profit"].(float64), d["non_flip_spend"].(float64)})
+		}
+		return out
+	}
+	// Los Angeles: the late-night 03-08 Fire rune sale (New York 23:30) is
+	// still the 8th, but the Nature rune sale at New York midnight on the
+	// 10th is 21:00 on the 9th, and the range ends at Los Angeles midnight
+	// so the 10th never appears.
+	if got, want := read("America/Los_Angeles"), []day{{"2026-03-07", 0, 200}, {"2026-03-08", 1_990, 0}, {"2026-03-09", 275, 0}}; !slices.Equal(got, want) {
+		t.Errorf("Los Angeles days = %+v, want %+v", got, want)
+	}
+	// New York, same instants: the range begins at 03:00 on the 7th and ends
+	// at 03:00 on the 10th, so the Nature sale is on the 10th.
+	if got, want := read("America/New_York"), []day{{"2026-03-07", 0, 200}, {"2026-03-08", 1_990, 0}, {"2026-03-09", 0, 0}, {"2026-03-10", 275, 0}}; !slices.Equal(got, want) {
+		t.Errorf("New York days = %+v, want %+v", got, want)
+	}
+
+	// "Today" is the request's zone's day too: FLIP_NOW is 2026-03-12 12:00
+	// in New York, which Tokyo is already 2026-03-13 01:00 into.
+	startOnly := ny(2026, 3, 11, 0, 0, 0, 0)
+	lastDay := func(zone string) string {
+		days := asList(t, zone, historyOK(t, clientA, proc.BaseURL, "/api/timeseries"+tsqIn(&startOnly, nil, zone))["days"])
+		var dates []string
+		for _, d := range days {
+			dates = append(dates, d["date"].(string))
+		}
+		// The 2026-11-01 sale is past "today" and listed on its own day.
+		return dates[len(dates)-2]
+	}
+	if got := lastDay("America/New_York"); got != "2026-03-12" {
+		t.Errorf("New York today = %s, want 2026-03-12", got)
+	}
+	if got := lastDay("Asia/Tokyo"); got != "2026-03-13" {
+		t.Errorf("Tokyo today = %s, want 2026-03-13", got)
 	}
 }

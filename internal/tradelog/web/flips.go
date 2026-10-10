@@ -25,21 +25,32 @@ package web
 // start_ms and end_ms, each a nonnegative JavaScript-safe integer, with
 // start_ms <= end_ms when both are present, applied as the half-open
 // [start_ms, end_ms) to every dated event (matching.InInterval); GET
-// /api/flips additionally takes an exact item name. Nothing else -- not the
-// retired seconds-granularity start/end, not an owner -- is accepted. None of
-// them writes a personal row or touches the market cache.
+// /api/flips additionally takes an exact item name, and GET /api/timeseries
+// a required tz. Nothing else -- not the retired seconds-granularity
+// start/end, not an owner -- is accepted. None of them writes a personal row
+// or touches the market cache.
+//
+// Days are the request's, never the server's: GET /api/timeseries buckets
+// and zero-fills in the IANA zone named by tz, validated by the same rule as
+// display.timezone, and the server neither defaults a zone nor remembers one
+// between requests. The client picks it (the Account's display.timezone, or
+// its own browser's zone until that loads). /api/flips and /api/top-items
+// only filter by instant and never bucket, so they take no zone.
 import (
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
 // maxTimeseriesDays is GET /api/timeseries' fixed dense-response budget:
-// the most local calendar days one complete, zero-filled series may hold
+// the most calendar days one complete, zero-filled series may hold
 // (about 27 years; well under a megabyte of JSON). It is an internal
 // response bound, not an operator setting or a query knob. A request whose
 // complete series would exceed it -- or reach past year 9999, which
@@ -49,25 +60,38 @@ import (
 const maxTimeseriesDays = 10_000
 
 // historyQuery is the validated query of one derived-history read. A nil
-// field was omitted: unbounded for a bound, unfiltered for item.
+// field was omitted: unbounded for a bound, unfiltered for item. loc is set
+// only when the route takes (and so requires) a tz.
 type historyQuery struct {
 	item    *string
 	startMs *int64
 	endMs   *int64
+	loc     *time.Location
+}
+
+// historyParams says which parameters beyond start_ms and end_ms a route
+// takes: item (an optional filter) and tz (required).
+type historyParams struct {
+	item, tz bool
 }
 
 // parseHistoryQuery validates the whole request before anything personal is
 // read, returning the 422 detail for the first violation: no body; only
-// start_ms, end_ms and (when allowItem) item, each at most once; each bound
-// a canonical decimal integer from 0 to 9007199254740991; start_ms <= end_ms
-// when both are present; and a nonempty item.
-func parseHistoryQuery(r *http.Request, route string, allowItem bool) (historyQuery, string, bool) {
+// start_ms, end_ms and the route's extra parameters, each at most once; each
+// bound a canonical decimal integer from 0 to 9007199254740991; start_ms <=
+// end_ms when both are present; a nonempty item; and, when the route takes
+// tz, one IANA zone name (preferences.LoadTimezone: not "Local", not an
+// offset).
+func parseHistoryQuery(r *http.Request, route string, params historyParams) (historyQuery, string, bool) {
 	var q historyQuery
-	allowed := "start_ms and end_ms"
-	if allowItem {
-		allowed = "item, start_ms and end_ms"
+	optional := "start_ms and end_ms"
+	if params.item {
+		optional = "item, start_ms and end_ms"
 	}
-	unsupported := fmt.Sprintf("%s accepts only the optional %s query parameters, each at most once.", route, allowed)
+	unsupported := fmt.Sprintf("%s accepts only the optional %s query parameters, each at most once.", route, optional)
+	if params.tz {
+		unsupported = strings.TrimSuffix(unsupported, ".") + ", and requires tz."
+	}
 	if requestHasBody(r) {
 		return q, route + " accepts no request body.", false
 	}
@@ -76,10 +100,21 @@ func parseHistoryQuery(r *http.Request, route string, allowItem bool) (historyQu
 		return q, unsupported, false
 	}
 	for name, values := range query {
-		known := name == "start_ms" || name == "end_ms" || (allowItem && name == "item")
+		known := name == "start_ms" || name == "end_ms" || (params.item && name == "item") || (params.tz && name == "tz")
 		if !known || len(values) != 1 {
 			return q, unsupported, false
 		}
+	}
+	if params.tz {
+		values, present := query["tz"]
+		if !present {
+			return q, unsupported, false
+		}
+		loc, err := preferences.LoadTimezone(values[0])
+		if err != nil {
+			return q, "tz must be an IANA time zone name such as America/New_York (not an offset, and not Local).", false
+		}
+		q.loc = loc
 	}
 	for _, bound := range []struct {
 		name string
@@ -149,13 +184,13 @@ func (s *Server) matchOwnedHistory(j *journal.UserJournal) (matching.MatchResult
 // ownedHistory is the shared front half of all three handlers: the
 // Principal, then the query, then the caller's matched history. It answers
 // the request itself on any failure.
-func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, allowItem bool) (historyQuery, matching.MatchResult, bool) {
+func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (historyQuery, matching.MatchResult, bool) {
 	const failure = "could not read trade history"
 	j, ok := s.ownedJournal(w, r, failure)
 	if !ok {
 		return historyQuery{}, matching.MatchResult{}, false
 	}
-	q, detail, ok := parseHistoryQuery(r, route, allowItem)
+	q, detail, ok := parseHistoryQuery(r, route, params)
 	if !ok {
 		writeError(w, http.StatusUnprocessableEntity, detail)
 		return historyQuery{}, matching.MatchResult{}, false
@@ -188,7 +223,7 @@ func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route stri
 // @Failure      500  {object}  errorBody
 // @Router       /api/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/flips", true)
+	q, result, ok := s.ownedHistory(w, r, "GET /api/flips", historyParams{item: true})
 	if !ok {
 		return
 	}
@@ -200,12 +235,13 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // -- GET /api/timeseries -------------------------------------------------
 
 // @Summary      Get the caller's daily flip profit and non-flip cashflow
-// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Days are server-local calendar days (YYYY-MM-DD), ascending and zero-filled: both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at local midnight adds no day, and equal bounds give no days at all); only start_ms fills through today; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), not server-local days, ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
-// @Param        start_ms  query     int  false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
-// @Param        end_ms    query     int  false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
+// @Param        start_ms  query     int     false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
+// @Param        end_ms    query     int     false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
+// @Param        tz        query     string  true   "IANA time zone name the days are read in, e.g. America/New_York (not an offset, not Local)"
 // @Success      200  {object}  TimeseriesDoc
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
@@ -215,12 +251,12 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // @Failure      503  {object}  errorBody  "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999"
 // @Router       /api/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/timeseries", false)
+	q, result, ok := s.ownedHistory(w, r, "GET /api/timeseries", historyParams{tz: true})
 	if !ok {
 		return
 	}
 	ts, err := matching.BuildTimeseries(result.Lots, result.UnmatchedBuys, result.UnmatchedSells,
-		q.startMs, q.endMs, s.taxRules, maxTimeseriesDays)
+		q.startMs, q.endMs, q.loc, s.taxRules, maxTimeseriesDays)
 	if err != nil {
 		if errors.Is(err, matching.ErrTimeseriesTooLarge) {
 			writeErrorCode(w, http.StatusServiceUnavailable, "timeseries_too_large", fmt.Sprintf(
@@ -258,7 +294,7 @@ type topItemsResponse struct {
 // @Failure      500  {object}  errorBody
 // @Router       /api/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/top-items", false)
+	q, result, ok := s.ownedHistory(w, r, "GET /api/top-items", historyParams{})
 	if !ok {
 		return
 	}

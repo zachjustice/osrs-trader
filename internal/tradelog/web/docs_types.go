@@ -274,8 +274,8 @@ type SummaryResultDoc struct {
 	Totals TotalsDoc        `json:"totals" binding:"required"`
 }
 
-// DayDoc is api.md step 03's Day, mirroring matching.Day: one server-local
-// calendar day (YYYY-MM-DD) of the dense series.
+// DayDoc is api.md step 03's Day, mirroring matching.Day: one calendar day
+// (YYYY-MM-DD) in the request's tz of the dense series.
 type DayDoc struct {
 	Date          string `json:"date" binding:"required" example:"2026-08-01"`
 	FlipProfit    int64  `json:"flip_profit" binding:"required"`

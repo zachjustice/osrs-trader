@@ -405,8 +405,16 @@ and `unrecognized_spend` totals, a half-open calendar-day `start_ms`/`end_ms`
 range (server in America/New_York, crossing 2026-03-08), an exact item filter,
 every view after an override, a 503 `timeseries_too_large`, and an empty
 Account. It pins that the three reads agree on realized profit and refuse the
-retired `start`/`end`. Regenerate with
+retired `start`/`end`. The recorded numbers are New York's days, the zone
+the Playwright suite sends as `tz`. Regenerate with
 `go test . -run TestWebHistoryViews -update`.
+
+`cli_web_history_test.go` also pins issue #219's zone rule with the server in
+America/New_York: `/api/timeseries` requires one IANA `tz` (a missing,
+repeated, empty, `Local` or offset value is 422), and
+`TestWebHistoryDaysFollowTheRequestedZone` asks the same Account for
+America/Los_Angeles days across Los Angeles' own 23-hour 2026-03-08 and gets
+Los Angeles' buckets, not the server's.
 
 ## Re-running `tools/capture`
 

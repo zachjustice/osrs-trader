@@ -226,7 +226,7 @@ func TestWebAccountIsolation(t *testing.T) {
 	// -- every personal view, per Account ----------------------------------
 	reads := map[string]string{
 		"me": "/api/me", "preferences": "/api/preferences", "offers": "/api/offers", "flips": "/api/flips",
-		"timeseries": "/api/timeseries", "top_items": "/api/top-items", "sessions": "/api/sessions", "devices": "/api/devices",
+		"timeseries": "/api/timeseries?tz=America/New_York", "top_items": "/api/top-items", "sessions": "/api/sessions", "devices": "/api/devices",
 	}
 	own := map[string]map[string]string{}
 	for _, account := range []struct {

@@ -514,7 +514,7 @@ func TestTimeseriesUnrecognizedAllTime(t *testing.T) {
 	seedOffers(t, s, offerRecord("unk-sell", false, 500, 3, "SOLD", nil, 9, "Weird item"))
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/timeseries?start_ms=1&end_ms=2", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/timeseries?start_ms=1&end_ms=2&tz=America/New_York", nil, testOwnerID))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	wantNet := float64(500*3 - (500*2/100)*3)
 	if got["unrecognized_income"] != wantNet {

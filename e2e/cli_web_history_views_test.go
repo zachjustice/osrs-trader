@@ -16,7 +16,7 @@ package e2e
 //   - the three reads agree: Flip Log's total profit is the graph's summed
 //     flip_profit and Top Earners' summed profit, unfiltered, over a
 //     half-open start_ms/end_ms interval, and after an override;
-//   - the interval is the client's local calendar days as [start_ms, end_ms):
+//   - the interval is the client's calendar days in its tz as [start_ms, end_ms):
 //     a sell at exactly end_ms is outside it, and the days list ends on the
 //     day before end_ms's;
 //   - item is an exact name for /api/flips only; the retired start and end
@@ -125,12 +125,20 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 		}
 		return body
 	}
+	// withZone adds the tz /api/timeseries requires to a query string. The
+	// recorded numbers are New York's, the zone the Playwright suite sends.
+	withZone := func(query string) string {
+		if query == "" {
+			return "?tz=America/New_York"
+		}
+		return query + "&tz=America/New_York"
+	}
 	// views reads all three history views for one query and checks they
 	// agree on the realized flip profit.
 	views := func(client *http.Client, query, suffix string) (flips, series, top map[string]any) {
 		t.Helper()
 		flips = read(client, "/api/flips"+query, "flips"+suffix)
-		series = read(client, "/api/timeseries"+query, "timeseries"+suffix)
+		series = read(client, "/api/timeseries"+withZone(query), "timeseries"+suffix)
 		top = read(client, "/api/top-items"+query, "top_items"+suffix)
 		total := flips["totals"].(map[string]any)["profit"].(float64)
 		var graphed, ranked float64
@@ -210,7 +218,7 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 		days = append(days, day["date"].(string))
 	}
 	if got := strings.Join(days, ","); got != "2026-03-07,2026-03-08,2026-03-09" {
-		t.Errorf("ranged days = %s, want the three requested local days", got)
+		t.Errorf("ranged days = %s, want the three requested days", got)
 	}
 	if series["unrecognized_spend"] != float64(135) {
 		t.Errorf("ranged unrecognized_spend = %v, want the all-time 135", series["unrecognized_spend"])
@@ -224,14 +232,14 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 	if flips = read(owner, "/api/flips?item="+url.QueryEscape("fire rune"), ""); len(asList(t, "items", flips["items"])) != 0 {
 		t.Errorf("item filter folded case: %v", flips)
 	}
-	for _, path := range []string{"/api/flips?start=0", "/api/timeseries?end=1", "/api/top-items?item=Fire+rune"} {
+	for _, path := range []string{"/api/flips?start=0", "/api/timeseries?end=1&tz=America/New_York", "/api/top-items?item=Fire+rune"} {
 		if status, body := request(owner, http.MethodGet, path, "", nil); status != http.StatusUnprocessableEntity {
 			t.Errorf("GET %s = %d %s, want 422", path, status, body)
 		}
 	}
 
 	// -- a series too long to return fails that view alone --------------------
-	status, body = request(owner, http.MethodGet, "/api/timeseries?start_ms=0&end_ms="+strconv.FormatInt(historyNow, 10), "", nil)
+	status, body = request(owner, http.MethodGet, "/api/timeseries?start_ms=0&end_ms="+strconv.FormatInt(historyNow, 10)+"&tz=America/New_York", "", nil)
 	if status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"timeseries_too_large"`) {
 		t.Fatalf("an all-history dense series = %d %s, want 503 timeseries_too_large", status, body)
 	}
