@@ -10,7 +10,7 @@ import javax.annotation.Nullable;
 /**
  * The strict body of POST /api/recommendations (internal/tradelog/web/
  * recommendations_api.go): {@code gold} and {@code slots} always, and
- * {@code skip}, {@code holding} and {@code horizon_minutes} only when set.
+ * {@code active_offers} always, {@code skip} and {@code horizon_minutes} only when set.
  * The server refuses any other member, a repeat, a null and a wrong type, so
  * this class holds exactly these fields and the constructor enforces the
  * bounds the server would otherwise answer with a 422.
@@ -21,7 +21,7 @@ import javax.annotation.Nullable;
  */
 public final class RecommendationRequest
 {
-	/** The server's cap on each of skip and holding. */
+	/** The server's cap on skipped item ids. */
 	public static final int MAX_EXCLUDED_ITEMS = 1000;
 	/** JavaScript's largest safe integer, the server's cap on gold. */
 	public static final long MAX_GOLD = 9_007_199_254_740_991L;
@@ -31,8 +31,8 @@ public final class RecommendationRequest
 	private final int slots;
 	@Nullable
 	private final List<Integer> skip;
-	@Nullable
-	private final List<Integer> holding;
+	@SerializedName("active_offers")
+	private final List<ActiveOffer> activeOffers;
 	@SerializedName("horizon_minutes")
 	@Nullable
 	private final Integer horizonMinutes;
@@ -41,10 +41,10 @@ public final class RecommendationRequest
 	 * @param gold spendable gold, already net of commitments (0 through 2^53 - 1)
 	 * @param slots the Slots currently free (0 through 8)
 	 * @param skip item ids the operator skipped; sent as a sorted set, omitted when empty
-	 * @param holding item ids the operator already holds; sent as a sorted set, omitted when empty
+	 * @param activeOffers complete active buy and sell snapshot, including an explicit empty list
 	 * @param horizonMinutes the configured tier to price under, or null for the Account's saved default
 	 */
-	public RecommendationRequest(long gold, int slots, Collection<Integer> skip, Collection<Integer> holding,
+	public RecommendationRequest(long gold, int slots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers,
 		@Nullable Integer horizonMinutes)
 	{
 		if (gold < 0 || gold > MAX_GOLD)
@@ -62,7 +62,7 @@ public final class RecommendationRequest
 		this.gold = gold;
 		this.slots = slots;
 		this.skip = idSet(skip);
-		this.holding = idSet(holding);
+		this.activeOffers = ActiveOffer.snapshot(activeOffers);
 		this.horizonMinutes = horizonMinutes;
 	}
 

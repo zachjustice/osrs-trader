@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -164,7 +165,10 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	var fromA, fromB []quoteReply
 	nature := []int64{quoteNature, quoteNature, quoteNature, quoteNature, quoteNature}
 	wg.Add(2)
-	go func() { defer wg.Done(); fromA = quoteAllAtOnce(t, a, proc.BaseURL, nature, quoteOpen) }()
+	// One active Offer beside seven free Slots: one complete read.
+	liveA := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":561,"is_buy":true}]`),
+		"slots=8", "slots=7").Replace(quoteOpen)
+	go func() { defer wg.Done(); fromA = quoteAllAtOnce(t, a, proc.BaseURL, nature, liveA) }()
 	go func() { defer wg.Done(); fromB = quoteAllAtOnce(t, b, proc.BaseURL, nature, quoteOpen) }()
 	wg.Wait()
 	if got := fw.TimeseriesRequests(quoteNature, "5m"); got != 1 {
@@ -212,7 +216,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	// Later in the same generation the cached fact answers A, then B: the
 	// clock has moved on, and an evaluation would carry the new time.
 	clock.Set(t, marketFixtureNow+1)
-	qa := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen)
+	qa := mustQuote(t, a, proc.BaseURL, quoteNature, liveA)
 	status, raw, header := getQuoteAs(t, b, proc.BaseURL, quoteNature, quoteOpen)
 	qb := decodeQuote(t, status, raw, header)
 	assertA("cached", qa)

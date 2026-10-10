@@ -47,6 +47,11 @@ import net.runelite.client.game.ItemManager;
  * callback (after a hop, or because the plugin was enabled mid-session) stays
  * uninitialized until one arrives. Tests: {@code LoginReconciliationTest}
  * (reconciliation) and {@code OfferTrackerTest} (tracker state).
+ * Normal callbacks durably record every change; only finishing, cancelling,
+ * collecting or replacing an Offer requests prompt delivery. Posting and
+ * continuing partial fills accumulate until the next UTC five-minute upload
+ * or another delivery trigger. Reconciliation delivers any discovered history
+ * promptly, including fills. Unchanged callbacks request no delivery.
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
@@ -302,7 +307,9 @@ public class OfferTracker
 			{
 				pass.clearGameSnapshots();
 			}
+			long before = authenticatedEvidence.recordedChanges();
 			step.run();
+			if (before != authenticatedEvidence.recordedChanges()) deliverEvidence();
 			if (pass.complete())
 			{
 				reconciliation = null;
@@ -480,7 +487,9 @@ public class OfferTracker
 			}
 			try
 			{
+				long before = authenticatedEvidence.promptDeliveryChanges();
 				authenticatedEvidence.observe(slot, offer, adopted, observedAtMs);
+				if (before != authenticatedEvidence.promptDeliveryChanges()) deliverEvidence();
 			}
 			catch (IOException e)
 			{

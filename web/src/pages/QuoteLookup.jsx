@@ -104,7 +104,7 @@ function QuoteFailure({ error, headingRef }) {
 const labels = {
   item: ['Quote item id', 'The numeric id of any item, such as 561 for Nature rune.'],
   gold: ['Quote gold', 'Coins to size the plan with.'],
-  slots: ['Quote Slots', 'Grand Exchange Slots free for it, 0 to 8.'],
+  slots: ['Quote Slots', 'Grand Exchange Slots free for it, 0 to 8. The Browser cannot see your offers, so the Quote assumes none are active.'],
   horizon: ['Quote Horizon'],
 }
 

@@ -32,8 +32,8 @@ func newDecisionFixture(t *testing.T) *decisionFixture {
 	f := newRecFixture(t)
 	f.tick(t)
 	df := &decisionFixture{recFixture: f}
-	df.recA = decodeRecs(t, postRecs(f.a, `{"gold":5000000,"slots":3}`))
-	df.recB = decodeRecs(t, postRecs(f.b, `{"gold":5000000,"slots":3}`))
+	df.recA = decodeRecs(t, postRecs(f.a, `{"active_offers":[],"gold":5000000,"slots":3}`))
+	df.recB = decodeRecs(t, postRecs(f.b, `{"active_offers":[],"gold":5000000,"slots":3}`))
 	if len(df.recA.Items) == 0 {
 		t.Fatal("fixture Recommendation returned no items")
 	}

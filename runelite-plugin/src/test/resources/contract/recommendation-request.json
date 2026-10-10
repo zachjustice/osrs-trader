@@ -1,7 +1,15 @@
 {
   "gold": 1000000,
   "slots": 3,
-  "skip": [561],
-  "holding": [554],
-  "horizon_minutes": 240
+  "skip": [
+    561
+  ],
+  "horizon_minutes": 240,
+  "active_offers": [
+    {
+      "slot": 2,
+      "item_id": 554,
+      "is_buy": true
+    }
+  ]
 }

@@ -1,6 +1,8 @@
 package com.flipcopilot.api;
 
 import com.google.gson.annotations.SerializedName;
+import java.util.Collections;
+import java.util.List;
 import javax.annotation.Nullable;
 
 /**
@@ -45,6 +47,9 @@ public class ItemQuote
 
 	@Nullable
 	private String rejected;
+
+	// Set only by a personal Quote's copy; the anonymous route sends none.
+	private transient List<String> capacityReasons = Collections.emptyList();
 
 	// Same meaning as ShortlistItem's own fields of the same names -- see
 	// that class's field comments.
@@ -100,6 +105,7 @@ public class ItemQuote
 		copy.eProfit = quote.getEProfit();
 		copy.score = quote.getScore();
 		copy.rejected = quote.getRejected();
+		copy.capacityReasons = quote.getCapacityReasons();
 		copy.instaBuy = quote.getInstaBuy();
 		copy.instaSell = quote.getInstaSell();
 		copy.lastBuyPrice = quote.getLastBuyPrice();
@@ -194,6 +200,12 @@ public class ItemQuote
 	public int getRemainingBuyLimit()
 	{
 		return remainingBuyLimit;
+	}
+
+	/** The server's stable names for the personal constraints on qty, in its order. */
+	public List<String> getCapacityReasons()
+	{
+		return capacityReasons;
 	}
 
 	/** True if this item has a priced buy/sell/qty plan at all (some items never do, e.g. too little price history). */

@@ -76,7 +76,7 @@ public class PluginDtoContractTest
 	{
 		Gson gson = new Gson();
 		assertEquals(fixtureObject("recommendation-request.json"),
-			gson.toJsonTree(new RecommendationRequest(1_000_000, 3, Set.of(561), Set.of(554), 240)));
+			gson.toJsonTree(new RecommendationRequest(1_000_000, 3, Set.of(561), Set.of(new ActiveOffer(2, 554, true)), 240)));
 		assertEquals(fixtureObject("decision-request.json"), gson.toJsonTree(new DecisionSubmission(
 			"6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", 42, 555, DecisionSubmission.ACCEPT, 4, 7, 12_000, 2.5)));
 	}

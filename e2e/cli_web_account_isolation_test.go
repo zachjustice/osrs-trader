@@ -55,10 +55,10 @@ const (
 	isolationUserP     = "19419419-4194-4194-8194-00000000019c"
 	isolationEmailP    = "pending-194@example.com"
 	isolationNameP     = "Pending Operator"
-	isolationBodyA     = `{"gold":10000000,"slots":8,"horizon_minutes":240}`
-	isolationBodyB     = `{"gold":2500000,"slots":3,"horizon_minutes":480}`
-	isolationQuoteA    = "horizon=240&gold=10000000&slots=8"
-	isolationQuoteB    = "horizon=480&gold=2500000&slots=3"
+	isolationBodyA     = `{"active_offers":[],"gold":10000000,"slots":8,"horizon_minutes":240}`
+	isolationBodyB     = `{"active_offers":[],"gold":2500000,"slots":3,"horizon_minutes":480}`
+	isolationQuoteA    = "active_offers=[]&horizon=240&gold=10000000&slots=8"
+	isolationQuoteB    = "active_offers=[]&horizon=480&gold=2500000&slots=3"
 	isolationQuoteItem = recEarth
 )
 

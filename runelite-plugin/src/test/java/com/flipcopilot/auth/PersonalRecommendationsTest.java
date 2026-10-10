@@ -8,9 +8,14 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalRecommendations;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.PluginCredential;
+import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -18,6 +23,9 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.google.gson.Gson;
 import com.google.gson.JsonParser;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,7 +34,15 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import javax.swing.SwingUtilities;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -70,6 +86,7 @@ public class PersonalRecommendationsTest
 	private final List<String> notices = new CopyOnWriteArrayList<>();
 	private final List<TransportException> refusals = new CopyOnWriteArrayList<>();
 	private long generation = 1;
+	private long liveRevision;
 	private int horizon = 240;
 
 	@Before
@@ -85,6 +102,12 @@ public class PersonalRecommendationsTest
 				public long generation()
 				{
 					return generation;
+				}
+
+				@Override
+				public long liveRevision()
+				{
+					return liveRevision;
 				}
 
 				@Override
@@ -128,14 +151,14 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 
-		feed.poll(1_000_000, 3, Arrays.asList(561), Arrays.asList(554));
+		feed.poll(new LiveContext(1_000_000, 3, List.of(new ActiveOffer(2, 554, true)), liveRevision), Arrays.asList(561));
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
 		assertEquals("POST", seen.method);
 		assertEquals("Bearer bearer-1", seen.authorization);
 		assertNull(seen.cookie);
-		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"holding\":[554],"
+		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
 			+ "\"horizon_minutes\":240}"), new JsonParser().parse(seen.body));
 		assertEquals(42, applied.get(0).getRecommendationId());
 		assertEquals("a UUID", key(seen), UUID.fromString(key(seen)).toString());
@@ -147,9 +170,9 @@ public class PersonalRecommendationsTest
 	{
 		h.server.byDefault(RECOMMENDATIONS, new Reply(200, SET_JSON));
 
-		feed.poll(1_000, 1, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(1_000, 1, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
-		feed.poll(1_000, 1, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(1_000, 1, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(2);
 
 		List<Seen> seen = h.server.requests(RECOMMENDATIONS);
@@ -163,11 +186,11 @@ public class PersonalRecommendationsTest
 		h.server.script(RECOMMENDATIONS, new Reply(200, emptySet(30)));
 		horizon = 30;
 
-		feed.poll(0, 0, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(0, 0, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
-		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"horizon_minutes\":30}"),
+		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"active_offers\":[],\"horizon_minutes\":30}"),
 			new JsonParser().parse(seen.body));
 		assertTrue(applied.get(0).getItems().isEmpty());
 		assertEquals(0, applied.get(0).getRemainingSlots());
@@ -183,7 +206,7 @@ public class PersonalRecommendationsTest
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 		h.server.byDefault(RECOMMENDATIONS, new Reply(200, SET_JSON));
 
-		feed.poll(5_000, 2, Arrays.asList(561), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Arrays.asList(561));
 		untilNotice(1);
 		untilTimers(1);
 		assertTrue("nothing applied while the poll failed", applied.isEmpty());
@@ -197,7 +220,7 @@ public class PersonalRecommendationsTest
 		assertEquals(key(seen.get(0)), key(seen.get(1)));
 		assertEquals(seen.get(0).body, seen.get(1).body);
 
-		feed.poll(5_000, 2, Arrays.asList(561), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Arrays.asList(561));
 		untilApplied(2);
 		assertNotEquals("the next poll is a new question", key(seen.get(0)),
 			key(h.server.requests(RECOMMENDATIONS).get(2)));
@@ -208,7 +231,7 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 		h.server.close();
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilNotice(1);
 		untilTimers(1);
 		assertTrue(applied.isEmpty());
@@ -222,7 +245,7 @@ public class PersonalRecommendationsTest
 			.header("Retry-After", "7"));
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
 		untilTimers(1);
 
@@ -241,7 +264,7 @@ public class PersonalRecommendationsTest
 	{
 		h.server.byDefault(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
 
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		for (int sent = 1; sent < PersonalRecommendations.MAX_ATTEMPTS; sent++)
 		{
 			h.untilRequested(RECOMMENDATIONS, sent);
@@ -261,10 +284,10 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilNotice(1);
 
-		feed.poll(6_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(6_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
 		fireRetry();
 		h.settle();
@@ -279,13 +302,13 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(403, String.format(ERROR_JSON, "insufficient_scope")));
 
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
 		untilPhase(Phase.PAUSED);
 
 		assertTrue(applied.isEmpty());
 		assertEquals("no retry", 0, retryTimers());
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		feed.decide(decision("d1", 42));
 		h.settle();
 		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
@@ -294,7 +317,7 @@ public class PersonalRecommendationsTest
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 		h.session.recheck();
 		h.until(Phase.CONNECTED);
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
 	}
 
@@ -303,13 +326,13 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(401, String.format(ERROR_JSON, "invalid_token")));
 
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
 		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
 
 		assertEquals(1, h.refreshes.get());
 		assertTrue(applied.isEmpty());
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 2);
 		assertEquals("Bearer bearer-2", h.server.requests(RECOMMENDATIONS).get(1).authorization);
 	}
@@ -465,7 +488,7 @@ public class PersonalRecommendationsTest
 		Reply held = new Reply(200, SET_JSON);
 		held.hold = hold;
 		h.server.script(RECOMMENDATIONS, held);
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
 
 		generation++;
@@ -478,12 +501,32 @@ public class PersonalRecommendationsTest
 		Reply heldAgain = new Reply(200, SET_JSON);
 		heldAgain.hold = second;
 		h.server.script(RECOMMENDATIONS, heldAgain);
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 2);
 		horizon = 480;
 		second.countDown();
 		pumpUntilQuiet();
 		assertTrue("a reply priced under another tier is dropped", applied.isEmpty());
+	}
+
+	@Test
+	public void aReplyAfterLiveStateOrAcceptedHistoryChangesIsDropped() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = new Reply(200, SET_JSON);
+		held.hold = hold;
+		h.server.script(RECOMMENDATIONS, held);
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		liveRevision++;
+		hold.countDown();
+		pumpUntilQuiet();
+		assertTrue("the old personal context cannot replace current advice", applied.isEmpty());
+
+		h.server.script(RECOMMENDATIONS, new Reply(200, EMPTY_SET_JSON));
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
+		untilApplied(1);
+		assertEquals(43, applied.get(0).getRecommendationId());
 	}
 
 	@Test
@@ -494,9 +537,9 @@ public class PersonalRecommendationsTest
 		held.hold = hold;
 		h.server.script(RECOMMENDATIONS, held);
 		h.server.script(RECOMMENDATIONS, new Reply(200, EMPTY_SET_JSON));
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
 
 		hold.countDown();
@@ -517,9 +560,9 @@ public class PersonalRecommendationsTest
 			old.hold = hold;
 			h.server.script(RECOMMENDATIONS, old);
 			h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
-			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 			h.untilRequested(RECOMMENDATIONS, status == 401 ? 1 : 3);
-			feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+			feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 			untilApplied(status == 401 ? 1 : 2);
 			hold.countDown();
 			pumpUntilQuiet();
@@ -557,9 +600,9 @@ public class PersonalRecommendationsTest
 		h.server.script(RECOMMENDATIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited"))
 			.header("Retry-After", "7"));
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilTimers(1);
-		feed.poll(6_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(6_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.settle();
 		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
 		fireRetry();
@@ -645,7 +688,7 @@ public class PersonalRecommendationsTest
 		held.hold = hold;
 		h.server.script(RECOMMENDATIONS, held);
 		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		h.untilRequested(RECOMMENDATIONS, 1);
 		feed.decide(decision("a-decision", 42));
 		h.untilRequested(DECISIONS, 1);
@@ -668,7 +711,7 @@ public class PersonalRecommendationsTest
 		assertEquals("A's Decision is never retried under B's bearer", 1, h.server.requests(DECISIONS).size());
 
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		untilApplied(1);
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(1);
 		assertEquals("B's own poll carries B's bearer", "Bearer bearer-2", seen.authorization);
@@ -680,13 +723,104 @@ public class PersonalRecommendationsTest
 		h.session.logout();
 		h.until(Phase.RECONNECT_REQUIRED);
 
-		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		feed.poll(new LiveContext(5_000, 2, Collections.emptyList(), liveRevision), Collections.emptyList());
 		feed.decide(decision("d1", 42));
 		h.settle();
 
 		assertEquals(0, h.server.requests(RECOMMENDATIONS).size());
 		assertEquals(0, h.server.requests(DECISIONS).size());
 		assertNotNull(h.session.view());
+	}
+
+	// --- the Plugin's refresh cadence ---------------------------------------
+
+	/**
+	 * The Plugin asks again at most once per game tick, and only when the
+	 * active Offer snapshot changed: a partial fill changes neither the
+	 * snapshot nor what advice says, so it sends nothing.
+	 */
+	@Test
+	public void offerTransitionsRefreshOncePerTickAndPartialFillsNever() throws Exception
+	{
+		AtomicInteger polls = new AtomicInteger();
+		FlipApiClient counting = new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
+				RecommendationSetCallback callback)
+			{
+				// Counted, never answered: this test checks when a poll is sent.
+				polls.incrementAndGet();
+			}
+		};
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
+			h.scheduler, new PersonalRecommendations.Context()
+			{
+				@Override public long generation() { return generation; }
+				@Override public long liveRevision() { return liveRevision; }
+				@Override public int horizonMinutes() { return horizon; }
+			}, new PersonalRecommendations.Listener()
+			{
+				@Override public void onRecommendations(RecommendationSet set) { }
+				@Override public void onUnavailable() { }
+				@Override public void onDecisionRefused(DecisionSubmission decision, TransportException why) { }
+			}));
+		setPluginField(plugin, "goldKnown", true);
+		GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
+		Arrays.fill(slots, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		setPluginField(plugin, "client", Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] { Client.class }, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getGrandExchangeOffers": return slots;
+					case "getGameState": return GameState.LOGGED_IN;
+					default: return null;
+				}
+			}));
+		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
+		flush.setAccessible(true);
+		Runnable tick = () -> {
+			try
+			{
+				flush.invoke(plugin);
+				SwingUtilities.invokeAndWait(() -> { });
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+		BiConsumer<Integer, GrandExchangeOffer> deliver = (slot, offer) -> {
+			slots[slot] = offer;
+			GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
+			event.setSlot(slot);
+			event.setOffer(offer);
+			plugin.onGrandExchangeOfferChanged(event);
+		};
+
+		// The first complete read sends the poll that was waiting for it.
+		deliver.accept(1, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		tick.run();
+		assertEquals(1, polls.get());
+
+		// Placing a buy changes the snapshot: one refresh on the next tick.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 0));
+		tick.run();
+		tick.run();
+		assertEquals(2, polls.get());
+
+		// Partial fills leave the snapshot as it was and send nothing.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 3));
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 7));
+		tick.run();
+		assertEquals(2, polls.get());
+
+		// Finishing and collecting in one tick are a single refresh.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BOUGHT, 554, 10));
+		deliver.accept(0, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		tick.run();
+		assertEquals(3, polls.get());
 	}
 
 	// --- helpers -----------------------------------------------------------
@@ -786,5 +920,29 @@ public class PersonalRecommendationsTest
 			h.settle();
 			idle = ran ? 0 : idle + 1;
 		}
+	}
+
+	private static GrandExchangeOffer geOffer(GrandExchangeOfferState state, int itemId, int sold)
+	{
+		return (GrandExchangeOffer) Proxy.newProxyInstance(PersonalRecommendationsTest.class.getClassLoader(),
+			new Class<?>[] { GrandExchangeOffer.class }, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getState": return state;
+					case "getItemId": return itemId;
+					case "getQuantitySold": return sold;
+					case "getTotalQuantity": return 10;
+					case "getPrice": return 100L;
+					case "getSpent": return 0L;
+					default: return null;
+				}
+			});
+	}
+
+	private static void setPluginField(FlipCopilotPlugin plugin, String name, Object value) throws Exception
+	{
+		Field field = FlipCopilotPlugin.class.getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(plugin, value);
 	}
 }
