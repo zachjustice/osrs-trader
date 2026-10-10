@@ -27,8 +27,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -89,8 +92,8 @@ public class CrossProcessConnectionTest
 	/** A running peer and its output. */
 	private final class Peer
 	{
+		private final BlockingQueue<Optional<String>> lines = new LinkedBlockingQueue<>();
 		final Process process;
-		final BufferedReader out;
 
 		Peer(String... args) throws IOException
 		{
@@ -107,23 +110,50 @@ public class CrossProcessConnectionTest
 			}
 			process = new ProcessBuilder(command).redirectErrorStream(true).start();
 			started.add(process);
-			out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+			// A reader thread, so a peer that hangs fails the wait instead of blocking the build.
+			BufferedReader out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+			Thread reader = new Thread(() -> {
+				try
+				{
+					String line;
+					while ((line = out.readLine()) != null)
+					{
+						lines.add(Optional.of(line));
+					}
+				}
+				catch (IOException e)
+				{
+					// The pipe closed under a destroyed process; the end marker below says so.
+				}
+				lines.add(Optional.empty());
+			}, "peer-output");
+			reader.setDaemon(true);
+			reader.start();
 		}
 
 		/** The next line starting with {@code prefix}, skipping anything the JVM printed. */
-		String line(String prefix) throws IOException
+		String line(String prefix) throws InterruptedException
 		{
 			StringBuilder skipped = new StringBuilder();
-			String line;
-			while ((line = out.readLine()) != null)
+			long giveUp = System.nanoTime() + WAIT.toNanos();
+			while (true)
 			{
-				if (line.startsWith(prefix))
+				Optional<String> next = lines.poll(Math.max(0, giveUp - System.nanoTime()), TimeUnit.NANOSECONDS);
+				if (next == null)
 				{
-					return line;
+					throw new AssertionError("peer printed no " + prefix + " within " + WAIT + "; printed:\n" + skipped);
 				}
-				skipped.append(line).append('\n');
+				if (!next.isPresent())
+				{
+					lines.add(next);
+					throw new AssertionError("peer ended without " + prefix + "; printed:\n" + skipped);
+				}
+				if (next.get().startsWith(prefix))
+				{
+					return next.get();
+				}
+				skipped.append(next.get()).append('\n');
 			}
-			throw new AssertionError("peer ended without " + prefix + "; printed:\n" + skipped);
 		}
 
 		void proceed() throws IOException

@@ -30,6 +30,11 @@ dependencies {
 
 test {
 	useJUnit()
+	// CI keeps no report, so a failure's message and stack trace must reach the log.
+	testLogging {
+		events 'failed'
+		exceptionFormat 'full'
+	}
 }
 
 // Launches a full RuneLite client with FlipCopilotPlugin loaded, for manual

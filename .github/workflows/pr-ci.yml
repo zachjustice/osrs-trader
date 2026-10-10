@@ -200,6 +200,14 @@ jobs:
       - name: Build and test
         run: ./gradlew build
 
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runelite-plugin-test-report
+          path: runelite-plugin/build/reports/tests
+          retention-days: 7
+
   scripts:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
