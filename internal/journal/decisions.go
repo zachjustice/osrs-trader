@@ -58,6 +58,11 @@ const (
 	decisionRunWaitInterval = 20 * time.Millisecond
 )
 
+// pauseForDecisionRun is how InsertDecision sleeps between those checks. It
+// is a variable only so tests can land the racing run row, or count the
+// bounded waits, without depending on the wall clock.
+var pauseForDecisionRun = time.Sleep
+
 // InsertDecision inserts one `decisions` row, first waiting briefly for its
 // Recommendation to exist within this Account.
 //
@@ -114,7 +119,7 @@ func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error
 		if attempt >= decisionRunWaitAttempts-1 {
 			return false, ErrRecommendationNotFound
 		}
-		time.Sleep(decisionRunWaitInterval)
+		pauseForDecisionRun(decisionRunWaitInterval)
 	}
 
 	if clientSuppliedID {

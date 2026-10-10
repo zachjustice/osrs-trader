@@ -19,6 +19,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -30,13 +31,21 @@ import (
 // having run `npm run build`).
 func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 	t.Helper()
-	dir := t.TempDir()
-	journalPath := filepath.Join(dir, "journal.db")
 	return mustNewServer(t, Config{
-		JournalPath: journalPath,
+		JournalPath: journaltest.Fresh(t, createFreshJournal),
 		Cfg:         cfg,
 		Hooks:       hooks,
 	})
+}
+
+// createFreshJournal is journaltest.Fresh's template recipe: what Open does
+// with an empty path, closed so the file stands alone.
+func createFreshJournal(path string) error {
+	j, err := journal.Open(path)
+	if err != nil {
+		return err
+	}
+	return j.Close()
 }
 
 // testCSRFKey is the fixed 32-byte gorilla/csrf authentication key every
