@@ -168,13 +168,6 @@ enters only through the run-once `cmd/import-offer-history`.
 
 ## Testing strategy
 
-- **Race checks run separately in CI.** The `go-race` job in
-  [PR CI](../.github/workflows/pr-ci.yml) runs the full `internal` and `cmd`
-  suites on Go changes, in parallel with `go`, and uploads `race.json` on
-  success or failure. Agents run `go test -race -short <touched packages>` to
-  stay within their 10-minute command limit; CI runs without `-short`. CI also
-  passes `-gcflags=all=-d=checkptr=0`, which halves the cost of the transpiled
-  SQLite driver and checks no `unsafe` code of ours; the race detector stays on.
 - **Real SQLite, not fakes.** Owner scoping rests on composite foreign keys, the
   per-connection `_foreign_keys` pragma and owner-scoped conflict targets; a
   fake would pass while scoping was broken. A test that seeds rows itself opens

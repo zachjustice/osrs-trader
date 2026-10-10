@@ -20,7 +20,6 @@ an operator choose manual passive offers; it does not automates play.
 go build -o bin/flip ./cmd/flip   # avoid `go build ./...` at the root: it overwrites the `flip` directory
 go vet ./...
 go test ./internal/...
-go test -race -short <touched packages>   # agents: keep race checks within the 10-minute command limit
 cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
 ```
 
