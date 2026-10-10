@@ -2919,21 +2919,20 @@ paths:
         fixed data-quality, liquidity and drift checks, and null when every check
         passes; a rejected item is still priced. The Account''s own Portfolio sizes
         it: remaining_buy_limit is the item''s buy limit less this Account''s trailing
-        four-hour buys, remaining_slots is the requested Slots capped to eight minus
-        the occupied physical Slots, open_offers counts its current non-departed Offers,
-        and last_buy_price and last_sell_price come from its own Offer history. A
-        held item or an item in a current non-departed open Offer has zero order capacity,
-        while a departed Offer no longer blocks capacity. Null buy, sell, qty, net_unit,
-        e_profit, score and full_qty mean the market proposed no plan; qty, e_profit
-        and score of zero beside a non-null full_qty mean a plan with no capacity
-        for this Account (no Slot, gold, remaining buy limit, or an excluded held/open
-        item), and live_capped is true whenever qty differs from full_qty. insta_buy
-        and insta_sell are the market''s latest instant prices, null when unknown;
-        score_generated_at_ms is when the market data was scored (the Snapshot''s,
-        or the on-demand evaluation''s own). An unknown item is 404; a missing, stale,
-        partial or failed Snapshot for the Horizon, or an evaluation that cannot be
-        made right now, is 503; any other failure is a generic 500. Every response
-        is Cache-Control: no-store.'
+        four-hour buys, remaining_slots echoes the validated slots, open_offers counts
+        its current non-departed Offers, and last_buy_price and last_sell_price come
+        from its own Offer history. A held item or an item in a current non-departed
+        open Offer has zero order capacity, while a departed Offer no longer blocks
+        capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean
+        the market proposed no plan; qty, e_profit and score of zero beside a non-null
+        full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining
+        buy limit, or an excluded held/open item), and live_capped is true whenever
+        qty differs from full_qty. insta_buy and insta_sell are the market''s latest
+        instant prices, null when unknown; score_generated_at_ms is when the market
+        data was scored (the Snapshot''s, or the on-demand evaluation''s own). An
+        unknown item is 404; a missing, stale, partial or failed Snapshot for the
+        Horizon, or an evaluation that cannot be made right now, is 503; any other
+        failure is a generic 500. Every response is Cache-Control: no-store.'
       parameters:
       - description: Item id (positive integer)
         in: path
@@ -3030,28 +3029,26 @@ paths:
         The Recommendation, exactly the returned Suggestions and this response are
         saved in one transaction before the 200 is sent; any failure is a 500 that
         saves nothing. remaining_gold echoes validated spendable gold. remaining_slots
-        is the requested net-free Slots capped to eight minus the number of occupied
-        physical Slots; a plausible claim is used as sent. Current non-departed open
-        Offers and acquired inventory from counted Offers are excluded alongside skip
-        and request holding ids; departed historical Offers still contribute fills
-        and prices. The Account''s trailing four-hour buys reduce remaining_buy_limit
-        and cap each quantity before ranking, with profit and score recomputed. open_offers
-        counts current non-departed Offers, and last_buy_price and last_sell_price
-        come from this Account''s Offer history. No market fetch or model fit happens.
-        Every request carries one Idempotency-Key UUID, scoped by Account. The request
-        is identified by a hash of its normalized inputs -- gold, slots, skip and
-        holding as sets, the resolved horizon_minutes -- and the Personal preferences
-        version applied, so member order, whitespace, id order, an omitted versus
-        empty array, and an omitted versus explicit default Horizon do not change
-        it. A key already answered with the same hash returns the stored 200 body
-        byte for byte (the original recommendation_id, times and items), even after
-        Portfolio changes, scheduler ticks, time passing or a restart, without reading
-        the snapshot or allocating; the same key with any other gold, slots, exclusions,
-        Horizon or preferences version is a 409. Concurrent first attempts with one
-        key commit exactly one Recommendation and all receive it. New requests are
-        limited per Account to 60 per minute with burst 10, shared by its Browser
-        and Plugin sessions; a limited request is a 429 with Retry-After that saves
-        nothing. Every response is Cache-Control: no-store.'
+        echoes the validated slots. Current non-departed open Offers and acquired
+        inventory from counted Offers are excluded alongside skip and request holding
+        ids; departed historical Offers still contribute fills and prices. The Account''s
+        trailing four-hour buys reduce remaining_buy_limit and cap each quantity before
+        ranking, with profit and score recomputed. open_offers counts current non-departed
+        Offers, and last_buy_price and last_sell_price come from this Account''s Offer
+        history. No market fetch or model fit happens. Every request carries one Idempotency-Key
+        UUID, scoped by Account. The request is identified by a hash of its normalized
+        inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes
+        -- and the Personal preferences version applied, so member order, whitespace,
+        id order, an omitted versus empty array, and an omitted versus explicit default
+        Horizon do not change it. A key already answered with the same hash returns
+        the stored 200 body byte for byte (the original recommendation_id, times and
+        items), even after Portfolio changes, scheduler ticks, time passing or a restart,
+        without reading the snapshot or allocating; the same key with any other gold,
+        slots, exclusions, Horizon or preferences version is a 409. Concurrent first
+        attempts with one key commit exactly one Recommendation and all receive it.
+        New requests are limited per Account to 60 per minute with burst 10, shared
+        by its Browser and Plugin sessions; a limited request is a 429 with Retry-After
+        that saves nothing. Every response is Cache-Control: no-store.'
       parameters:
       - description: exactly one UUID (8-4-4-4-12 hex, any case) naming this logical
           request within the Account; missing, repeated or malformed is 422

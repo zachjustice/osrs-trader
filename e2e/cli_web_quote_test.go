@@ -364,7 +364,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	gotB := mustQuote(t, b, proc.BaseURL, recWater, quoteOpen)
 	if gotA.LastBuyPrice == nil || *gotA.LastBuyPrice != 71 || gotA.LastSellPrice == nil || *gotA.LastSellPrice != 91 ||
 		gotA.RemainingBuyLimit != 5 || *gotA.Qty != 5 || *gotA.FullQty != 49_355 || !gotA.LiveCapped ||
-		gotA.OpenOffers != 1 || gotA.RemainingSlots != 7 {
+		gotA.OpenOffers != 1 || gotA.RemainingSlots != 8 {
 		t.Errorf("A = %+v, want its own 71/91 history, 5 units of limit left and one open Offer", gotA)
 	}
 	if gotB.LastBuyPrice == nil || *gotB.LastBuyPrice != 171 || gotB.LastSellPrice == nil || *gotB.LastSellPrice != 191 ||
@@ -382,7 +382,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 		}
 	}
 	// A's open Offer is on an on-demand item and still reaches its own Quote.
-	if n := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 1 || n.RemainingSlots != 7 {
+	if n := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 1 || n.RemainingSlots != 8 {
 		t.Errorf("A Nature rune = %+v, want its open Offer counted", n)
 	}
 	if n := mustQuote(t, b, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 0 || n.RemainingSlots != 8 {

@@ -675,7 +675,7 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 
 	assertA := func(q quoteResponse) {
 		t.Helper()
-		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 7 || q.LastSellPrice == nil ||
+		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 8 || q.LastSellPrice == nil ||
 			*q.LastSellPrice != 2_250 || q.Qty == nil || *q.Qty != 0 || !q.LiveCapped || q.Rejected != nil {
 			t.Errorf("A = %+v, want its own open Offer, sale and no rejection", q)
 		}

@@ -234,8 +234,8 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 		t.Errorf("A = limit %d qty %d of %d capped %v, want its own 10 remaining and a capped Quote",
 			a.RemainingBuyLimit, *a.Qty, *a.FullQty, a.LiveCapped)
 	}
-	if a.OpenOffers != 1 || a.RemainingSlots != 7 {
-		t.Errorf("A open offers/slots = %d/%d, want 1 open Offer in a physical Slot and 7 free", a.OpenOffers, a.RemainingSlots)
+	if a.OpenOffers != 1 || a.RemainingSlots != 8 {
+		t.Errorf("A open offers/slots = %d/%d, want 1 open Offer and the claimed 8 free Slots", a.OpenOffers, a.RemainingSlots)
 	}
 
 	// Account B holds nothing, and sees none of it.
@@ -447,5 +447,20 @@ func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	}
 	if got := recItemIDs(decodeRecs(t, postRecs(f.a, body))); !slices.Equal(got, before) {
 		t.Errorf("Recommendation items = %v after quoting an item outside the Prefilter, want %v", got, before)
+	}
+}
+
+func TestQuoteUsesTheClaimedFreeSlots(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	seedFullGrandExchange(t, f.s, recOwnerA)
+
+	got := decodeQuote(t, getQuote(f.a, recFree, "horizon=30&gold=1000000000&slots=4"))
+
+	if got.RemainingSlots != 4 {
+		t.Errorf("remaining slots = %d, want the claimed 4", got.RemainingSlots)
+	}
+	if got.Qty == nil || *got.Qty == 0 {
+		t.Errorf("qty = %+v, want a plan sized for the 4 claimed free Slots", got)
 	}
 }

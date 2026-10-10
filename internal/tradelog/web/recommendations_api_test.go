@@ -746,3 +746,29 @@ func TestRecommendationExclusionsNeverComeBack(t *testing.T) {
 		t.Errorf("everything excluded = %v, want an empty array and no fallback", recItemIDs(all))
 	}
 }
+
+// seedFullGrandExchange puts an open Offer in every physical Slot of owner's
+// Portfolio, on items no test suggests.
+func seedFullGrandExchange(t *testing.T, s *Server, owner auth.UserID) {
+	t.Helper()
+	for slot := int64(0); slot < 8; slot++ {
+		offer := offerRecord(fmt.Sprintf("full-%d", slot), false, 1_000, 0, "SELLING", nil, 90_000+slot, "Open")
+		offer.QtyTotal, offer.Slot = 100, &slot
+		seedOffersFor(t, s, owner, offer)
+	}
+}
+
+func TestRecommendationsUseTheClaimedFreeSlots(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	seedFullGrandExchange(t, f.s, recOwnerA)
+
+	got := decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":4}`))
+
+	if got.RemainingSlots != 4 {
+		t.Errorf("remaining slots = %d, want the claimed 4", got.RemainingSlots)
+	}
+	if n := len(got.Items); n == 0 || n > 4 {
+		t.Errorf("items = %v, want between one and the 4 claimed Slots", recItemIDs(got))
+	}
+}

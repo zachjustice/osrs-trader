@@ -16,8 +16,7 @@ type Live struct {
 	// when nothing else is left.
 	Exclude map[int64]struct{}
 	// Gold is the caller's validated spendable gold, already net of
-	// commitments. Slots is its validated net-free claim, capped by known
-	// physical Slot occupancy before this overlay runs.
+	// commitments. Slots is its validated count of free Slots.
 	Gold  int64
 	Slots int
 	// RecentBuys is units already bought by this Account in the trailing

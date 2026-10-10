@@ -173,7 +173,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 
 	assertA := func(label string, q e2eQuote) {
 		t.Helper()
-		if q.UserID != recUserA || q.OpenOffers != 1 || q.RemainingSlots != 7 || q.LastSellPrice == nil ||
+		if q.UserID != recUserA || q.OpenOffers != 1 || q.RemainingSlots != 8 || q.LastSellPrice == nil ||
 			*q.LastSellPrice != 163 || q.Qty == nil || *q.Qty != 0 || !q.LiveCapped {
 			t.Errorf("%s: A = %+v, want its own open Offer, sale and no capacity for an item it is buying", label, q)
 		}

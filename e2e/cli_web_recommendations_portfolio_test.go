@@ -12,7 +12,7 @@ import (
 
 // TestWebRecommendationsUseOnlyTheCallerPortfolio exercises two Portfolios
 // against one published Market Snapshot. Their recent buys, acquired stock,
-// live Offers, detached history, occupied Slots and last prices disagree.
+// live Offers, detached history and last prices disagree.
 func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	w := seedRecommendationsWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -62,12 +62,6 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 			PostedAtMs: &old, CompletedAtMs: &old, ImportedAtMs: old},
 		{Owner: recUserA, UUID: "a-open-arrow", ItemID: recArrow, ItemName: "Rune arrow", IsBuy: true,
 			Price: 100, QtyTotal: 10, State: "BUYING", Slot: intPtr(3), PostedAtMs: &recent, ImportedAtMs: recent},
-		{Owner: recUserA, UUID: "a-uncollected", ItemID: 99001, ItemName: "Uncollected",
-			Price: 1, QtyTotal: 1, State: "SOLD", Slot: intPtr(4), CompletedAtMs: &old, ImportedAtMs: old},
-		// Two non-departed records in one physical Slot mean missing
-		// departure evidence, not two occupied Slots.
-		{Owner: recUserA, UUID: "a-overlap", ItemID: 99006, ItemName: "Older uncollected",
-			Price: 1, QtyTotal: 1, State: "SOLD", Slot: intPtr(4), CompletedAtMs: &old, ImportedAtMs: old},
 		{Owner: recUserA, UUID: "a-detached", ItemID: 99002, ItemName: "Detached",
 			Price: 1, QtyTotal: 1, State: "SELLING", Slot: intPtr(5), PostedAtMs: &old, ImportedAtMs: old},
 		{Owner: recUserB, UUID: "b-water-buy", ItemID: recWater, ItemName: "Water rune", IsBuy: true,
@@ -81,10 +75,6 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 			PostedAtMs: &old, CompletedAtMs: &old, ImportedAtMs: old},
 		{Owner: recUserB, UUID: "b-open-earth", ItemID: recEarth, ItemName: "Earth rune",
 			Price: 33, QtyTotal: 10, State: "SELLING", Slot: intPtr(3), PostedAtMs: &recent, ImportedAtMs: recent},
-		{Owner: recUserB, UUID: "b-uncollected-1", ItemID: 99003, ItemName: "Uncollected",
-			Price: 1, QtyTotal: 1, State: "SOLD", Slot: intPtr(4), CompletedAtMs: &old, ImportedAtMs: old},
-		{Owner: recUserB, UUID: "b-uncollected-2", ItemID: 99004, ItemName: "Uncollected",
-			Price: 1, QtyTotal: 1, State: "BOUGHT", Slot: intPtr(6), CompletedAtMs: &old, ImportedAtMs: old},
 		{Owner: recUserB, UUID: "b-detached", ItemID: 99005, ItemName: "Detached",
 			Price: 1, QtyTotal: 1, State: "BUYING", Slot: intPtr(7), PostedAtMs: &old, ImportedAtMs: old},
 	})
@@ -100,9 +90,9 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	// The request holding set independently removes Scales.
 	bodyA := fmt.Sprintf(`{"gold":1000000000,"slots":8,"holding":[%d]}`, recScales)
 	bodyB := bodyA
-	check := func(name string, got e2eRecommendation, owner string, slots, qty, limit, lastBuy, lastSell int64, want e2eRecommendationItem) {
+	check := func(name string, got e2eRecommendation, owner string, qty, limit, lastBuy, lastSell int64, want e2eRecommendationItem) {
 		t.Helper()
-		if got.UserID != owner || got.RemainingSlots != int(slots) || got.OpenOffers != 1 || !slices.Equal(got.ids(), []int64{recWater}) {
+		if got.UserID != owner || got.RemainingSlots != 8 || got.OpenOffers != 1 || !slices.Equal(got.ids(), []int64{recWater}) {
 			t.Errorf("%s context/items = %+v", name, got)
 			return
 		}
@@ -116,17 +106,17 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 				item.EProfit, item.Score, want.EProfit, want.Score)
 		}
 	}
-	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 6, 5, 5, 71, 91, wantFive.Items[0])
-	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 5, 10, 10, 171, 191, wantTen.Items[0])
+	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 5, 5, 71, 91, wantFive.Items[0])
+	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 10, 10, 171, 191, wantTen.Items[0])
 	withDuplicate := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(
 		`{"gold":1000000000,"slots":8,"holding":[%d,%d]}`, recEarth, recScales))
 	if !slices.Equal(withDuplicate.ids(), []int64{recWater}) {
 		t.Errorf("duplicate server/request holding changed items: %v", withDuplicate.ids())
 	}
-	// A plausible net-free claim is used as sent, never reduced by occupancy.
-	plausible := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":2}`)
-	if plausible.RemainingSlots != 2 {
-		t.Errorf("plausible free Slots = %d, want 2", plausible.RemainingSlots)
+	// The claimed free Slots are used as sent.
+	smaller := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":2}`)
+	if smaller.RemainingSlots != 2 {
+		t.Errorf("claimed free Slots = %d, want 2", smaller.RemainingSlots)
 	}
 	// Interleaving and concurrent requests must never mix the two Portfolios.
 	var wg sync.WaitGroup
@@ -152,11 +142,11 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 			t.Errorf("concurrent answer %d differs from its own Account: %+v", i, answer)
 		}
 	}
-	// All eight physical Slots now have occupants, so even a claim of eight
-	// free Slots is capped to zero. The prior request proved occupied Slots
-	// were not subtracted from an already plausible claim.
+	// The journal's view of the Grand Exchange never reduces the claim: with
+	// an Offer in every physical Slot, a claim of eight free Slots still
+	// gets eight.
 	var remaining []harness.GEOffer
-	for _, slot := range []int{0, 1, 2, 5, 6, 7} {
+	for _, slot := range []int{0, 1, 2, 4, 5, 6, 7} {
 		remaining = append(remaining, harness.GEOffer{
 			Owner: recUserA, UUID: fmt.Sprintf("a-uncollected-%d", slot), ItemID: 99100 + slot,
 			ItemName: "Uncollected", Price: 1, QtyTotal: 1, State: "SOLD", Slot: intPtr(slot),
@@ -165,7 +155,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	}
 	w.SeedOffers(t, remaining)
 	full := mustRecommend(t, a, proc.BaseURL, bodyA)
-	if full.RemainingSlots != 0 || len(full.Items) != 0 || full.OpenOffers != 1 {
-		t.Errorf("fully occupied Portfolio = %+v, want zero free Slots and one open Offer", full)
+	if full.RemainingSlots != 8 || !slices.Equal(full.ids(), []int64{recWater}) || full.OpenOffers != 1 {
+		t.Errorf("fully occupied journal = %+v, want the claimed 8 free Slots, Water and one open Offer", full)
 	}
 }

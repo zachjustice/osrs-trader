@@ -31,8 +31,8 @@ package web
 // new-request work, so concurrent duplicates across processes replay without
 // inspecting a snapshot or spending allowance.
 //
-// Issue #160 applies the Account's recent buys, acquired inventory, current
-// open Offers and occupied Slots before allocation, then reports its own last
+// Issue #160 applies the Account's recent buys, acquired inventory and
+// current open Offers before allocation, then reports its own last
 // prices on the returned Suggestions. A detached Offer still contributes
 // history but does not occupy a Slot or count as open.
 
@@ -127,7 +127,7 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold echoes validated spendable gold. remaining_slots is the requested net-free Slots capped to eight minus the number of occupied physical Slots; a plausible claim is used as sent. Current non-departed open Offers and acquired inventory from counted Offers are excluded alongside skip and request holding ids; departed historical Offers still contribute fills and prices. The Account's trailing four-hour buys reduce remaining_buy_limit and cap each quantity before ranking, with profit and score recomputed. open_offers counts current non-departed Offers, and last_buy_price and last_sell_price come from this Account's Offer history. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold echoes validated spendable gold. remaining_slots echoes the validated slots. Current non-departed open Offers and acquired inventory from counted Offers are excluded alongside skip and request holding ids; departed historical Offers still contribute fills and prices. The Account's trailing four-hour buys reduce remaining_buy_limit and cap each quantity before ranking, with profit and score recomputed. open_offers counts current non-departed Offers, and last_buy_price and last_sell_price come from this Account's Offer history. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -245,12 +245,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)
 		}
-		occupants, err := offers.SlotOccupants()
-		if err != nil {
-			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Slot occupancy: %w", err)
-		}
-		portfolio := recommendationPortfolio(all, occupants, requestedAtMs)
-		slots := compatibleFreeSlots(req.slots, portfolio.occupied)
+		portfolio := recommendationPortfolio(all, requestedAtMs)
 		exclude := make(map[int64]struct{}, len(req.exclude)+len(portfolio.holding)+len(portfolio.openItems))
 		for id := range req.exclude {
 			exclude[id] = struct{}{}
@@ -262,7 +257,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			exclude[id] = struct{}{}
 		}
 		picks := snap.Recommend(snapshot.Live{
-			Profile: profile, Exclude: exclude, Gold: req.gold, Slots: slots, RecentBuys: portfolio.recentBuys,
+			Profile: profile, Exclude: exclude, Gold: req.gold, Slots: req.slots, RecentBuys: portfolio.recentBuys,
 		})
 		items, err := recommendationItems(picks, offers, portfolio.recentBuys)
 		if err != nil {
@@ -276,11 +271,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			PreferencesVersion: stored.Version,
 			Items:              items,
 			RemainingGold:      req.gold,
-			RemainingSlots:     slots,
+			RemainingSlots:     req.slots,
 			OpenOffers:         portfolio.openOffers,
 		}
-		appliedReq := req
-		appliedReq.slots = slots
 		scoreMs, version := snap.GeneratedAtMs(), stored.Version
 		return journal.ServedRecommendationDraft{
 			Record: journal.RecommendationRecord{
@@ -288,7 +281,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 				// Served rows are their own stratum (issue #165), whatever
 				// Config.Semantics the legacy scheduler stamps.
 				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: journal.SemanticsServedRecommendation,
-				Config: appliedConfig(tierCfg, stored.Preferences, appliedReq), PreferencesVersion: &version,
+				Config: appliedConfig(tierCfg, stored.Preferences, req), PreferencesVersion: &version,
 			},
 			Suggestions: suggestionRows(picks),
 			Render: func(recommendationID int64) ([]byte, error) {
@@ -566,22 +559,15 @@ type recommendationPortfolioState struct {
 	holding    map[int64]struct{}
 	openItems  map[int64]struct{}
 	openOffers int
-	occupied   int
 }
 
 // recommendationPortfolio derives live facts only from counted Offers. A
 // Departure removes an open Offer from the current set and frees its Slot,
 // but its acquired units remain in inventory and its recent fills still
-// consume the buy limit. Occupancy counts physical Slots, not Offer rows:
-// missing Departure evidence can leave multiple rows in one Slot.
-func recommendationPortfolio(all []journal.Offer, occupants [][]journal.Offer, nowMs int64) recommendationPortfolioState {
+// consume the buy limit.
+func recommendationPortfolio(all []journal.Offer, nowMs int64) recommendationPortfolioState {
 	p := recommendationPortfolioState{
 		recentBuys: map[int64]int64{}, holding: map[int64]struct{}{}, openItems: map[int64]struct{}{},
-	}
-	for _, slot := range occupants {
-		if len(slot) != 0 {
-			p.occupied++
-		}
 	}
 	balance := map[int64]*big.Int{}
 	sinceMs := nowMs - int64(evaluate.BuyLimitWindowHours*60*60*1000)
@@ -628,19 +614,6 @@ func offerEffectiveAtMs(o journal.Offer) int64 {
 		return *o.PostedAtMs
 	}
 	return 0
-}
-
-// compatibleFreeSlots trusts a plausible claim because slots is already
-// net of occupancy; it only caps a claim that exceeds known free capacity.
-func compatibleFreeSlots(claim, occupied int) int {
-	capacity := maxFreeSlots - occupied
-	if capacity < 0 {
-		capacity = 0
-	}
-	if claim < 0 {
-		return 0
-	}
-	return min(claim, capacity)
 }
 
 // suggestionRows are the saved Suggestions: exactly the returned picks, at
