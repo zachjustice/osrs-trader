@@ -811,11 +811,11 @@ func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
 	if want := jsonNames(RecommendationRequestDoc{}); !slices.Equal(props, want) {
 		t.Errorf("request doc properties = %v, want %v", props, want)
 	}
-	if !slices.Equal(required, []string{"gold", "slots"}) {
-		t.Errorf("request doc required = %v, want gold and slots", required)
+	if !slices.Equal(required, []string{"active_offers", "gold", "slots"}) {
+		t.Errorf("request doc required = %v, want active_offers, gold and slots", required)
 	}
 	s := newTestServer(t, nil, nil)
-	if _, detail, ok := s.decodeRecommendationRequest([]byte(`{"gold":1,"slots":1,"skip":[2],"holding":[3],"horizon_minutes":` +
+	if _, detail, ok := s.decodeRecommendationRequest([]byte(`{"active_offers":[],"gold":1,"slots":1,"skip":[2],"holding":[3],"horizon_minutes":` +
 		strconv.Itoa(s.horizonTiers()[0]) + `}`)); !ok {
 		t.Errorf("a body with every documented member was refused: %s", detail)
 	}

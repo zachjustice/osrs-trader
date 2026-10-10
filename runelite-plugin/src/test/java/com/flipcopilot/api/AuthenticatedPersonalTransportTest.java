@@ -191,7 +191,7 @@ public class AuthenticatedPersonalTransportTest
 
 	private static RecommendationRequest fixtureRequest()
 	{
-		return new RecommendationRequest(1_000_000, 3, Set.of(561), Set.of(554), 240);
+		return new RecommendationRequest(1_000_000, 3, Set.of(561), List.of(new ActiveOffer(2, 554, true)), 240);
 	}
 
 	// -- Recommendations ---------------------------------------------------------
@@ -249,9 +249,9 @@ public class AuthenticatedPersonalTransportTest
 	{
 		reply(200, fixture("recommendation-response.json"));
 
-		recommend(new RecommendationPoll(new RecommendationRequest(5, 0, Collections.emptySet(), null, null)));
+		recommend(new RecommendationPoll(new RecommendationRequest(5, 0, Collections.emptySet(), Collections.emptyList(), null)));
 
-		assertSameJson("{\"gold\":5,\"slots\":0}", seen.get(0).body);
+		assertSameJson("{\"gold\":5,\"slots\":0,\"active_offers\":[]}", seen.get(0).body);
 	}
 
 	@Test
@@ -260,9 +260,9 @@ public class AuthenticatedPersonalTransportTest
 		reply(200, fixture("recommendation-response.json"));
 		List<Integer> unordered = new ArrayList<>(List.of(30, 10, 20, 10));
 
-		recommend(new RecommendationPoll(new RecommendationRequest(5, 8, unordered, List.of(7, 3), 60)));
+		recommend(new RecommendationPoll(new RecommendationRequest(5, 8, unordered, List.of(new ActiveOffer(7, 7, false), new ActiveOffer(3, 3, true)), 60)));
 
-		assertSameJson("{\"gold\":5,\"slots\":8,\"skip\":[10,20,30],\"holding\":[3,7],\"horizon_minutes\":60}",
+		assertSameJson("{\"gold\":5,\"slots\":8,\"skip\":[10,20,30],\"active_offers\":[{\"slot\":3,\"item_id\":3,\"is_buy\":true},{\"slot\":7,\"item_id\":7,\"is_buy\":false}],\"horizon_minutes\":60}",
 			seen.get(0).body);
 	}
 
@@ -466,7 +466,7 @@ public class AuthenticatedPersonalTransportTest
 
 		Seen request = seen.get(0);
 		assertEquals("GET", request.method);
-		assertEquals("/api/quote/555?horizon=240&gold=1000000&slots=3", request.uri);
+		assertEquals("/api/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", request.uri);
 		assertEquals("Bearer secret-token", request.authorization);
 		assertNull(request.idempotencyKey);
 		assertEquals("", request.body);
@@ -492,7 +492,7 @@ public class AuthenticatedPersonalTransportTest
 		{
 			try
 			{
-				apiClient.fetchQuote(credential, bad[0], bad[1], bad[2], bad[3], new FlipApiClient.PersonalQuoteCallback()
+				apiClient.fetchQuote(credential, bad[0], bad[1], bad[2], bad[3], Collections.emptyList(), new FlipApiClient.PersonalQuoteCallback()
 				{
 					@Override
 					public void onSuccess(PersonalQuote quote)
@@ -736,7 +736,7 @@ public class AuthenticatedPersonalTransportTest
 	{
 		CountDownLatch done = new CountDownLatch(1);
 		Outcome<PersonalQuote> outcome = new Outcome<>();
-		apiClient.fetchQuote(credential, itemId, horizon, gold, slots, new FlipApiClient.PersonalQuoteCallback()
+		apiClient.fetchQuote(credential, itemId, horizon, gold, slots, Collections.emptyList(), new FlipApiClient.PersonalQuoteCallback()
 		{
 			@Override
 			public void onSuccess(PersonalQuote quote)

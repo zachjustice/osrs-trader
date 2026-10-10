@@ -3,6 +3,7 @@ package com.flipcopilot;
 import com.flipcopilot.api.DecisionAck;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationRequest;
 import com.flipcopilot.api.RecommendationSet;
@@ -38,7 +39,7 @@ import org.slf4j.LoggerFactory;
  * <b>Replies.</b> A Recommendation applies only while the session that sent it
  * is still the current one ({@link PluginSession#isCurrent}: same Account,
  * Linked device and origin), the plugin's session generation and tier are
- * unchanged, and no newer poll exists. A Decision retry also stops once its
+ * unchanged, the live-state/history revision matches, and no newer poll exists. A Decision retry also stops once its
  * session is gone, so a Decision made under Account A can never be re-sent
  * with Account B's bearer.
  *
@@ -81,6 +82,12 @@ public final class PersonalRecommendations
 
 		/** The selected Trade horizon in minutes. */
 		int horizonMinutes();
+
+		/** Changes with observed live state or accepted shared history. */
+		default long liveRevision()
+		{
+			return 0;
+		}
 	}
 
 	/** Receives results on {@code ui}. */
@@ -150,7 +157,7 @@ public final class PersonalRecommendations
 	 * strict request body. A no-op unless the session is connected. Zero gold
 	 * and zero free slots are valid.
 	 */
-	public void poll(long gold, int freeSlots, Collection<Integer> skip, Collection<Integer> holding)
+	public void poll(long gold, int freeSlots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers)
 	{
 		reset();
 		SessionAuthorization auth = session.authorization();
@@ -162,8 +169,8 @@ public final class PersonalRecommendations
 		try
 		{
 			poll = new Poll(++pollSeq, auth, new RecommendationPoll(
-				new RecommendationRequest(gold, freeSlots, skip, holding, context.horizonMinutes())),
-				context.generation(), context.horizonMinutes());
+				new RecommendationRequest(gold, freeSlots, skip, activeOffers, context.horizonMinutes())),
+				context.generation(), context.horizonMinutes(), context.liveRevision());
 		}
 		catch (IllegalArgumentException e)
 		{
@@ -281,7 +288,7 @@ public final class PersonalRecommendations
 	private boolean current(Poll poll)
 	{
 		return poll.seq == pollSeq && session.isCurrent(poll.auth) && poll.generation == context.generation()
-			&& poll.horizonMinutes == context.horizonMinutes();
+			&& poll.horizonMinutes == context.horizonMinutes() && poll.liveRevision == context.liveRevision();
 	}
 
 	private void received(Poll poll, RecommendationSet set)
@@ -518,9 +525,11 @@ public final class PersonalRecommendations
 		final RecommendationPoll poll;
 		final long generation;
 		final int horizonMinutes;
+		final long liveRevision;
 
-		Poll(long seq, SessionAuthorization auth, RecommendationPoll poll, long generation, int horizonMinutes)
+		Poll(long seq, SessionAuthorization auth, RecommendationPoll poll, long generation, int horizonMinutes, long liveRevision)
 		{
+			this.liveRevision = liveRevision;
 			this.seq = seq;
 			this.auth = auth;
 			this.poll = poll;

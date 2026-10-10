@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -164,7 +165,8 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	var fromA, fromB []quoteReply
 	nature := []int64{quoteNature, quoteNature, quoteNature, quoteNature, quoteNature}
 	wg.Add(2)
-	go func() { defer wg.Done(); fromA = quoteAllAtOnce(t, a, proc.BaseURL, nature, quoteOpen) }()
+	liveA := strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":561,"is_buy":true}]`), 1)
+	go func() { defer wg.Done(); fromA = quoteAllAtOnce(t, a, proc.BaseURL, nature, liveA) }()
 	go func() { defer wg.Done(); fromB = quoteAllAtOnce(t, b, proc.BaseURL, nature, quoteOpen) }()
 	wg.Wait()
 	if got := fw.TimeseriesRequests(quoteNature, "5m"); got != 1 {
@@ -173,7 +175,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 
 	assertA := func(label string, q e2eQuote) {
 		t.Helper()
-		if q.UserID != recUserA || q.OpenOffers != 1 || q.RemainingSlots != 7 || q.LastSellPrice == nil ||
+		if q.UserID != recUserA || q.OpenOffers != 1 || q.RemainingSlots != 8 || q.LastSellPrice == nil ||
 			*q.LastSellPrice != 163 || q.Qty == nil || *q.Qty != 0 || !q.LiveCapped {
 			t.Errorf("%s: A = %+v, want its own open Offer, sale and no capacity for an item it is buying", label, q)
 		}
@@ -212,7 +214,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	// Later in the same generation the cached fact answers A, then B: the
 	// clock has moved on, and an evaluation would carry the new time.
 	clock.Set(t, marketFixtureNow+1)
-	qa := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen)
+	qa := mustQuote(t, a, proc.BaseURL, quoteNature, liveA)
 	status, raw, header := getQuoteAs(t, b, proc.BaseURL, quoteNature, quoteOpen)
 	qb := decodeQuote(t, status, raw, header)
 	assertA("cached", qa)

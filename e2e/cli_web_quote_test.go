@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -35,7 +36,7 @@ const (
 	// quoteDragonArrow is outside the Prefilter and has no market plan at all.
 	quoteDragonArrow = 11212
 
-	quoteOpen = "horizon=480&gold=1000000&slots=8"
+	quoteOpen = "active_offers=[]&horizon=480&gold=1000000&slots=8"
 )
 
 // e2eQuote mirrors the documented 200 body; decoding refuses any other
@@ -53,6 +54,7 @@ type e2eQuote struct {
 	Score              *float64 `json:"score"`
 	FullQty            *int64   `json:"full_qty"`
 	LiveCapped         bool     `json:"live_capped"`
+	CapacityReasons    []string `json:"capacity_reasons"`
 	Rejected           *string  `json:"rejected"`
 	InstaBuy           *int64   `json:"insta_buy"`
 	InstaSell          *int64   `json:"insta_sell"`
@@ -67,7 +69,7 @@ type e2eQuote struct {
 var e2eQuoteKeys = []string{
 	"user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",
-	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit",
+	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons",
 }
 
 func (q e2eQuote) planIsNull() bool {
@@ -198,7 +200,7 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 	// Rejected by a personal check. Each Account's own preferences decide: B
 	// excludes members items and blacklists Earth rune, holds a 0.05 margin
 	// floor and a 30,000 profit floor; A holds none of them.
-	const q240 = "horizon=240&gold=1000000&slots=8"
+	const q240 = "active_offers=[]&horizon=240&gold=1000000&slots=8"
 	check := func(name string, client *http.Client, item int64, want string) {
 		t.Helper()
 		q := mustQuote(t, client, proc.BaseURL, item, q240)
@@ -240,15 +242,15 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 		none.RemainingBuyLimit != 11_000 {
 		t.Errorf("no-plan item = %+v, want a null plan, not capped, with the market's own prices", none)
 	}
-	if q := mustQuote(t, a, proc.BaseURL, quoteDragonArrow, "horizon=480&gold=0&slots=0"); !q.planIsNull() || q.LiveCapped {
+	if q := mustQuote(t, a, proc.BaseURL, quoteDragonArrow, "active_offers=[]&horizon=480&gold=0&slots=0"); !q.planIsNull() || q.LiveCapped {
 		t.Errorf("no-plan item with no capacity = %+v, want still null and not capped: zero is not null", q)
 	}
 
 	// Zero gold and zero Slots: a plan exists, so the market's buy, sell,
 	// net_unit and full_qty are reported and qty, e_profit and score are zero.
 	for name, query := range map[string]string{
-		"zero gold":  "horizon=480&gold=0&slots=8",
-		"zero Slots": "horizon=480&gold=1000000&slots=0",
+		"zero gold":  "active_offers=[]&horizon=480&gold=0&slots=8",
+		"zero Slots": "active_offers=[]&horizon=480&gold=1000000&slots=0",
 	} {
 		for _, item := range []int64{recWater, quoteNature} {
 			q := mustQuote(t, a, proc.BaseURL, item, query)
@@ -258,12 +260,12 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 			}
 		}
 	}
-	if q := mustQuote(t, a, proc.BaseURL, recWater, "horizon=480&gold=1000000&slots=0"); q.RemainingSlots != 0 || q.RemainingGold != 1_000_000 {
+	if q := mustQuote(t, a, proc.BaseURL, recWater, "active_offers=[]&horizon=480&gold=1000000&slots=0"); q.RemainingSlots != 0 || q.RemainingGold != 1_000_000 {
 		t.Errorf("zero Slots echoes = %+v", q)
 	}
 
 	// The Horizon is the caller's explicit one: the two tiers price differently.
-	if other := mustQuote(t, a, proc.BaseURL, recWater, "horizon=240&gold=1000000&slots=8"); *other.Score == *pass.Score {
+	if other := mustQuote(t, a, proc.BaseURL, recWater, "active_offers=[]&horizon=240&gold=1000000&slots=8"); *other.Score == *pass.Score {
 		t.Error("240- and 480-minute Quotes scored alike; the Horizon is not the one asked for")
 	}
 
@@ -272,7 +274,7 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 	if recs, suggestions := countRecommendationRows(t, w); recs != recsBefore || suggestions != suggestionsBefore {
 		t.Errorf("Quotes created %d Recommendations and %d Suggestions", recs-recsBefore, suggestions-suggestionsBefore)
 	}
-	recs := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":8}`)
+	recs := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000000,"slots":8}`)
 	if want := []int64{recWater, recEarth, recArrow, recScales}; !slices.Equal(recs.ids(), want) {
 		t.Errorf("Recommendation items = %v after quoting items outside the Prefilter, want %v", recs.ids(), want)
 	}
@@ -360,11 +362,12 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	}
 	db.Close()
 
-	gotA := mustQuote(t, a, proc.BaseURL, recWater, quoteOpen)
+	liveA := strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":561,"is_buy":true}]`), 1)
+	gotA := mustQuote(t, a, proc.BaseURL, recWater, liveA)
 	gotB := mustQuote(t, b, proc.BaseURL, recWater, quoteOpen)
 	if gotA.LastBuyPrice == nil || *gotA.LastBuyPrice != 71 || gotA.LastSellPrice == nil || *gotA.LastSellPrice != 91 ||
 		gotA.RemainingBuyLimit != 5 || *gotA.Qty != 5 || *gotA.FullQty != 49_355 || !gotA.LiveCapped ||
-		gotA.OpenOffers != 1 || gotA.RemainingSlots != 7 {
+		gotA.OpenOffers != 1 || gotA.RemainingSlots != 8 {
 		t.Errorf("A = %+v, want its own 71/91 history, 5 units of limit left and one open Offer", gotA)
 	}
 	if gotB.LastBuyPrice == nil || *gotB.LastBuyPrice != 171 || gotB.LastSellPrice == nil || *gotB.LastSellPrice != 191 ||
@@ -382,7 +385,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 		}
 	}
 	// A's open Offer is on an on-demand item and still reaches its own Quote.
-	if n := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 1 || n.RemainingSlots != 7 {
+	if n := mustQuote(t, a, proc.BaseURL, quoteNature, liveA); n.OpenOffers != 1 || n.RemainingSlots != 8 {
 		t.Errorf("A Nature rune = %+v, want its open Offer counted", n)
 	}
 	if n := mustQuote(t, b, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 0 || n.RemainingSlots != 8 {
@@ -432,7 +435,7 @@ func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
 
 	assertCapped("A holds Earth", mustQuote(t, a, proc.BaseURL, recEarth, quoteOpen))
 	assertAvailable("B departed Earth", mustQuote(t, b, proc.BaseURL, recEarth, quoteOpen))
-	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, quoteOpen))
+	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, strings.Replace(quoteOpen, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":892,"is_buy":true}]`), 1)))
 	assertAvailable("A has no Arrow", mustQuote(t, a, proc.BaseURL, recArrow, quoteOpen))
 }
 
@@ -454,7 +457,7 @@ func TestWebQuoteStatuses(t *testing.T) {
 		}
 	}
 	refused("unknown item", "/api/quote/999999?"+quoteOpen, http.StatusNotFound)
-	refused("unknown item, no capacity", "/api/quote/999999?horizon=480&gold=0&slots=0", http.StatusNotFound)
+	refused("unknown item, no capacity", "/api/quote/999999?active_offers=[]&horizon=480&gold=0&slots=0", http.StatusNotFound)
 	refused("unknown unsafe item", "/api/quote/9007199254740992?"+quoteOpen, http.StatusNotFound)
 	for name, path := range map[string]string{
 		"zero item":          "/api/quote/0?" + quoteOpen,
@@ -463,28 +466,28 @@ func TestWebQuoteStatuses(t *testing.T) {
 		"padded item":        "/api/quote/0561?" + quoteOpen,
 		"no query":           "/api/quote/561",
 		"missing horizon":    "/api/quote/561?gold=1&slots=1",
-		"missing gold":       "/api/quote/561?horizon=480&slots=1",
-		"missing slots":      "/api/quote/561?horizon=480&gold=1",
-		"repeated horizon":   "/api/quote/561?horizon=480&horizon=480&gold=1&slots=1",
-		"repeated gold":      "/api/quote/561?horizon=480&gold=1&gold=1&slots=1",
-		"repeated slots":     "/api/quote/561?horizon=480&gold=1&slots=1&slots=1",
+		"missing gold":       "/api/quote/561?active_offers=[]&horizon=480&slots=1",
+		"missing slots":      "/api/quote/561?active_offers=[]&horizon=480&gold=1",
+		"repeated horizon":   "/api/quote/561?active_offers=[]&horizon=480&active_offers=[]&horizon=480&gold=1&slots=1",
+		"repeated gold":      "/api/quote/561?active_offers=[]&horizon=480&gold=1&gold=1&slots=1",
+		"repeated slots":     "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=1&slots=1",
 		"unknown member":     "/api/quote/561?" + quoteOpen + "&user_id=" + recUserB,
-		"unconfigured tier":  "/api/quote/561?horizon=60&gold=1&slots=1",
-		"text horizon":       "/api/quote/561?horizon=long&gold=1&slots=1",
-		"fractional gold":    "/api/quote/561?horizon=480&gold=0.5&slots=1",
-		"exponent gold":      "/api/quote/561?horizon=480&gold=1e6&slots=1",
-		"negative gold":      "/api/quote/561?horizon=480&gold=-1&slots=1",
-		"unsafe gold":        "/api/quote/561?horizon=480&gold=9007199254740992&slots=1",
-		"negative slots":     "/api/quote/561?horizon=480&gold=1&slots=-1",
-		"nine slots":         "/api/quote/561?horizon=480&gold=1&slots=9",
-		"fractional slots":   "/api/quote/561?horizon=480&gold=1&slots=1.5",
-		"malformed escape":   "/api/quote/561?horizon=480&gold=1&slots=%zz",
-		"empty slots":        "/api/quote/561?horizon=480&gold=1&slots=",
-		"unknown and padded": "/api/quote/999999?horizon=480&gold=01&slots=1",
+		"unconfigured tier":  "/api/quote/561?active_offers=[]&horizon=60&gold=1&slots=1",
+		"text horizon":       "/api/quote/561?active_offers=[]&horizon=long&gold=1&slots=1",
+		"fractional gold":    "/api/quote/561?active_offers=[]&horizon=480&gold=0.5&slots=1",
+		"exponent gold":      "/api/quote/561?active_offers=[]&horizon=480&gold=1e6&slots=1",
+		"negative gold":      "/api/quote/561?active_offers=[]&horizon=480&gold=-1&slots=1",
+		"unsafe gold":        "/api/quote/561?active_offers=[]&horizon=480&gold=9007199254740992&slots=1",
+		"negative slots":     "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=-1",
+		"nine slots":         "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=9",
+		"fractional slots":   "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=1.5",
+		"malformed escape":   "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=%zz",
+		"empty slots":        "/api/quote/561?active_offers=[]&horizon=480&gold=1&slots=",
+		"unknown and padded": "/api/quote/999999?active_offers=[]&horizon=480&gold=01&slots=1",
 	} {
 		refused(name, path, http.StatusUnprocessableEntity)
 	}
-	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/quote/561?"+quoteOpen, strings.NewReader(`{"gold":1}`))
+	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/quote/561?"+quoteOpen, strings.NewReader(`{"active_offers":[],"gold":1}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.Do(req)
 	if err != nil {

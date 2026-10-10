@@ -75,6 +75,7 @@ public class EvidenceDeliveryTest
 	private final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
 	private final List<EvidenceDelivery.Status> statuses = new CopyOnWriteArrayList<>();
 	private int consumed;
+	private boolean immediateDelivery;
 	private SessionHarness h;
 	private Path root;
 	private OfferTracker tracker;
@@ -103,6 +104,57 @@ public class EvidenceDeliveryTest
 	{
 		delivery.shutdown();
 		h.close();
+	}
+
+	@Test
+	public void aNewFillDeliversPromptlyAndReportsAcceptedHistory() throws Exception
+	{
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		EvidenceDelivery.Status status = nextStatus();
+		assertEquals(Outcome.DELIVERED, status.outcome());
+		assertTrue(status.acceptedChanges());
+		assertTrue(queuedIds().isEmpty());
+		int calls = h.server.requests(PATH).size();
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		h.settle();
+		assertEquals("an unchanged read starts no delivery", calls, h.server.requests(PATH).size());
+	}
+
+	@Test
+	public void failedDeliveryRetriesPromptlyWithTheSameDurableEvidence() throws Exception
+	{
+		recordOffers(1);
+		Set<String> original = queuedIds();
+		h.server.script(PATH, new Reply(503, "{}"));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(original, queuedIds());
+		assertEquals(Duration.ofSeconds(2), scheduler.delays.get(scheduler.delays.size() - 1));
+		scheduler.fireLast();
+		EvidenceDelivery.Status retried = nextStatus();
+		assertEquals(Outcome.DELIVERED, retried.outcome());
+		assertTrue(retried.acceptedChanges());
+		assertTrue(queuedIds().isEmpty());
+		assertEquals(observationsText(h.server.requests(PATH).get(0)), observationsText(h.server.requests(PATH).get(1)));
+	}
+
+	@Test
+	public void promptRetriesAreBoundedAndLeaveEvidenceDurable() throws Exception
+	{
+		recordOffers(1);
+		Set<String> original = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(503, "{}"));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			scheduler.fireLast();
+			assertEquals(Outcome.RETRY, nextStatus().outcome());
+		}
+		int timers = scheduler.tasks.size();
+		h.settle();
+		assertEquals("initial attempt plus three prompt retries", 4, h.server.requests(PATH).size());
+		assertEquals("no further retry was scheduled", timers, scheduler.tasks.size());
+		assertEquals(original, queuedIds());
 	}
 
 	// --- bounded batches, game logout, logged out of the game -------------
@@ -902,7 +954,9 @@ public class EvidenceDeliveryTest
 		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
 		event.setSlot(slot);
 		event.setOffer(offer);
-		tracker.onGrandExchangeOfferChanged(event);
+		if (!immediateDelivery) tracker.setEvidenceDelivery(null);
+		try { tracker.onGrandExchangeOfferChanged(event); }
+		finally { tracker.setEvidenceDelivery(delivery); }
 	}
 
 	/** Account A's queue: u-1 on the first Linked device. */

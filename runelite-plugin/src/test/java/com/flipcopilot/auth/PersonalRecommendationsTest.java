@@ -70,6 +70,7 @@ public class PersonalRecommendationsTest
 	private final List<String> notices = new CopyOnWriteArrayList<>();
 	private final List<TransportException> refusals = new CopyOnWriteArrayList<>();
 	private long generation = 1;
+	private long liveRevision;
 	private int horizon = 240;
 
 	@Before
@@ -85,6 +86,12 @@ public class PersonalRecommendationsTest
 				public long generation()
 				{
 					return generation;
+				}
+
+				@Override
+				public long liveRevision()
+				{
+					return liveRevision;
 				}
 
 				@Override
@@ -128,14 +135,14 @@ public class PersonalRecommendationsTest
 	{
 		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
 
-		feed.poll(1_000_000, 3, Arrays.asList(561), Arrays.asList(554));
+		feed.poll(1_000_000, 3, Arrays.asList(561), java.util.List.of(new com.flipcopilot.api.ActiveOffer(2, 554, true)));
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
 		assertEquals("POST", seen.method);
 		assertEquals("Bearer bearer-1", seen.authorization);
 		assertNull(seen.cookie);
-		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"holding\":[554],"
+		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
 			+ "\"horizon_minutes\":240}"), new JsonParser().parse(seen.body));
 		assertEquals(42, applied.get(0).getRecommendationId());
 		assertEquals("a UUID", key(seen), UUID.fromString(key(seen)).toString());
@@ -167,7 +174,7 @@ public class PersonalRecommendationsTest
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
-		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"horizon_minutes\":30}"),
+		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"active_offers\":[],\"horizon_minutes\":30}"),
 			new JsonParser().parse(seen.body));
 		assertTrue(applied.get(0).getItems().isEmpty());
 		assertEquals(0, applied.get(0).getRemainingSlots());
@@ -484,6 +491,26 @@ public class PersonalRecommendationsTest
 		second.countDown();
 		pumpUntilQuiet();
 		assertTrue("a reply priced under another tier is dropped", applied.isEmpty());
+	}
+
+	@Test
+	public void aReplyAfterLiveStateOrAcceptedHistoryChangesIsDropped() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply held = new Reply(200, SET_JSON);
+		held.hold = hold;
+		h.server.script(RECOMMENDATIONS, held);
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		h.untilRequested(RECOMMENDATIONS, 1);
+		liveRevision++;
+		hold.countDown();
+		pumpUntilQuiet();
+		assertTrue("the old personal context cannot replace current advice", applied.isEmpty());
+
+		h.server.script(RECOMMENDATIONS, new Reply(200, EMPTY_SET_JSON));
+		feed.poll(5_000, 2, Collections.emptyList(), Collections.emptyList());
+		untilApplied(1);
+		assertEquals(43, applied.get(0).getRecommendationId());
 	}
 
 	@Test

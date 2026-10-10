@@ -36,7 +36,7 @@ import org.slf4j.LoggerFactory;
  * #PASS_BUDGET_MS}, each bounded by {@link Limits} and by {@link
  * #REQUEST_TIMEOUT_MS}. {@link #start()} runs a pass on every UTC
  * five-minute boundary (the Offer Tracker's cadence); the Offer Tracker
- * also starts one when an identity connects and on game logout. A pass
+ * also starts one after a durable Offer change, when an identity connects and on game logout. Failures retry at most three times after 2, 5 and 15 seconds (429 honors Retry-After), retaining the five-minute recovery cadence. A pass
  * stops at the first batch that is not completely resolved.
  *
  * <b>At least once.</b> Delivery never edits a queued event: a batch is a
@@ -145,6 +145,7 @@ public final class EvidenceDelivery
 		private final SessionAuthorization authorization;
 		private final int pending;
 		private final int unresolved;
+		private boolean acceptedChanges;
 
 		Status(Outcome outcome, SessionAuthorization authorization, int pending, int unresolved)
 		{
@@ -153,6 +154,8 @@ public final class EvidenceDelivery
 			this.pending = pending;
 			this.unresolved = unresolved;
 		}
+
+		public boolean acceptedChanges() { return acceptedChanges; }
 
 		public Outcome outcome()
 		{
@@ -197,6 +200,7 @@ public final class EvidenceDelivery
 		PartitionedOfferEvidence.Partition partition;
 		int batches;
 		boolean resolvedAny;
+		boolean acceptedChanges;
 
 		Pass(long deadlineMs, SessionAuthorization authorization)
 		{
@@ -227,6 +231,8 @@ public final class EvidenceDelivery
 	private Scheduler.Cancellable cadence;
 	private String rateLimitedIdentity;
 	private long notBeforeMs;
+	private int retryAttempts;
+	private Scheduler.Cancellable retry;
 
 	/**
 	 * @param root      the authenticated evidence root the Offer Tracker records under
@@ -257,7 +263,7 @@ public final class EvidenceDelivery
 	/** Starts a bounded pass now, or once the running one ends. Returns at once. */
 	public void deliver()
 	{
-		hop(this::startPass);
+		hop(() -> { retryAttempts = 0; cancelRetry(); startPass(); });
 	}
 
 	/** Stops the cadence and drops any reply still in flight. Queued events stay queued. */
@@ -265,6 +271,7 @@ public final class EvidenceDelivery
 	{
 		shutDown = true;
 		hop(() -> {
+			cancelRetry();
 			if (cadence != null)
 			{
 				cadence.cancel();
@@ -289,6 +296,8 @@ public final class EvidenceDelivery
 		long delay = CADENCE_MS - Math.floorMod(clock.millis(), CADENCE_MS);
 		cadence = scheduler.schedule(() -> hop(() -> {
 			cadence = null;
+			retryAttempts = 0;
+			cancelRetry();
 			startPass();
 			scheduleCadence();
 		}), Duration.ofMillis(delay));
@@ -305,6 +314,7 @@ public final class EvidenceDelivery
 			again = true;
 			return;
 		}
+		cancelRetry();
 		SessionAuthorization authorization = session.authorization();
 		if (authorization == null)
 		{
@@ -489,6 +499,7 @@ public final class EvidenceDelivery
 			if (reason == null)
 			{
 				remove.add(eventId);
+				pass.acceptedChanges = true;
 				continue;
 			}
 			keep.add(new OfferObservationOutbox.UnresolvedRecord(event, reason, now));
@@ -638,12 +649,31 @@ public final class EvidenceDelivery
 				}
 			}
 		}
-		publish(new Status(outcome, owner, pending, unresolved));
+		Status status = new Status(outcome, owner, pending, unresolved);
+		status.acceptedChanges = ended.acceptedChanges;
+		publish(status);
+		if (!shutDown && owner != null && (outcome == Outcome.RETRY || outcome == Outcome.TIMED_OUT || outcome == Outcome.PARTIAL || outcome == Outcome.RATE_LIMITED) && retryAttempts < 3)
+		{
+			long delay = outcome == Outcome.RATE_LIMITED ? Math.max(1000, notBeforeMs - clock.millis()) : new long[]{2000, 5000, 15000}[retryAttempts];
+			retryAttempts++;
+			SessionAuthorization expected = owner;
+			cancelRetry();
+			retry = scheduler.schedule(() -> hop(() -> {
+				retry = null;
+				if (session.isCurrent(expected)) startPass();
+			}), Duration.ofMillis(delay));
+		}
+		else if (outcome == Outcome.DELIVERED || outcome == Outcome.IDLE) retryAttempts = 0;
 		if (again)
 		{
 			again = false;
 			hop(this::startPass);
 		}
+	}
+
+	private void cancelRetry()
+	{
+		if (retry != null) { retry.cancel(); retry = null; }
 	}
 
 	private void cancelTimeout()

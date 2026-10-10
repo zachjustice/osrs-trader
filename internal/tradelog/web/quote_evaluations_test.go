@@ -13,7 +13,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -615,7 +617,7 @@ func receiveQuote(t *testing.T, ch chan *httptest.ResponseRecorder) *httptest.Re
 	}
 }
 
-const quoteCacheQuery = "horizon=30&gold=1000000000&slots=8"
+const quoteCacheQuery = "active_offers=[]&horizon=30&gold=1000000000&slots=8"
 
 // Eight cold Slots at once fit one Account's burst, and only two of their
 // evaluations ever run together.
@@ -664,9 +666,10 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	tokenA := issuePluginBearer(t, f.s, f.a, "recommendations:read")
 	tokenB := issuePluginBearer(t, f.s, f.b, "recommendations:read")
 
+	liveA := strings.Replace(quoteCacheQuery, "active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":2,"item_id":106,"is_buy":true}]`), 1)
 	var fromA, fromB []chan *httptest.ResponseRecorder
 	for range 5 {
-		fromA = append(fromA, quoteAsync(f.s, tokenA, recOutside, quoteCacheQuery))
+		fromA = append(fromA, quoteAsync(f.s, tokenA, recOutside, liveA))
 		fromB = append(fromB, quoteAsync(f.s, tokenB, recOutside, quoteCacheQuery))
 	}
 	g.awaitEntered(t, 1)
@@ -675,7 +678,7 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 
 	assertA := func(q quoteResponse) {
 		t.Helper()
-		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 7 || q.LastSellPrice == nil ||
+		if q.UserID != recOwnerA || q.OpenOffers != 1 || q.RemainingSlots != 8 || q.LastSellPrice == nil ||
 			*q.LastSellPrice != 2_250 || q.Qty == nil || *q.Qty != 0 || !q.LiveCapped || q.Rejected != nil {
 			t.Errorf("A = %+v, want its own open Offer, sale and no rejection", q)
 		}
@@ -693,7 +696,7 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	}
 	// Served again from the cache, B first this time: still each its own.
 	assertB(decodeQuote(t, getQuoteAsPlugin(f.s, tokenB, recOutside, quoteCacheQuery)))
-	assertA(decodeQuote(t, getQuoteAsPlugin(f.s, tokenA, recOutside, quoteCacheQuery)))
+	assertA(decodeQuote(t, getQuoteAsPlugin(f.s, tokenA, recOutside, liveA)))
 	if got := g.calls.Load(); got != 1 {
 		t.Errorf("evaluations = %d for ten concurrent and two later identical Quotes, want 1", got)
 	}

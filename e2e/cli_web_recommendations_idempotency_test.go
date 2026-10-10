@@ -21,7 +21,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
-	const body = `{"gold":1000000,"slots":4,"skip":[557,555],"holding":[892]}`
+	const body = `{"active_offers":[],"gold":1000000,"slots":4,"skip":[557,555],"holding":[892]}`
 	waitForSnapshot(t, a, proc.BaseURL, body)
 	key := newIdempotencyKey(t)
 	call := recommendationsCall{client: a, baseURL: proc.BaseURL, body: body, key: key}
@@ -65,7 +65,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		status, raw, _ := (recommendationsCall{client: a, baseURL: proc.BaseURL,
-			body: `{"gold":1,"slots":1}`, key: newIdempotencyKey(t)}).send(t)
+			body: `{"active_offers":[],"gold":1,"slots":1}`, key: newIdempotencyKey(t)}).send(t)
 		if status == http.StatusOK {
 			if fresh := decodeRecommendation(t, status, raw); fresh.RequestedAtMs <= got.RequestedAtMs {
 				t.Errorf("advanced process answered at %d, first request was at %d", fresh.RequestedAtMs, got.RequestedAtMs)
@@ -88,14 +88,14 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 
 	// A semantically identical encoding uses the same hash; each changed
 	// input and a changed Personal preferences version conflicts with the key.
-	call.body = ` { "slots":4, "holding":[892], "skip":[555,557], "gold":1000000, "horizon_minutes":480 } `
+	call.body = ` { "active_offers":[], "slots":4, "holding":[892], "skip":[555,557], "gold":1000000, "horizon_minutes":480 } `
 	assertReplay("normalized encoding")
 	for name, changed := range map[string]string{
-		"gold":    `{"gold":999999,"slots":4,"skip":[557,555],"holding":[892]}`,
-		"slots":   `{"gold":1000000,"slots":3,"skip":[557,555],"holding":[892]}`,
-		"skip":    `{"gold":1000000,"slots":4,"skip":[557],"holding":[892]}`,
-		"holding": `{"gold":1000000,"slots":4,"skip":[557,555]}`,
-		"horizon": `{"gold":1000000,"slots":4,"skip":[557,555],"holding":[892],"horizon_minutes":240}`,
+		"gold":    `{"active_offers":[],"gold":999999,"slots":4,"skip":[557,555],"holding":[892]}`,
+		"slots":   `{"active_offers":[],"gold":1000000,"slots":3,"skip":[557,555],"holding":[892]}`,
+		"skip":    `{"active_offers":[],"gold":1000000,"slots":4,"skip":[557],"holding":[892]}`,
+		"holding": `{"active_offers":[],"gold":1000000,"slots":4,"skip":[557,555]}`,
+		"horizon": `{"active_offers":[],"gold":1000000,"slots":4,"skip":[557,555],"holding":[892],"horizon_minutes":240}`,
 	} {
 		call.body = changed
 		status, raw, _ := call.send(t)
@@ -125,7 +125,7 @@ func TestWebConcurrentRecommendationKeyCommitsOneAnswer(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
-	waitForSnapshot(t, a, proc.BaseURL, `{"gold":1,"slots":1}`)
+	waitForSnapshot(t, a, proc.BaseURL, `{"active_offers":[],"gold":1,"slots":1}`)
 	token := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "recommendations:read"})
 	key := newIdempotencyKey(t)
 	const callers = 10
@@ -140,9 +140,9 @@ func TestWebConcurrentRecommendationKeyCommitsOneAnswer(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			body := `{"gold":1000000,"slots":4}`
+			body := `{"active_offers":[],"gold":1000000,"slots":4}`
 			if i == callers-1 {
-				body = `{"gold":5,"slots":4}`
+				body = `{"active_offers":[],"gold":5,"slots":4}`
 			}
 			<-start
 			answers[i].status, answers[i].raw, _ = (recommendationsCall{
@@ -186,14 +186,14 @@ func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
 	b := loggedInClient(t, proc, recEmailB)
-	waitForSnapshot(t, b, proc.BaseURL, `{"gold":1,"slots":1}`)
+	waitForSnapshot(t, b, proc.BaseURL, `{"active_offers":[],"gold":1,"slots":1}`)
 	otherBrowser := loggedInClient(t, proc, recEmailA)
 	token := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "recommendations:read"})
 	var first string
 	var firstKey string
 	for i := 0; i < 10; i++ {
 		key := newIdempotencyKey(t)
-		call := recommendationsCall{client: a, baseURL: proc.BaseURL, body: fmt.Sprintf(`{"gold":%d,"slots":1}`, i+1), key: key}
+		call := recommendationsCall{client: a, baseURL: proc.BaseURL, body: fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":1}`, i+1), key: key}
 		if i%3 == 1 {
 			call.client = otherBrowser
 		} else if i%3 == 2 {
@@ -208,7 +208,7 @@ func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.
 		}
 	}
 	before, suggestions := countRecommendationRows(t, w)
-	limited := recommendationsCall{client: otherBrowser, baseURL: proc.BaseURL, body: `{"gold":100,"slots":1}`, key: newIdempotencyKey(t)}
+	limited := recommendationsCall{client: otherBrowser, baseURL: proc.BaseURL, body: `{"active_offers":[],"gold":100,"slots":1}`, key: newIdempotencyKey(t)}
 	status, raw, headers := limited.send(t)
 	if status != http.StatusTooManyRequests || !strings.Contains(raw, `"code":"rate_limited"`) || headers.Get("Cache-Control") != "no-store" {
 		t.Fatalf("A past burst = %d %s, headers %v; want 429", status, raw, headers)
@@ -220,11 +220,11 @@ func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.
 	if recs, sugs := countRecommendationRows(t, w); recs != before || sugs != suggestions {
 		t.Errorf("429 saved rows: %d Recommendations, %d Suggestions", recs-before, sugs-suggestions)
 	}
-	retry := recommendationsCall{baseURL: proc.BaseURL, bearer: token, body: `{"gold":1,"slots":1}`, key: firstKey}
+	retry := recommendationsCall{baseURL: proc.BaseURL, bearer: token, body: `{"active_offers":[],"gold":1,"slots":1}`, key: firstKey}
 	if status, raw, _ := retry.send(t); status != http.StatusOK || raw != first {
 		t.Errorf("saved retry while limited = %d %s, want %s", status, raw, first)
 	}
-	if status, raw, _ := (recommendationsCall{client: b, baseURL: proc.BaseURL, body: `{"gold":2,"slots":1}`, key: newIdempotencyKey(t)}).send(t); status != http.StatusOK {
+	if status, raw, _ := (recommendationsCall{client: b, baseURL: proc.BaseURL, body: `{"active_offers":[],"gold":2,"slots":1}`, key: newIdempotencyKey(t)}).send(t); status != http.StatusOK {
 		t.Errorf("B while A limited = %d %s", status, raw)
 	}
 	time.Sleep(time.Duration(seconds) * time.Second)

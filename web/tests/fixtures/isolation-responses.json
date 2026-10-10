@@ -378,6 +378,7 @@
     "status": 200,
     "body": {
       "buy": 5,
+      "capacity_reasons": [],
       "e_profit": 38773.24362599046,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -404,6 +405,7 @@
     "status": 200,
     "body": {
       "buy": 5,
+      "capacity_reasons": [],
       "e_profit": 33334.0904053988,
       "full_qty": 49355,
       "insta_buy": 6,

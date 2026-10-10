@@ -233,7 +233,7 @@ func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartWeb(t, map[string]string{"FLIP_API_BASE": wiki.BaseURL()})
 	client := loggedInClient(t, proc, prefsEmailA)
-	waitForSnapshot(t, client, proc.BaseURL, `{"gold":0,"slots":0}`)
+	waitForSnapshot(t, client, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":0}`)
 	before := wiki.Requests()
 	marketBefore, err := os.Stat(w.DBPath())
 	if err != nil {

@@ -466,7 +466,7 @@ public class FlipApiClient
 	 * does not list, and 503 UNAVAILABLE is no usable Snapshot or an item
 	 * whose history cannot be fetched right now.
 	 */
-	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots,
+	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, java.util.Collection<ActiveOffer> activeOffers,
 		PersonalQuoteCallback callback)
 	{
 		if (itemId < 1 || horizonMinutes < 1 || gold < 0 || gold > RecommendationRequest.MAX_GOLD
@@ -475,7 +475,7 @@ public class FlipApiClient
 			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
 		}
 		callAuthenticated(credential,
-			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots, null,
+			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots + "&active_offers=" + java.net.URLEncoder.encode(gson.toJson(ActiveOffer.snapshot(activeOffers)), java.nio.charset.StandardCharsets.UTF_8), null,
 			Collections.emptyMap(), body -> parsePersonalQuote(itemId, body), callback::onSuccess, callback::onFailure);
 	}
 
@@ -1027,6 +1027,12 @@ public class FlipApiClient
 			}
 		}
 		requireBoolean(quote, "live_capped");
+		JsonElement reasons = quote.get("capacity_reasons");
+		if (reasons == null || !reasons.isJsonArray()) throw malformed("Invalid capacity_reasons");
+		for (JsonElement reason : reasons.getAsJsonArray())
+		{
+			if (!reason.isJsonPrimitive() || !reason.getAsJsonPrimitive().isString()) throw malformed("Invalid capacity reason");
+		}
 		requireNullableString(quote, "rejected");
 		requireNullableInt(quote, "insta_buy");
 		requireNullableInt(quote, "insta_sell");

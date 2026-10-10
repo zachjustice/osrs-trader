@@ -410,6 +410,20 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void completeActiveSnapshotCountsBuysAndSellsButOmitsUncollectedTerminals()
+	{
+		GrandExchangeOffer[] offers = slotsOf(
+			GrandExchangeOfferState.BUYING, GrandExchangeOfferState.SELLING,
+			GrandExchangeOfferState.BOUGHT, GrandExchangeOfferState.SOLD,
+			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL,
+			GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY);
+		assertEquals(List.of(new com.flipcopilot.api.ActiveOffer(0, 1, true), new com.flipcopilot.api.ActiveOffer(1, 1, false)),
+			FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, offers));
+		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGIN_SCREEN, offers));
+		assertNull(FlipCopilotPlugin.activeOffersFor(GameState.LOGGED_IN, new GrandExchangeOffer[8]));
+	}
+
+	@Test
 	public void countsEveryEmptySlotFromZeroToEight()
 	{
 		for (int occupied = 0; occupied <= 8; occupied++)

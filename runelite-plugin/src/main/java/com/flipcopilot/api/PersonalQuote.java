@@ -67,6 +67,10 @@ public class PersonalQuote
 	@Nullable
 	private String rejected;
 
+	@SerializedName("capacity_reasons")
+	private java.util.List<String> capacityReasons;
+	public java.util.List<String> getCapacityReasons() { return capacityReasons; }
+
 	@SerializedName("insta_buy")
 	@Nullable
 	private Integer instaBuy;
@@ -104,7 +108,7 @@ public class PersonalQuote
 	{
 		return userId != null && scoreGeneratedAtMs != null && itemId > 0 && name != null
 			&& liveCapped != null && remainingGold != null && remainingSlots != null
-			&& openOffers != null && remainingBuyLimit != null;
+			&& openOffers != null && remainingBuyLimit != null && capacityReasons != null;
 	}
 
 	public String getUserId()

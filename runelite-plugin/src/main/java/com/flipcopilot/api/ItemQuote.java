@@ -46,6 +46,9 @@ public class ItemQuote
 	@Nullable
 	private String rejected;
 
+	private transient java.util.List<String> capacityReasons = java.util.Collections.emptyList();
+	public java.util.List<String> getCapacityReasons() { return capacityReasons; }
+
 	// Same meaning as ShortlistItem's own fields of the same names -- see
 	// that class's field comments.
 	@SerializedName("insta_buy")
@@ -100,6 +103,7 @@ public class ItemQuote
 		copy.eProfit = quote.getEProfit();
 		copy.score = quote.getScore();
 		copy.rejected = quote.getRejected();
+		copy.capacityReasons = quote.getCapacityReasons();
 		copy.instaBuy = quote.getInstaBuy();
 		copy.instaSell = quote.getInstaSell();
 		copy.lastBuyPrice = quote.getLastBuyPrice();

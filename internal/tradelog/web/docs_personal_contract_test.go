@@ -185,12 +185,12 @@ func TestPersonalRequestsAreDocumentedAsStrict(t *testing.T) {
 	var names []string
 	for name, param := range got {
 		names = append(names, name)
-		if param["type"] != "integer" || param["required"] != true {
+		if name != "query:active_offers" && param["type"] != "integer" || param["required"] != true {
 			t.Errorf("Quote parameter %s = %v, want a required integer", name, param)
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"path:item_id", "query:gold", "query:horizon", "query:slots"}; !slices.Equal(names, want) {
+	if want := []string{"path:item_id", "query:active_offers", "query:gold", "query:horizon", "query:slots"}; !slices.Equal(names, want) {
 		t.Errorf("Quote parameters = %v, want exactly %v (no defaults, no optional member)", names, want)
 	}
 	if _, hasBody := quote["consumes"]; hasBody {
@@ -223,7 +223,7 @@ func TestPersonalRequestsAreDocumentedAsStrict(t *testing.T) {
 			t.Errorf("RecommendationRequestDoc.%s = %v, want an array of integers", member, prop)
 		}
 	}
-	if required := schemaRequired(recommendation); !slices.Equal(required, []string{"gold", "slots"}) {
+	if required := schemaRequired(recommendation); !slices.Equal(required, []string{"active_offers", "gold", "slots"}) {
 		t.Errorf("RecommendationRequestDoc required = %v, want gold and slots only", required)
 	}
 }

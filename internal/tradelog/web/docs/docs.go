@@ -2305,7 +2305,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. A Quote for an item the Snapshot does not hold spends the Account's Quote allowance -- 30 per minute with burst 10, shared by its Browser and Plugin sessions -- whether it is answered from the on-demand cache or evaluated; exhaustion returns 429 with Retry-After. On-demand results are cached until the next scheduler tick and shared by every Account (they hold market facts only; every personal value is applied per request), identical concurrent requests share one evaluation, and at most two evaluations run at once on the server. A Snapshot hit spends no allowance. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences and fixed buy limit are checked in Prefilter order (blacklist, limit, members, hourly prefilter gates, min_net_margin), followed by evaluator checks including min_profit: rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. A held item or an item in a current non-departed open Offer has zero order capacity, while a departed Offer no longer blocks capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining buy limit, or an excluded held/open item), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, gold, slots, buy_limit_estimate, min_profit. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2339,6 +2339,13 @@ const docTemplate = `{
                         "type": "integer",
                         "description": "Free Slots, 0 through 8",
                         "name": "slots",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "URL-encoded complete active Offer JSON array; [] for none",
+                        "name": "active_offers",
                         "in": "query",
                         "required": true
                     }
@@ -2411,7 +2418,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold echoes validated spendable gold. remaining_slots is the requested net-free Slots capped to eight minus the number of occupied physical Slots; a plausible claim is used as sent. Current non-departed open Offers and acquired inventory from counted Offers are excluded alongside skip and request holding ids; departed historical Offers still contribute fills and prices. The Account's trailing four-hour buys reduce remaining_buy_limit and cap each quantity before ranking, with profit and score recomputed. open_offers counts current non-departed Offers, and last_buy_price and last_sell_price come from this Account's Offer history. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3526,10 +3533,18 @@ const docTemplate = `{
         "web.RecommendationRequestDoc": {
             "type": "object",
             "required": [
+                "active_offers",
                 "gold",
                 "slots"
             ],
             "properties": {
+                "active_offers": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "$ref": "#/definitions/web.activeOffer"
+                    }
+                },
                 "gold": {
                     "type": "integer",
                     "maximum": 9007199254740991,
@@ -3872,6 +3887,28 @@ const docTemplate = `{
                 }
             }
         },
+        "web.activeOffer": {
+            "type": "object",
+            "required": [
+                "is_buy",
+                "item_id",
+                "slot"
+            ],
+            "properties": {
+                "is_buy": {
+                    "type": "boolean"
+                },
+                "item_id": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "slot": {
+                    "type": "integer",
+                    "maximum": 7,
+                    "minimum": 0
+                }
+            }
+        },
         "web.authorizationDecisionRequestDoc": {
             "type": "object",
             "properties": {
@@ -4049,6 +4086,7 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "buy",
+                "capacity_reasons",
                 "e_profit",
                 "full_qty",
                 "insta_buy",
@@ -4074,6 +4112,12 @@ const docTemplate = `{
                 "buy": {
                     "type": "integer",
                     "x-nullable": true
+                },
+                "capacity_reasons": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "e_profit": {
                     "type": "number",

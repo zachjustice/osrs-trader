@@ -31,6 +31,7 @@ function api(page, decision = fixtures.decision_recorded) {
 async function runIt(page) {
   await page.goto('/')
   await page.getByLabel('Spendable gold').fill('10000000')
+  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill('8')
   await page.getByRole('button', { name: 'Get Recommendations' }).click()
   await expect(card(page)).toBeVisible()

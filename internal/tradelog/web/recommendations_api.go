@@ -31,10 +31,10 @@ package web
 // new-request work, so concurrent duplicates across processes replay without
 // inspecting a snapshot or spending allowance.
 //
-// Issue #160 applies the Account's recent buys, acquired inventory, current
-// open Offers and occupied Slots before allocation, then reports its own last
-// prices on the returned Suggestions. A detached Offer still contributes
-// history but does not occupy a Slot or count as open.
+// Personal advice trusts the client's spendable gold, free Slots and complete
+// active Offer snapshot. Shared monotonic, deduplicated history supplies unsold
+// holdings, the trailing-four-hour buy-limit estimate and this Account's prices.
+// Neither journal occupancy nor stale open states can override live input.
 
 import (
 	"context"
@@ -44,7 +44,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"slices"
 	"sync"
@@ -71,7 +70,7 @@ const (
 )
 
 const recommendationsBodyMalformedDetail = "Body must be exactly one JSON object with gold and slots, " +
-	"optionally skip, holding and horizon_minutes, and no other fields."
+	"required active_offers, optionally skip, holding and horizon_minutes, and no other fields."
 
 // idempotencyKeyHeader names the one request header that identifies a
 // logical request (issue #159).
@@ -84,6 +83,7 @@ type recommendationRequest struct {
 	// skip and holding are the request's id sets, ascending; an omitted
 	// array is empty.
 	skip, holding []int64
+	activeOffers  []activeOffer
 	// exclude is skip and holding merged.
 	exclude map[int64]struct{}
 	// horizon is the requested tier, or nil for the saved default.
@@ -127,7 +127,7 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold echoes validated spendable gold. remaining_slots is the requested net-free Slots capped to eight minus the number of occupied physical Slots; a plausible claim is used as sent. Current non-departed open Offers and acquired inventory from counted Offers are excluded alongside skip and request holding ids; departed historical Offers still contribute fills and prices. The Account's trailing four-hour buys reduce remaining_buy_limit and cap each quantity before ranking, with profit and score recomputed. open_offers counts current non-departed Offers, and last_buy_price and last_sell_price come from this Account's Offer history. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -245,12 +245,11 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)
 		}
-		occupants, err := offers.SlotOccupants()
+		portfolio, err := personalContext(offers, all, req.activeOffers, requestedAtMs)
 		if err != nil {
-			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Slot occupancy: %w", err)
+			return journal.ServedRecommendationDraft{}, err
 		}
-		portfolio := recommendationPortfolio(all, occupants, requestedAtMs)
-		slots := compatibleFreeSlots(req.slots, portfolio.occupied)
+		slots := req.slots
 		exclude := make(map[int64]struct{}, len(req.exclude)+len(portfolio.holding)+len(portfolio.openItems))
 		for id := range req.exclude {
 			exclude[id] = struct{}{}
@@ -288,7 +287,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 				// Served rows are their own stratum (issue #165), whatever
 				// Config.Semantics the legacy scheduler stamps.
 				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: journal.SemanticsServedRecommendation,
-				Config: appliedConfig(tierCfg, stored.Preferences, appliedReq), PreferencesVersion: &version,
+				Config: appliedPersonalConfig(tierCfg, stored.Preferences, appliedReq, portfolio), PreferencesVersion: &version,
 			},
 			Suggestions: suggestionRows(picks),
 			Render: func(recommendationID int64) ([]byte, error) {
@@ -330,24 +329,26 @@ func idempotencyKey(r *http.Request) (string, bool) {
 // Personal preferences version they were applied with. The decoded values,
 // not the bytes, are hashed, so member order, whitespace and number
 // spelling cannot change it; skip and holding are hashed as ascending sets,
-// an omitted array as an empty one, and the Horizon as the tier actually
+// an omitted optional set as an empty one, active Offers by ascending Slot,
+// and the Horizon as the tier actually
 // resolved, so an omitted horizon_minutes and the saved default spelled out
 // are one request under one preferences version. Any change to gold, Slots,
-// either exclusion set, the Horizon or the version is a different request.
+// active Offers, either exclusion set, the Horizon or the version is a different request.
 // The format tag lets a later encoding change never collide with this one.
 func recommendationRequestHash(req recommendationRequest, tier int, preferencesVersion int64) string {
 	canonical, err := json.Marshal(struct {
-		Format             string  `json:"format"`
-		Gold               int64   `json:"gold"`
-		Slots              int     `json:"slots"`
-		Skip               []int64 `json:"skip"`
-		Holding            []int64 `json:"holding"`
-		HorizonMinutes     int     `json:"horizon_minutes"`
-		PreferencesVersion int64   `json:"preferences_version"`
+		Format             string        `json:"format"`
+		Gold               int64         `json:"gold"`
+		Slots              int           `json:"slots"`
+		Skip               []int64       `json:"skip"`
+		ActiveOffers       []activeOffer `json:"active_offers"`
+		Holding            []int64       `json:"holding"`
+		HorizonMinutes     int           `json:"horizon_minutes"`
+		PreferencesVersion int64         `json:"preferences_version"`
 	}{
-		Format: "recommendation-request/v1",
+		Format: "recommendation-request/v2",
 		Gold:   req.gold, Slots: req.slots,
-		Skip: sortedIDs(req.skip), Holding: sortedIDs(req.holding),
+		Skip: sortedIDs(req.skip), ActiveOffers: req.activeOffers, Holding: sortedIDs(req.holding),
 		HorizonMinutes: tier, PreferencesVersion: preferencesVersion,
 	})
 	if err != nil {
@@ -458,9 +459,9 @@ func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest
 	if !singleJSONValue(body) {
 		return req, recommendationsBodyMalformedDetail, false
 	}
-	var rawGold, rawSlots, rawSkip, rawHolding, rawHorizon json.RawMessage
+	var rawGold, rawSlots, rawSkip, rawHolding, rawActive, rawHorizon json.RawMessage
 	if err := decodeClosedObject(body, map[string]*json.RawMessage{
-		"gold": &rawGold, "slots": &rawSlots, "skip": &rawSkip, "holding": &rawHolding, "horizon_minutes": &rawHorizon,
+		"gold": &rawGold, "slots": &rawSlots, "skip": &rawSkip, "active_offers": &rawActive, "holding": &rawHolding, "horizon_minutes": &rawHorizon,
 	}); err != nil {
 		return req, recommendationsBodyMalformedDetail, false
 	}
@@ -475,25 +476,28 @@ func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest
 	}
 	req.gold, req.slots = gold, int(slots)
 
+	req.activeOffers, ok = parseActiveOffers(rawActive)
+	if !ok {
+		return req, activeOffersDetail, false
+	}
 	req.exclude = map[int64]struct{}{}
-	for _, field := range []struct {
-		name string
-		raw  json.RawMessage
-	}{{"skip", rawSkip}, {"holding", rawHolding}} {
-		if field.raw == nil {
-			continue
-		}
-		ids, ok := parseItemIDSet(field.raw)
+	if rawSkip != nil {
+		req.skip, ok = parseItemIDSet(rawSkip)
 		if !ok {
-			return req, field.name + " must be an array of at most 1000 distinct positive integer item ids.", false
+			return req, "skip must be an array of at most 1000 distinct positive integer item ids.", false
 		}
-		for _, id := range ids {
+		for _, id := range req.skip {
 			req.exclude[id] = struct{}{}
 		}
-		if field.name == "skip" {
-			req.skip = ids
-		} else {
-			req.holding = ids
+	}
+
+	if rawHolding != nil {
+		req.holding, ok = parseItemIDSet(rawHolding)
+		if !ok {
+			return req, "holding must be an array of at most 1000 distinct positive integer item ids.", false
+		}
+		for _, id := range req.holding {
+			req.exclude[id] = struct{}{}
 		}
 	}
 
@@ -561,63 +565,31 @@ func recommendationItems(picks []evaluate.Pick, offers *journal.Offers, recentBu
 	return items, nil
 }
 
+// personalContext reads only the caller's reconciled, counted history. Open
+// Offers and spendable resources come exclusively from the complete live request.
 type recommendationPortfolioState struct {
 	recentBuys map[int64]int64
-	holding    map[int64]struct{}
+	holding    map[int64]int64
 	openItems  map[int64]struct{}
 	openOffers int
-	occupied   int
 }
 
-// recommendationPortfolio derives live facts only from counted Offers. A
-// Departure removes an open Offer from the current set and frees its Slot,
-// but its acquired units remain in inventory and its recent fills still
-// consume the buy limit. Occupancy counts physical Slots, not Offer rows:
-// missing Departure evidence can leave multiple rows in one Slot.
-func recommendationPortfolio(all []journal.Offer, occupants [][]journal.Offer, nowMs int64) recommendationPortfolioState {
-	p := recommendationPortfolioState{
-		recentBuys: map[int64]int64{}, holding: map[int64]struct{}{}, openItems: map[int64]struct{}{},
+func personalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, nowMs int64) (recommendationPortfolioState, error) {
+	held, err := offers.HoldingQuantities()
+	if err != nil {
+		return recommendationPortfolioState{}, err
 	}
-	for _, slot := range occupants {
-		if len(slot) != 0 {
-			p.occupied++
-		}
+	p := recommendationPortfolioState{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active)}
+	for _, o := range active {
+		p.openItems[o.ItemID] = struct{}{}
 	}
-	balance := map[int64]*big.Int{}
 	sinceMs := nowMs - int64(evaluate.BuyLimitWindowHours*60*60*1000)
 	for _, o := range all {
-		if o.QtyFilled > 0 {
-			b := balance[o.ItemID]
-			if b == nil {
-				b = new(big.Int)
-				balance[o.ItemID] = b
-			}
-			qty := big.NewInt(o.QtyFilled)
-			if o.IsBuy {
-				b.Add(b, qty)
-			} else {
-				b.Sub(b, qty)
-			}
-			if o.IsBuy && offerEffectiveAtMs(o) >= sinceMs {
-				previous := p.recentBuys[o.ItemID]
-				if o.QtyFilled >= journal.MaxSafeInteger-previous {
-					p.recentBuys[o.ItemID] = journal.MaxSafeInteger
-				} else {
-					p.recentBuys[o.ItemID] = previous + o.QtyFilled
-				}
-			}
-		}
-		if !o.Departed && (o.State == "BUYING" || o.State == "SELLING") {
-			p.openOffers++
-			p.openItems[o.ItemID] = struct{}{}
+		if o.IsBuy && o.QtyFilled > 0 && offerEffectiveAtMs(o) >= sinceMs {
+			p.recentBuys[o.ItemID] = min(journal.MaxSafeInteger, p.recentBuys[o.ItemID]+o.QtyFilled)
 		}
 	}
-	for id, qty := range balance {
-		if qty.Sign() > 0 {
-			p.holding[id] = struct{}{}
-		}
-	}
-	return p
+	return p, nil
 }
 
 func offerEffectiveAtMs(o journal.Offer) int64 {
@@ -630,17 +602,13 @@ func offerEffectiveAtMs(o journal.Offer) int64 {
 	return 0
 }
 
-// compatibleFreeSlots trusts a plausible claim because slots is already
-// net of occupancy; it only caps a claim that exceeds known free capacity.
-func compatibleFreeSlots(claim, occupied int) int {
-	capacity := maxFreeSlots - occupied
-	if capacity < 0 {
-		capacity = 0
+func appliedPersonalConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest, portfolio recommendationPortfolioState) map[string]any {
+	out := appliedConfig(tierCfg, p, req)
+	out["personal_context"] = map[string]any{
+		"active_offers": req.activeOffers, "holding_quantities": portfolio.holding,
+		"recent_buys_estimate": portfolio.recentBuys, "skip": sortedIDs(req.skip), "holding_exclusions": sortedIDs(req.holding),
 	}
-	if claim < 0 {
-		return 0
-	}
-	return min(claim, capacity)
+	return out
 }
 
 // suggestionRows are the saved Suggestions: exactly the returned picks, at

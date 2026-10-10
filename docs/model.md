@@ -88,8 +88,8 @@ sizing, or allocation reads falls into one of four classes:
 | `blacklist_ids` | prefilter `blacklist` check | Personal preference |
 | `min_net_margin` | prefilter per-hour gate inside the persistence count (`min_net_margin` check) | Personal preference |
 | `min_profit_per_slot` | `Evaluate`'s `min_profit` check, and the same check rerun by `CapQuoteToBudget` after a cap | Personal preference |
-| `available_gold`, net-free `n_slots`, occupied Slots, current open Offers, recent buys (4-hour buy-limit window) | `Snapshot.Recommend`, `AllocateLive`, `CapQuoteToBudget` | live Portfolio input |
-| acquired holdings and request `holding` ids | new-buy exclusion in `Snapshot.Recommend` | live Portfolio input |
+| `available_gold`, net-free `n_slots`, client active Offers, recent buys (4-hour buy-limit window) | `Snapshot.Recommend`, `AllocateLive`, `CapQuoteToBudget` | live Portfolio input |
+| reconciled unsold purchases and manual request `holding` exclusions | new-buy exclusion in `Snapshot.Recommend` | live Portfolio input |
 | configured `holdings` | sell advice (`AdviseHolding`) | live Portfolio input |
 
 `user_agent`, `db_path`, `journal_path`, and the cache and concurrency
@@ -149,11 +149,48 @@ capped to the operator's available gold and then ranked by its re-derived
 score; rows do not spend one another's capital or slots. This deliberately
 shows alternatives as though each were the only trade.
 
-Live recommendations are different. They start with actual remaining gold,
-slots, and rolling buy-limit capacity from open/recent offers, then walk the
-ranking while deducting committed capital and slots. The plugin may also omit
-held or skipped items. See
-[ADR-0009](adr/0009-separate-browse-and-live-allocation.md).
+Personal Plugin recommendations and quotes use the same live context. The
+Plugin supplies spendable gold, free Slots, and a complete `active_offers`
+snapshot with one entry per active buy or sell Slot (`slot`, `item_id`,
+`is_buy`). An explicit empty array means none; missing or malformed state is
+invalid. The Plugin waits for a complete GE and inventory read after login.
+Terminal or cancelled Offers awaiting collection occupy Slots but are inactive.
+Gold and free Slots are used directly, without journal occupancy or commitment
+caps. Two Offers for one item count twice and exclude that item once.
+
+Unsold tracked purchases come from this Account's shared, monotonic Offer
+history and trusted cumulative fill observations. Paired UUIDs refer to one
+physical Offer. Progress is counted once, and sales consume purchases already
+observed; unrelated earlier sales do not cancel later purchases. Collection,
+banking, cancellation with fills, logout, and omission from one device's files
+do not erase units. The remaining buy limit is still the server's trailing
+four-hour purchase **estimate**. Last prices still come from recorded history.
+Activity never recorded or delivered cannot be reconstructed, and clocks on
+separate devices do not guarantee perfect event timing.
+
+The Plugin durably queues observations before requesting timely delivery.
+Failed delivery retains evidence and retries after 2, 5 and 15 seconds, honoring
+Retry-After and Account/device isolation; the five-minute cadence remains a
+recovery path. Accepted evidence refreshes advice and invalidates cached and
+in-flight quotes. Live state and accepted-history revisions also guard replies.
+A new device uses the server's shared history without the old device's files.
+
+Recommendations exclude held and active items, then jointly allocate gold and
+Slots. Quotes retain the market proposal and prices but set new-buy capacity to
+zero for those items. Quote `capacity_reasons` distinguishes `held_item`,
+`open_offer`, `gold`, `slots`, `buy_limit_estimate`, and `min_profit` from the
+market/profile `rejected` check. A null plan means no market proposal; a
+non-null `full_qty` with zero `qty` means a proposal with zero personal capacity.
+Manual `skip` and `holding` request sets remain additional exclusions; `holding`
+is never an authoritative inventory snapshot and the Plugin no longer sends it.
+
+Served Recommendations save the applied preferences/configuration and effective
+personal context (live Offers, holdings quantities, recent-buy estimates, and
+manual exclusions) as JSON metadata. Historical readers accept absent metadata;
+no table or schema-version change is needed. The idempotency hash includes all
+normalized client inputs, including the active Offer snapshot, but excludes
+server history. An identical retry replays the original stored response bytes
+when history advances. See [ADR-0009](adr/0009-separate-browse-and-live-allocation.md).
 
 ## Feedback and replay
 

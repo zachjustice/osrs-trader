@@ -40,6 +40,7 @@ async function open(page) {
 async function fill(page, { item = '555', gold = '10000000', slots = '8' } = {}) {
   await page.getByLabel('Quote item id').fill(item)
   await page.getByLabel('Quote gold').fill(gold)
+  await page.getByLabel('Quote live Offers').fill('[]')
   await page.getByLabel('Quote Slots').fill(slots)
 }
 
@@ -51,7 +52,7 @@ test('an admitted item renders every plan field and the Account\'s last prices',
   await submit(page).click()
   const q = fixtures.quote_admitted.body
   await expect(result(page).getByRole('heading', { name: new RegExp(q.name) })).toBeFocused()
-  expect(quotes()).toEqual([{ path: `/api/quote/${q.item_id}`, search: `?horizon=${fixtures.preferences.body.default_horizon_minutes}&gold=10000000&slots=8`, method: 'GET' }])
+  expect(quotes()).toEqual([{ path: `/api/quote/${q.item_id}`, search: `?horizon=${fixtures.preferences.body.default_horizon_minutes}&gold=10000000&slots=8&active_offers=%5B%5D`, method: 'GET' }])
 
   const r = result(page)
   await expect(fact(r, 'Passive buy')).toHaveText(gp(q.buy))
@@ -164,6 +165,7 @@ test('a Quote leaves the displayed run and sends no recommendation or Decision r
   const { sent } = api(page)
   await page.goto('/')
   await page.getByLabel('Spendable gold').fill('10000000')
+  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill('8')
   await page.getByRole('button', { name: 'Get Recommendations' }).click()
   const cards = page.locator('article.suggestion')
@@ -247,7 +249,7 @@ test('Enter submits, the form is keyboard reachable, and the Horizon chosen is t
   await page.getByLabel('Quote Horizon').selectOption(String(other))
   await page.getByLabel('Quote Slots').press('Enter')
   await expect(result(page)).toBeVisible()
-  expect(quotes()[0].search).toBe(`?horizon=${other}&gold=10000000&slots=8`)
+  expect(quotes()[0].search).toBe(`?horizon=${other}&gold=10000000&slots=8&active_offers=%5B%5D`)
   await page.getByLabel('Quote item id').focus()
   await page.keyboard.press('Tab')
   await expect(page.getByLabel('Quote gold')).toBeFocused()
@@ -263,6 +265,7 @@ test('a changed input discards a reply still on its way', async ({ page }) => {
   await submit(page).click()
   await expect(submit(page)).toBeDisabled()
   await page.getByLabel('Quote gold').fill('5')
+  await page.getByLabel('Quote live Offers').fill('[]')
   await expect(submit(page)).toBeEnabled()
   release()
   await page.waitForTimeout(100)

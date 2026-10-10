@@ -40,6 +40,7 @@ function api(page, answers = {}) {
 
 async function fill(page, { gold = '10000000', slots = '8', skip = '', holding = '' } = {}) {
   await page.getByLabel('Spendable gold').fill(gold)
+  await page.getByLabel('Active Offers').fill('[]')
   await page.getByLabel('Free Slots').fill(slots)
   await page.getByLabel('Skip item ids (optional)').fill(skip)
   await page.getByLabel('Holding item ids (optional)').fill(holding)
@@ -108,7 +109,7 @@ test('each deliberate submit sends one request with a new key and renders every 
   expect(sent).toHaveLength(1)
   expect(sent[0].method).toBe('POST')
   expect(sent[0].key).toMatch(uuid)
-  expect(JSON.parse(sent[0].body)).toEqual({ gold: 10000000, slots: 8, skip: [4151, 2], holding: [561], horizon_minutes: preferences.default_horizon_minutes })
+  expect(JSON.parse(sent[0].body)).toEqual({ gold: 10000000, slots: 8, active_offers: [], skip: [4151, 2], holding: [561], horizon_minutes: preferences.default_horizon_minutes })
 
   const result = outcome(page)
   await expect(fact(result, 'Scored at').locator('time')).toHaveAttribute('datetime', new Date(run.score_generated_at_ms).toISOString())
@@ -253,6 +254,8 @@ test('editing an in-flight request invalidates its reply and lets a new request 
   await expect(page.getByRole('button', { name: 'Requesting…' })).toBeDisabled()
 
   await page.getByLabel('Spendable gold').fill('5000000')
+
+  await page.getByLabel('Active Offers').fill('[]')
   await expect(submit(page)).toBeEnabled()
   await expect(outcome(page)).toHaveCount(0)
   await submit(page).click()
@@ -386,9 +389,12 @@ test('the workspace works from the keyboard', async ({ page }) => {
   await page.keyboard.type('5000000')
   await page.keyboard.press('Tab')
   await page.keyboard.type('3')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('[]')
+  await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
   await expect(outcome(page).getByRole('heading', { name: `Recommendation ${run.recommendation_id}` })).toBeFocused()
-  expect(JSON.parse(sent[0].body)).toEqual({ gold: 5000000, slots: 3, horizon_minutes: preferences.default_horizon_minutes })
+  expect(JSON.parse(sent[0].body)).toEqual({ gold: 5000000, slots: 3, active_offers: [], horizon_minutes: preferences.default_horizon_minutes })
 })
 
 test('preferences that cannot be loaded offer a retry and send no run', async ({ page, apiRequests }) => {

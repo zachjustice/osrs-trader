@@ -333,7 +333,7 @@ func TestWebRecommendationsRejectIncompleteMarketPass(t *testing.T) {
 	fw.FailTimeseries(recWater, "5m") // Water is admitted by the global prefilter.
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
-	const body = `{"gold":1000000000,"slots":8}`
+	const body = `{"active_offers":[],"gold":1000000000,"slots":8}`
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		status, raw := postRecommendations(t, a, proc.BaseURL, body)
@@ -365,8 +365,8 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
 	b := loggedInClient(t, proc, recEmailB)
-	const bodyA = `{"gold":1000000000,"slots":8}`
-	const bodyB = `{"gold":100000,"slots":1}`
+	const bodyA = `{"active_offers":[],"gold":1000000000,"slots":8}`
+	const bodyB = `{"active_offers":[],"gold":100000,"slots":1}`
 
 	gotA := waitForSnapshot(t, a, proc.BaseURL, bodyA)
 	fetched := fw.Requests()
@@ -440,7 +440,7 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 	// The 480-minute answer at 1,000,000 gold is the local-mode shortlist the
 	// pre-split pipeline froze for the same market: the shared snapshot plus
 	// the personal overlay changes no number.
-	parity := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000,"slots":8}`)
+	parity := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 	items, err := json.Marshal(parity.Items)
 	if err != nil {
 		t.Fatal(err)
@@ -476,7 +476,7 @@ func TestWebRecommendationsContract(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
-	const body = `{"gold":5000000,"slots":3,"horizon_minutes":480}`
+	const body = `{"active_offers":[],"gold":5000000,"slots":3,"horizon_minutes":480}`
 	waitForSnapshot(t, a, proc.BaseURL, body)
 	baseRecs, _ := countRecommendationRows(t, w)
 	answered := 0
@@ -562,34 +562,34 @@ func TestWebRecommendationsContract(t *testing.T) {
 	for name, bad := range map[string]string{
 		"empty body":               ``,
 		"array body":               `[]`,
-		"missing gold":             `{"slots":1}`,
-		"missing slots":            `{"gold":1}`,
-		"unknown member":           `{"gold":1,"slots":1,"note":"x"}`,
-		"user_id":                  `{"gold":1,"slots":1,"user_id":"` + recUserB + `"}`,
-		"device_id":                `{"gold":1,"slots":1,"device_id":"x"}`,
-		"recommendation_id":        `{"gold":1,"slots":1,"recommendation_id":1}`,
-		"duplicate gold":           `{"gold":1,"gold":1,"slots":1}`,
-		"null gold":                `{"gold":null,"slots":1}`,
-		"string gold":              `{"gold":"1","slots":1}`,
-		"fractional gold":          `{"gold":0.5,"slots":1}`,
-		"exponent gold":            `{"gold":1e6,"slots":1}`,
-		"negative gold":            `{"gold":-1,"slots":1}`,
-		"unsafe gold":              `{"gold":9007199254740992,"slots":1}`,
-		"negative slots":           `{"gold":1,"slots":-1}`,
-		"nine slots":               `{"gold":1,"slots":9}`,
-		"fractional slots":         `{"gold":1,"slots":1.5}`,
-		"skip object":              `{"gold":1,"slots":1,"skip":{}}`,
-		"null skip":                `{"gold":1,"slots":1,"skip":null}`,
-		"repeated skip id":         `{"gold":1,"slots":1,"skip":[555,555]}`,
-		"zero holding id":          `{"gold":1,"slots":1,"holding":[0]}`,
-		"unsafe holding id":        `{"gold":1,"slots":1,"holding":[9007199254740992]}`,
-		"1001 skip ids":            `{"gold":1,"slots":1,"skip":[` + strings.Join(long, ",") + `]}`,
-		"1001 holding ids":         `{"gold":1,"slots":1,"holding":[` + strings.Join(long, ",") + `]}`,
-		"unconfigured horizon":     `{"gold":1,"slots":1,"horizon_minutes":60}`,
-		"string horizon":           `{"gold":1,"slots":1,"horizon_minutes":"480"}`,
-		"trailing JSON":            `{"gold":1,"slots":1}{"gold":2,"slots":2}`,
-		"truncated":                `{"gold":1,`,
-		"repeated horizon_minutes": `{"gold":1,"slots":1,"horizon_minutes":480,"horizon_minutes":240}`,
+		"missing gold":             `{"active_offers":[],"slots":1}`,
+		"missing slots":            `{"active_offers":[],"gold":1}`,
+		"unknown member":           `{"active_offers":[],"gold":1,"slots":1,"note":"x"}`,
+		"user_id":                  `{"active_offers":[],"gold":1,"slots":1,"user_id":"` + recUserB + `"}`,
+		"device_id":                `{"active_offers":[],"gold":1,"slots":1,"device_id":"x"}`,
+		"recommendation_id":        `{"active_offers":[],"gold":1,"slots":1,"recommendation_id":1}`,
+		"duplicate gold":           `{"active_offers":[],"gold":1,"gold":1,"slots":1}`,
+		"null gold":                `{"active_offers":[],"gold":null,"slots":1}`,
+		"string gold":              `{"active_offers":[],"gold":"1","slots":1}`,
+		"fractional gold":          `{"active_offers":[],"gold":0.5,"slots":1}`,
+		"exponent gold":            `{"active_offers":[],"gold":1e6,"slots":1}`,
+		"negative gold":            `{"active_offers":[],"gold":-1,"slots":1}`,
+		"unsafe gold":              `{"active_offers":[],"gold":9007199254740992,"slots":1}`,
+		"negative slots":           `{"active_offers":[],"gold":1,"slots":-1}`,
+		"nine slots":               `{"active_offers":[],"gold":1,"slots":9}`,
+		"fractional slots":         `{"active_offers":[],"gold":1,"slots":1.5}`,
+		"skip object":              `{"active_offers":[],"gold":1,"slots":1,"skip":{}}`,
+		"null skip":                `{"active_offers":[],"gold":1,"slots":1,"skip":null}`,
+		"repeated skip id":         `{"active_offers":[],"gold":1,"slots":1,"skip":[555,555]}`,
+		"zero holding id":          `{"active_offers":[],"gold":1,"slots":1,"holding":[0]}`,
+		"unsafe holding id":        `{"active_offers":[],"gold":1,"slots":1,"holding":[9007199254740992]}`,
+		"1001 skip ids":            `{"active_offers":[],"gold":1,"slots":1,"skip":[` + strings.Join(long, ",") + `]}`,
+		"1001 holding ids":         `{"active_offers":[],"gold":1,"slots":1,"holding":[` + strings.Join(long, ",") + `]}`,
+		"unconfigured horizon":     `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":60}`,
+		"string horizon":           `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":"480"}`,
+		"trailing JSON":            `{"active_offers":[],"gold":1,"slots":1}{"active_offers":[],"gold":2,"slots":2}`,
+		"truncated":                `{"active_offers":[],"gold":1,`,
+		"repeated horizon_minutes": `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":480,"horizon_minutes":240}`,
 	} {
 		status, raw := postRecommendations(t, a, proc.BaseURL, bad)
 		refused(name, status, raw, http.StatusUnprocessableEntity, "")
@@ -772,13 +772,13 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loggedInClient(t, proc, recEmailA)
-	full := waitForSnapshot(t, a, proc.BaseURL, `{"gold":1000000,"slots":8,"horizon_minutes":480}`)
+	full := waitForSnapshot(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8,"horizon_minutes":480}`)
 	if len(full.Items) != 4 {
 		t.Fatalf("480-minute answer = %v, want the fixture's four candidates", full.ids())
 	}
 	recBefore, sugBefore := countRecommendationRows(t, w)
 
-	for _, body := range []string{`{"gold":0,"slots":8}`, `{"gold":1000000000,"slots":0}`, `{"gold":0,"slots":0}`} {
+	for _, body := range []string{`{"active_offers":[],"gold":0,"slots":8}`, `{"active_offers":[],"gold":1000000000,"slots":0}`, `{"active_offers":[],"gold":0,"slots":0}`} {
 		got := mustRecommend(t, a, proc.BaseURL, body)
 		if got.Items == nil || len(got.Items) != 0 {
 			t.Errorf("%s = %v, want an empty items array", body, got.ids())
@@ -788,14 +788,14 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 		t.Errorf("empty answers saved %d Recommendations and %d Suggestions, want 3 and 0", recs-recBefore, sugs-sugBefore)
 	}
 
-	small := mustRecommend(t, a, proc.BaseURL, `{"gold":100,"slots":8,"horizon_minutes":240}`)
+	small := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":100,"slots":8,"horizon_minutes":240}`)
 	if len(small.Items) != 1 || small.Items[0].ItemID != recWater || small.Items[0].Qty != 20 || small.spend() != 100 {
 		t.Errorf("100 gold = %+v, want 20 Water runes and nothing else", small.Items)
 	}
 
 	// Fewer Slots is a prefix of the same walk.
 	for slots := 0; slots <= 8; slots++ {
-		got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"gold":1000000,"slots":%d,"horizon_minutes":480}`, slots))
+		got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000,"slots":%d,"horizon_minutes":480}`, slots))
 		want := full.Items[:min(slots, len(full.Items))]
 		if !reflect.DeepEqual(got.Items, want) && !(len(got.Items) == 0 && len(want) == 0) {
 			t.Errorf("%d Slots = %v, want the first %d of %v", slots, got.ids(), slots, full.ids())
@@ -808,7 +808,7 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 	// Jointly affordable: the whole answer fits the gold, at every budget.
 	for _, horizon := range []int{240, 480} {
 		for _, gold := range []int64{1, 4, 5, 6, 99, 1000, 246_775, 300_000, 600_000, 1_000_000, 3_000_000, 1_000_000_000} {
-			got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"gold":%d,"slots":8,"horizon_minutes":%d}`, gold, horizon))
+			got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":8,"horizon_minutes":%d}`, gold, horizon))
 			if got.spend() > gold || got.RemainingGold != gold {
 				t.Errorf("%d gold at %d minutes: Suggestions cost %d (remaining_gold %d)", gold, horizon, got.spend(), got.RemainingGold)
 			}
@@ -823,8 +823,8 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 	// Ranking after caps: with ample gold Zulrah's scales out-rank Earth runes
 	// at 240 minutes; at 1,000,000 gold the scales are capped to what is
 	// left, their score recomputed, and Earth runes move ahead.
-	rich := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":8,"horizon_minutes":240}`)
-	capped := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000,"slots":8,"horizon_minutes":240}`)
+	rich := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000000,"slots":8,"horizon_minutes":240}`)
+	capped := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8,"horizon_minutes":240}`)
 	if !slices.Equal(rich.ids(), []int64{recWater, recArrow, recScales, recEarth}) {
 		t.Errorf("uncapped 240-minute ranking = %v", rich.ids())
 	}
@@ -837,13 +837,13 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 
 	// Duplicate exclusions across skip and holding are harmless, and an
 	// excluded item never comes back.
-	excluded := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"gold":1000000000,"slots":8,"horizon_minutes":480,"skip":[%d],"holding":[%d,%d,4151]}`,
+	excluded := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":8,"horizon_minutes":480,"skip":[%d],"holding":[%d,%d,4151]}`,
 		recArrow, recArrow, recScales))
 	if !slices.Equal(excluded.ids(), []int64{recWater, recEarth}) {
 		t.Errorf("skip/holding answer = %v, want only the runes", excluded.ids())
 	}
 	recBefore, sugBefore = countRecommendationRows(t, w)
-	none := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"gold":1000000000,"slots":8,"horizon_minutes":480,"skip":[%d,%d],"holding":[%d,%d]}`,
+	none := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":8,"horizon_minutes":480,"skip":[%d,%d],"holding":[%d,%d]}`,
 		recWater, recEarth, recArrow, recScales))
 	if none.Items == nil || len(none.Items) != 0 {
 		t.Errorf("everything excluded = %v, want an empty array and no fallback", none.ids())
@@ -883,7 +883,7 @@ func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 		a := loggedInClient(t, proc, recEmailA)
 		m := loggedInClient(t, proc, recEmailM)
 
-		status, raw := postRecommendations(t, a, proc.BaseURL, `{"gold":1000000,"slots":8}`)
+		status, raw := postRecommendations(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
 			t.Errorf("before the first tick = %d %s, want 503 not_ready", status, raw)
 		}
@@ -892,16 +892,16 @@ func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 		}
 
 		close(open)
-		got := waitForSnapshot(t, a, proc.BaseURL, `{"gold":1000000,"slots":8}`)
+		got := waitForSnapshot(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 		if got.ScoreGeneratedAtMs != recScoreMs || got.RequestedAtMs != recScoreMs {
 			t.Errorf("score/request time = %d/%d, want the tick's frozen %d for both", got.ScoreGeneratedAtMs, got.RequestedAtMs, recScoreMs)
 		}
 
-		status, raw = postRecommendations(t, m, proc.BaseURL, `{"gold":1000000,"slots":8}`)
+		status, raw = postRecommendations(t, m, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "missing_tier") {
 			t.Errorf("saved default 60 = %d %s, want 503 missing_tier", status, raw)
 		}
-		mustRecommend(t, m, proc.BaseURL, `{"gold":1000000,"slots":8,"horizon_minutes":480}`)
+		mustRecommend(t, m, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8,"horizon_minutes":480}`)
 		if recs, _ := countRecommendationRows(t, w); recs != 2 {
 			t.Errorf("Recommendations = %d, want only the two answered", recs)
 		}
@@ -917,7 +917,7 @@ func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 		a := loggedInClient(t, proc, recEmailA)
 		deadline := time.Now().Add(30 * time.Second)
 		for {
-			status, raw := postRecommendations(t, a, proc.BaseURL, `{"gold":1000000,"slots":8}`)
+			status, raw := postRecommendations(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 			if status != http.StatusServiceUnavailable {
 				t.Fatalf("with the market API down = %d %s, want 503", status, raw)
 			}
@@ -944,18 +944,18 @@ func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	b := loggedInClient(t, proc, recEmailB)
-	waitForSnapshot(t, b, proc.BaseURL, `{"gold":0,"slots":8}`)
+	waitForSnapshot(t, b, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8}`)
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
 
-	status, raw := postRecommendations(t, b, proc.BaseURL, `{"gold":250000000,"slots":8,"skip":[4151],"holding":[2]}`)
+	status, raw := postRecommendations(t, b, proc.BaseURL, `{"active_offers":[],"gold":250000000,"slots":8,"skip":[4151],"holding":[2]}`)
 	got := decodeRecommendation(t, status, raw)
 	if len(got.Items) == 0 {
 		t.Fatal("B got no Suggestion; the fixture no longer exercises a saved row")
 	}
 	assertSavedAsSent(t, db, got, raw, recUserB)
 
-	empty := mustRecommend(t, b, proc.BaseURL, `{"gold":0,"slots":8}`)
+	empty := mustRecommend(t, b, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8}`)
 	var emptyResponse string
 	if err := db.QueryRow(`SELECT response_json FROM recommendations WHERE recommendation_id = ?`, empty.RecommendationID).Scan(&emptyResponse); err != nil ||
 		!strings.Contains(emptyResponse, `"items":[]`) {
@@ -965,7 +965,7 @@ func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
 	// FLIP_NOW freezes the clock: these requests share one millisecond.
 	seen := map[int64]bool{got.RecommendationID: true, empty.RecommendationID: true}
 	for i := 0; i < 3; i++ {
-		again := mustRecommend(t, b, proc.BaseURL, `{"gold":250000000,"slots":8}`)
+		again := mustRecommend(t, b, proc.BaseURL, `{"active_offers":[],"gold":250000000,"slots":8}`)
 		if again.RequestedAtMs != got.RequestedAtMs {
 			t.Fatalf("requested_at_ms %d differs from %d; the clock is not frozen", again.RequestedAtMs, got.RequestedAtMs)
 		}
@@ -984,7 +984,7 @@ func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
 		if _, err := db.Exec(trigger); err != nil {
 			t.Fatal(err)
 		}
-		status, raw := postRecommendations(t, b, proc.BaseURL, `{"gold":250000000,"slots":8}`)
+		status, raw := postRecommendations(t, b, proc.BaseURL, `{"active_offers":[],"gold":250000000,"slots":8}`)
 		if status != http.StatusInternalServerError || strings.Contains(raw, "forced") || strings.Contains(raw, "items") {
 			t.Errorf("forced failure (%s) = %d %s, want a generic 500", trigger, status, raw)
 		}
@@ -995,7 +995,7 @@ func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
 			t.Fatalf("forced failure (%s) left %d Recommendations and %d Suggestions behind", trigger, r-recs, s-sugs)
 		}
 	}
-	after := mustRecommend(t, b, proc.BaseURL, `{"gold":250000000,"slots":8}`)
+	after := mustRecommend(t, b, proc.BaseURL, `{"active_offers":[],"gold":250000000,"slots":8}`)
 	if seen[after.RecommendationID] {
 		t.Errorf("Recommendation id %d reused after the failures", after.RecommendationID)
 	}

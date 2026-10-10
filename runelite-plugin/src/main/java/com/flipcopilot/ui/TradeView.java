@@ -62,12 +62,13 @@ class TradeView
 	/** The first filter check this item fails, or null if it passes every one. */
 	@Nullable
 	final String rejected;
+	final java.util.List<String> capacityReasons;
 
 	private TradeView(int itemId, String name, @Nullable Integer buy, @Nullable Integer sell, @Nullable Integer qty,
 		@Nullable Double netUnit, @Nullable Double eProfit, @Nullable Double score,
 		@Nullable Integer instaBuy, @Nullable Integer instaSell,
 		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice, @Nullable Long breakEvenBasis,
-		@Nullable Integer fullQty, long remainingBuyLimit, @Nullable String rejected)
+		@Nullable Integer fullQty, long remainingBuyLimit, @Nullable String rejected, java.util.List<String> capacityReasons)
 	{
 		this.itemId = itemId;
 		this.name = name;
@@ -85,6 +86,7 @@ class TradeView
 		this.fullQty = fullQty;
 		this.remainingBuyLimit = remainingBuyLimit;
 		this.rejected = rejected;
+		this.capacityReasons = java.util.List.copyOf(capacityReasons);
 	}
 
 	@Nullable
@@ -108,7 +110,7 @@ class TradeView
 			item.getNetUnit(), item.getEProfit(), item.getScore(),
 			item.getInstaBuy(), item.getInstaSell(), item.getLastBuyPrice(), item.getLastSellPrice(),
 			breakEvenBasis(heldBuyPrice, item.getBuy()),
-			item.getFullQty(), item.getRemainingBuyLimit(), null);
+			item.getFullQty(), item.getRemainingBuyLimit(), null, java.util.Collections.emptyList());
 	}
 
 	/**
@@ -125,6 +127,6 @@ class TradeView
 			quote.getNetUnit(), quote.getEProfit(), quote.getScore(),
 			quote.getInstaBuy(), quote.getInstaSell(), quote.getLastBuyPrice(), quote.getLastSellPrice(),
 			breakEvenBasis(heldBuyPrice, quote.getBuy()),
-			quote.getFullQty(), quote.getRemainingBuyLimit(), quote.getRejected());
+			quote.getFullQty(), quote.getRemainingBuyLimit(), quote.getRejected(), quote.getCapacityReasons());
 	}
 }

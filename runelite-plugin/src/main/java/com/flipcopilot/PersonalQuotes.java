@@ -1,6 +1,8 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ActiveOffer;
+import java.util.List;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.PersonalQuote;
 import com.flipcopilot.api.TransportException;
@@ -32,7 +34,7 @@ import org.slf4j.LoggerFactory;
  * every one, in four ways:
  * <ul>
  * <li>A Quote is cached for {@link #TTL_MS} per item, horizon and live
- * context (gold and free Slots), so a cache hit makes no call.</li>
+ * context (gold, free Slots, active Offers and accepted-history revision), so a cache hit makes no call.</li>
  * <li>Identical requests in flight are one call: a second {@link #get} for
  * the same key waits for the first.</li>
  * <li>Distinct items go out concurrently, but a local token bucket
@@ -42,18 +44,20 @@ import org.slf4j.LoggerFactory;
  * the server's {@code Retry-After}.</li>
  * </ul>
  * A request the bucket, the back-off or an earlier failure holds back is not
- * queued: {@link #get} answers with the last good Quote and the next
+ * queued: {@link #get} answers with the last good Quote in the same context and the next
  * {@link #get} asks again once it may. A recurring view therefore refreshes at
  * most once per {@link #TTL_MS}.
  *
  * <b>Last good.</b> While a Quote loads, is refused or has failed, {@link
- * #get} keeps answering with the last good Quote for that item and horizon, so
- * a 503 or a back-off never blanks a card. It returns null only when nothing
- * good is known.
+ * #get} keeps answering with the last good Quote for that item and horizon
+ * within the same effective personal context. A change in gold, free Slots,
+ * active Offers or accepted history drops that fallback along with old flights.
+ * A null result means no good Quote is known for the current context.
  *
  * <b>Isolation.</b> {@link #reset} drops the cache and every reply in flight
  * (a tier change, or the Sidebar dropping its showing session). A change of
- * bound Account, Linked device or origin seen by {@link #get} does the same.
+ * bound Account, Linked device, origin or effective personal context seen by
+ * {@link #get} does the same.
  * The shared Retry-After and token bucket belong to the origin and Account,
  * so a Linked device change or a return to an earlier Account keeps its quota.
  * A reply applies only if the epoch it was sent under and
@@ -66,7 +70,7 @@ import org.slf4j.LoggerFactory;
  * the bearer, and a renewal keeps the cache's binding). 403 goes to
  * {@link PluginSession#reportForbidden} (the session pauses, and no Quote goes
  * out until it resumes). 503, any
- * other 5xx and a network failure keep the last good Quote, ask again after
+ * other 5xx and a network failure keep the last good Quote in the same context, ask again after
  * {@link #FAILURE_COOLDOWN_MS}, and call {@link Listener#onUnavailable} so the
  * Sidebar shows the Offline notice. Any other refusal (an unknown item) is not
  * asked again until the cache entry would have expired.
@@ -124,6 +128,7 @@ public final class PersonalQuotes
 	private final Map<Key, Flight> inFlight = new HashMap<>();
 	private final Map<String, Quota> quotas = new HashMap<>();
 	private Quota quota;
+	private Key liveContext;
 
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
 	{
@@ -141,18 +146,23 @@ public final class PersonalQuotes
 	 * null. Null with no call as well when no Account is connected.
 	 */
 	@Nullable
-	public ItemQuote get(int itemId, int horizonMinutes, long gold, int slots)
+	public ItemQuote get(int itemId, int horizonMinutes, long gold, int slots, List<ActiveOffer> activeOffers, long historyRevision)
 	{
 		SessionAuthorization auth = session.authorization();
 		if (auth == null)
 		{
 			return null;
 		}
-		Key key = new Key(itemId, horizonMinutes, gold, slots);
+		Key key = new Key(itemId, horizonMinutes, gold, slots, activeOffers, historyRevision);
 		Slot slot = key.slot();
 		synchronized (lock)
 		{
 			bind(auth);
+			if (liveContext == null || !key.sameContext(liveContext))
+			{
+				dropCache();
+				liveContext = key;
+			}
 			long now = clock.millis();
 			prune(now);
 			Entry hit = entries.get(key);
@@ -198,7 +208,7 @@ public final class PersonalQuotes
 		inFlight.put(key, flight);
 		try
 		{
-			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, key.gold, key.slots,
+			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, key.gold, key.slots, key.activeOffers,
 				new FlipApiClient.PersonalQuoteCallback()
 				{
 					@Override
@@ -350,6 +360,7 @@ public final class PersonalQuotes
 	private void dropCache()
 	{
 		epoch++;
+		liveContext = null;
 		entries.clear();
 		lastGood.clear();
 		notBefore.clear();
@@ -429,13 +440,22 @@ public final class PersonalQuotes
 		final int horizonMinutes;
 		final long gold;
 		final int slots;
+		final List<ActiveOffer> activeOffers;
+		final long historyRevision;
 
-		Key(int itemId, int horizonMinutes, long gold, int slots)
+		Key(int itemId, int horizonMinutes, long gold, int slots, List<ActiveOffer> activeOffers, long historyRevision)
 		{
 			this.itemId = itemId;
 			this.horizonMinutes = horizonMinutes;
 			this.gold = gold;
 			this.slots = slots;
+			this.activeOffers = ActiveOffer.snapshot(activeOffers);
+			this.historyRevision = historyRevision;
+		}
+
+		boolean sameContext(Key key)
+		{
+			return gold == key.gold && slots == key.slots && historyRevision == key.historyRevision && activeOffers.equals(key.activeOffers);
 		}
 
 		Slot slot()
@@ -452,13 +472,13 @@ public final class PersonalQuotes
 			}
 			Key key = (Key) other;
 			return itemId == key.itemId && horizonMinutes == key.horizonMinutes && gold == key.gold
-				&& slots == key.slots;
+				&& sameContext(key);
 		}
 
 		@Override
 		public int hashCode()
 		{
-			return Objects.hash(itemId, horizonMinutes, gold, slots);
+			return Objects.hash(itemId, horizonMinutes, gold, slots, activeOffers, historyRevision);
 		}
 	}
 

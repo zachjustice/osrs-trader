@@ -463,7 +463,9 @@ public class OfferTracker
 			{
 				pass.clearGameSnapshots();
 			}
+			long before = authenticatedEvidence.recordedChanges();
 			step.run();
+			if (before != authenticatedEvidence.recordedChanges()) deliverEvidence();
 			if (pass.complete())
 			{
 				reconciliation = null;
@@ -918,7 +920,9 @@ public class OfferTracker
 				}
 				try
 				{
+					long before = authenticatedEvidence.recordedChanges();
 					authenticatedEvidence.observe(slot, offer, adopted, observedAtMs);
+					if (before != authenticatedEvidence.recordedChanges()) deliverEvidence();
 				}
 				catch (IOException e)
 				{

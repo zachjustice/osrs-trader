@@ -27,7 +27,7 @@ import (
 var quoteKeys = []string{
 	"user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",
-	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit",
+	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons",
 }
 
 func quotePath(item int64, query string) string {
@@ -86,7 +86,7 @@ func quoteNullPlan(q quoteResponse) bool {
 func TestQuoteShapeAndNullSemantics(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const open = "horizon=30&gold=1000000000&slots=8"
+	const open = "active_offers=[]&horizon=30&gold=1000000000&slots=8"
 
 	// A passing item held by the Snapshot: a full plan, nothing capped, no
 	// rejection, no personal history.
@@ -131,33 +131,37 @@ func TestQuoteShapeAndNullSemantics(t *testing.T) {
 		t.Errorf("no-plan item = %+v, want every plan field null, not capped, rejected positive_net", none)
 	}
 	// ...even with no gold or Slots to size it against.
-	if q := decodeQuote(t, getQuote(f.a, recNoPlan, "horizon=30&gold=0&slots=0")); !quoteNullPlan(q) || q.LiveCapped {
+	if q := decodeQuote(t, getQuote(f.a, recNoPlan, "active_offers=[]&horizon=30&gold=0&slots=0")); !quoteNullPlan(q) || q.LiveCapped {
 		t.Errorf("no-plan item with no capacity = %+v, want still null and not capped", q)
 	}
 
 	// Zero gold and zero Slots: a plan exists, so full_qty is real and qty,
 	// e_profit and score are zero -- "no capacity", not "no Quote".
 	for name, query := range map[string]string{
-		"zero gold":  "horizon=30&gold=0&slots=8",
-		"zero Slots": "horizon=30&gold=1000000000&slots=0",
+		"zero gold":  "active_offers=[]&horizon=30&gold=0&slots=8",
+		"zero Slots": "active_offers=[]&horizon=30&gold=1000000000&slots=0",
 	} {
 		q := decodeQuote(t, getQuote(f.a, recFree, query))
+		reason := map[string]string{"zero gold": "gold", "zero Slots": "slots"}[name]
+		if !slices.Equal(q.CapacityReasons, []string{reason}) || q.Rejected != nil {
+			t.Errorf("%s capacity/rejection = %v/%v", name, q.CapacityReasons, q.Rejected)
+		}
 		if q.Buy == nil || *q.Buy != 1000 || *q.FullQty != 500 || *q.Qty != 0 || *q.EProfit != 0 || *q.Score != 0 || !q.LiveCapped {
 			t.Errorf("%s = %+v, want the plan with zero qty, e_profit and score, live_capped", name, q)
 		}
 	}
-	if q := decodeQuote(t, getQuote(f.a, recFree, "horizon=30&gold=1000000000&slots=0")); q.RemainingSlots != 0 {
+	if q := decodeQuote(t, getQuote(f.a, recFree, "active_offers=[]&horizon=30&gold=1000000000&slots=0")); q.RemainingSlots != 0 {
 		t.Errorf("remaining_slots = %d, want 0", q.RemainingSlots)
 	}
 
 	// Gold that buys only part of the order caps it.
-	partial := decodeQuote(t, getQuote(f.a, recFree, "horizon=30&gold=250000&slots=1"))
+	partial := decodeQuote(t, getQuote(f.a, recFree, "active_offers=[]&horizon=30&gold=250000&slots=1"))
 	if *partial.Qty != 250 || *partial.FullQty != 500 || !partial.LiveCapped || *partial.Buy**partial.Qty > 250_000 {
 		t.Errorf("gold-capped = qty %d of %d, want 250 of 500", *partial.Qty, *partial.FullQty)
 	}
 
 	// The Horizon is the caller's explicit one: the tiers price differently.
-	if other := decodeQuote(t, getQuote(f.a, recFree, "horizon=120&gold=1000000000&slots=8")); *other.Score == *pass.Score {
+	if other := decodeQuote(t, getQuote(f.a, recFree, "active_offers=[]&horizon=120&gold=1000000000&slots=8")); *other.Score == *pass.Score {
 		t.Error("30- and 120-minute Quotes scored alike; the Horizon is not the one asked for")
 	}
 }
@@ -165,7 +169,7 @@ func TestQuoteShapeAndNullSemantics(t *testing.T) {
 func TestQuoteAppliesTheCallersOwnPreferences(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const query = "horizon=120&gold=1000000000&slots=8"
+	const query = "active_offers=[]&horizon=120&gold=1000000000&slots=8"
 
 	// B excludes members items, blacklists recBlacklisted and holds a margin
 	// floor only recThin fails; A takes them all.
@@ -206,7 +210,7 @@ func TestQuoteAppliesTheCallersOwnPreferences(t *testing.T) {
 func TestQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	q := decodeQuote(t, getQuote(f.b, recZeroLimit, "horizon=30&gold=1000000&slots=1"))
+	q := decodeQuote(t, getQuote(f.b, recZeroLimit, "active_offers=[]&horizon=30&gold=1000000&slots=1"))
 	if q.Rejected == nil || *q.Rejected != "limit" {
 		t.Errorf("zero-limit members item with failing hourly gate rejected = %v, want limit", q.Rejected)
 	}
@@ -224,7 +228,7 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 	open := offerRecord("a-open", true, 500, 0, "BUYING", nil, recThin, "Thin")
 	open.QtyTotal, open.Slot = 100, &slot
 	seedOffersFor(t, f.s, recOwnerA, open)
-	const query = "horizon=30&gold=1000000000&slots=8"
+	const query = "active_offers=[]&horizon=30&gold=1000000000&slots=8"
 
 	a := decodeQuote(t, getQuote(f.a, recFree, query))
 	if a.LastBuyPrice == nil || *a.LastBuyPrice != 990 || a.LastSellPrice == nil || *a.LastSellPrice != 1_160 {
@@ -234,12 +238,15 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 		t.Errorf("A = limit %d qty %d of %d capped %v, want its own 10 remaining and a capped Quote",
 			a.RemainingBuyLimit, *a.Qty, *a.FullQty, a.LiveCapped)
 	}
-	if a.OpenOffers != 1 || a.RemainingSlots != 7 {
-		t.Errorf("A open offers/slots = %d/%d, want 1 open Offer in a physical Slot and 7 free", a.OpenOffers, a.RemainingSlots)
+	if !slices.Contains(a.CapacityReasons, "buy_limit_estimate") || a.Rejected != nil {
+		t.Errorf("estimated limit capacity/rejection = %v/%v", a.CapacityReasons, a.Rejected)
+	}
+	if a.OpenOffers != 0 || a.RemainingSlots != 8 {
+		t.Errorf("A open offers/slots = %d/%d, want the client snapshot’s 0 active Offers and 8 free Slots", a.OpenOffers, a.RemainingSlots)
 	}
 
 	// Account B holds nothing, and sees none of it.
-	b := decodeQuote(t, getQuote(f.b, recFree, "horizon=120&gold=1000000000&slots=8"))
+	b := decodeQuote(t, getQuote(f.b, recFree, "active_offers=[]&horizon=120&gold=1000000000&slots=8"))
 	if b.LastBuyPrice != nil || b.LastSellPrice != nil || b.RemainingBuyLimit != 10_000 || *b.Qty != 500 ||
 		b.LiveCapped || b.OpenOffers != 0 || b.RemainingSlots != 8 {
 		t.Errorf("B = %+v, want an empty Portfolio's answer: A's history must not reach it", b)
@@ -256,7 +263,7 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 func TestQuoteAdmitsABrowserOrAScopedPluginOnly(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const query = "horizon=30&gold=1000000&slots=2"
+	const query = "active_offers=[]&horizon=30&gold=1000000&slots=2"
 
 	anon := newAuthClient(t, f.s)
 	if rr := getQuote(anon, recFree, query); rr.Code != http.StatusUnauthorized {
@@ -291,7 +298,7 @@ func TestQuoteAdmitsABrowserOrAScopedPluginOnly(t *testing.T) {
 	}
 
 	// The owner is the credential's, never the request's.
-	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recFree, "horizon=120&gold=1&slots=1"), nil,
+	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recFree, "active_offers=[]&horizon=120&gold=1&slots=1"), nil,
 		map[string]string{"X-User-Id": string(recOwnerA)}))
 	if b.UserID != recOwnerB {
 		t.Errorf("X-User-Id selected %s", b.UserID)
@@ -302,37 +309,37 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 	f := newRecFixture(t)
 	// No tick: a 422 is decided before the snapshot is ever consulted.
 	for name, target := range map[string]string{
-		"zero item":          "/api/quote/0?horizon=30&gold=1&slots=1",
-		"negative item":      "/api/quote/-5?horizon=30&gold=1&slots=1",
-		"text item":          "/api/quote/nature?horizon=30&gold=1&slots=1",
-		"padded item":        "/api/quote/0561?horizon=30&gold=1&slots=1",
-		"fractional item":    "/api/quote/1.5?horizon=30&gold=1&slots=1",
+		"zero item":          "/api/quote/0?active_offers=[]&horizon=30&gold=1&slots=1",
+		"negative item":      "/api/quote/-5?active_offers=[]&horizon=30&gold=1&slots=1",
+		"text item":          "/api/quote/nature?active_offers=[]&horizon=30&gold=1&slots=1",
+		"padded item":        "/api/quote/0561?active_offers=[]&horizon=30&gold=1&slots=1",
+		"fractional item":    "/api/quote/1.5?active_offers=[]&horizon=30&gold=1&slots=1",
 		"no query":           "/api/quote/101",
 		"missing horizon":    "/api/quote/101?gold=1&slots=1",
-		"missing gold":       "/api/quote/101?horizon=30&slots=1",
-		"missing slots":      "/api/quote/101?horizon=30&gold=1",
-		"repeated horizon":   "/api/quote/101?horizon=30&horizon=30&gold=1&slots=1",
-		"repeated gold":      "/api/quote/101?horizon=30&gold=1&gold=1&slots=1",
-		"repeated slots":     "/api/quote/101?horizon=30&gold=1&slots=1&slots=1",
-		"unknown member":     "/api/quote/101?horizon=30&gold=1&slots=1&user_id=" + string(recOwnerB),
-		"device member":      "/api/quote/101?horizon=30&gold=1&slots=1&device_id=x",
-		"malformed escape":   "/api/quote/101?horizon=30&gold=1&slots=%zz",
-		"empty horizon":      "/api/quote/101?horizon=&gold=1&slots=1",
-		"unconfigured tier":  "/api/quote/101?horizon=60&gold=1&slots=1",
-		"text horizon":       "/api/quote/101?horizon=thirty&gold=1&slots=1",
-		"plus gold":          "/api/quote/101?horizon=30&gold=%2B1&slots=1",
-		"padded gold":        "/api/quote/101?horizon=30&gold=01&slots=1",
-		"spaced gold":        "/api/quote/101?horizon=30&gold=%201&slots=1",
-		"exponent gold":      "/api/quote/101?horizon=30&gold=1e6&slots=1",
-		"fractional gold":    "/api/quote/101?horizon=30&gold=0.5&slots=1",
-		"negative gold":      "/api/quote/101?horizon=30&gold=-1&slots=1",
-		"unsafe gold":        "/api/quote/101?horizon=30&gold=9007199254740992&slots=1",
-		"overflow gold":      "/api/quote/101?horizon=30&gold=99999999999999999999&slots=1",
-		"negative slots":     "/api/quote/101?horizon=30&gold=1&slots=-1",
-		"nine slots":         "/api/quote/101?horizon=30&gold=1&slots=9",
-		"fractional slots":   "/api/quote/101?horizon=30&gold=1&slots=1.5",
-		"empty slots":        "/api/quote/101?horizon=30&gold=1&slots=",
-		"semicolon separate": "/api/quote/101?horizon=30;gold=1&slots=1",
+		"missing gold":       "/api/quote/101?active_offers=[]&horizon=30&slots=1",
+		"missing slots":      "/api/quote/101?active_offers=[]&horizon=30&gold=1",
+		"repeated horizon":   "/api/quote/101?active_offers=[]&horizon=30&active_offers=[]&horizon=30&gold=1&slots=1",
+		"repeated gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=1&gold=1&slots=1",
+		"repeated slots":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&slots=1",
+		"unknown member":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&user_id=" + string(recOwnerB),
+		"device member":      "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&device_id=x",
+		"malformed escape":   "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=%zz",
+		"empty horizon":      "/api/quote/101?active_offers=[]&horizon=&gold=1&slots=1",
+		"unconfigured tier":  "/api/quote/101?active_offers=[]&horizon=60&gold=1&slots=1",
+		"text horizon":       "/api/quote/101?active_offers=[]&horizon=thirty&gold=1&slots=1",
+		"plus gold":          "/api/quote/101?active_offers=[]&horizon=30&gold=%2B1&slots=1",
+		"padded gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=01&slots=1",
+		"spaced gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=%201&slots=1",
+		"exponent gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=1e6&slots=1",
+		"fractional gold":    "/api/quote/101?active_offers=[]&horizon=30&gold=0.5&slots=1",
+		"negative gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=-1&slots=1",
+		"unsafe gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=9007199254740992&slots=1",
+		"overflow gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=99999999999999999999&slots=1",
+		"negative slots":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=-1",
+		"nine slots":         "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=9",
+		"fractional slots":   "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1.5",
+		"empty slots":        "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=",
+		"semicolon separate": "/api/quote/101?active_offers=[]&horizon=30;gold=1&slots=1",
 	} {
 		if rr := f.a.do(http.MethodGet, target, nil, nil); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: GET %s = %d, want 422: %s", name, target, rr.Code, rr.Body.String())
@@ -340,7 +347,7 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 	}
 
 	// A request body is refused too, on a GET that otherwise validates.
-	if rr := f.a.do(http.MethodGet, quotePath(recFree, "horizon=30&gold=1&slots=1"), []byte(`{"gold":1}`),
+	if rr := f.a.do(http.MethodGet, quotePath(recFree, "active_offers=[]&horizon=30&gold=1&slots=1"), []byte(`{"active_offers":[],"gold":1}`),
 		map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("GET with a body = %d, want 422: %s", rr.Code, rr.Body.String())
 	}
@@ -351,7 +358,7 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 
 func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.T) {
 	f := newRecFixture(t)
-	const query = "horizon=30&gold=1000000&slots=2"
+	const query = "active_offers=[]&horizon=30&gold=1000000&slots=2"
 	unavailable := func(name string, item int64, reason string) {
 		t.Helper()
 		rr := getQuote(f.a, item, query)
@@ -412,7 +419,7 @@ func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.
 func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const body = `{"gold":1000000000,"slots":8}`
+	const body = `{"active_offers":[],"gold":1000000000,"slots":8}`
 	before := recItemIDs(decodeRecs(t, postRecs(f.a, body)))
 	recs, suggestions := countRows(t, f.s.journalPath, "recommendations"), countRows(t, f.s.journalPath, "suggestions")
 	offers := countRows(t, f.s.journalPath, "ge_offers")
@@ -423,7 +430,7 @@ func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	held := snap.Len()
 
 	for _, item := range []int64{recFree, recOutside, recFixedFail, recNoPlan} {
-		decodeQuote(t, getQuote(f.a, item, "horizon=30&gold=1000000000&slots=8"))
+		decodeQuote(t, getQuote(f.a, item, "active_offers=[]&horizon=30&gold=1000000000&slots=8"))
 	}
 
 	if got := countRows(t, f.s.journalPath, "recommendations"); got != recs {

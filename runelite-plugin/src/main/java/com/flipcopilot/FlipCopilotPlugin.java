@@ -2,6 +2,7 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.LiveShortlist;
@@ -46,9 +47,11 @@ import java.time.Clock;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -444,6 +447,21 @@ public class FlipCopilotPlugin extends Plugin
 	// Written on the client thread beside standingBuyItemIds, read on the
 	// EDT by fetchRecommendations.
 	private volatile Integer clientFreeSlots;
+	// Published together: never mix the free count from one read with Offers from another.
+	private volatile LiveOffers liveOffers;
+	// Serializes publication, cache invalidation and request capture across client/UI threads.
+	private final Object personalContextLock = new Object();
+	private final AtomicLong personalContextRevision = new AtomicLong();
+	private static final class LiveOffers
+	{
+		final int freeSlots;
+		final List<ActiveOffer> active;
+		LiveOffers(int freeSlots, List<ActiveOffer> active)
+		{
+			this.freeSlots = freeSlots;
+			this.active = active;
+		}
+	}
 
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
@@ -774,11 +792,24 @@ public class FlipCopilotPlugin extends Plugin
 	/** EDT-only. Shows the connected partition's unresolved count; a pass for another session changes nothing. */
 	private void onEvidenceStatus(EvidenceDelivery.Status status)
 	{
-		PluginSession session = pluginSession;
-		if (panel != null && session != null && status.authorization() != null
-			&& session.isCurrent(status.authorization()))
+		synchronized (personalContextLock)
 		{
-			panel.showUnresolvedEvidence(status.unresolved());
+			PluginSession session = pluginSession;
+			if (panel != null && session != null && status.authorization() != null
+				&& session.isCurrent(status.authorization()))
+			{
+				panel.showUnresolvedEvidence(status.unresolved());
+				if (status.acceptedChanges())
+				{
+					personalContextRevision.incrementAndGet();
+					if (personalQuotes != null)
+					{
+						personalQuotes.reset();
+					}
+					fetchRecommendations();
+					onPersonalQuoteChanged();
+				}
+			}
 		}
 	}
 
@@ -824,6 +855,12 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
+				public long liveRevision()
+				{
+					return personalContextRevision.get();
+				}
+
+				@Override
 				public int horizonMinutes()
 				{
 					return tradeHorizonTier.minutes();
@@ -839,6 +876,10 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
+					if (personalQuotes != null)
+					{
+						personalQuotes.reset();
+					}
 					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
 						set.getScoreGeneratedAtMs() / 1000.0);
 				}
@@ -1002,21 +1043,25 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * The Account's Quote for {@code itemId} under what the game shows now
-	 * (coins and free Slots), asking the server when none is fresh. Null until
+	 * (coins, free Slots, active Offers and accepted history), asking when none is fresh. Null until
 	 * the first complete Grand Exchange and coin read after login, which are
 	 * never guessed, and until a Quote is known. Safe from the client thread
-	 * and the EDT: it only reads volatile fields and never blocks.
+	 * and the EDT: context capture and cache invalidation share a short lock;
+	 * HTTP remains asynchronous.
 	 */
 	@Nullable
 	private ItemQuote personalQuote(int itemId, int horizonMinutes)
 	{
-		PersonalQuotes quotes = personalQuotes;
-		Integer freeSlots = clientFreeSlots;
-		if (quotes == null || freeSlots == null || !goldKnown)
+		synchronized (personalContextLock)
 		{
-			return null;
+			PersonalQuotes quotes = personalQuotes;
+			LiveOffers live = liveOffers;
+			if (quotes == null || live == null || !goldKnown)
+			{
+				return null;
+			}
+			return quotes.get(itemId, horizonMinutes, currentGoldCount, live.freeSlots, live.active, personalContextRevision.get());
 		}
-		return quotes.get(itemId, horizonMinutes, currentGoldCount, freeSlots);
 	}
 
 	/** A Quote landed (or a call ended without one): redraw what depends on it. EDT-only. */
@@ -1297,6 +1342,7 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			// The next login's coins are not these coins.
 			goldKnown = false;
+			resetClientGeState();
 			offerTracker.characterLogout();
 			SwingUtilities.invokeLater(() -> panel.showCharacterMismatch(false));
 		}
@@ -1556,12 +1602,15 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchPersonalRecommendations()
 	{
-		Integer freeSlots = clientFreeSlots;
-		if (personal == null || freeSlots == null || !goldKnown)
+		synchronized (personalContextLock)
 		{
-			return;
+			LiveOffers live = liveOffers;
+			if (personal == null || live == null || !goldKnown)
+			{
+				return;
+			}
+			personal.poll(currentGoldCount, live.freeSlots, session.skipIds(), live.active);
 		}
-		personal.poll(currentGoldCount, freeSlots, session.skipIds(), standingBuyItemIds);
 	}
 
 	/**
@@ -2034,21 +2083,46 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshClientGeState()
 	{
-		Integer before = clientFreeSlots;
-		standingBuyItemIds = collectStandingBuyItemIds();
-		clientFreeSlots = clientFreeSlotsFor(client.getGameState(), client.getGrandExchangeOffers());
-		if (before == null && clientFreeSlots != null && !localMode())
+		synchronized (personalContextLock)
 		{
-			// The first complete read of the offers since login: the poll
-			// that was waiting for it can go out now.
-			SwingUtilities.invokeLater(this::fetchRecommendations);
+			Integer before = clientFreeSlots;
+			standingBuyItemIds = collectStandingBuyItemIds();
+			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+			clientFreeSlots = clientFreeSlotsFor(client.getGameState(), offers);
+			LiveOffers previous = liveOffers;
+			List<ActiveOffer> active = activeOffersFor(client.getGameState(), offers);
+			liveOffers = active == null || clientFreeSlots == null ? null : new LiveOffers(clientFreeSlots, active);
+			if (previous != null && (liveOffers == null || previous.freeSlots != liveOffers.freeSlots || !previous.active.equals(liveOffers.active)))
+			{
+				personalContextRevision.incrementAndGet();
+				if (personalQuotes != null)
+				{
+					personalQuotes.reset();
+				}
+				SwingUtilities.invokeLater(this::fetchRecommendations);
+			}
+			if (before == null && clientFreeSlots != null && !localMode())
+			{
+				// The first complete read of the offers since login: the poll
+				// that was waiting for it can go out now.
+				SwingUtilities.invokeLater(this::fetchRecommendations);
+			}
 		}
 	}
 
 	private void resetClientGeState()
 	{
-		standingBuyItemIds = Collections.emptySet();
-		clientFreeSlots = null;
+		synchronized (personalContextLock)
+		{
+			standingBuyItemIds = Collections.emptySet();
+			clientFreeSlots = null;
+			liveOffers = null;
+			personalContextRevision.incrementAndGet();
+			if (personalQuotes != null)
+			{
+				personalQuotes.reset();
+			}
+		}
 	}
 
 	/**
@@ -2086,6 +2160,40 @@ public class FlipCopilotPlugin extends Plugin
 			}
 		}
 		return free;
+	}
+
+	/** Complete live snapshot; unknown state waits for another read. Terminal Offers are occupied but inactive. */
+	static List<ActiveOffer> activeOffersFor(GameState state, GrandExchangeOffer[] offers)
+	{
+		if (clientFreeSlotsFor(state, offers) == null)
+		{
+			return null;
+		}
+		List<ActiveOffer> active = new ArrayList<>();
+		for (int slot = 0; slot < offers.length; slot++)
+		{
+			GrandExchangeOffer offer = offers[slot];
+			switch (offer.getState())
+			{
+				case BUYING:
+				case SELLING:
+					if (offer.getItemId() < 1)
+					{
+						return null;
+					}
+					active.add(new ActiveOffer(slot, offer.getItemId(), offer.getState() == GrandExchangeOfferState.BUYING));
+					break;
+				case EMPTY:
+				case BOUGHT:
+				case SOLD:
+				case CANCELLED_BUY:
+				case CANCELLED_SELL:
+					break;
+				default:
+					return null;
+			}
+		}
+		return ActiveOffer.snapshot(active);
 	}
 
 	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client) -- called from onGameTick and, for a same-tick-fresh read, from onGrandExchangeOfferChanged. */
@@ -2295,12 +2403,24 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void updateGold(ItemContainer inventory)
 	{
-		boolean firstRead = !goldKnown;
-		currentGoldCount = inventory.count(COINS_ITEM_ID);
-		goldKnown = true;
-		if (firstRead && !localMode())
+		synchronized (personalContextLock)
 		{
-			SwingUtilities.invokeLater(this::fetchRecommendations);
+			boolean firstRead = !goldKnown;
+			long previousGold = currentGoldCount;
+			currentGoldCount = inventory.count(COINS_ITEM_ID);
+			if (previousGold != currentGoldCount)
+			{
+				personalContextRevision.incrementAndGet();
+				if (personalQuotes != null)
+				{
+					personalQuotes.reset();
+				}
+			}
+			goldKnown = true;
+			if ((firstRead || previousGold != currentGoldCount) && !localMode())
+			{
+				SwingUtilities.invokeLater(this::fetchRecommendations);
+			}
 		}
 	}
 

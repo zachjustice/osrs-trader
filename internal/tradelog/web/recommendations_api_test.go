@@ -316,8 +316,8 @@ func personalPart(r recommendationResponse) recommendationResponse {
 func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const bodyA = `{"gold":1000000000,"slots":8}`
-	const bodyB = `{"gold":700000,"slots":2}`
+	const bodyA = `{"active_offers":[],"gold":1000000000,"slots":8}`
+	const bodyB = `{"active_offers":[],"gold":700000,"slots":2}`
 
 	a := decodeRecs(t, postRecs(f.a, bodyA))
 	b := decodeRecs(t, postRecs(f.b, bodyB))
@@ -397,7 +397,7 @@ func csrfFor(t *testing.T, c *authClient) string {
 func TestRecommendationsAdmitAVerifiedBrowserWithCSRFOrAScopedPlugin(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	const body = `{"gold":5000000,"slots":3}`
+	const body = `{"active_offers":[],"gold":5000000,"slots":3}`
 	before := countRows(t, f.s.journalPath, "recommendations")
 
 	anon := newAuthClient(t, f.s)
@@ -440,7 +440,7 @@ func TestRecommendationsAdmitAVerifiedBrowserWithCSRFOrAScopedPlugin(t *testing.
 	}
 
 	// An identity smuggled into the body is a 422, never an owner.
-	if rr := postRecsAsPlugin(f.s, read, `{"gold":1,"slots":1,"user_id":"`+string(recOwnerB)+`"}`); rr.Code != http.StatusUnprocessableEntity {
+	if rr := postRecsAsPlugin(f.s, read, `{"active_offers":[],"gold":1,"slots":1,"user_id":"`+string(recOwnerB)+`"}`); rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("body naming an owner = %d, want 422: %s", rr.Code, rr.Body.String())
 	}
 	if got := countRows(t, f.s.journalPath, "recommendations"); got != before+2 {
@@ -459,36 +459,36 @@ func TestRecommendationsRejectEveryInvalidBodyBeforeAnyWrite(t *testing.T) {
 		"empty":                   ``,
 		"not an object":           `[]`,
 		"null":                    `null`,
-		"missing gold":            `{"slots":1}`,
-		"missing slots":           `{"gold":1}`,
-		"unknown field":           `{"gold":1,"slots":1,"extra":1}`,
-		"authority field":         `{"gold":1,"slots":1,"recommendation_id":5}`,
-		"duplicate gold":          `{"gold":1,"gold":2,"slots":1}`,
-		"null gold":               `{"gold":null,"slots":1}`,
-		"string gold":             `{"gold":"1","slots":1}`,
-		"fractional gold":         `{"gold":1.5,"slots":1}`,
-		"exponent gold":           `{"gold":1e3,"slots":1}`,
-		"negative gold":           `{"gold":-1,"slots":1}`,
-		"unsafe gold":             `{"gold":9007199254740992,"slots":1}`,
-		"overflowing gold":        `{"gold":99999999999999999999,"slots":1}`,
-		"negative slots":          `{"gold":1,"slots":-1}`,
-		"nine slots":              `{"gold":1,"slots":9}`,
-		"boolean slots":           `{"gold":1,"slots":true}`,
-		"skip not an array":       `{"gold":1,"slots":1,"skip":5}`,
-		"null skip":               `{"gold":1,"slots":1,"skip":null}`,
-		"duplicate skip id":       `{"gold":1,"slots":1,"skip":[5,5]}`,
-		"zero holding id":         `{"gold":1,"slots":1,"holding":[0]}`,
-		"negative holding id":     `{"gold":1,"slots":1,"holding":[-3]}`,
-		"string holding id":       `{"gold":1,"slots":1,"holding":["4"]}`,
-		"unsafe holding id":       `{"gold":1,"slots":1,"holding":[9007199254740992]}`,
-		"1001 skip ids":           `{"gold":1,"slots":1,"skip":[` + strings.Join(long, ",") + `]}`,
-		"unconfigured horizon":    `{"gold":1,"slots":1,"horizon_minutes":60}`,
-		"null horizon":            `{"gold":1,"slots":1,"horizon_minutes":null}`,
-		"string horizon":          `{"gold":1,"slots":1,"horizon_minutes":"30"}`,
-		"trailing JSON":           `{"gold":1,"slots":1} {}`,
-		"trailing garbage":        `{"gold":1,"slots":1}x`,
-		"truncated":               `{"gold":1,"slots":`,
-		"duplicate horizon field": `{"gold":1,"slots":1,"horizon_minutes":30,"horizon_minutes":30}`,
+		"missing gold":            `{"active_offers":[],"slots":1}`,
+		"missing slots":           `{"active_offers":[],"gold":1}`,
+		"unknown field":           `{"active_offers":[],"gold":1,"slots":1,"extra":1}`,
+		"authority field":         `{"active_offers":[],"gold":1,"slots":1,"recommendation_id":5}`,
+		"duplicate gold":          `{"active_offers":[],"gold":1,"gold":2,"slots":1}`,
+		"null gold":               `{"active_offers":[],"gold":null,"slots":1}`,
+		"string gold":             `{"active_offers":[],"gold":"1","slots":1}`,
+		"fractional gold":         `{"active_offers":[],"gold":1.5,"slots":1}`,
+		"exponent gold":           `{"active_offers":[],"gold":1e3,"slots":1}`,
+		"negative gold":           `{"active_offers":[],"gold":-1,"slots":1}`,
+		"unsafe gold":             `{"active_offers":[],"gold":9007199254740992,"slots":1}`,
+		"overflowing gold":        `{"active_offers":[],"gold":99999999999999999999,"slots":1}`,
+		"negative slots":          `{"active_offers":[],"gold":1,"slots":-1}`,
+		"nine slots":              `{"active_offers":[],"gold":1,"slots":9}`,
+		"boolean slots":           `{"active_offers":[],"gold":1,"slots":true}`,
+		"skip not an array":       `{"active_offers":[],"gold":1,"slots":1,"skip":5}`,
+		"null skip":               `{"active_offers":[],"gold":1,"slots":1,"skip":null}`,
+		"duplicate skip id":       `{"active_offers":[],"gold":1,"slots":1,"skip":[5,5]}`,
+		"zero holding id":         `{"active_offers":[],"gold":1,"slots":1,"holding":[0]}`,
+		"negative holding id":     `{"active_offers":[],"gold":1,"slots":1,"holding":[-3]}`,
+		"string holding id":       `{"active_offers":[],"gold":1,"slots":1,"holding":["4"]}`,
+		"unsafe holding id":       `{"active_offers":[],"gold":1,"slots":1,"holding":[9007199254740992]}`,
+		"1001 skip ids":           `{"active_offers":[],"gold":1,"slots":1,"skip":[` + strings.Join(long, ",") + `]}`,
+		"unconfigured horizon":    `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":60}`,
+		"null horizon":            `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":null}`,
+		"string horizon":          `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":"30"}`,
+		"trailing JSON":           `{"active_offers":[],"gold":1,"slots":1} {}`,
+		"trailing garbage":        `{"active_offers":[],"gold":1,"slots":1}x`,
+		"truncated":               `{"active_offers":[],"gold":1,"slots":`,
+		"duplicate horizon field": `{"active_offers":[],"gold":1,"slots":1,"horizon_minutes":30,"horizon_minutes":30}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if rr := postRecs(f.a, body); rr.Code != http.StatusUnprocessableEntity {
@@ -496,19 +496,19 @@ func TestRecommendationsRejectEveryInvalidBodyBeforeAnyWrite(t *testing.T) {
 			}
 		})
 	}
-	query := f.a.do(http.MethodPost, "/api/recommendations?gold=1", []byte(`{"gold":1,"slots":1}`), map[string]string{
+	query := f.a.do(http.MethodPost, "/api/recommendations?gold=1", []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
 		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "application/json", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if query.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query string = %d, want 422", query.Code)
 	}
-	form := f.a.do(http.MethodPost, "/api/recommendations", []byte(`{"gold":1,"slots":1}`), map[string]string{
+	form := f.a.do(http.MethodPost, "/api/recommendations", []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
 		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "text/plain", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if form.Code != http.StatusUnprocessableEntity {
 		t.Errorf("text/plain = %d, want 422", form.Code)
 	}
-	huge := postRecs(f.a, `{"gold":1,"slots":1,"skip":[`+strings.Repeat("1,", 40_000)+`1]}`)
+	huge := postRecs(f.a, `{"active_offers":[],"gold":1,"slots":1,"skip":[`+strings.Repeat("1,", 40_000)+`1]}`)
 	if huge.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized body = %d, want 413", huge.Code)
 	}
@@ -519,7 +519,7 @@ func TestRecommendationsRejectEveryInvalidBodyBeforeAnyWrite(t *testing.T) {
 
 func TestRecommendationsAnswer503WhenNoSnapshotIsUsable(t *testing.T) {
 	f := newRecFixture(t)
-	const body = `{"gold":1000000,"slots":4}`
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
 	unavailable := func(name, reason string) {
 		t.Helper()
 		rr := postRecs(f.a, body)
@@ -597,7 +597,7 @@ func readSaved(t *testing.T, db *sql.DB, id int64) savedRecommendation {
 func TestRecommendationsAreSavedExactlyAsSentBeforeSuccess(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	rr := postRecs(f.b, `{"gold":3000000,"slots":8,"horizon_minutes":30,"skip":[`+fmt.Sprint(recPricey)+`]}`)
+	rr := postRecs(f.b, `{"active_offers":[],"gold":3000000,"slots":8,"horizon_minutes":30,"skip":[`+fmt.Sprint(recPricey)+`]}`)
 	got := decodeRecs(t, rr)
 	if len(got.Items) == 0 {
 		t.Fatal("no items; the fixture no longer exercises a saved Suggestion")
@@ -652,7 +652,7 @@ func TestRecommendationsAreSavedExactlyAsSentBeforeSuccess(t *testing.T) {
 	}
 
 	// An empty answer is saved too, with no Suggestions.
-	empty := decodeRecs(t, postRecs(f.b, `{"gold":0,"slots":8}`))
+	empty := decodeRecs(t, postRecs(f.b, `{"active_offers":[],"gold":0,"slots":8}`))
 	if len(empty.Items) != 0 || empty.Items == nil {
 		t.Errorf("zero gold items = %#v, want an empty array", empty.Items)
 	}
@@ -677,7 +677,7 @@ func TestRecommendationsForcedJournalFailureSendsNothingAndSavesNothing(t *testi
 		if _, err := db.Exec(trigger); err != nil {
 			t.Fatal(err)
 		}
-		rr := postRecs(f.a, `{"gold":1000000000,"slots":8}`)
+		rr := postRecs(f.a, `{"active_offers":[],"gold":1000000000,"slots":8}`)
 		if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), "forced") || strings.Contains(rr.Body.String(), "item_id") {
 			t.Errorf("%s: %d %s, want a generic 500", trigger, rr.Code, rr.Body.String())
 		}
@@ -688,7 +688,7 @@ func TestRecommendationsForcedJournalFailureSendsNothingAndSavesNothing(t *testi
 			t.Fatalf("%s left %d Recommendations and %d Suggestions", trigger, r, s)
 		}
 	}
-	decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":8}`))
+	decodeRecs(t, postRecs(f.a, `{"active_offers":[],"gold":1000000000,"slots":8}`))
 }
 
 // TestRecommendationRequestsDoNoMarketWork: one tick is the only market
@@ -702,13 +702,13 @@ func TestRecommendationRequestsDoNoMarketWork(t *testing.T) {
 	}
 	token := issuePluginBearer(t, f.s, f.b, "recommendations:read")
 	for i := 0; i < 5; i++ {
-		decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"gold":%d,"slots":%d}`, 100_000*(i+1), i)))
-		decodeRecs(t, postRecsAsPlugin(f.s, token, fmt.Sprintf(`{"gold":%d,"slots":8,"horizon_minutes":120}`, 1_000_000*(i+1))))
+		decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":%d}`, 100_000*(i+1), i)))
+		decodeRecs(t, postRecsAsPlugin(f.s, token, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":8,"horizon_minutes":120}`, 1_000_000*(i+1))))
 	}
 	if rr := putPrefs(f.a, "/api/preferences", putRecPrefsBody(2)); rr.Code != http.StatusOK {
 		t.Fatalf("PUT /api/preferences = %d: %s", rr.Code, rr.Body.String())
 	}
-	after := decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":8}`))
+	after := decodeRecs(t, postRecs(f.a, `{"active_offers":[],"gold":1000000000,"slots":8}`))
 	if after.PreferencesVersion != 3 || after.HorizonMinutes != 120 {
 		t.Errorf("after the PUT: version %d horizon %d, want the new version 3 and its default 120", after.PreferencesVersion, after.HorizonMinutes)
 	}
@@ -730,7 +730,7 @@ func putRecPrefsBody(version int) string {
 func TestRecommendationExclusionsNeverComeBack(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	partial := decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"gold":1000000000,"slots":8,"skip":[%d,%d],"holding":[%d,999]}`,
+	partial := decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":8,"skip":[%d,%d],"holding":[%d,999]}`,
 		recFree, recMembers, recFree)))
 	for _, id := range recItemIDs(partial) {
 		if id == recFree || id == recMembers {
@@ -740,7 +740,7 @@ func TestRecommendationExclusionsNeverComeBack(t *testing.T) {
 	if len(partial.Items) != 3 {
 		t.Errorf("items = %v, want the three nobody excluded", recItemIDs(partial))
 	}
-	all := decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"gold":1000000000,"slots":8,"skip":[%d,%d,%d],"holding":[%d,%d]}`,
+	all := decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":8,"skip":[%d,%d,%d],"holding":[%d,%d]}`,
 		recFree, recMembers, recBlacklisted, recThin, recPricey)))
 	if all.Items == nil || len(all.Items) != 0 {
 		t.Errorf("everything excluded = %v, want an empty array and no fallback", recItemIDs(all))

@@ -73,6 +73,8 @@ final class PartitionedOfferEvidence
 	private Binding binding;
 	private String characterBinding;
 	private Path outboxPath;
+	private long recordedChanges;
+	long recordedChanges() { return recordedChanges; }
 	private Path sequencePath;
 	private Path snapshotPath;
 	private final Map<Integer, KnownOffer> slots = new HashMap<>();
@@ -468,6 +470,7 @@ final class PartitionedOfferEvidence
 			outbox.append(outboxPath, pending);
 			highWater.put(parent.uuid, event.offerSeq);
 			writeSequenceCheckpoint(sequencePath, characterBinding);
+			recordedChanges++;
 		}
 	}
 

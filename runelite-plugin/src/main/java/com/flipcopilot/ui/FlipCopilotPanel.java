@@ -739,11 +739,23 @@ public class FlipCopilotPanel extends PluginPanel
 		eyebrow.setToolTipText(PanelTheme.tooltip(kickerHelp));
 		itemName.setText(view.name);
 
-		caveat.setVisible(view.rejected != null);
-		if (view.rejected != null)
+		java.util.List<String> notices = new java.util.ArrayList<>();
+		if (view.rejected != null) notices.add("Unvetted price — this item fails " + view.rejected + ".");
+		for (String reason : view.capacityReasons)
 		{
-			caveat.setText(wrapped("Unvetted price — this item fails " + view.rejected + "."));
+			switch (reason)
+			{
+				case "held_item": notices.add("You still hold purchased units."); break;
+				case "open_offer": notices.add("This item has an active Offer."); break;
+				case "gold": notices.add("Spendable gold limits this buy."); break;
+				case "slots": notices.add("No free Slots for a new buy."); break;
+				case "buy_limit_estimate": notices.add("The estimated four-hour buy limit reduces this buy."); break;
+				case "min_profit": notices.add("The sized buy falls below your minimum profit."); break;
+				default: break;
+			}
 		}
+		caveat.setVisible(!notices.isEmpty());
+		if (!notices.isEmpty()) caveat.setText(wrapped(String.join(" ", notices)));
 
 		Long breakEvenPrice = breakEvenPrice(view.itemId, view.breakEvenBasis);
 		if (view.buy != null && view.sell != null)
