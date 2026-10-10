@@ -128,10 +128,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # checkptr is off because it more than doubles the race suite's CPU
-      # (modernc.org/sqlite is transpiled C, which it instruments heavily)
-      # and only validates unsafe pointer arithmetic, of which this repo has
-      # none. The race detector itself stays on.
+      # checkptr is off: it doubles the CPU of the transpiled SQLite driver and
+      # checks no unsafe code of ours. The race detector stays on.
       - name: Race tests
         shell: bash
         run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 5m ./internal/... ./cmd/... | tee race.json

@@ -173,18 +173,15 @@ enters only through the run-once `cmd/import-offer-history`.
   suites on Go changes, in parallel with `go`, and uploads `race.json` on
   success or failure. Agents run `go test -race -short <touched packages>` to
   stay within their 10-minute command limit; CI runs without `-short`. CI also
-  passes `-gcflags=all=-d=checkptr=0`: `checkptr` is race mode's default
-  instrumentation of `unsafe` conversions, it roughly doubles the cost of
-  modernc's transpiled SQLite, and this repo has no `unsafe` code for it to
-  check. The race detector itself stays on.
+  passes `-gcflags=all=-d=checkptr=0`, which halves the cost of the transpiled
+  SQLite driver and checks no `unsafe` code of ours; the race detector stays on.
 - **Real SQLite, not fakes.** Owner scoping rests on composite foreign keys, the
   per-connection `_foreign_keys` pragma and owner-scoped conflict targets; a
   fake would pass while scoping was broken. A test that seeds rows itself opens
-  its connection with `_foreign_keys=on`, since the pragma defaults off. Tests
-  that need only an empty journal take it from `journaltest.Fresh`, which
-  copies a template file instead of running the schema DDL again; a parity
-  test pins the copy to what `Open` creates, and tests about creating or
-  upgrading a journal still call `Open` on a path of their own.
+  its connection with `_foreign_keys=on`, since the pragma defaults off. A test
+  that needs only an empty journal uses `journaltest.Fresh` (a copied template,
+  pinned to `Open`'s output by a parity test); creation and upgrade tests call
+  `Open` themselves.
 - **Consumers declare narrow interfaces.** `journal` and `store` export
   concrete types; a consumer that needs a seam declares its own.
 - **Source guards, not review.** `consumers_test.go` fails on personal-table SQL
