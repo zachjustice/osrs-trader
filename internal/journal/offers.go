@@ -126,35 +126,15 @@ func (u *UserJournal) Offers() *Offers {
 // drift apart.
 const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 
-// UpsertOffers upserts records by uuid, stamping every row with importedAt.
-// Returns the number of records PROCESSED, not the number written: the
-// upsert below deliberately skips rows that would move an offer backwards,
-// and a caller reporting "accepted"/"offers_processed" means "I read and
-// considered this many", not "I changed this many".
+// UpsertOffers upserts records by uuid in one transaction, stamping every
+// row with importedAt, under upsertOffersTx's rules. Returns the number of
+// records PROCESSED, not the number written: the upsert deliberately skips
+// rows that would move an offer backwards.
 //
-// No server route calls it: POST /api/offers merges normalized Parents
-// through MergeParents, and the one-time Offer History File import goes
-// through MergeImported. It remains as the plain single-record upsert that
-// fixtures seed Offers with.
-//
-// The upsert is MONOTONIC, and that is load-bearing rather than defensive.
-// The plugin's records for one uuid arrive at different freshness -- a
-// snapshot can be routinely BEHIND what was already pushed, and either can be
-// resent. An unconditional
-// "SET col = excluded.col" would let a stale record revert a
-// completed offer to its last-compacted state: the flip would vanish from
-// /api/flips, its gold would stay counted as committed, and its units
-// would stop counting against the 4h buy limit, all silently until the
-// next compaction healed it.
-//
-// So a conflicting row only wins if it is at least as advanced as the row
-// already stored, ordered by (still-open? 0 : 1, qty_filled) as a row
-// value. qty_filled never decreases within one offer's lifecycle, and an
-// offer only ever moves open -> terminal, so that pair is monotonic by
-// construction. The comparison is >= rather than > so a same-progress
-// re-observation still refreshes the mutable columns (price, item_name,
-// imported_at) -- and so BUYING(5) -> CANCELLED_BUY(5), a real transition
-// that leaves qty_filled untouched, still applies.
+// It writes the null-device, imported row shape. Fixtures seed Offers with
+// it; the Plugin's POST /api/offers merges normalized Parents through
+// MergeParents, and the one-time Offer History File import goes through
+// MergeImported.
 func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error) {
 	if len(records) == 0 {
 		return 0, nil
@@ -173,20 +153,34 @@ func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, e
 	return len(records), nil
 }
 
-// upsertOffersTx writes this Account's rows. device_id is left NULL: a local
-// import came off the operator's own filesystem, not from a Linked device,
-// and inventing provenance it does not have would be worse than recording
-// that it is unknown.
+// upsertOffersTx writes this Account's rows. device_id is left NULL: these
+// rows name no Linked device, and inventing provenance they do not have
+// would be worse than recording that it is unknown.
 //
-// This write path predates issue #119's posted/adopted distinction and
-// pairing, so every row it writes is origin='imported' and pairing='none'
-// -- both left alone by the ON CONFLICT update, since origin is immutable
-// and pairing is set once by issue #123's pairing step, never reconsidered
-// here (the schema's triggers refuse either change regardless). departed is
-// OR-ed with the stored value rather than recomputed: an incoming terminal
-// state sets it, but an incoming open record never clears it, because
-// departure is a permanent fact that can be recorded independently of state
-// (an Offer stored departed with an open state stays departed).
+// The upsert is MONOTONIC, and that is load-bearing rather than defensive.
+// Records for one uuid can be replayed, or arrive staler than the row
+// already stored. An unconditional "SET col = excluded.col" would let a
+// stale record revert a completed offer: the flip would vanish from
+// /api/flips, its gold would stay counted as committed, and its units would
+// stop counting against the 4h buy limit.
+//
+// So a conflicting row only wins if it is at least as advanced as the row
+// already stored, ordered by (still-open? 0 : 1, qty_filled) as a row
+// value. qty_filled never decreases within one offer's lifecycle, and an
+// offer only ever moves open -> terminal, so that pair is monotonic by
+// construction. The comparison is >= rather than > so a same-progress
+// re-observation still refreshes the mutable columns (price, item_name,
+// imported_at) -- and so BUYING(5) -> CANCELLED_BUY(5), a real transition
+// that leaves qty_filled untouched, still applies.
+//
+// Every row it writes is origin='imported' and pairing='none' -- both left
+// alone by the ON CONFLICT update, since origin is immutable and pairing is
+// set once by the pairing step, never reconsidered here (the schema's
+// triggers refuse either change regardless). departed is OR-ed with the
+// stored value rather than recomputed: an incoming terminal state sets it,
+// but an incoming open record never clears it, because departure is a
+// permanent fact that can be recorded independently of state (an Offer
+// stored departed with an open state stays departed).
 func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
 		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
@@ -267,10 +261,13 @@ type observationDisposition struct {
 // UpsertObservationBatch writes current parent offers first, validates every
 // previously unseen observation against the resulting parent rows and its
 // sequence neighbors, and inserts the valid subset in the same transaction.
-// The returned acknowledgements are safe for a durable outbox to remove: this
-// method does not return a result until Commit succeeds. An existing event_id
-// is acknowledged without being rewritten, even if a newer parent snapshot
-// now differs from the historical observation.
+// It returns only after Commit succeeds. An existing event_id is
+// acknowledged without being rewritten, even if a newer parent snapshot now
+// differs from the historical observation.
+//
+// It writes null-device (imported) evidence, which fixtures seed with; the
+// Plugin's POST /api/offer-observations goes through MergeObservationBatch,
+// which always records the Linked device.
 func (s *Offers) UpsertObservationBatch(
 	parents []OfferRecord,
 	observations []ObservationRecord,

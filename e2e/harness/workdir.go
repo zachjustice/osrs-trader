@@ -94,7 +94,8 @@ func (w *Workdir) TradesPath() string {
 	return w.Path(".runelite", "flipcopilot", "trades.json")
 }
 
-// TradesBackupPath is the plugin's backup file: ~/.runelite/flipcopilot/trades.backup.json.
+// TradesBackupPath is where earlier plugin versions kept the Offer History
+// File's backup: ~/.runelite/flipcopilot/trades.backup.json.
 func (w *Workdir) TradesBackupPath() string {
 	return w.Path(".runelite", "flipcopilot", "trades.backup.json")
 }

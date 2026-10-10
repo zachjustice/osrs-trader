@@ -376,7 +376,7 @@ func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.
 	unavailable("after a partial tick", recFree, string(snapshot.ReasonPartialTick))
 	f.market.skip.Store(0)
 	f.tick(t)
-	maxAge := int64(snapshot.MaxAgeIntervals * LiveShortlistIntervalSeconds * 1000)
+	maxAge := int64(snapshot.MaxAgeIntervals * MarketSnapshotIntervalSeconds * 1000)
 	f.nowMs.Store(recScoreMs + maxAge + 1)
 	unavailable("past twice the interval", recFree, string(snapshot.ReasonStale))
 	unavailable("on-demand past twice the interval", recOutside, string(snapshot.ReasonStale))

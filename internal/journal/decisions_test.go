@@ -1,14 +1,28 @@
 package journal
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // -- decisions ---------------------------------------------------------------
+
+// backfill runs backfillDecisionOffer in its own write transaction, as an
+// upload's linkAcceptedDecisions does.
+func backfill(t *testing.T, u *UserJournal, itemID int64, offerUUID string) (bool, error) {
+	t.Helper()
+	updated := false
+	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		updated, err = backfillDecisionOffer(ctx, conn, string(u.userID), itemID, offerUUID)
+		return err
+	})
+	return updated, err
+}
 
 func mkDecision(runID, itemID int64, action string) Decision {
 	return Decision{
@@ -57,7 +71,7 @@ func TestInsertDecisionAndAllDecisions(t *testing.T) {
 		t.Errorf("expected offer_uuid to be NULL for both rows before any backfill, got %+v / %+v", got[0].OfferUUID, got[1].OfferUUID)
 	}
 	if got[0].DeviceID != nil || got[1].DeviceID != nil {
-		t.Errorf("expected NULL device provenance for locally recorded decisions, got %+v / %+v", got[0].DeviceID, got[1].DeviceID)
+		t.Errorf("expected NULL device provenance for decisions written without a device, got %+v / %+v", got[0].DeviceID, got[1].DeviceID)
 	}
 }
 
@@ -108,14 +122,18 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 	bobDecision := mkDecision(bobRun, 554, "accept")
 	bobDecision.DecisionID = &shared
 
-	if recorded, err := alice.InsertDecisionRecorded(aliceDecision); err != nil || !recorded {
-		t.Fatalf("alice InsertDecisionRecorded = %v, %v; want recorded", recorded, err)
-	}
-	if recorded, err := bob.InsertDecisionRecorded(bobDecision); err != nil || !recorded {
-		t.Fatalf("bob InsertDecisionRecorded = %v, %v; want recorded", recorded, err)
-	}
-	if recorded, err := alice.InsertDecisionRecorded(aliceDecision); err != nil || recorded {
-		t.Fatalf("alice repeat InsertDecisionRecorded = %v, %v; want deduplicated", recorded, err)
+	for _, step := range []struct {
+		name string
+		u    *UserJournal
+		d    Decision
+	}{
+		{"alice", alice, aliceDecision},
+		{"bob", bob, bobDecision},
+		{"alice repeat", alice, aliceDecision},
+	} {
+		if err := step.u.InsertDecision(step.d); err != nil {
+			t.Fatalf("%s InsertDecision: %v", step.name, err)
+		}
 	}
 
 	aliceRows, err := alice.AllDecisions()
@@ -123,7 +141,7 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 		t.Fatalf("alice AllDecisions: %v", err)
 	}
 	if len(aliceRows) != 1 {
-		t.Errorf("alice sees %d decisions, want only her own", len(aliceRows))
+		t.Errorf("alice sees %d decisions, want only her own, with the repeat deduplicated", len(aliceRows))
 	}
 	bobRows, err := bob.AllDecisions()
 	if err != nil {
@@ -134,17 +152,14 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 	}
 }
 
-func TestInsertDecisionRecordedSerializesDuplicateDecisionIDs(t *testing.T) {
+func TestInsertDecisionSerializesDuplicateDecisionIDs(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 
 	id := "same-decision"
 	const workers = 16
-	results := make(chan struct {
-		recorded bool
-		err      error
-	}, workers)
+	errs := make(chan error, workers)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -152,27 +167,16 @@ func TestInsertDecisionRecordedSerializesDuplicateDecisionIDs(t *testing.T) {
 			defer wg.Done()
 			d := mkDecision(runID, 554, "accept")
 			d.DecisionID = &id
-			recorded, err := u.InsertDecisionRecorded(d)
-			results <- struct {
-				recorded bool
-				err      error
-			}{recorded, err}
+			errs <- u.InsertDecision(d)
 		}()
 	}
 	wg.Wait()
-	close(results)
+	close(errs)
 
-	recorded := 0
-	for result := range results {
-		if result.err != nil {
-			t.Fatalf("concurrent InsertDecisionRecorded: %v", result.err)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent InsertDecision: %v", err)
 		}
-		if result.recorded {
-			recorded++
-		}
-	}
-	if recorded != 1 {
-		t.Fatalf("recorded=%d, want exactly one successful insertion", recorded)
 	}
 	decisions, err := u.AllDecisions()
 	if err != nil {
@@ -202,79 +206,23 @@ func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
 			id := tc.id
 			d := mkDecision(runID, 554, "skip")
 			d.DecisionID = &id
-			if _, err := u.InsertDecisionRecorded(d); err == nil {
+			if err := u.InsertDecision(d); err == nil {
 				t.Fatal("accepted invalid decision ID")
 			}
 		})
 	}
 }
 
-// TestInsertDecisionWaitsOutTheNarrowRunPublishRace pins the hazard the
-// recommendation scheduler creates: it publishes the shortlist (and the run
-// id the plugin will echo back) around the same moment it journals that
-// tick's `recommendations` row. A decision naming that run can therefore arrive at
-// InsertDecision just before the row lands -- this must not be treated as a
-// permanent, unrecoverable orphan.
-func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
+// TestInsertDecisionRefusesAnUnknownRecommendation pins that a decision
+// naming no Recommendation of this Account is refused with
+// ErrRecommendationNotFound, and writes no orphan row.
+func TestInsertDecisionRefusesAnUnknownRecommendation(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-
-	// Allocate the id the racing decision will name, then delete the run so
-	// it can be re-created late: this reproduces "the decision arrives
-	// before its run row exists" without guessing at an id.
-	runID := mustRecordRecommendation(t, u, mkRun(1_000))
-	if _, err := j.db.Exec("DELETE FROM recommendations WHERE user_id = 'u1' AND recommendation_id = ?", runID); err != nil {
-		t.Fatalf("clear the run row: %v", err)
-	}
-	// The run row lands during InsertDecision's first wait, as it does when
-	// the scheduler's journal write trails its publish by a few milliseconds.
-	pauses := 0
-	restore := pauseForDecisionRun
-	t.Cleanup(func() { pauseForDecisionRun = restore })
-	pauseForDecisionRun = func(d time.Duration) {
-		pauses++
-		if pauses != 1 {
-			return
-		}
-		if _, err := j.db.Exec(
-			`INSERT INTO recommendations (recommendation_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-			 VALUES (?, 'u1', 1000, 'recommendation', 'sha', 6, '{}')`, runID,
-		); err != nil {
-			t.Errorf("late run insert: %v", err)
-		}
-	}
-
-	if err := u.InsertDecision(mkDecision(runID, 554, "accept")); err != nil {
-		t.Fatalf("InsertDecision should have waited for the racing run row to land, got: %v", err)
-	}
-	if pauses != 1 {
-		t.Errorf("InsertDecision paused %d times, want exactly 1: it must wait for the missing run row, then stop once it lands", pauses)
-	}
-}
-
-// TestInsertDecisionGivesUpWhenRunNeverAppears pins the other side of the
-// same hazard: if the run never gains a row at all, InsertDecision must give
-// up with ErrRecommendationNotFound rather than waiting forever or inserting an orphan.
-func TestInsertDecisionGivesUpWhenRunNeverAppears(t *testing.T) {
-	j := newTestJournal(t)
-	u := newTestAccount(t, j, "u1")
-
-	pauses := 0
-	restore := pauseForDecisionRun
-	t.Cleanup(func() { pauseForDecisionRun = restore })
-	pauseForDecisionRun = func(d time.Duration) {
-		pauses++
-		if d != decisionRunWaitInterval {
-			t.Errorf("paused %v, want %v", d, decisionRunWaitInterval)
-		}
-	}
 
 	err := u.InsertDecision(mkDecision(999999, 554, "skip"))
 	if !errors.Is(err, ErrRecommendationNotFound) {
-		t.Fatalf("expected ErrRecommendationNotFound for a run that never appears, got: %v", err)
-	}
-	if want := decisionRunWaitAttempts - 1; pauses != want {
-		t.Errorf("InsertDecision paused %d times before giving up, want the bounded %d", pauses, want)
+		t.Fatalf("expected ErrRecommendationNotFound for an unknown Recommendation, got: %v", err)
 	}
 
 	decisions, allErr := u.AllDecisions()
@@ -286,9 +234,9 @@ func TestInsertDecisionGivesUpWhenRunNeverAppears(t *testing.T) {
 	}
 }
 
-// TestInsertDecisionRefusesAnotherAccountsRun pins that the bounded wait is
-// scoped too: a run id that exists for SOMEBODY ELSE is not this Account's
-// run, and waiting for it would be waiting forever.
+// TestInsertDecisionRefusesAnotherAccountsRun pins that the Recommendation
+// check is scoped to the Account: a Recommendation id that exists for
+// somebody else is not this Account's.
 func TestInsertDecisionRefusesAnotherAccountsRun(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
@@ -300,11 +248,11 @@ func TestInsertDecisionRefusesAnotherAccountsRun(t *testing.T) {
 	}
 }
 
-// TestBackfillDecisionOfferUUID exercises the precision the match rule calls
+// TestBackfillDecisionOffer exercises the precision the match rule calls
 // for: the newest unmatched accept row for the given item gains the uuid; a
 // different item's accept row, an already-filled accept row, and a skip row
 // must all be left untouched.
-func TestBackfillDecisionOfferUUID(t *testing.T) {
+func TestBackfillDecisionOffer(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 	runID := mustRecordRecommendation(t, u, mkRun(1_000))
@@ -331,18 +279,18 @@ func TestBackfillDecisionOfferUUID(t *testing.T) {
 			t.Fatalf("InsertDecision %+v: %v", d, err)
 		}
 	}
-	if updated, err := u.BackfillDecisionOfferUUID(554, existingUUID); err != nil {
-		t.Fatalf("BackfillDecisionOfferUUID duplicate UUID: %v", err)
+	if updated, err := backfill(t, u, 554, existingUUID); err != nil {
+		t.Fatalf("backfillDecisionOffer duplicate UUID: %v", err)
 	} else if updated {
 		t.Fatal("reused offer UUID should not attach to another decision")
 	}
 
-	updated, err := u.BackfillDecisionOfferUUID(554, "fresh-uuid")
+	updated, err := backfill(t, u, 554, "fresh-uuid")
 	if err != nil {
-		t.Fatalf("BackfillDecisionOfferUUID: %v", err)
+		t.Fatalf("backfillDecisionOffer: %v", err)
 	}
 	if !updated {
-		t.Fatal("expected BackfillDecisionOfferUUID to report a row updated")
+		t.Fatal("expected backfillDecisionOffer to report a row updated")
 	}
 
 	got, err := u.AllDecisions()
@@ -386,9 +334,9 @@ func TestBackfillDecisionOfferUUID(t *testing.T) {
 	// A second backfill call for the same item must match the next-newest
 	// remaining unmatched row (olderAccept), not report "nothing to do" and
 	// not re-touch newestAccept.
-	updated2, err := u.BackfillDecisionOfferUUID(554, "second-uuid")
+	updated2, err := backfill(t, u, 554, "second-uuid")
 	if err != nil {
-		t.Fatalf("second BackfillDecisionOfferUUID: %v", err)
+		t.Fatalf("second backfillDecisionOffer: %v", err)
 	}
 	if !updated2 {
 		t.Fatal("expected the second backfill call to match olderAccept")
@@ -410,20 +358,20 @@ func TestBackfillDecisionOfferUUID(t *testing.T) {
 
 	// No unmatched accept rows remain for item 554 now -- a third call must
 	// report no update.
-	updated3, err := u.BackfillDecisionOfferUUID(554, "third-uuid")
+	updated3, err := backfill(t, u, 554, "third-uuid")
 	if err != nil {
-		t.Fatalf("third BackfillDecisionOfferUUID: %v", err)
+		t.Fatalf("third backfillDecisionOffer: %v", err)
 	}
 	if updated3 {
 		t.Error("expected the third backfill call to find nothing left to match for item 554")
 	}
 }
 
-// TestBackfillDecisionOfferUUIDStaysWithinOneAccount pins that the search,
+// TestBackfillDecisionOfferStaysWithinOneAccount pins that the search,
 // the already-linked check, and the update all carry the owner: two
 // Accounts holding the same offer uuid for the same item must not fill each
 // other's decision rows.
-func TestBackfillDecisionOfferUUIDStaysWithinOneAccount(t *testing.T) {
+func TestBackfillDecisionOfferStaysWithinOneAccount(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
@@ -439,7 +387,7 @@ func TestBackfillDecisionOfferUUIDStaysWithinOneAccount(t *testing.T) {
 		t.Fatalf("bob InsertDecision: %v", err)
 	}
 
-	if updated, err := alice.BackfillDecisionOfferUUID(554, "shared-uuid"); err != nil || !updated {
+	if updated, err := backfill(t, alice, 554, "shared-uuid"); err != nil || !updated {
 		t.Fatalf("alice backfill = %v, %v; want a row updated", updated, err)
 	}
 
@@ -453,7 +401,7 @@ func TestBackfillDecisionOfferUUIDStaysWithinOneAccount(t *testing.T) {
 
 	// Bob's own backfill still has a row to match, even though alice already
 	// used that uuid within her own Portfolio.
-	if updated, err := bob.BackfillDecisionOfferUUID(554, "shared-uuid"); err != nil || !updated {
+	if updated, err := backfill(t, bob, 554, "shared-uuid"); err != nil || !updated {
 		t.Fatalf("bob backfill = %v, %v; want a row updated", updated, err)
 	}
 }

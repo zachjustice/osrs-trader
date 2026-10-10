@@ -65,14 +65,9 @@ public class FlipApiClient
 
 	// -- Authenticated Plugin transport ---------------------------------------
 	//
-	// Every method here speaks a bearer-authorized contract (POST /api/offers,
-	// POST /api/offer-observations, GET /api/slots, POST /api/recommendations,
-	// GET /api/quote/{item_id}, GET /api/last-buy/{item_id}, GET /api/flips,
-	// POST /api/decisions) except fetchTaxConfig, whose rules are public.
-	// PersonalRecommendations calls the recommendation and Decision methods,
-	// PersonalQuotes the Quote one, PersonalPortfolio the last-buy and flips
-	// ones, EvidenceDelivery POST /api/offer-observations, and
-	// SessionSlotReader GET /api/slots. There is no unauthenticated transport.
+	// Every method here sends a bearer credential except fetchTaxConfig,
+	// whose rules are public. There is no unauthenticated transport. Each
+	// method's doc names its route.
 	//
 	// Every failure is an IOException, and a TransportException when the
 	// server answered, so a caller can only ever retry: no failure path

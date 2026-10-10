@@ -38,6 +38,21 @@ func mustRecordRecommendation(t *testing.T, u *UserJournal, rec RecommendationRe
 	return runID
 }
 
+// TestServedSemanticsIsItsOwnStratum pins the numbering the semantics
+// constants' doc comment promises: scheduled rows are not served semantics,
+// and served rows sit above them, so the two never share a calibration
+// stratum and the next scoring change has to move past both.
+func TestServedSemanticsIsItsOwnStratum(t *testing.T) {
+	if ServedSemantics(SemanticsScheduledRecommendation) {
+		t.Fatalf("scheduled semantics %d is served semantics; scheduled and served rows would share a stratum",
+			SemanticsScheduledRecommendation)
+	}
+	if SemanticsServedRecommendation <= SemanticsScheduledRecommendation {
+		t.Fatalf("served semantics %d must be above scheduled semantics %d",
+			SemanticsServedRecommendation, SemanticsScheduledRecommendation)
+	}
+}
+
 // -- recommendations: opaque identity, explicit time -----------------------------------
 
 // TestRecordRecommendationAllocatesDistinctIdentitiesAtOneMillisecond is the case the

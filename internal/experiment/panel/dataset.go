@@ -185,9 +185,10 @@ type Tick struct {
 // scored at that moment, ascending by timestamp.
 //
 // A tick is a moment and not a Recommendation because several Recommendations legitimately share
-// one created_at_ms: `flip web`'s scheduler scores each trade-horizon tier
-// off ONE snapshot and journals all of them at that single instant (as the
-// removed local-mode scheduler did). The old schema could not say
+// one created_at_ms: a scheduled Recommendation
+// (journal.SemanticsScheduledRecommendation and earlier) was scored once per
+// trade-horizon tier off ONE snapshot, and all of them were journaled at
+// that single instant. The old schema could not say
 // that -- Recommendation ids were unix seconds, so each tier had to be nudged to its
 // own second -- and the rest of this package still assumes what that nudge
 // faked: panel.ByTick and validate both key candidates by Tick.RunTS, so

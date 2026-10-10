@@ -108,8 +108,9 @@ immediately as a wrong prefilter count and a blown golden.
 
 ## Layout
 
-- `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml
-  + trades.json), `FakeWiki` (httptest server serving `testdata/wiki/`, with
+- `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml,
+  and the old Plugin's `trades.json` path, which tests plant to prove the
+  server never reads it), `FakeWiki` (httptest server serving `testdata/wiki/`, with
   fault-injection knobs), `Run`/`RunRaw`
   (subprocess exec, with and without a default owner), `SeedMarket`/
   `SeedRuns`/`SeedSuggestions`/`SeedOffers`/`SeedOverrides`/`SeedUsers`

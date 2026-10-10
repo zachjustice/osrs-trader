@@ -1,9 +1,9 @@
 package e2e
 
-// Local mode is gone (issue #205): `flip web` has one authenticated surface and
-// the retired FLIP_WEB_LOCAL_USER_ID is refused (TestWebRefusesTheRemovedLocalUserSetting).
-// This file keeps the negative guards: the Plugin-shaped routes and request
-// bodies local mode served are not served by the production server.
+// The production server has one authenticated surface: it serves none of
+// the unauthenticated Plugin routes or request bodies, and refuses the
+// retired FLIP_WEB_LOCAL_USER_ID setting
+// (TestWebRefusesTheRemovedLocalUserSetting).
 
 import (
 	"net/http"
@@ -12,14 +12,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
-
-func TestRunCommandRemoved(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	result := w.RunRaw(t, "", 0, "run", "--live")
-	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "unknown command") {
-		t.Fatalf("removed run command: exit=%d stderr=%q", result.ExitCode, result.Stderr)
-	}
-}
 
 // shippedObservationBatch is the removed pre-login Plugin's observation batch
 // exactly as its Gson transport serialized it: abbreviated Parents with no

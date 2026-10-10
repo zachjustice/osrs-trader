@@ -110,7 +110,7 @@ request (no fetch, no model pass)
 The market is scored once per tick for everyone; a request only filters and
 allocates, and because the Snapshot is scored with every Account value
 cleared, no Account can remove another's candidates. A tier whose latest score is more than twice
-`LiveShortlistIntervalSeconds` old answers 503 rather than serve stale prices.
+`MarketSnapshotIntervalSeconds` old answers 503 rather than serve stale prices.
 
 On-demand Quotes for items outside the Snapshot share one cache keyed by
 (generation, tier, item), never by Account. Personal checks run afterwards on a

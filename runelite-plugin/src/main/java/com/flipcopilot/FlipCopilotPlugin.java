@@ -101,16 +101,17 @@ public class FlipCopilotPlugin extends Plugin
 	// the panel opening, a skip, an offer placed/filled/cancelled, and
 	// login (see every fetchRecommendations() call site below) -- so this
 	// interval only has to be a catch-all: it makes sure a new shared Market
-	// Snapshot (every LiveShortlistIntervalSeconds in
+	// Snapshot (every MarketSnapshotIntervalSeconds in
 	// internal/tradelog/web/scheduler.go) is noticed even while the
 	// operator does nothing at all.
 	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
 
 	// A recommendations response's numbers are marked stale once its
-	// generated_at is older than this. Matches LiveShortlistIntervalSeconds
-	// (internal/tradelog/web/scheduler.go) -- past this age, more than one
-	// scheduler tick has been missed, so the prices on screen are
-	// guaranteed to be at least one whole tick old.
+	// score_generated_at_ms is older than this. Matches
+	// MarketSnapshotIntervalSeconds (internal/tradelog/web/scheduler.go) --
+	// past this age, more than one Market Snapshot refresh has been missed,
+	// so the prices on screen are guaranteed to be at least one whole
+	// refresh old.
 	static final int STALE_AFTER_SECONDS = 300;
 
 	// Redraws the Stats card so its rolling ranges (1hr and up) keep moving
@@ -145,8 +146,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	// The "Coins" item id, stable across the game's whole item namespace.
 	// ItemContainer.count(int) sums every stack of this id in the inventory,
-	// which is what currentGoldCount below (and every /api/recommendations
-	// request's `gold` parameter) reports.
+	// which is what currentGoldCount below (and every POST
+	// /api/recommendations request's `gold` field) reports.
 	private static final int COINS_ITEM_ID = 995;
 
 	// GE "Offer status" screen -- opens when the player clicks an
@@ -339,7 +340,7 @@ public class FlipCopilotPlugin extends Plugin
 	// under the operator mid-flip. Client thread only.
 	private GameState lastGameState;
 
-	// The most recent GET /api/recommendations response's raw items, used
+	// The most recent POST /api/recommendations response's raw items, used
 	// ONLY to look up whatever item the "Set up offer"/"Offer status"
 	// screen has open (findCandidateByItemId, viewingItemId's whole
 	// mechanism) -- NOT the pin FlipCopilotPlugin shows as the main
@@ -365,8 +366,9 @@ public class FlipCopilotPlugin extends Plugin
 	// threading rule.
 	private final RecommendationSession session = new RecommendationSession();
 
-	// generated_at (unix seconds) of the last GET /api/recommendations
-	// response, so the stale badge's age can be recomputed on a timer (see
+	// score_generated_at_ms (as unix seconds) of the last POST
+	// /api/recommendations response, so the stale badge's age can be
+	// recomputed on a timer (see
 	// renderStaleness) and not just when a fresh response lands. Null until
 	// the first response. EDT-only write, same discipline as currentItems.
 	private volatile Double lastGeneratedAt;
@@ -401,7 +403,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
-	// the `holding` query parameter on every /api/recommendations request
+	// the `holding` field of every POST /api/recommendations request
 	// (fetchRecommendations), so the SERVER excludes them from the
 	// portfolio (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "The
 	// server must not suggest them at all", replacing the old client-side
@@ -433,7 +435,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
-	// GET /api/recommendations request, never suppressed when unchanged
+	// POST /api/recommendations request, never suppressed when unchanged
 	// (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send it
 	// unconditionally"). 0 until the first inventory read lands.
 	// Client-thread-only write (onItemContainerChanged), volatile so
@@ -1454,7 +1456,7 @@ public class FlipCopilotPlugin extends Plugin
 			// Change 4: never remove the card. Its last known numbers stay
 			// on screen (session.pinnedItem() is untouched by a DROPPED
 			// outcome) while a fresh, on-demand quote is fetched for a
-			// reason -- /api/recommendations only ever returns allocated
+			// reason -- POST /api/recommendations only ever returns allocated
 			// items, so it can't itself say why one stopped qualifying.
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
@@ -1527,7 +1529,7 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * True once a recommendations response's generated_at is more than
+	 * True once a recommendations response's score_generated_at_ms is more than
 	 * STALE_AFTER_SECONDS old. Static and Swing-free so it is directly
 	 * unit-testable (see FlipCopilotPluginTest).
 	 */
@@ -1997,7 +1999,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Updates currentGoldCount from the player's real inventory coin count
-	 * whenever it changes -- the figure every /api/recommendations request
+	 * whenever it changes -- the figure every POST /api/recommendations request
 	 * sizes against (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send
 	 * it unconditionally; do not suppress the request when the count is
 	 * unchanged" -- there is no separate push to suppress here, only this

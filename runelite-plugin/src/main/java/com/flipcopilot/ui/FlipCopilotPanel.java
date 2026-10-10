@@ -129,8 +129,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private final SpreadRail spreadRail = new SpreadRail();
 
 	/**
-	 * Shown next to the eyebrow once the last GET /api/recommendations
-	 * response's `generated_at` is older than
+	 * Shown next to the eyebrow once the last POST /api/recommendations
+	 * response's `score_generated_at_ms` is older than
 	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only,
 	 * per Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: it never dims or
 	 * hides the numbers themselves, it just tells the operator the score run
@@ -356,7 +356,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * Shown for the pinned candidate once it has dropped out of the live
-	 * GET /api/recommendations response -- Change 4 of
+	 * POST /api/recommendations response -- Change 4 of
 	 * plans/done/2026_08_22-recommendation-query-layer.md requires the card to stay on
 	 * screen even then, so FlipCopilotPlugin fetches an on-demand
 	 * GET /api/quote/{item_id} for it instead (the same mechanism
@@ -631,7 +631,7 @@ public class FlipCopilotPanel extends PluginPanel
 			: "Press " + fillKey + " to fill an open price or quantity box."));
 	}
 
-	/** Shows how old the server's shortlist is, from GET /api/recommendations' `generated_at`. */
+	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
 	public void setShortlistAge(@Nullable Double generatedAtEpochSeconds)
 	{
 		itemName.setToolTipText(PanelTheme.tooltip(generatedAtEpochSeconds == null

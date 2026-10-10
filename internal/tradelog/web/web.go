@@ -70,7 +70,7 @@ type Config struct {
 	Market Market
 	// MarketInterval is the scheduler's tick cadence, and so the age past
 	// which a Market Snapshot is stale (snapshot.MaxAgeIntervals of it). Zero
-	// selects LiveShortlistIntervalSeconds; only cmd/flip's hermetic e2e seam
+	// selects MarketSnapshotIntervalSeconds; only cmd/flip's hermetic e2e seam
 	// (FLIP_MARKET_TICK_SECONDS) sets anything else.
 	MarketInterval time.Duration
 	Logger         *log.Logger
@@ -216,7 +216,7 @@ func NewServer(cfg Config) *Server {
 	}
 	interval := cfg.MarketInterval
 	if interval <= 0 {
-		interval = LiveShortlistIntervalSeconds * time.Second
+		interval = MarketSnapshotIntervalSeconds * time.Second
 	}
 	s := &Server{
 		journalPath: journalPath,
@@ -570,8 +570,8 @@ func (s *Server) routes() {
 	// requires the fixed offers:write scope; both handlers now read and
 	// write through the CALLER's Principal (journalForPrincipal) -- see
 	// offers_api.go's ownedJournal.
-	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, s.handlePushOffers)
-	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, s.handleOfferObservations)
+	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
+	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET /api/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
 
 	// Swagger is operational administration data, not a public API catalog.

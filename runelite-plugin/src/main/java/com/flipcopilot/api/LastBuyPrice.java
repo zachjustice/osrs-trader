@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName;
 import javax.annotation.Nullable;
 
 /**
- * Mirrors GET /api/last-buy/{item_id} in flip/tradelog/web.py.
+ * Mirrors GET /api/last-buy/{item_id}.
  */
 public class LastBuyPrice
 {

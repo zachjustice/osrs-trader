@@ -4,9 +4,8 @@ import com.google.gson.annotations.SerializedName;
 import javax.annotation.Nullable;
 
 /**
- * One row of GET /api/recommendations's `items` array in flip/tradelog/web.py
- * (`_serialize_shortlist`), mirroring `_print_shortlist`'s columns in
- * flip/cli.py.
+ * One row of the `items` array of a POST /api/recommendations response
+ * (RecommendationSet).
  */
 public class ShortlistItem
 {

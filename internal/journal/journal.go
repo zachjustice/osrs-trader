@@ -96,10 +96,9 @@
 // state means a served recommendation can size the same
 // item differently than what `suggestions` journaled for that Recommendation
 // (suggestions journals the SCORE, not any one caller's SIZE).
-// offer_uuid starts NULL and is filled in later by
-// BackfillDecisionOfferUUID once the accepted offer reaches a GE slot and
-// is pushed to POST /api/offers -- see that function's doc comment for the
-// exact match rule.
+// offer_uuid starts NULL and is filled in later by backfillDecisionOffer
+// once the accepted offer reaches a GE slot and the Plugin uploads it -- see
+// that function's doc comment for the exact match rule.
 //
 // # Invariants
 //

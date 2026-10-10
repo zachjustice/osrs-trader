@@ -12,10 +12,10 @@ import (
 
 // -- background scheduler ---------------------------------------------------
 
-// LiveShortlistIntervalSeconds is the shared Market Snapshot refresh cadence
+// MarketSnapshotIntervalSeconds is the shared Market Snapshot refresh cadence
 // (Config.MarketInterval's default). A request reads current Portfolio values
 // and allocates on demand.
-const LiveShortlistIntervalSeconds = 300
+const MarketSnapshotIntervalSeconds = 300
 
 // snapshotClockMs is the clock Market Snapshot freshness is judged by, in
 // Unix milliseconds: clock.Now, the same FLIP_NOW-controlled clock every

@@ -137,6 +137,21 @@ func pluginAuthFromContext(ctx context.Context) (pluginAuthInfo, bool) {
 	return info, ok
 }
 
+// withPluginPrincipal serves next only to a request a Plugin Principal
+// authorized, handing it that Plugin's facts. The policy layer already
+// guarantees this through SecureHandler; the check here makes the raw
+// Handler() fail closed with a 401 rather than serve an ownerless write.
+func withPluginPrincipal(next func(http.ResponseWriter, *http.Request, pluginAuthInfo)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		info, ok := pluginAuthFromContext(r.Context())
+		if !ok {
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "Authentication is required.")
+			return
+		}
+		next(w, r, info)
+	}
+}
+
 // commitSession persists ctx's current session data and writes the resulting
 // Set-Cookie. scs.SessionManager.Commit always encodes the values and calls
 // the store, including for sessions loaded with an idle timeout, so every
