@@ -62,7 +62,7 @@ func TestPluginEntryURLIsTheLoopbackPKCEEntryPoint(t *testing.T) {
 	query := entry.Query()
 	for key, want := range map[string]string{
 		"response_type":         "code",
-		"client_id":             "flip-runelite-persistent",
+		"client_id":             "flip-runelite",
 		"code_challenge_method": "S256",
 		"code_challenge":        req.Challenge,
 		"state":                 req.State,

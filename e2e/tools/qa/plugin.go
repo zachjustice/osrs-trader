@@ -27,7 +27,7 @@ import (
 const (
 	// pluginClientID is the fixed public client id the server accepts; it is
 	// not configurable, per issue #89's "the fixed public client".
-	pluginClientID = "flip-runelite-persistent"
+	pluginClientID = "flip-runelite"
 	// pluginCallbackPath is the one local path a loopback redirect_uri may
 	// use, fixed for every Plugin build.
 	pluginCallbackPath = "/callback"

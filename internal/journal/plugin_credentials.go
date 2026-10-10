@@ -25,7 +25,6 @@ type PluginSession struct {
 	ID           string
 	UserID       auth.UserID
 	DeviceID     string
-	ClientID     string
 	Scope        string
 	CreatedAtMs  int64
 	ExpiresAtMs  int64

@@ -23,7 +23,7 @@ as theft would turn ordinary network failures and shutdowns into sign-outs.
   The server derives the Account, Linked device and scope from that family;
   request input cannot select an owner. Reauthorizing a Linked device revokes
   its earlier sessions.
-- **Access lasts 1 hour.** Access credentials stay in each process's memory.
+- **Access lasts 12 hours.** Access credentials stay in each process's memory.
   Rotation leaves earlier access credentials usable until their own expiry,
   so one RuneLite process does not disconnect another. Every API request still
   checks current Account, device and session state. Family revocation rejects
@@ -240,8 +240,8 @@ client provides no such detection. An attacker can also extend the idle deadline
 up to the absolute cap. Copying pending recovery state or repeatedly reading
 updated files further weakens detection. The credential grants the Plugin's
 scoped read/write access to personal trading data, never Browser access or the
-password. Short access lifetime alone does not bound theft of a refresh
-credential to one hour.
+password. Access lifetime alone does not bound theft of a refresh
+credential.
 
 - **Long-lived access credential alone:** persistence could solve restarts,
   but exposes a long-lived API bearer without refresh reuse detection.
@@ -261,9 +261,8 @@ credential to one hour.
 ## Delivery and acceptance
 
 Ship server support and Plugin persistence, recovery, expiry handling and
-logout before reducing access lifetime to one hour. Existing clients must not
-suddenly require hourly reconnects. Retain the initial Browser approval for
-users upgrading from memory-only credentials.
+logout together. Retain the initial Browser approval for users upgrading from
+memory-only credentials.
 
 Implementation updates the journal schema and goldens, token and revocation
 contracts, Swagger, Plugin auth invariants and documentation. Longer sessions

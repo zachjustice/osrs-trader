@@ -415,7 +415,7 @@ public class PluginSessionTest
 		h.untilRequested(OkHttpTokenRevocation.REVOKE_PATH, 1);
 		Seen revoke = h.server.requests(OkHttpTokenRevocation.REVOKE_PATH).get(0);
 		assertEquals("POST", revoke.method);
-		assertEquals(java.util.Map.of("client_id", "flip-runelite-persistent", "token", saved, "token_type_hint", "refresh_token"),
+		assertEquals(java.util.Map.of("client_id", "flip-runelite", "token", saved, "token_type_hint", "refresh_token"),
 			revoke.form);
 		assertNull("the refresh credential is the only credential", revoke.authorization);
 		assertNull(revoke.query);

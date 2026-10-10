@@ -25,7 +25,7 @@ import okhttp3.ResponseBody;
  */
 public final class OkHttpTokenExchange implements TokenExchanger
 {
-	static final String CLIENT_ID = "flip-runelite-persistent";
+	static final String CLIENT_ID = "flip-runelite";
 	static final String TOKEN_PATH = "/api/auth/token";
 	private static final long MAX_RESPONSE_BYTES = 8 * 1024;
 

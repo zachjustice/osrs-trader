@@ -33,52 +33,6 @@ func connectedPluginSession(t *testing.T, j *Journal, nowMs int64) IssuedPluginS
 
 // A new Plugin opts into short access on Connect. An installed memory-only
 // client keeps its original access lifetime, including after a refresh.
-func TestPluginClientCapabilityKeepsAccessLifetimeAcrossRotation(t *testing.T) {
-	j := newTestJournal(t)
-	verifiedPluginAccount(t, j, "alice")
-	for _, tc := range []struct {
-		clientID string
-		hours    int64
-	}{
-		{PluginClientID, 12},
-		{PluginPersistentClientID, 1},
-	} {
-		t.Run(tc.clientID, func(t *testing.T) {
-			request, err := j.PluginAuthorizations().Create(context.Background(), NewPluginAuthorization{
-				ClientID: tc.clientID, RedirectURI: "http://127.0.0.1:49152/callback",
-				CodeChallenge: testChallenge(), Scope: PluginDefaultScope,
-				State:      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_",
-				DeviceName: tc.clientID, NowMs: 1_000,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			approved := approvePluginRequest(t, j, request, 1_000)
-			redeem := redeemPluginRequest(approved, 1_000)
-			redeem.ClientID = tc.clientID
-			issued, err := j.PluginCredentials().ExchangeCode(context.Background(), redeem)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, want := issued.AccessExpiresAtMs, int64(1_000)+tc.hours*testHourMs; got != want {
-				t.Errorf("initial access expiry = %d, want %d", got, want)
-			}
-			// The upgraded Plugin can renew a connection created by an older
-			// build without shortening the older family's lifetime.
-			rotated, err := j.PluginCredentials().Refresh(context.Background(), RefreshPluginSession{
-				RefreshToken: string(issued.RefreshToken), RequestID: newRequestID(t),
-				ClientID: PluginPersistentClientID, NowMs: 2_000, Keys: testRecoveryKeys,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, want := rotated.AccessExpiresAtMs, int64(2_000)+tc.hours*testHourMs; got != want {
-				t.Errorf("rotated access expiry = %d, want %d", got, want)
-			}
-		})
-	}
-}
-
 func newRequestID(t *testing.T) string {
 	t.Helper()
 	raw := make([]byte, auth.RefreshRequestIDBytes)
