@@ -29,7 +29,7 @@ func (j *Journal) PluginAuthorizations() *PluginAuthorizations {
 }
 
 const (
-	PluginClientID = "flip-runelite"
+	PluginClientID     = "flip-runelite"
 	PluginDefaultScope = "recommendations:read trades:read offers:write decisions:write"
 	pluginRequestTTL   = int64(30 * 60 * 1000)
 	pluginCodeTTL      = int64(2 * 60 * 1000)
