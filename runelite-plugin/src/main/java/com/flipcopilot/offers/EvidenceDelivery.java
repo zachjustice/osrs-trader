@@ -35,9 +35,14 @@ import org.slf4j.LoggerFactory;
  * at most {@link #MAX_BATCHES_PER_PASS} batches within {@link
  * #PASS_BUDGET_MS}, each bounded by {@link Limits} and by {@link
  * #REQUEST_TIMEOUT_MS}. {@link #start()} runs a pass on every UTC
- * five-minute boundary (the Offer Tracker's cadence); the Offer Tracker
- * also starts one after a durable Offer change, when an identity connects and on game logout. Failures retry at most three times after 2, 5 and 15 seconds (429 honors Retry-After), retaining the five-minute recovery cadence. A pass
- * stops at the first batch that is not completely resolved.
+ * five-minute boundary. The Offer Tracker also starts one after a durable
+ * completion, cancellation, collection or replacement, when an identity
+ * connects, on game login and logout, and after reconciliation discovers
+ * history. Posting and continuing partial fills do not start a pass, reset
+ * retries or request another pass; they can join an allowed pass's normal
+ * queued batch. Failures retry at most three times after 2, 5 and 15 seconds
+ * (429 honors Retry-After), retaining the five-minute cadence. A pass stops
+ * at the first batch that is not completely resolved.
  *
  * <b>At least once.</b> Delivery never edits a queued event: a batch is a
  * projection of the queue ({@link EvidenceBatch}), and a retry or a new cut

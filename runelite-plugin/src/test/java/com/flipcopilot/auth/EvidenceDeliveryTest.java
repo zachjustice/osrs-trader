@@ -92,6 +92,9 @@ public class EvidenceDeliveryTest
 		delivery = delivery(LIMITS);
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
 		tracker.configureAuthenticated(root);
+		Field clock = OfferTracker.class.getDeclaredField("clock");
+		clock.setAccessible(true);
+		clock.set(tracker, (java.util.function.LongSupplier) h.clock::millis);
 		tracker.setEvidenceDelivery(delivery);
 		tracker.setSlotReader(EvidenceDeliveryTest::serverListsNothing);
 		bindTracker();
@@ -107,18 +110,212 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
-	public void aNewFillDeliversPromptlyAndReportsAcceptedHistory() throws Exception
+	public void postingAndPartialFillsWaitForTheNextUtcBoundaryWithEveryObservationIntact() throws Exception
 	{
 		immediateDelivery = true;
+		delivery.start();
+		h.settle();
+		int cadence = scheduler.tasks.size() - 1;
+		long boundary = h.clock.now + scheduler.delays.get(cadence).toMillis();
+		assertEquals(0, boundary % EvidenceDelivery.CADENCE_MS);
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		h.clock.now += 10_000;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 1, 10));
+		h.clock.now += 10_000;
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		h.clock.now += 10_000;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 7, 10));
+		assertNoDelivery();
+		assertEquals("partial fills schedule no timers", cadence + 1, scheduler.tasks.size());
+		List<OfferObservationOutbox.PendingEvent> recorded = queued();
+		assertEquals(4, recorded.size());
+		int[] quantities = {0, 1, 3, 7};
+		for (int i = 0; i < recorded.size(); i++)
+		{
+			OfferObservation.Event event = recorded.get(i).observation;
+			assertEquals(i == 0 ? "posted" : "fill_change", event.kind);
+			assertEquals(i, event.offerSeq);
+			assertEquals(Integer.valueOf(quantities[i]), event.qtyFilled);
+			assertEquals(Long.valueOf(5L * quantities[i]), event.spent);
+			assertEquals(h.clock.now - (3 - i) * 10_000, event.observedAtMs);
+		}
+		assertEquals("every callback has a distinct durable ID", 4, queuedIds().size());
+		JsonArray expected = new JsonArray();
+		recorded.forEach(event -> expected.add(gson.toJsonTree(event.observation)));
+		h.clock.now = boundary;
+		scheduler.forceFire(cadence);
 		EvidenceDelivery.Status status = nextStatus();
 		assertEquals(Outcome.DELIVERED, status.outcome());
 		assertTrue(status.acceptedChanges());
 		assertTrue(queuedIds().isEmpty());
-		int calls = h.server.requests(PATH).size();
+		assertEquals(1, h.server.requests(PATH).size());
+		assertEquals(expected, gson.fromJson(h.server.requests(PATH).get(0).body, JsonObject.class)
+			.getAsJsonArray("observations"));
+		assertEquals(Duration.ofMillis(EvidenceDelivery.CADENCE_MS),
+			scheduler.delays.get(scheduler.delays.size() - 1));
+	}
+
+	@Test
+	public void completionsAndCancellationsDeliverImmediatelyButUnchangedCallbacksDoNot() throws Exception
+	{
+		immediateDelivery = true;
+		GrandExchangeOfferState[] states = {GrandExchangeOfferState.BOUGHT, GrandExchangeOfferState.SOLD,
+			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL,
+			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL};
+		for (int slot = 0; slot < states.length; slot++)
+		{
+			boolean buy = slot % 2 == 0;
+			GrandExchangeOfferState open = buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
+			int filled = slot < 2 ? 10 : slot < 4 ? 0 : 3;
+			change(slot, offer(open, 554 + slot, 0, 10));
+			if (filled > 0) change(slot, offer(open, 554 + slot, 3, 10));
+			assertNoDelivery();
+			List<String> ids = new ArrayList<>(orderedIds());
+			GrandExchangeOffer terminal = offer(states[slot], 554 + slot, filled, 10);
+			change(slot, terminal);
+			ids.add(queued().get(queued().size() - 1).observation.eventId);
+			EvidenceDelivery.Status status = nextStatus();
+			assertEquals(states[slot].name(), Outcome.DELIVERED, status.outcome());
+			assertTrue(status.acceptedChanges());
+			assertEquals(ids, eventIds(h.server.requests(PATH).get(slot)));
+			assertTrue(queued().isEmpty());
+			change(slot, terminal);
+			change(slot, terminal);
+			assertNoDelivery();
+		}
+	}
+
+	@Test
+	public void collectionDeliversQueuedPartialFillsImmediately() throws Exception
+	{
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
-		h.settle();
-		assertEquals("an unchanged read starts no delivery", calls, h.server.requests(PATH).size());
+		assertNoDelivery();
+		change(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+		assertEquals("departed", queued().get(2).observation.kind);
+		List<String> ids = new ArrayList<>(orderedIds());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, eventIds(h.server.requests(PATH).get(0)));
+		change(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+		assertNoDelivery();
+	}
+
+	@Test
+	public void replacementDeliversTheNormalQueueIncludingTheNewOffer() throws Exception
+	{
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		assertNoDelivery();
+		change(0, offer(GrandExchangeOfferState.SELLING, 555, 0, 10));
+		List<OfferObservationOutbox.PendingEvent> recorded = queued();
+		assertEquals(4, recorded.size());
+		assertEquals("departed", recorded.get(2).observation.kind);
+		assertEquals("snapshot", recorded.get(3).observation.kind);
+		assertFalse(recorded.get(2).parent.uuid.equals(recorded.get(3).parent.uuid));
+		List<String> ids = new ArrayList<>(orderedIds());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, eventIds(h.server.requests(PATH).get(0)));
+		change(0, offer(GrandExchangeOfferState.SELLING, 555, 0, 10));
+		assertNoDelivery();
+	}
+
+	@Test
+	public void aTerminalEventAlsoDeliversAnotherOffersQueuedPartialFills() throws Exception
+	{
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		change(1, offer(GrandExchangeOfferState.SELLING, 555, 0, 10));
+		assertNoDelivery();
+		change(1, offer(GrandExchangeOfferState.SOLD, 555, 10, 10));
+		List<String> ids = new ArrayList<>(orderedIds());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, eventIds(h.server.requests(PATH).get(0)));
+		assertTrue(queued().isEmpty());
+	}
+
+	@Test
+	public void partialFillsMayJoinARunningPassWithoutRequestingAnotherPass() throws Exception
+	{
+		immediateDelivery = true;
+		CountDownLatch hold = holdNext();
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		h.untilRequested(PATH, 1);
+		change(1, offer(GrandExchangeOfferState.BUYING, 555, 0, 10));
+		change(1, offer(GrandExchangeOfferState.BUYING, 555, 3, 10));
+		List<String> ids = new ArrayList<>(orderedIds());
+		hold.countDown();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		List<String> sent = new ArrayList<>();
+		h.server.requests(PATH).forEach(request -> sent.addAll(eventIds(request)));
+		assertEquals(ids, sent);
+		assertTrue(queued().isEmpty());
+		assertNoDelivery();
+	}
+
+	@Test
+	public void partialFillsDoNotResetFailedTerminalDeliverysRetryBudget() throws Exception
+	{
+		immediateDelivery = true;
+		h.server.respond(PATH, seen -> new Reply(503, "{}"));
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		List<String> original = new ArrayList<>(orderedIds());
+		EvidenceDelivery.Status failed = nextStatus();
+		assertEquals(Outcome.RETRY, failed.outcome());
+		assertFalse(failed.acceptedChanges());
+		assertEquals(original, new ArrayList<>(orderedIds()));
+		long[] backoffs = {2, 5, 15};
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			int timers = scheduler.tasks.size();
+			assertEquals(Duration.ofSeconds(backoffs[attempt]), scheduler.delays.get(timers - 1));
+			change(1, offer(GrandExchangeOfferState.BUYING, 555, attempt + 1, 10));
+			assertNoDelivery();
+			assertEquals("a partial fill leaves the retry timer alone", timers, scheduler.tasks.size());
+			assertFalse(scheduler.cancelled.get(timers - 1));
+			scheduler.fireLast();
+			failed = nextStatus();
+			assertEquals(Outcome.RETRY, failed.outcome());
+			assertFalse(failed.acceptedChanges());
+		}
+		int timers = scheduler.tasks.size();
+		change(1, offer(GrandExchangeOfferState.BUYING, 555, 4, 10));
+		assertNoDelivery();
+		assertEquals("initial delivery plus three retries", 4, h.server.requests(PATH).size());
+		assertEquals("a partial fill cannot restart exhausted retries", timers, scheduler.tasks.size());
+		assertEquals(6, queued().size());
+		assertEquals(original, new ArrayList<>(orderedIds()).subList(0, 2));
+	}
+
+	@Test
+	public void loginReconciliationDeliversNewlyDiscoveredFillsPromptly() throws Exception
+	{
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 2, 10));
+		String uuid = queued().get(0).parent.uuid;
+		assertNoDelivery();
+		tracker.characterLogout();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		tracker.characterLogin("Character A");
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 10));
+		for (int slot = 1; slot < 8; slot++)
+		{
+			change(slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+		}
+		OfferObservation.Event discovered = queued().get(0).observation;
+		assertEquals(uuid, discovered.offerUuid);
+		assertEquals("snapshot", discovered.kind);
+		assertEquals(Integer.valueOf(5), discovered.qtyFilled);
+		EvidenceDelivery.Status status = nextStatus();
+		assertEquals(Outcome.DELIVERED, status.outcome());
+		assertTrue(status.acceptedChanges());
+		assertEquals(List.of(discovered.eventId), eventIds(h.server.requests(PATH).get(1)));
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 10));
+		assertNoDelivery();
 	}
 
 	@Test
@@ -809,6 +1006,14 @@ public class EvidenceDeliveryTest
 	}
 
 	// --- helpers ------------------------------------------------------------------
+
+	private void assertNoDelivery()
+	{
+		int calls = h.server.requests(PATH).size();
+		h.settle();
+		assertEquals("no upload started", calls, h.server.requests(PATH).size());
+		assertEquals("no delivery pass requested", consumed, statuses.size());
+	}
 
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{

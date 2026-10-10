@@ -767,7 +767,10 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Delivers each partition's Offer evidence under its own Linked device:
 	 * on every UTC five-minute boundary, when an identity connects, and on
-	 * game login and logout (through the Offer Tracker). A genuine game login,
+	 * game login and logout, completion, cancellation, collection, replacement
+	 * and discovered reconciliation history (through the Offer Tracker).
+	 * Posting and continuing partial fills wait for the next scheduled upload
+	 * or another delivery trigger. A genuine game login,
 	 * or a Connect made while in the game, also reads the server's slots for
 	 * reconciliation; the read and its retries run off the client thread and
 	 * answer on it. Local mode never has a connected session, so nothing is

@@ -168,10 +168,16 @@ four-hour purchase **estimate**. Last prices still come from recorded history.
 Activity never recorded or delivered cannot be reconstructed, and clocks on
 separate devices do not guarantee perfect event timing.
 
-The Plugin durably queues observations before requesting timely delivery.
+The Plugin durably queues every observation immediately. Finishing, cancelling,
+collecting or replacing an Offer requests prompt upload of the normal queued
+batch. Posting and continuing partial fills accumulate until the next fixed UTC
+five-minute boundary. Connection, game login/logout and newly discovered login
+reconciliation history also request delivery, including fills found at login.
+Partial fills can join an allowed delivery pass but do not start one, request
+another pass or reset retries. Server fill history may lag between uploads.
 Failed delivery retains evidence and retries after 2, 5 and 15 seconds, honoring
-Retry-After and Account/device isolation; the five-minute cadence remains a
-recovery path. Accepted evidence refreshes advice and invalidates cached and
+Retry-After and Account/device isolation; the five-minute cadence also supplies
+recovery. Accepted evidence refreshes advice and invalidates cached and
 in-flight quotes. Live state and accepted-history revisions also guard replies.
 A new device uses the server's shared history without the old device's files.
 
