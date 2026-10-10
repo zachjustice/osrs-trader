@@ -12,6 +12,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
 
 // secureTestServer builds a Server with a SecurityConfig whose canonical
@@ -61,7 +62,7 @@ func securePageTestServer(t *testing.T) *Server {
 	if err := os.WriteFile(filepath.Join(dist, "assets", "shell.js"), []byte(`document.title = "flip shell"`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := mustNewServer(t, Config{JournalPath: filepath.Join(t.TempDir(), "journal.db"), WebDist: dist})
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), WebDist: dist})
 	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
 	return s
 }

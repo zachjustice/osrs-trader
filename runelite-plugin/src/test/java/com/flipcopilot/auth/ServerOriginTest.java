@@ -76,13 +76,13 @@ public class ServerOriginTest
 	}
 
 	@Test
-	public void anEmptySettingIsLocalMode()
+	public void anEmptySettingIsNoOrigin()
 	{
-		assertTrue(ServerOrigin.isLocalMode(null));
-		assertTrue(ServerOrigin.isLocalMode(""));
-		assertTrue(ServerOrigin.isLocalMode("   "));
-		assertFalse(ServerOrigin.isLocalMode("https://flip.example"));
-		assertFalse(ServerOrigin.isLocalMode("not a url"));
+		assertTrue(ServerOrigin.isUnset(null));
+		assertTrue(ServerOrigin.isUnset(""));
+		assertTrue(ServerOrigin.isUnset("   "));
+		assertFalse(ServerOrigin.isUnset("https://flip.example"));
+		assertFalse(ServerOrigin.isUnset("not a url"));
 	}
 
 	@Test

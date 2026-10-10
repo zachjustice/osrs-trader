@@ -9,18 +9,13 @@ import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipApiClient;
-import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.auth.PluginIdentity;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
-import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.ui.FlipCopilotPanel;
-import com.flipcopilot.ui.StatsLedger;
-import com.flipcopilot.ui.StatsView;
-import com.flipcopilot.ui.StatsWindow;
 import com.google.gson.Gson;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -30,6 +25,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import javax.swing.JLabel;
@@ -55,54 +51,19 @@ import static org.junit.Assert.assertTrue;
  */
 public class FlipCopilotPluginTest
 {
+	/** The server origin is the only server setting: the old host and port settings are gone. */
 	@Test
-	public void queuedStatsRedrawReadsTheLedgerAfterAnAccountReset() throws Exception
+	public void theServerOriginIsTheOnlyServerSetting()
 	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		List<Long> drawn = new ArrayList<>();
-		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { })
+		java.util.Set<String> names = new java.util.TreeSet<>();
+		for (Method method : FlipCopilotConfig.class.getDeclaredMethods())
 		{
-			@Override
-			public void showStats(StatsWindow window, StatsView view)
-			{
-				drawn.add(view.profit);
-			}
-		};
-		setField(plugin, "panel", panel);
-		setField(plugin, "config", localModeConfig());
-		setField(plugin, "statsWindow", StatsWindow.ALL);
-		setField(plugin, "statsLedger", StatsLedger.of(new Gson().fromJson(
-			"{\"items\":[{\"lots\":[{\"sell_completed_at_ms\":1,\"profit\":150,\"buy_cost\":100}]}]}", FlipStats.class)));
-		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderStats");
-		render.setAccessible(true);
-		// Hold the EDT so neither redraw can run before the reset.
-		CountDownLatch edtHeld = new CountDownLatch(1);
-		CountDownLatch release = new CountDownLatch(1);
-		SwingUtilities.invokeLater(() -> {
-			edtHeld.countDown();
-			try
-			{
-				release.await();
-			}
-			catch (InterruptedException e)
-			{
-				Thread.currentThread().interrupt();
-			}
-		});
-		assertTrue(edtHeld.await(5, TimeUnit.SECONDS));
-		try
-		{
-			render.invoke(plugin);
-			// The binding change drops the ledger before either queued redraw runs.
-			setField(plugin, "statsLedger", StatsLedger.empty());
-			render.invoke(plugin);
+			names.add(method.getName());
 		}
-		finally
-		{
-			release.countDown();
-		}
-		SwingUtilities.invokeAndWait(() -> { });
-		assertEquals("queued redraws must use the reset ledger", java.util.Arrays.asList(0L, 0L), drawn);
+		assertTrue(names.contains("serverOrigin"));
+		assertFalse(names.contains("serverHost"));
+		assertFalse(names.contains("serverPort"));
+		assertEquals("", new FlipCopilotConfig() { }.serverOrigin());
 	}
 
 	@Test
@@ -115,7 +76,7 @@ public class FlipCopilotPluginTest
 		cache.set(old);
 		setField(plugin, "taxConfigCache", cache);
 		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
-		setField(plugin, "apiClient", new FlipApiClient(null, new Gson(), null)
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
@@ -132,6 +93,30 @@ public class FlipCopilotPluginTest
 		replies.get(1).onSuccess(fresh);
 		replies.get(0).onSuccess(old);
 		assertEquals(fresh, cache.get());
+	}
+
+	@Test
+	public void withNoServerAddressNoTaxConfigIsAskedForAndOldRulesAreDropped() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		cache.set(new TaxConfig(0.01, 100, 1, Collections.emptyList()));
+		setField(plugin, "taxConfigCache", cache);
+		AtomicInteger asked = new AtomicInteger();
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				asked.incrementAndGet();
+			}
+		});
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		fetch.setAccessible(true);
+		fetch.invoke(plugin, "");
+		fetch.invoke(plugin, "   ");
+		assertEquals("no origin, nothing to ask", 0, asked.get());
+		assertNull("rules from a previous origin are not kept", cache.get());
 	}
 
 	@Test
@@ -159,7 +144,7 @@ public class FlipCopilotPluginTest
 			}));
 		List<HttpUrl> asked = Collections.synchronizedList(new ArrayList<>());
 		List<FlipApiClient.TaxConfigCallback> replies = Collections.synchronizedList(new ArrayList<>());
-		setField(plugin, "apiClient", new FlipApiClient(null, new Gson(), null)
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
@@ -312,7 +297,7 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
-	public void bindingIsNullWhenNoAccountIsBoundAndLocalWhenThereIsNoOrigin()
+	public void bindingIsNullWhenNoAccountIsBound()
 	{
 		assertNull(FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
 			SessionView.Outcome.SIGNED_OUT)));
@@ -320,19 +305,15 @@ public class FlipCopilotPluginTest
 			SessionView.Outcome.NONE)));
 		assertNull("an unaccepted device binds nothing", FlipCopilotPlugin.bindingOf(SessionViews.bound(
 			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a")));
-		assertEquals("local", FlipCopilotPlugin.bindingOf(SessionViews.of(SessionView.Phase.LOCAL,
-			SessionView.Outcome.NONE)));
 	}
 
 	@Test
-	public void firstServerViewWithoutAnAccountReplacesTheLocalStartupMessage() throws Exception
+	public void firstViewWithoutAnAccountReplacesTheStartupMessage() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
-		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null,
-			new com.flipcopilot.offers.OfferHistoryFile(), new com.flipcopilot.offers.OfferHistoryWal(),
-			null, null, null));
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null));
 		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
 			getClass().getClassLoader(), new Class<?>[] {FlipCopilotConfig.class},
 			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));
@@ -347,7 +328,7 @@ public class FlipCopilotPluginTest
 	public void startupWhileLoggedInReadsExistingInventoryAndWaitsIfUnavailable() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		setField(plugin, "config", localModeConfig());
+		setField(plugin, "config", unsetOriginConfig());
 		AtomicReference<ItemContainer> inventory = new AtomicReference<>();
 		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
 			new Class<?>[] {net.runelite.api.Client.class}, (proxy, method, args) -> {
@@ -373,7 +354,8 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
-		setField(plugin, "config", localModeConfig());
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		session.applyResponse(Collections.singletonList(new com.google.gson.Gson().fromJson(
 			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
@@ -537,11 +519,7 @@ public class FlipCopilotPluginTest
 	public void offerAcceptAdvancesForAnyPinnedBuyStateAndIgnoresRepeats() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		RecordingApiClient api = new RecordingApiClient();
-		setField(plugin, "apiClient", api);
-		setField(plugin, "config", localModeConfig());
-		setField(plugin, "decisionReporter", new DecisionReporter(api));
-		setField(plugin, "currentRunId", Long.valueOf(1234));
+		setField(plugin, "config", unsetOriginConfig());
 		FakeClient client = new FakeClient();
 		setField(plugin, "client", client.asClient());
 
@@ -554,105 +532,20 @@ public class FlipCopilotPluginTest
 		// The panel must advance based on the actual pinned item, not on a
 		// preceding EMPTY callback. RuneLite need not send EMPTY after startup.
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
-		assertEquals(1, api.decisionCount);
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 
-		// Repeated callbacks for that offer cannot produce another accept once
-		// its matching pin has been cleared.
+		// A repeated callback does not touch a pin that has since moved on.
+		session.applyResponse(Collections.singletonList(new com.google.gson.Gson().fromJson(
+			"{\"item_id\":555,\"name\":\"Water rune\",\"buy\":5,\"sell\":6,\"qty\":10,\"net_unit\":1}",
+			ShortlistItem.class)));
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
-		assertEquals(1, api.decisionCount);
+		assertEquals(555, session.pinnedItemId());
 
 		// An instant fill can first be reported as BOUGHT rather than BUYING.
+		session.startNewSession();
 		session.applyResponse(Collections.singletonList(pinned));
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BOUGHT, 554));
-		assertEquals(2, api.decisionCount);
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-	}
-
-	@Test
-	public void offerTransitionsRefreshOncePerTickAndPartialFillsNever() throws Exception
-	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		RecordingApiClient api = new RecordingApiClient();
-		setField(plugin, "apiClient", api);
-		setField(plugin, "config", localModeConfig());
-		FakeClient client = new FakeClient();
-		client.logIn();
-		setField(plugin, "client", client.asClient());
-		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
-		flush.setAccessible(true);
-		Runnable tick = () -> {
-			try
-			{
-				flush.invoke(plugin);
-				SwingUtilities.invokeAndWait(() -> { });
-			}
-			catch (Exception e)
-			{
-				throw new AssertionError(e);
-			}
-		};
-
-		// The first complete read is the baseline, not a change.
-		deliver(plugin, client, 1, offer(GrandExchangeOfferState.EMPTY, 0));
-		tick.run();
-		assertEquals(0, api.recommendationFetches);
-
-		// Placing a buy changes the snapshot: one refresh on the next tick.
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
-		tick.run();
-		tick.run();
-		assertEquals(1, api.recommendationFetches);
-
-		// Partial fills leave the snapshot as it was and send nothing.
-		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BUYING, 554, 3));
-		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BUYING, 554, 7));
-		tick.run();
-		assertEquals(1, api.recommendationFetches);
-
-		// Finishing and collecting in one tick are a single refresh.
-		deliver(plugin, client, 0, new FakeOffer(GrandExchangeOfferState.BOUGHT, 554, 10));
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 0));
-		tick.run();
-		assertEquals(2, api.recommendationFetches);
-	}
-
-	/**
-	 * A trade-horizon switch clears the viewing item's quote but deliberately
-	 * KEEPS viewingItemId -- the operator is still on the same offer screen.
-	 * So the `viewingItemId != itemId` check cannot catch an old-tier reply
-	 * still in flight, and trackViewingItem short-circuits on an unchanged
-	 * id, meaning nothing would refetch and the stale numbers would sit on
-	 * screen under the new tier's label. Only the session-generation guard
-	 * rejects it.
-	 */
-	@Test
-	public void viewingItemQuoteFromThePreviousTierIsDropped() throws Exception
-	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		RecordingApiClient api = new RecordingApiClient();
-		setField(plugin, "apiClient", api);
-		setField(plugin, "config", localModeConfig());
-		setField(plugin, "viewingItemId", Integer.valueOf(554));
-
-		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
-
-		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchViewingItemQuote", int.class);
-		fetch.setAccessible(true);
-		fetch.invoke(plugin, 554);
-		assertNotNull("expected the quote request to be issued", api.capturedQuoteCallback);
-
-		// The operator switches tier: a new session, hence a new generation.
-		session.startNewSession();
-
-		ItemQuote stale = new com.google.gson.Gson().fromJson(
-			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
-			ItemQuote.class);
-		api.capturedQuoteCallback.onSuccess(stale);
-		SwingUtilities.invokeAndWait(() -> { });
-
-		assertNull("an old-tier quote must not be written after a tier switch",
-			getField(plugin, "viewingItemQuote"));
 	}
 
 	// Keeps the fake client's own offers array in sync with what's being
@@ -681,17 +574,6 @@ public class FlipCopilotPluginTest
 	private static final class FakeClient
 	{
 		private final net.runelite.api.GrandExchangeOffer[] offers = new net.runelite.api.GrandExchangeOffer[8];
-		private GameState gameState;
-
-		/** Logged in with every Slot read and empty: the first complete GE read. */
-		void logIn()
-		{
-			gameState = GameState.LOGGED_IN;
-			for (int slot = 0; slot < offers.length; slot++)
-			{
-				offers[slot] = offer(GrandExchangeOfferState.EMPTY, 0);
-			}
-		}
 
 		void place(int slot, net.runelite.api.GrandExchangeOffer offer)
 		{
@@ -708,10 +590,6 @@ public class FlipCopilotPluginTest
 					{
 						return offers;
 					}
-					if ("getGameState".equals(method.getName()))
-					{
-						return gameState;
-					}
 					Class<?> returnType = method.getReturnType();
 					if (returnType == boolean.class)
 					{
@@ -726,8 +604,8 @@ public class FlipCopilotPluginTest
 		}
 	}
 
-	/** The settings of an installation with no Server address: today's loopback mode. */
-	private static FlipCopilotConfig localModeConfig()
+	/** The settings of an installation with no Server address. */
+	private static FlipCopilotConfig unsetOriginConfig()
 	{
 		return (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
 			FlipCopilotPluginTest.class.getClassLoader(), new Class<?>[] { FlipCopilotConfig.class },
@@ -750,64 +628,25 @@ public class FlipCopilotPluginTest
 
 	private static FakeOffer offer(GrandExchangeOfferState state, int itemId)
 	{
-		return new FakeOffer(state, itemId, 0);
+		return new FakeOffer(state, itemId);
 	}
 
 	private static final class FakeOffer implements GrandExchangeOffer
 	{
 		private final GrandExchangeOfferState state;
 		private final int itemId;
-		private final int quantitySold;
 
-		private FakeOffer(GrandExchangeOfferState state, int itemId, int quantitySold)
+		private FakeOffer(GrandExchangeOfferState state, int itemId)
 		{
 			this.state = state;
 			this.itemId = itemId;
-			this.quantitySold = quantitySold;
 		}
 
-		@Override public int getQuantitySold() { return quantitySold; }
+		@Override public int getQuantitySold() { return 0; }
 		@Override public int getItemId() { return itemId; }
 		@Override public int getTotalQuantity() { return 10; }
 		@Override public long getPrice() { return 100; }
 		@Override public long getSpent() { return 0; }
 		@Override public GrandExchangeOfferState getState() { return state; }
-	}
-
-	private static final class RecordingApiClient extends FlipApiClient
-	{
-		private int decisionCount;
-		private int recommendationFetches;
-		private ItemQuoteCallback capturedQuoteCallback;
-		private int capturedQuoteHorizon;
-
-		@Override
-		public void fetchQuote(int itemId, int horizonMinutes, ItemQuoteCallback callback)
-		{
-			// Capture instead of dispatching, so a test can land the reply
-			// at a chosen moment -- specifically, after a tier switch.
-			this.capturedQuoteCallback = callback;
-			this.capturedQuoteHorizon = horizonMinutes;
-		}
-
-		private RecordingApiClient()
-		{
-			super(null, null, null);
-		}
-
-		@Override
-		public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
-			Integer freeSlots, RecommendationsCallback callback)
-		{
-			// Counted, never answered: these tests check when a refresh is sent.
-			recommendationFetches++;
-		}
-
-		@Override
-		public void postDecision(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit, PostDecisionCallback callback)
-		{
-			decisionCount++;
-			callback.onSuccess();
-		}
 	}
 }

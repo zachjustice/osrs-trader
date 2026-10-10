@@ -19,7 +19,7 @@ import javax.annotation.Nullable;
  * unvetted. {@code score_generated_at_ms} is the Market Snapshot's own score
  * time in Unix milliseconds.
  *
- * Counterpart of {@link ItemQuote}, which the local-mode transport decodes.
+ * {@link ItemQuote} is the Sidebar's view of one.
  */
 public class PersonalQuote
 {

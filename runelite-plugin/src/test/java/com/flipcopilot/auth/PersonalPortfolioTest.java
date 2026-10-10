@@ -70,7 +70,7 @@ public class PersonalPortfolioTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		api = new FlipApiClient(h.http, new Gson(), null);
+		api = new FlipApiClient(h.http, new Gson());
 		portfolio = new PersonalPortfolio(api, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
 		{
 			@Override
@@ -364,7 +364,7 @@ public class PersonalPortfolioTest
 	@Test
 	public void queuedOfflineNoticeIsDiscardedAfterReset() throws Exception
 	{
-		FlipApiClient immediate = new FlipApiClient(null, new Gson(), null)
+		FlipApiClient immediate = new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
@@ -449,7 +449,7 @@ public class PersonalPortfolioTest
 	public void buildingAFlipsLedgerDoesNotBlockClientThreadLastBuy() throws Exception
 	{
 		AtomicReference<FlipApiClient.FlipStatsCallback> reply = new AtomicReference<>();
-		FlipApiClient delayed = new FlipApiClient(null, new Gson(), null)
+		FlipApiClient delayed = new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
@@ -630,7 +630,7 @@ public class PersonalPortfolioTest
 	/** A Portfolio whose last-buy reads wait for the test to answer {@code reply}. */
 	private PersonalPortfolio heldLastBuys(AtomicReference<FlipApiClient.LastBuyPriceCallback> reply)
 	{
-		FlipApiClient held = new FlipApiClient(null, new Gson(), null)
+		FlipApiClient held = new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)

@@ -65,7 +65,7 @@ Every test gets a fresh temp CWD (`harness.NewWorkdir`), a fresh fake-wiki
 `httptest.Server` (`harness.NewFakeWiki`), and (via `Workdir.Env`) the
 hermeticity env: `FLIP_API_BASE` pointed at the fake wiki, `FLIP_NOW` frozen
 to a specific unix timestamp, `COLUMNS=200`, `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
-(the plugin's Offer History File resolves under `$HOME/.runelite/flipcopilot/`).
+(an older plugin's Offer History File would resolve under `$HOME/.runelite/flipcopilot/`; no current code reads it).
 
 `flip web` runs a market scheduler from its first moment (issue #158), so
 `Workdir.StartWeb` points `FLIP_API_BASE` at a closed local port
@@ -108,8 +108,9 @@ immediately as a wrong prefilter count and a blown golden.
 
 ## Layout
 
-- `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml
-  + trades.json), `FakeWiki` (httptest server serving `testdata/wiki/`, with
+- `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml,
+  and the old Plugin's `trades.json` path, which tests plant to prove the
+  server never reads it), `FakeWiki` (httptest server serving `testdata/wiki/`, with
   fault-injection knobs), `Run`/`RunRaw`
   (subprocess exec, with and without a default owner), `SeedMarket`/
   `SeedRuns`/`SeedSuggestions`/`SeedOffers`/`SeedOverrides`/`SeedUsers`
@@ -151,8 +152,9 @@ immediately as a wrong prefilter count and a blown golden.
   `harness.LoadMarketJSONL` + `Workdir.SeedMarket` to rebuild a small
   `market.db` per test without re-hitting the network.
 - `testdata/plugin/` — `trades.json` variants (`happy.json`,
-  `in_flight.json`, `malformed.json`, `partial_fill.json`) in the plugin's
-  exact `{"trades":[{"id","name","h":{"sO":[...]}}]}` shape.
+  `in_flight.json`, `malformed.json`, `partial_fill.json`) in the Offer History
+  File shape earlier plugin versions wrote,
+  `{"trades":[{"id","name","h":{"sO":[...]}}]}`, which the one-time import reads.
 - `testdata/golden/` — per-case expected shortlist/explain/grade JSON,
   baselined against a known-good `flip` binary as each `*_test.go` file is
   written. Holds `run_shortlist.json` (unseeded market.db, exercising the
@@ -328,8 +330,8 @@ Two things it deliberately is not:
 - **Not a weaker server mode.** It configures the ordinary production path —
   real TLS, a complete `FLIP_WEB_*`/`FLIP_MAIL_*` environment the binary
   validates itself, fresh per-run cookie and CSRF keys — and explicitly
-  *clears* `FLIP_WEB_LOCAL_USER_ID` so an inherited value can never quietly
-  turn a QA run into the insecure loopback adapter, and `FLIP_NOW` so a
+  *clears* `FLIP_WEB_LOCAL_USER_ID` (a retired setting the binary refuses) so an
+  inherited value cannot fail the run, and `FLIP_NOW` so a
   developer's frozen clock cannot silently expire every action token. There is
   nothing here for `flip web` to grow a flag for.
 - **Not a mail mock.** The capture server speaks the production protocol

@@ -16,7 +16,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -200,17 +200,16 @@ func newRecFixture(t *testing.T) *recFixture {
 	market := &recMarket{}
 	var logs bytes.Buffer
 	s := mustNewServer(t, Config{
-		JournalPath: filepath.Join(t.TempDir(), "journal.db"),
+		JournalPath: journaltest.Fresh(t, createFreshJournal),
 		Cfg:         &cfg,
 		Market:      market,
 		Logger:      log.New(&logs, "", 0),
 		GitSHA:      "test-sha",
-		Semantics:   14,
 	})
 	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
 	nowMs := &atomic.Int64{}
 	nowMs.Store(recScoreMs)
-	s.snapshots = snapshot.NewStore(cfg.TradeHorizonMinutes, LiveShortlistIntervalSeconds*time.Second, nowMs.Load)
+	s.snapshots = snapshot.NewStore(cfg.TradeHorizonMinutes, MarketSnapshotIntervalSeconds*time.Second, nowMs.Load)
 
 	seedCredential(t, s.journalPath, recOwnerA, recEmailA, authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, recOwnerB, recEmailB, authTestPassword, "active", true)
@@ -547,7 +546,7 @@ func TestRecommendationsAnswer503WhenNoSnapshotIsUsable(t *testing.T) {
 
 	f.market.skip.Store(0)
 	f.tick(t)
-	maxAge := int64(snapshot.MaxAgeIntervals * LiveShortlistIntervalSeconds * 1000)
+	maxAge := int64(snapshot.MaxAgeIntervals * MarketSnapshotIntervalSeconds * 1000)
 	f.nowMs.Store(recScoreMs + maxAge + 1)
 	unavailable("one millisecond past twice the interval", string(snapshot.ReasonStale))
 

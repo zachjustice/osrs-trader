@@ -13,8 +13,6 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.offers.EvidenceDelivery;
 import com.flipcopilot.offers.EvidenceDelivery.Outcome;
-import com.flipcopilot.offers.OfferHistoryFile;
-import com.flipcopilot.offers.OfferHistoryWal;
 import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.offers.OfferObservationOutbox;
 import com.flipcopilot.offers.OfferTracker;
@@ -90,7 +88,7 @@ public class EvidenceDeliveryTest
 		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		root = temp.getRoot().toPath().resolve("authenticated");
 		delivery = delivery(LIMITS);
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		tracker = new OfferTracker(null, null);
 		tracker.configureAuthenticated(root);
 		Field clock = OfferTracker.class.getDeclaredField("clock");
 		clock.setAccessible(true);
@@ -1017,7 +1015,7 @@ public class EvidenceDeliveryTest
 
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{
-		return new EvidenceDelivery(new FlipApiClient(h.http, new Gson(), null), h.session, root, h.work,
+		return new EvidenceDelivery(new FlipApiClient(h.http, new Gson()), h.session, root, h.work,
 			scheduler, h.ui, h.clock, limits, statuses::add);
 	}
 

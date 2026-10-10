@@ -7,31 +7,27 @@
 // use it to pin handler correctness, a separate concern from who may reach a
 // handler.
 //
-// A handler reaches journal.db in one of three ways, and the choice is the
+// A handler reaches journal.db in one of two ways, and the choice is the
 // ownership boundary. journalForPrincipal scopes to the authenticated caller
-// and backs every personal route SecureHandler serves. journalHandle scopes to
-// Config.UserID and backs only the loopback compatibility adapter
-// (insecure_local.go); a production server sets no Config.UserID, so it fails
-// closed there. rawJournal is unscoped, for the identity and credential
-// repositories that resolve an Account rather than belong to one.
+// and backs every personal route SecureHandler serves; no server-wide owner
+// exists, and no request input selects one. rawJournal is unscoped, for the
+// identity and credential repositories that resolve an Account rather than
+// belong to one.
 //
 // The server reads no local Offer History File. Its scheduler scores only
 // ownerless Market Snapshots.
 //
 // Fetching and scoring market data means calling the wiki API, which belongs to
 // cmd/flip; importing it here would create a cycle. Server instead takes a
-// Market (and, for the loopback adapter, Hooks) that closes over that
-// pipeline. A Server built with no Market still serves every ledger-derived
+// Market that closes over that pipeline. A Server built with no Market still serves every ledger-derived
 // route and answers /api/quote with 503.
 package web
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -45,20 +41,18 @@ import (
 	"github.com/alexedwards/scs/v2"
 	httpSwagger "github.com/swaggo/http-swagger"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 	_ "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath
-// defaults to journal.DefaultJournalPath. Cfg and Hooks are both optional
+// defaults to journal.DefaultJournalPath. Cfg and Market are both optional
 // (nil is a legal, deliberately degraded mode -- see the package doc
 // comment).
 type Config struct {
@@ -68,33 +62,15 @@ type Config struct {
 	// an isolated build fixture. Only the explicitly registered page and asset
 	// handlers below can read it.
 	WebDist string
-	// UserID is the Account the local compatibility adapter is scoped to --
-	// everything that still reaches journalHandle rather than
-	// journalForPrincipal. There is deliberately
-	// no first-account fallback and no per-request selector: journal.db is
-	// shared, and a caller choosing an owner is exactly the thing a shared
-	// service must never allow.
-	//
-	// It is NOT how an authenticated request's owner is chosen. Every
-	// personal route SecureHandler exposes scopes to the caller's Principal
-	// -- since issue #32 (T5) the derived-history reads too -- so this field
-	// has no influence on them at all; a real deployment leaves it unset
-	// (cmd/flip/web.go). It stays a Config field -- rather than disappearing
-	// -- because the localhost adapter has one, and because this package's
-	// own tests seed fixtures for a concrete owner (see
-	// web_test.go/mustNewServer).
-	UserID auth.UserID
-	Cfg    *config.Config
-	Hooks  Hooks
+	Cfg     *config.Config
 	// Market is the shared, Account-free market pass the production
 	// scheduler runs (market.go): it publishes the Market Snapshots
 	// POST /api/recommendations reads. Nil means no snapshot is ever
-	// published, so that route answers 503. Hooks, when also set, takes
-	// over the scheduler (the loopback adapter's legacy tick).
+	// published, so that route answers 503.
 	Market Market
 	// MarketInterval is the scheduler's tick cadence, and so the age past
 	// which a Market Snapshot is stale (snapshot.MaxAgeIntervals of it). Zero
-	// selects LiveShortlistIntervalSeconds; only cmd/flip's hermetic e2e seam
+	// selects MarketSnapshotIntervalSeconds; only cmd/flip's hermetic e2e seam
 	// (FLIP_MARKET_TICK_SECONDS) sets anything else.
 	MarketInterval time.Duration
 	Logger         *log.Logger
@@ -125,38 +101,22 @@ type Config struct {
 	// helper (common.go), called once by the `flip web` command and handed
 	// in here rather than recomputed by this package. This package cannot
 	// import cmd/flip to call that helper itself (see the package doc
-	// comment on the import-cycle constraint Hooks exists to avoid), and the
+	// comment on the import-cycle constraint Market exists to avoid), and the
 	// value can't change for the life of a `flip web` process anyway, so
-	// resolving it once at construction costs nothing. The local adapter
-	// stamps its lazy Recommendation with this value. Left "" by
-	// callers that never save one (most tests, and any Server
-	// built with nil Hooks); NewServer falls back to "(unknown)", matching
-	// gitSHA()'s own fallback for a missing/unreadable git repo.
+	// resolving it once at construction costs nothing. POST
+	// /api/recommendations stamps each Recommendation it saves with this
+	// value. Left "" by callers that never save one (most tests);
+	// NewServer falls back to "(unknown)", matching gitSHA()'s own fallback
+	// for a missing/unreadable git repo.
 	GitSHA string
-
-	// Semantics is the journal.Suggestion column-meaning version
-	// the local adapter stamps on every Recommendation it saves -- the SAME
-	// value cmd/flip's `scoringSemantics` constant defines for journaled
-	// scoring rows, threaded in here at construction so the adapter stamps
-	// rows with the correct semantics stratum
-	// (see internal/grade's package doc comment on why grading must never
-	// blend two different semantics versions). Zero is not a valid "unset,
-	// use a sane default" state here -- there's no default this package
-	// could safely guess -- so a caller that wants local Recommendations
-	// must set this explicitly. POST /api/recommendations does not
-	// read it: a served Recommendation always carries
-	// journal.SemanticsServedRecommendation.
-	Semantics int64
 }
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
 // exported method is safe for concurrent use: net/http serves each request
-// on its own goroutine. Scheduler generations are guarded by mu, and lazy
-// local Recommendation identities are guarded by localRunMu.
+// on its own goroutine. Scheduler generations are guarded by mu.
 type Server struct {
 	journalPath string
 	webDist     string
-	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
 	// openErr and openErrAt remember a failed lazy Open so a request storm
@@ -164,9 +124,7 @@ type Server struct {
 	openErr      error
 	openErrAt    time.Time
 	openFailures int
-	scoped       *journal.UserJournal
 	cfg          *config.Config
-	hooks        Hooks
 	market       Market
 	interval     time.Duration
 	logger       *log.Logger
@@ -196,25 +154,18 @@ type Server struct {
 	// like csrf above.
 	sessions *scs.SessionManager
 	limits   *limiters
-	// gitSHA/semantics are what the local adapter stamps on each lazy run;
-	// see Config.GitSHA/Config.Semantics for where they come
-	// from and why they're resolved once at construction rather than per
-	// tick.
-	gitSHA    string
-	semantics int64
+	// gitSHA is what POST /api/recommendations stamps on each saved
+	// Recommendation; see Config.GitSHA for why it is resolved once at
+	// construction.
+	gitSHA string
 
 	mu sync.Mutex
 	// tickGen orders full market ticks; only the newest result is published.
 	tickGen uint64
-	// localRunMu serializes lazy Recommendation creation by the loopback adapter.
-	localRunMu  sync.Mutex
-	localRunGen uint64
-	localRuns   map[int]*int64
 
-	// snapshots holds the shared Market Snapshots RunMarketTick (or, in
-	// the loopback adapter, RunPipelineTick) publishes, one generation per
-	// tick for every configured tier. POST /api/recommendations and the local
-	// adapter read it through the Store's atomic View.
+	// snapshots holds the shared Market Snapshots RunMarketTick publishes,
+	// one generation per tick for every configured tier. POST
+	// /api/recommendations reads it through the Store's atomic View.
 	snapshots *snapshot.Store
 	// quoteEvals is GET /api/quote/{item_id}'s bounded, coalescing,
 	// per-generation cache of on-demand Market.EvaluateItem results
@@ -238,16 +189,14 @@ type Server struct {
 // at all: no startup import and no journaling scheduler tick, matching issue
 // #28's acceptance criteria that web startup and background work never read
 // the local Offer History File or create personal Recommendations without an
-// authenticated owner. (The production scheduler, StartScheduler over a
+// authenticated owner. (The scheduler, StartScheduler over a
 // Market, publishes shared Market Snapshots and touches no journal row.) Issue #29 (T2) is the first feature that changes this
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
 // rawJournal), so a `flip web` process actually serving login opens journal.db
 // from its first such request -- there is still no production startup-time
-// open. InsecureLocalHandler's caller deliberately starts the scheduler and
-// opens the configured Account's journal. The caller must Close the server
-// on shutdown.
+// open. The caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -267,21 +216,17 @@ func NewServer(cfg Config) *Server {
 	}
 	interval := cfg.MarketInterval
 	if interval <= 0 {
-		interval = LiveShortlistIntervalSeconds * time.Second
+		interval = MarketSnapshotIntervalSeconds * time.Second
 	}
 	s := &Server{
 		journalPath: journalPath,
 		webDist:     webDist,
-		userID:      cfg.UserID,
 		cfg:         cfg.Cfg,
-		hooks:       cfg.Hooks,
 		market:      cfg.Market,
 		interval:    interval,
 		logger:      logger,
 		taxRules:    matching.DefaultTaxRules,
 		gitSHA:      gitSHA,
-		semantics:   cfg.Semantics,
-		localRuns:   map[int]*int64{},
 		security:    cfg.Security,
 		mail:        cfg.Mail,
 		csrf:        newCSRFMiddleware(cfg.Security.CSRFKey),
@@ -302,51 +247,19 @@ func NewServer(cfg Config) *Server {
 	return s
 }
 
-// journalHandle returns the server's one retained journal pool, scoped to
-// the Account this server serves, opening it on first use. A failed open is
-// not cached, so a temporary startup failure can recover on a later request
-// without creating parallel pools.
-//
-// It returns the SCOPED repository, not the pool, so no handler in this
-// package can reach a personal row without an owner. A server built without
-// one fails here -- loudly, per request -- rather than degrading into
-// serving whatever the journal happens to contain.
-func (s *Server) journalHandle() (*journal.UserJournal, error) {
-	s.journalMu.Lock()
-	defer s.journalMu.Unlock()
-	if s.scoped != nil {
-		return s.scoped, nil
-	}
-	j, err := s.openJournalLocked()
-	if err != nil {
-		return nil, err
-	}
-	u, err := j.ForUser(s.userID)
-	if err != nil {
-		return nil, err
-	}
-	s.scoped = u
-	return u, nil
-}
-
 // journalForPrincipal returns the Account-scoped repository for the CALLER
 // of this request -- the Principal policy.go attached to the context after
-// authorizing the request -- not for the server's configured Config.UserID.
+// authorizing the request.
 //
-// That distinction is the whole of issue #31's ownership contract. A `flip
-// web` process serves every Account from one journal.db and is started with
-// no --user at all (normal cmd/flip/web.go sets no Config.UserID), so a personal
-// handler that reached journalHandle() in production would fail with
-// ErrNoOwner -- and one that reached it in a test would quietly serve the
-// test server's own owner to whoever asked. Resolving the owner here, from
-// an already-authenticated Principal, means HTTP input never selects an
-// owner: there is no path from a query parameter, header, body field or
+// That is the whole of issue #31's ownership contract. A `flip web` process
+// serves every Account from one journal.db and is started with no --user at
+// all, so the owner is resolved here, from an already-authenticated
+// Principal: there is no path from a query parameter, header, body field or
 // path segment to the identity this scopes to.
 //
-// The handle is built per request rather than cached like journalHandle's:
-// ForUser is a pure constructor over the shared pool (no round trip, see
-// journal.Journal.ForUser), and a per-request value cannot outlive the
-// request that authorized it.
+// The handle is built per request: ForUser is a pure constructor over the
+// shared pool (no round trip, see journal.Journal.ForUser), and a
+// per-request value cannot outlive the request that authorized it.
 func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal, error) {
 	u := principalFromContext(ctx)
 	if u == nil {
@@ -369,9 +282,9 @@ var errNoPrincipal = errors.New("web: this request has no authenticated Account"
 // rawJournal opens (if needed) and returns the server's raw *journal.Journal,
 // unscoped to any Account. It is what issue #29's login/session/identity
 // code reaches: Accounts and Sessions have no single owner to bind, unlike
-// every personal repository journalHandle hands out. Both methods share the
-// same lazily-opened pool (openJournalLocked) and the same journalMu, so a
-// server never opens journal.db twice regardless of which one a handler
+// every personal repository journalForPrincipal hands out. Both methods share
+// the same lazily-opened pool (openJournalLocked) and the same journalMu, so
+// a server never opens journal.db twice regardless of which one a handler
 // calls first.
 func (s *Server) rawJournal() (*journal.Journal, error) {
 	s.journalMu.Lock()
@@ -435,7 +348,6 @@ func (s *Server) Close() error {
 	}
 	err := s.journal.Close()
 	s.journal = nil
-	s.scoped = nil
 	return err
 }
 
@@ -656,10 +568,10 @@ func (s *Server) routes() {
 	// unlike quote/decisions/recommendations above: api.md scopes both to
 	// Plugin bearer credentials only. Issue #93 makes that check real and
 	// requires the fixed offers:write scope; both handlers now read and
-	// write through the CALLER's Principal (journalForPrincipal), never
-	// Config.UserID -- see offers_api.go's ownedJournal.
-	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, s.handlePushOffers)
-	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, s.handleOfferObservations)
+	// write through the CALLER's Principal (journalForPrincipal) -- see
+	// offers_api.go's ownedJournal.
+	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
+	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET /api/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
 
 	// Swagger is operational administration data, not a public API catalog.
@@ -810,21 +722,6 @@ func wrapHandlerFunc(mw func(http.Handler) http.Handler, h http.HandlerFunc) htt
 // -- small response helpers --------------------------------------------------
 // writeJSON/writeError/writeErrorCode live in errors.go.
 
-// maxRequestBody caps every write endpoint's body. Generous on purpose --
-// the largest legitimate body here is one POST /api/offers batch, which is
-// a handful of GE offers, so 8 MiB is orders of magnitude of headroom and
-// nothing well-behaved will ever approach it. The cap exists because
-// handlePushOffers decodes into []any, so without it a buggy plugin build
-// looping on a push could make the server allocate without bound. Over the
-// cap, Decode returns an error and the handler's existing 422 path
-// answers.
-const maxRequestBody = 8 << 20
-
-// limitBody caps r.Body in place, for handlers that decode a request body.
-func limitBody(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
-}
-
 // -- /api/tax-config -----------------------------------------------------
 
 // handleTaxConfig serves internal/taxes's constants unmodified: the
@@ -849,201 +746,6 @@ func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 		"tax_min_price":    taxes.TaxMinPrice,
 		"exempt_item_ids":  ids,
 	})
-}
-
-// -- POST /api/offers ---------------------------------------------------------
-
-// handleLegacyPushOffers is the shipped RuneLite Plugin's `[{id,name,offer}]`
-// upload, kept only for the loopback compatibility adapter (see
-// insecure_local.go and handlePushOffers). It has no Swagger annotation on
-// purpose: it is not part of the target API.
-func (s *Server) handleLegacyPushOffers(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not store offers")
-	if !ok {
-		return
-	}
-	limitBody(w, r)
-	var payload []any
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		status, detail := decodeErrorResponse(err, "body must be a JSON array")
-		writeError(w, status, detail)
-		return
-	}
-	var records []journal.OfferRecord
-	for _, ev := range payload {
-		entry, ok := ev.(map[string]any)
-		if !ok {
-			continue
-		}
-		offerMap, ok := entry["offer"].(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := entry["name"].(string)
-		rec, ok := flipcopilot.FlattenOfferRecord(entry["id"], name, offerMap)
-		if !ok {
-			continue
-		}
-		records = append(records, *rec)
-	}
-
-	offersRepo := j.Offers()
-	accepted, err := offersRepo.UpsertOffers(records, nowMS())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.backfillDecisionOfferUUIDs(j, records)
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
-}
-
-// -- POST /api/offer-observations -------------------------------------------
-
-// offerObservationBatchRequest and offerObservationBatchResponse are the
-// shipped Plugin's batch grammar, served only by the loopback adapter.
-type offerObservationBatchRequest struct {
-	BatchID      string                 `json:"batch_id"`
-	SentAtMs     *int64                 `json:"sent_at_ms"`
-	Offers       *[]journal.OfferRecord `json:"offers"`
-	Observations *[]json.RawMessage     `json:"observations"`
-}
-
-type offerObservationBatchResponse struct {
-	BatchID              string                  `json:"batch_id"`
-	AcknowledgedEventIDs []string                `json:"acknowledged_event_ids"`
-	RejectedEvents       []journal.RejectedEvent `json:"rejected_events"`
-}
-
-// handleLegacyOfferObservations is the shipped RuneLite Plugin's observation
-// batch, kept only for the loopback compatibility adapter (see
-// insecure_local.go and handleOfferObservations in observations_upload.go):
-// abbreviated Parents without origin, upserted through the pre-#120 monotonic
-// upsert, and observations with no Linked device. It still acknowledges only
-// after UpsertObservationBatch commits, so the shipped durable outbox can
-// remove what it is told. It has no Swagger annotation on purpose: it is not
-// part of the target API.
-func (s *Server) handleLegacyOfferObservations(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not store offer observations")
-	if !ok {
-		return
-	}
-	limitBody(w, r)
-	var payload offerObservationBatchRequest
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(&payload); err != nil {
-		status, detail := decodeErrorResponse(err, "body must be a JSON observation batch object")
-		writeError(w, status, detail)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusUnprocessableEntity, "body must contain exactly one JSON observation batch object")
-		return
-	}
-	if strings.TrimSpace(payload.BatchID) == "" {
-		writeError(w, http.StatusUnprocessableEntity, "batch_id is required")
-		return
-	}
-	if payload.SentAtMs == nil {
-		writeError(w, http.StatusUnprocessableEntity, "sent_at_ms is required")
-		return
-	}
-	if *payload.SentAtMs < 0 {
-		writeError(w, http.StatusUnprocessableEntity, "sent_at_ms must be non-negative")
-		return
-	}
-	if payload.Offers == nil || payload.Observations == nil {
-		writeError(w, http.StatusUnprocessableEntity, "offers and observations arrays are required")
-		return
-	}
-	for _, parent := range *payload.Offers {
-		if strings.TrimSpace(parent.UUID) == "" {
-			writeError(w, http.StatusUnprocessableEntity, "every parent offer requires uuid")
-			return
-		}
-		if parent.QtyFilled < 0 || parent.QtyTotal < 0 || parent.QtyFilled > parent.QtyTotal {
-			writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
-				"parent offer %q requires 0 <= qty_filled <= qty_total", parent.UUID,
-			))
-			return
-		}
-	}
-	observations := make([]journal.ObservationRecord, 0, len(*payload.Observations))
-	decodeRejected := make([]journal.RejectedEvent, 0)
-	seenEventIDs := make(map[string]struct{}, len(*payload.Observations))
-	for _, raw := range *payload.Observations {
-		var identity struct {
-			EventID string `json:"event_id"`
-		}
-		_ = json.Unmarshal(raw, &identity)
-		if strings.TrimSpace(identity.EventID) != "" {
-			if _, seen := seenEventIDs[identity.EventID]; seen {
-				continue
-			}
-			seenEventIDs[identity.EventID] = struct{}{}
-		}
-		var observation journal.ObservationRecord
-		if err := json.Unmarshal(raw, &observation); err != nil {
-			decodeRejected = append(decodeRejected, journal.RejectedEvent{
-				EventID: identity.EventID,
-				Reason:  "observation must use the normalized JSON field types",
-			})
-			continue
-		}
-		observations = append(observations, observation)
-	}
-
-	offersRepo := j.Offers()
-	result, err := offersRepo.UpsertObservationBatch(*payload.Offers, observations, nowMS())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.backfillDecisionOfferUUIDs(j, *payload.Offers)
-	writeJSON(w, http.StatusOK, offerObservationBatchResponse{
-		BatchID:              payload.BatchID,
-		AcknowledgedEventIDs: result.AcknowledgedEventIDs,
-		RejectedEvents:       append(decodeRejected, result.RejectedEvents...),
-	})
-}
-
-// backfillDecisionOfferUUIDs is Change 7's second step
-// (plans/done/2026_08_22-recommendation-query-layer.md): the plugin doesn't know an offer's
-// uuid at the moment of the operator's accept click, only once OfferTracker
-// assigns one and the offer is pushed here -- so every BUY record in this
-// push is a candidate to fill journal.Decision.OfferUUID for the accept
-// that produced it. See journal.Journal.BackfillDecisionOfferUUID's doc
-// comment for the exact match rule (newest unmatched accept row for that
-// item_id).
-//
-// Restricted to IsBuy records: an "accept" decision always names placing a
-// BUY offer for the recommended item, so matching against a SELL record in
-// the same batch (e.g. the operator offloading unrelated stock of the same
-// item) could otherwise consume the accept row's placeholder with the wrong
-// offer's uuid.
-//
-// Best-effort and non-fatal, same as journalScoreRun: a failure here is
-// logged and never turns a successful offer push into a failed response --
-// the operator's offer is already recorded in ge_offers by the time this
-// runs, and losing one decision's uuid link costs the improvement loop a
-// join, never the ledger itself.
-//
-// j is the CALLER's own Principal-scoped journal handle, the same one
-// handlePushOffers/handleOfferObservations already resolved through
-// ownedJournal -- never journalHandle's Config.UserID -- so a backfill can
-// only ever touch the Account that pushed the offer.
-func (s *Server) backfillDecisionOfferUUIDs(j *journal.UserJournal, records []journal.OfferRecord) {
-	var buys []journal.OfferRecord
-	for _, rec := range records {
-		if rec.IsBuy {
-			buys = append(buys, rec)
-		}
-	}
-	for _, rec := range buys {
-		if _, err := j.BackfillDecisionOfferUUID(rec.ItemID, rec.UUID); err != nil {
-			s.logger.Printf("flip web: backfill decision offer_uuid item_id=%d uuid=%s: %v", rec.ItemID, rec.UUID, err)
-		}
-	}
 }
 
 // -- helpers ------------------------------------------------------------------

@@ -2,10 +2,8 @@ package web
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,7 +17,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
 
 // -- test setup helpers ------------------------------------------------------
@@ -28,15 +26,23 @@ import (
 // no plugin file (so startup import is a silent no-op) and no built SPA
 // (so "/" 500s deterministically instead of depending on this checkout
 // having run `npm run build`).
-func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
+func newTestServer(t *testing.T, market Market, cfg *config.Config) *Server {
 	t.Helper()
-	dir := t.TempDir()
-	journalPath := filepath.Join(dir, "journal.db")
 	return mustNewServer(t, Config{
-		JournalPath: journalPath,
+		JournalPath: journaltest.Fresh(t, createFreshJournal),
 		Cfg:         cfg,
-		Hooks:       hooks,
+		Market:      market,
 	})
+}
+
+// createFreshJournal is journaltest.Fresh's template recipe: what Open does
+// with an empty path, closed so the file stands alone.
+func createFreshJournal(path string) error {
+	j, err := journal.Open(path)
+	if err != nil {
+		return err
+	}
+	return j.Close()
 }
 
 // testCSRFKey is the fixed 32-byte gorilla/csrf authentication key every
@@ -57,10 +63,7 @@ const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
 
 func mustNewServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
-	if cfg.UserID == "" {
-		cfg.UserID = testOwnerID
-		seedAccount(t, cfg.JournalPath, testOwnerID)
-	}
+	seedAccount(t, cfg.JournalPath, testOwnerID)
 	if cfg.Security.CSRFKey == nil {
 		cfg.Security.CSRFKey = testCSRFKey
 	}
@@ -149,22 +152,16 @@ func openJournal(t *testing.T, journalPath string) *journal.Journal {
 	return j
 }
 
+// seedOffers writes records into the test Account's (testOwnerID) Portfolio.
 func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 	t.Helper()
-	scoped, err := s.journalHandle()
-	if err != nil {
-		t.Fatalf("journal handle: %v", err)
-	}
-	if _, err := scoped.Offers().UpsertOffers(records, 1_000_000); err != nil {
-		t.Fatalf("seed offers: %v", err)
-	}
+	seedOffersFor(t, s, testOwnerID, records...)
 }
 
 // seedOffersFor writes records into an ARBITRARY Account's Portfolio on the
-// server's journal, rather than the server's own Config.UserID. Tests about
-// the owned Offer ledger (offers_api.go) need this because the Account a
-// request is scoped to is the caller's Principal, which routinely is not --
-// and, in a real deployment, never is -- the server's configured owner.
+// server's journal. Tests about the owned Offer ledger (offers_api.go) need
+// this because the Account a request is scoped to is the caller's Principal;
+// the server itself has no owner.
 func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journal.OfferRecord) {
 	t.Helper()
 	seedAccount(t, s.journalPath, owner)
@@ -332,16 +329,12 @@ func TestLastBuy(t *testing.T) {
 }
 
 // TestServerWithoutAnAccountServesNoPersonalData pins the "nobody is the
-// default owner" rule on a server built with no Config.UserID -- the shape
-// `flip web` actually runs in, since cmd/flip/web.go sets none.
-//
-// Every personal route is scoped to the CALLER, so the missing
-// Config.UserID is irrelevant to it -- what it must refuse is a request that
+// default owner" rule: the server has no owner of its own, and every personal
+// route is scoped to the CALLER, so what it must refuse is a request that
 // nothing authorized. Through SecureHandler the policy layer answers first;
 // this drives the raw, policy-free Handler() directly to prove each handler
 // itself fails closed rather than dereferencing a nil Principal or reaching
-// for an owner of its own -- the derived-history reads included, which
-// before issue #32 fell back to Config.UserID.
+// for an owner of its own -- the derived-history reads included.
 func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
@@ -389,285 +382,12 @@ func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	}
 }
 
-// -- POST /api/offers, GET /api/offers -------------------------------------
-
-func TestPushAndGetOffers(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-
-	payload := []any{
-		map[string]any{"id": float64(554), "name": "Fire rune", "offer": map[string]any{
-			"uuid": "push-1", "b": true, "p": float64(4), "cQIT": float64(100), "tQIT": float64(100),
-			"st": "BOUGHT", "t": float64(1_000_000),
-		}},
-		map[string]any{"id": float64(561), "name": "Nature rune"}, // malformed: no offer
-		map[string]any{"id": float64(561), "name": "Nature rune", "offer": "not an object"},
-		"just a string",
-		map[string]any{"id": float64(555), "name": "Water rune", "offer": map[string]any{
-			"uuid": "push-2", "b": false, "p": float64(6), "cQIT": float64(50), "tQIT": float64(50),
-			"st": "SOLD", "t": float64(1_000_001),
-		}},
-	}
-	body, _ := json.Marshal(payload)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
-	if rr.Code != 200 {
-		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["accepted"] != float64(2) {
-		t.Errorf("accepted = %v, want 2", got["accepted"])
-	}
-
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
-	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
-	if len(offerRows) != 2 {
-		t.Fatalf("expected 2 offers visible with no import step, got %d: %+v", len(offerRows), offerRows)
-	}
-
-	// Idempotent repost by uuid.
-	repost := []any{map[string]any{"id": float64(554), "name": "Fire rune", "offer": map[string]any{
-		"uuid": "push-1", "b": true, "p": float64(999), "cQIT": float64(100), "tQIT": float64(100),
-		"st": "BOUGHT", "t": float64(1_000_000),
-	}}}
-	body, _ = json.Marshal(repost)
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
-	if rr.Code != 200 {
-		t.Fatalf("repost status = %d", rr.Code)
-	}
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
-	offerRows = decode[[]map[string]any](t, rr.Body.Bytes())
-	if len(offerRows) != 2 {
-		t.Fatalf("repost must upsert, not duplicate: got %d rows", len(offerRows))
-	}
-	found := false
-	for _, o := range offerRows {
-		if o["uuid"] == "push-1" {
-			found = true
-			if o["price"] != float64(999) {
-				t.Errorf("repost did not overwrite price: %v", o["price"])
-			}
-		}
-	}
-	if !found {
-		t.Fatal("push-1 not found after repost")
-	}
-
-	// 422 on non-array body.
-	rr = httptest.NewRecorder()
-	badBody, _ := json.Marshal(map[string]any{"not": "an array"})
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", badBody, testOwnerID))
-	if rr.Code != 422 {
-		t.Errorf("status = %d, want 422 for a non-array body", rr.Code)
-	}
-}
-
-// TestOfferObservationBatchAPI pins the loopback adapter's shipped
-// durable-outbox contract (handleLegacyOfferObservations, reached through the
-// raw Handler with no Plugin Principal) over the HTTP boundary: normalized parents and several offers share one transaction, only
-// committed/already-present IDs are acknowledged, malformed events are named,
-// and retrying a response-lost batch neither duplicates nor rewrites history.
-func TestOfferObservationBatchAPI(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	payload := map[string]any{
-		"batch_id":   "batch-1",
-		"sent_at_ms": int64(5_000),
-		"offers": []map[string]any{
-			{"uuid": "offer-a", "item_id": 561, "item_name": "Nature rune", "is_buy": true, "price": 145, "qty_filled": 40, "qty_total": 100, "slot": 0, "state": "BUYING", "posted_at_ms": 1_000},
-			{"uuid": "offer-b", "item_id": 554, "item_name": "Fire rune", "is_buy": false, "price": 6, "qty_filled": 50, "qty_total": 50, "slot": 1, "state": "SOLD", "completed_at_ms": 4_000, "posted_at_ms": 1_500, "spent": 300},
-		},
-		"observations": []map[string]any{
-			{"event_id": "event-a", "offer_uuid": "offer-a", "offer_seq": 0, "observed_at_ms": 1_000, "qty_filled": 0, "state": "BUYING", "kind": "posted"},
-			{"event_id": "event-b", "offer_uuid": "offer-b", "offer_seq": 2, "observed_at_ms": 4_000, "qty_filled": 50, "spent": 300, "state": "SOLD", "kind": "terminal"},
-			{"event_id": "too-many", "offer_uuid": "offer-a", "offer_seq": 1, "observed_at_ms": 2_000, "qty_filled": 101, "state": "BUYING", "kind": "fill_change"},
-			{"event_id": "wrong-type", "offer_uuid": "offer-a", "offer_seq": 2, "observed_at_ms": 3_000, "qty_filled": "forty", "state": "BUYING", "kind": "fill_change"},
-		},
-	}
-	body, _ := json.Marshal(payload)
-	post := func() map[string]any {
-		t.Helper()
-		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offer-observations", body, testOwnerID))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-		}
-		return decode[map[string]any](t, rr.Body.Bytes())
-	}
-
-	for attempt := 1; attempt <= 2; attempt++ {
-		got := post()
-		if got["batch_id"] != "batch-1" {
-			t.Errorf("attempt %d batch_id=%v", attempt, got["batch_id"])
-		}
-		acknowledged := got["acknowledged_event_ids"].([]any)
-		if len(acknowledged) != 2 || acknowledged[0] != "event-a" || acknowledged[1] != "event-b" {
-			t.Errorf("attempt %d acknowledged=%v, want [event-a event-b]", attempt, acknowledged)
-		}
-		rejected := got["rejected_events"].([]any)
-		if len(rejected) != 2 || rejected[0].(map[string]any)["event_id"] != "wrong-type" ||
-			rejected[1].(map[string]any)["event_id"] != "too-many" {
-			t.Errorf("attempt %d rejected=%v, want wrong-type and too-many", attempt, rejected)
-		}
-	}
-
-	aRows, err := ownerOf(t, s.journalPath).Offers().ObservationsForOffer("offer-a")
-	if err != nil || len(aRows) != 1 || aRows[0].EventID != "event-a" {
-		t.Fatalf("offer-a committed observations=%+v err=%v", aRows, err)
-	}
-	bRows, err := ownerOf(t, s.journalPath).Offers().ObservationsForOffer("offer-b")
-	if err != nil || len(bRows) != 1 || bRows[0].EventID != "event-b" || bRows[0].Spent == nil || *bRows[0].Spent != 300 {
-		t.Fatalf("offer-b committed observations=%+v err=%v", bRows, err)
-	}
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /api/offers status=%d body=%s", rr.Code, rr.Body.String())
-	}
-	rows := decode[[]map[string]any](t, rr.Body.Bytes())
-	if len(rows) != 2 {
-		t.Fatalf("normalized parent offers were not upserted before observations: %+v", rows)
-	}
-}
-
-func TestOfferObservationBatchRejectsUnparseableEnvelopeWithoutAcknowledgements(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(
-		http.MethodPost,
-		"/api/offer-observations",
-		[]byte(`{"batch_id":"broken","observations":[`),
-		testOwnerID,
-	))
-	if rr.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status=%d, want 422; body=%s", rr.Code, rr.Body.String())
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if _, present := got["acknowledged_event_ids"]; present {
-		t.Errorf("unparseable envelope returned acknowledgements: %v", got)
-	}
-}
-
-func TestOfferObservationBatchDoesNotAckAndRejectSameEventID(t *testing.T) {
-	parent := `{"uuid":"offer-a","item_id":561,"item_name":"Nature rune","is_buy":true,"price":145,"qty_total":100,"state":"BUYING"}`
-	malformed := `{"event_id":"same-event","offer_uuid":"offer-a","offer_seq":0,"observed_at_ms":1000,"qty_filled":"bad","state":"BUYING","kind":"posted"}`
-	valid := `{"event_id":"same-event","offer_uuid":"offer-a","offer_seq":0,"observed_at_ms":1000,"qty_filled":0,"state":"BUYING","kind":"posted"}`
-	for _, tc := range []struct {
-		name             string
-		observations     string
-		wantAcknowledged int
-		wantRejected     int
-	}{
-		{"malformed first", malformed + "," + valid, 0, 1},
-		{"valid first", valid + "," + malformed, 1, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestServer(t, nil, nil)
-			payload := fmt.Sprintf(
-				`{"batch_id":"duplicate-event","sent_at_ms":5000,"offers":[%s],"observations":[%s]}`,
-				parent, tc.observations,
-			)
-			rr := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offer-observations", []byte(payload), testOwnerID))
-			if rr.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-			}
-			got := decode[offerObservationBatchResponse](t, rr.Body.Bytes())
-			if len(got.AcknowledgedEventIDs) != tc.wantAcknowledged {
-				t.Errorf("acknowledged=%v, want %d", got.AcknowledgedEventIDs, tc.wantAcknowledged)
-			}
-			if len(got.RejectedEvents) != tc.wantRejected {
-				t.Fatalf("rejected=%v, want %d", got.RejectedEvents, tc.wantRejected)
-			}
-			if tc.wantRejected == 1 && got.RejectedEvents[0].EventID != "same-event" {
-				t.Errorf("rejected=%v, want one same-event rejection", got.RejectedEvents)
-			}
-		})
-	}
-}
-
-// -- POST /api/offers backfills accept decisions' offer_uuid --------------
-
-// TestPushOffersBackfillsAcceptDecisionOfferUUID exercises Change 7's third
-// step end-to-end through the real HTTP handler: after an accept decision
-// is recorded, pushing the resulting BUY offer must fill its offer_uuid;
-// a SELL push for the same item must not.
-func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	runID := seedRun(t, s)
-	owner := ownerOf(t, s.journalPath)
-	if err := owner.InsertDecision(journal.Decision{
-		DecidedAtMs: 1_000_000, RecommendationID: runID, ItemID: 561, Action: "accept",
-		Buy: 145, Sell: 149, Qty: 1000, NetUnit: 3.5,
-	}); err != nil {
-		t.Fatalf("seed decision: %v", err)
-	}
-
-	// A SELL offer for the same item must never backfill an accept row --
-	// accept always means a BUY was placed.
-	sellPush := []any{map[string]any{"id": float64(561), "name": "Nature rune", "offer": map[string]any{
-		"uuid": "sell-not-a-match", "b": false, "p": float64(149), "cQIT": float64(1000), "tQIT": float64(1000),
-		"st": "SOLD", "t": float64(1_000_000),
-	}}}
-	body, _ := json.Marshal(sellPush)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
-	if rr.Code != 200 {
-		t.Fatalf("sell push status = %d", rr.Code)
-	}
-	decisions, err := owner.AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if decisions[0].OfferUUID != nil {
-		t.Fatalf("a SELL offer push must not backfill the accept row, got offer_uuid=%v", *decisions[0].OfferUUID)
-	}
-
-	// The matching BUY offer fills it.
-	buyPush := []any{map[string]any{"id": float64(561), "name": "Nature rune", "offer": map[string]any{
-		"uuid": "buy-1", "b": true, "p": float64(145), "cQIT": float64(1000), "tQIT": float64(1000),
-		"st": "BOUGHT", "t": float64(1_000_001),
-	}}}
-	body, _ = json.Marshal(buyPush)
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
-	if rr.Code != 200 {
-		t.Fatalf("buy push status = %d", rr.Code)
-	}
-	decisions, err = owner.AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if decisions[0].OfferUUID == nil || *decisions[0].OfferUUID != "buy-1" {
-		t.Errorf("expected the accept row's offer_uuid to be filled with buy-1, got %v", decisions[0].OfferUUID)
-	}
-
-	// GET /api/offers's row for buy-1 exists -- confirms the plan's own
-	// acceptance check ("the join must return one row") holds through the
-	// real HTTP surface.
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
-	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
-	found := false
-	for _, o := range offerRows {
-		if o["uuid"] == "buy-1" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("expected GET /api/offers to include uuid=buy-1: %+v", offerRows)
-	}
-}
-
 // -- request body limits ------------------------------------------------
 
 // TestWriteEndpointsCapBodySize pins that the endpoints which decode a
-// request body refuse an oversized one instead of allocating for it.
-// /api/offers is the one that matters: it decodes into []any, so without a
-// cap a plugin build stuck in a push loop could make the server allocate
-// without bound.
+// request body refuse an oversized one instead of allocating for it. The
+// Plugin upload routes have their own, much smaller caps (offers_upload_test.go
+// and observations_upload_test.go).
 func TestWriteEndpointsCapBodySize(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 
@@ -676,36 +396,17 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 	// so an unowned uuid would answer 404 and never reach the cap under test.
 	seedOffers(t, s, offerRecord("owned-1", true, 100, 10, "BOUGHT", i64(1000), 1, "Fire rune"))
 
-	for _, tc := range []struct{ method, path, validBody string }{
-		{http.MethodPost, "/api/offers", `[]`},
-		{http.MethodPost, "/api/offer-observations", `{}`},
-		{http.MethodPut, "/api/overrides/owned-1", `{"override":null}`},
-	} {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			huge := append(bytes.Repeat([]byte(" "), maxRequestBody+1024), []byte(tc.validBody)...)
-			rr := httptest.NewRecorder()
-			if tc.method == http.MethodPut {
-				rr = ownedCSRFRequest(t, s, tc.method, tc.path, huge, testOwnerID)
-			} else {
-				// POST /api/offers and POST /api/offer-observations are
-				// Plugin-Principal-scoped since issue #93 (ownedJournal runs
-				// before the body is even read, exactly like the PUT case
-				// above), so this raw-Handler() request needs one attached
-				// or it would 401 before ever reaching the body cap under
-				// test.
-				s.Handler().ServeHTTP(rr, ownedRequest(tc.method, tc.path, huge, testOwnerID))
-			}
-			if rr.Code != http.StatusRequestEntityTooLarge {
-				t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)
-			}
-			var response errorBody
-			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-				t.Fatalf("decode error response: %v; body=%s", err, rr.Body.String())
-			}
-			if response.Code != "payload_too_large" {
-				t.Errorf("code=%q, want %q", response.Code, "payload_too_large")
-			}
-		})
+	huge := append(bytes.Repeat([]byte(" "), maxOverrideBodyBytes+1024), []byte(`{"override":null}`)...)
+	rr := ownedCSRFRequest(t, s, http.MethodPut, "/api/overrides/owned-1", huge, testOwnerID)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)
+	}
+	var response errorBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v; body=%s", err, rr.Body.String())
+	}
+	if response.Code != "payload_too_large" {
+		t.Errorf("code=%q, want %q", response.Code, "payload_too_large")
 	}
 }
 
@@ -912,32 +613,6 @@ func TestRootPathServesTheDataFreeShell(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "flip shell") {
 		t.Errorf("status = %d, want built shell: %s", rr.Code, rr.Body.String())
 	}
-}
-
-// -- fakeHooks: a minimal Hooks for exercising /api/quote and the scheduler
-// without a real wiki/evaluate pipeline. ------------------------------------
-
-type fakeHooks struct {
-	evals          map[string]*evaluate.Evaluation
-	remainingGold  int64
-	remainingSlots int
-	summary        LiveRemainingSummary
-}
-
-func (f *fakeHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
-	out := make(map[int]*snapshot.Snapshot, len(tiers))
-	for _, tier := range tiers {
-		out[tier] = snapshot.New(tier, 0, nil, nil)
-	}
-	return out, nil
-}
-
-func (f *fakeHooks) LiveRemaining(_ context.Context, _ *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
-	return f.remainingGold, f.remainingSlots, f.summary, nil
-}
-
-func (f *fakeHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
-	return f.evals[query], nil
 }
 
 func makeEval(itemID int64, name string, limit int64, buy, sell, qty int) evaluate.Evaluation {

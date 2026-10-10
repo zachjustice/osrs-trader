@@ -9,11 +9,12 @@ public final class SessionView
 {
 	public enum Phase
 	{
-		/** The server-origin setting is empty: today's host/port local mode, unchanged. */
-		LOCAL,
 		/** The server-origin setting is not an accepted origin; Connect is unavailable. */
 		INVALID_ORIGIN,
-		/** No Plugin session and this installation was never linked to this origin. */
+		/**
+		 * No Plugin session. With no server-origin setting at all ({@link #origin()} is null) Connect is
+		 * unavailable; otherwise this installation was never linked to the origin.
+		 */
 		DISCONNECTED,
 		/** The Browser is open on the authorization page; Cancel and the copyable URL apply. */
 		AWAITING_BROWSER,
@@ -133,7 +134,7 @@ public final class SessionView
 		return outcome;
 	}
 
-	/** The normalized origin for display, or null in local mode or with an invalid setting. */
+	/** The normalized origin for display, or null with no setting or an invalid one. */
 	public String origin()
 	{
 		return origin;

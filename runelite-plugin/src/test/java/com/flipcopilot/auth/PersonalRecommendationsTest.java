@@ -8,11 +8,14 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalRecommendations;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.PluginCredential;
+import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -20,6 +23,9 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.google.gson.Gson;
 import com.google.gson.JsonParser;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -28,7 +34,15 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import javax.swing.SwingUtilities;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -81,7 +95,7 @@ public class PersonalRecommendationsTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson(), null), h.session, h.ui,
+		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson()), h.session, h.ui,
 			h.scheduler, new PersonalRecommendations.Context()
 			{
 				@Override
@@ -718,6 +732,97 @@ public class PersonalRecommendationsTest
 		assertNotNull(h.session.view());
 	}
 
+	// --- the Plugin's refresh cadence ---------------------------------------
+
+	/**
+	 * The Plugin asks again at most once per game tick, and only when the
+	 * active Offer snapshot changed: a partial fill changes neither the
+	 * snapshot nor what advice says, so it sends nothing.
+	 */
+	@Test
+	public void offerTransitionsRefreshOncePerTickAndPartialFillsNever() throws Exception
+	{
+		AtomicInteger polls = new AtomicInteger();
+		FlipApiClient counting = new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
+				RecommendationSetCallback callback)
+			{
+				// Counted, never answered: this test checks when a poll is sent.
+				polls.incrementAndGet();
+			}
+		};
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
+			h.scheduler, new PersonalRecommendations.Context()
+			{
+				@Override public long generation() { return generation; }
+				@Override public long liveRevision() { return liveRevision; }
+				@Override public int horizonMinutes() { return horizon; }
+			}, new PersonalRecommendations.Listener()
+			{
+				@Override public void onRecommendations(RecommendationSet set) { }
+				@Override public void onUnavailable() { }
+				@Override public void onDecisionRefused(DecisionSubmission decision, TransportException why) { }
+			}));
+		setPluginField(plugin, "goldKnown", true);
+		GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
+		Arrays.fill(slots, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		setPluginField(plugin, "client", Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] { Client.class }, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getGrandExchangeOffers": return slots;
+					case "getGameState": return GameState.LOGGED_IN;
+					default: return null;
+				}
+			}));
+		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
+		flush.setAccessible(true);
+		Runnable tick = () -> {
+			try
+			{
+				flush.invoke(plugin);
+				SwingUtilities.invokeAndWait(() -> { });
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+		BiConsumer<Integer, GrandExchangeOffer> deliver = (slot, offer) -> {
+			slots[slot] = offer;
+			GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
+			event.setSlot(slot);
+			event.setOffer(offer);
+			plugin.onGrandExchangeOfferChanged(event);
+		};
+
+		// The first complete read sends the poll that was waiting for it.
+		deliver.accept(1, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		tick.run();
+		assertEquals(1, polls.get());
+
+		// Placing a buy changes the snapshot: one refresh on the next tick.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 0));
+		tick.run();
+		tick.run();
+		assertEquals(2, polls.get());
+
+		// Partial fills leave the snapshot as it was and send nothing.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 3));
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BUYING, 554, 7));
+		tick.run();
+		assertEquals(2, polls.get());
+
+		// Finishing and collecting in one tick are a single refresh.
+		deliver.accept(0, geOffer(GrandExchangeOfferState.BOUGHT, 554, 10));
+		deliver.accept(0, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
+		tick.run();
+		assertEquals(3, polls.get());
+	}
+
 	// --- helpers -----------------------------------------------------------
 
 	private static DecisionSubmission decision(String label, long recommendationId)
@@ -815,5 +920,29 @@ public class PersonalRecommendationsTest
 			h.settle();
 			idle = ran ? 0 : idle + 1;
 		}
+	}
+
+	private static GrandExchangeOffer geOffer(GrandExchangeOfferState state, int itemId, int sold)
+	{
+		return (GrandExchangeOffer) Proxy.newProxyInstance(PersonalRecommendationsTest.class.getClassLoader(),
+			new Class<?>[] { GrandExchangeOffer.class }, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getState": return state;
+					case "getItemId": return itemId;
+					case "getQuantitySold": return sold;
+					case "getTotalQuantity": return 10;
+					case "getPrice": return 100L;
+					case "getSpent": return 0L;
+					default: return null;
+				}
+			});
+	}
+
+	private static void setPluginField(FlipCopilotPlugin plugin, String name, Object value) throws Exception
+	{
+		Field field = FlipCopilotPlugin.class.getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(plugin, value);
 	}
 }

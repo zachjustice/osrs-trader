@@ -52,7 +52,7 @@ func (c *authClient) putCSRF(path string, body []byte) *httptest.ResponseRecorde
 // credentials and their overlapping Portfolios, and returns a logged-in
 // client for each.
 //
-// The server's own Config.UserID is testOwnerID -- a THIRD Account that
+// The test server's seeded Account is testOwnerID -- a THIRD Account that
 // holds nothing. Any handler that reached for it instead of the caller's
 // Principal would serve both clients an empty ledger, so these tests would
 // fail loudly rather than pass by coincidence.
@@ -644,7 +644,7 @@ func TestOverridePersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("set override = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	restarted := mustNewServer(t, Config{JournalPath: s.journalPath, UserID: testOwnerID})
+	restarted := mustNewServer(t, Config{JournalPath: s.journalPath})
 	rr := httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, ledgerOwnerA))
 	if rr.Code != http.StatusOK {

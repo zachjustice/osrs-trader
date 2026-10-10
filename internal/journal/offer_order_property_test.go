@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
 
@@ -173,9 +174,14 @@ type orderOutcome struct {
 	Unresolved map[string]string
 }
 
-func deliverInOrder(t *testing.T, batches []deliveryBatch, order []int) orderOutcome {
+func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, order []int) orderOutcome {
 	t.Helper()
-	f := newMergeFixture(t)
+	// Start every permutation from an empty offer history. Deleting the Offers
+	// cascades their Observations, including unresolved evidence and retry
+	// identities.
+	if _, err := f.j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice'`); err != nil {
+		t.Fatalf("clear offer history: %v", err)
+	}
 	for _, idx := range order {
 		b := batches[idx]
 		w := f.a
@@ -270,7 +276,8 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 		orders = append(orders, keepAdoptionOrder(batches, rng.Perm(len(batches))))
 	}
 
-	want := deliverInOrder(t, batches, orders[0])
+	f := newMergeFixture(t)
+	want := deliverInOrder(t, f, batches, orders[0])
 
 	// Pin the natural order's result itself, so agreement is agreement on
 	// the right answer.
@@ -310,11 +317,20 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 		t.Fatalf("unresolved = %v", want.Unresolved)
 	}
 
-	for _, order := range orders[1:] {
-		got := deliverInOrder(t, batches, order)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("order %v diverged:\n got %s\nwant %s", order, describe(got), describe(want))
-		}
+	// Split the orders across up to two workers, each with its own journal.
+	workers := min(2, runtime.GOMAXPROCS(0))
+	for worker := range workers {
+		t.Run(fmt.Sprintf("worker-%d", worker), func(t *testing.T) {
+			t.Parallel()
+			f := newMergeFixture(t)
+			for idx := worker + 1; idx < len(orders); idx += workers {
+				order := orders[idx]
+				got := deliverInOrder(t, f, batches, order)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("order %v diverged:\n got %s\nwant %s", order, describe(got), describe(want))
+				}
+			}
+		})
 	}
 }
 

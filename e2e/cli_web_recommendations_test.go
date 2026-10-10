@@ -33,6 +33,52 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
+// The frozen 480-minute, 1,000,000-gold shortlist rows the pre-split pipeline
+// produced for the testdata/wiki market. The shared snapshot plus the personal
+// overlay must change no number.
+const (
+	frozenWater  = `{"item_id":555,"name":"Water rune","buy":5,"sell":6,"qty":49355,"net_unit":1,"e_profit":33334.0904053988,"score":16948.53307723388,"insta_buy":6,"insta_sell":6,"last_buy_price":null,"last_sell_price":null,"full_qty":49355,"remaining_buy_limit":50000}`
+	frozenEarth  = `{"item_id":557,"name":"Earth rune","buy":5,"sell":6,"qty":49355,"net_unit":1,"e_profit":33334.0904053988,"score":14408.38769160311,"insta_buy":6,"insta_sell":5,"last_buy_price":null,"last_sell_price":null,"full_qty":49355,"remaining_buy_limit":50000}`
+	frozenArrow  = `{"item_id":892,"name":"Rune arrow","buy":42,"sell":45,"qty":11000,"net_unit":3,"e_profit":21271.746100053795,"score":11210.785106785108,"insta_buy":41,"insta_sell":42,"last_buy_price":null,"last_sell_price":null,"full_qty":11000,"remaining_buy_limit":11000}`
+	frozenScales = `{"item_id":12934,"name":"Zulrah's scales","buy":160,"sell":165,"qty":277,"net_unit":2,"e_profit":230.38062444597674,"score":96.49465166407124,"insta_buy":160,"insta_sell":160,"last_buy_price":null,"last_sell_price":null,"full_qty":30000,"remaining_buy_limit":30000}`
+)
+
+func assertFrozenShortlist(t *testing.T, got, want string) {
+	t.Helper()
+	var gotDoc, wantDoc map[string]any
+	if err := json.Unmarshal([]byte(got), &gotDoc); err != nil {
+		t.Fatalf("parse actual shortlist: %v\n%s", err, got)
+	}
+	if err := json.Unmarshal([]byte(want), &wantDoc); err != nil {
+		t.Fatalf("parse frozen shortlist: %v\n%s", err, want)
+	}
+	gotItems, gotOK := gotDoc["items"].([]any)
+	wantItems, wantOK := wantDoc["items"].([]any)
+	if !gotOK || !wantOK || len(gotItems) != len(wantItems) {
+		t.Fatalf("shortlist items differ:\n got  %s\n want %s", got, want)
+	}
+	for i := range wantItems {
+		gotItem, gotOK := gotItems[i].(map[string]any)
+		wantItem, wantOK := wantItems[i].(map[string]any)
+		if !gotOK || !wantOK {
+			t.Fatalf("shortlist item %d has wrong shape:\n got  %s\n want %s", i, got, want)
+		}
+		for _, field := range []string{"e_profit", "score"} {
+			gotFloat, gotOK := gotItem[field].(float64)
+			wantFloat, wantOK := wantItem[field].(float64)
+			if !gotOK || !wantOK {
+				t.Fatalf("shortlist item %d %s is missing or nonnumeric:\n got  %s\n want %s", i, field, got, want)
+			}
+			harness.ApproxEqual(t, gotFloat, wantFloat, 1e-8, "shortlist item", strconv.Itoa(i), field)
+			delete(gotItem, field)
+			delete(wantItem, field)
+		}
+	}
+	if !reflect.DeepEqual(gotDoc, wantDoc) {
+		t.Errorf("shortlist fields differ:\n got  %s\n want %s", got, want)
+	}
+}
+
 const (
 	recUserA     = "f0000000-0000-4000-8000-0000000158a1"
 	recUserB     = "f0000000-0000-4000-8000-0000000158b2"
@@ -437,7 +483,7 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 		ids[got[i].RecommendationID] = true
 	}
 
-	// The 480-minute answer at 1,000,000 gold is the local-mode shortlist the
+	// The 480-minute answer at 1,000,000 gold is the shortlist the
 	// pre-split pipeline froze for the same market: the shared snapshot plus
 	// the personal overlay changes no number.
 	parity := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
@@ -445,8 +491,8 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertLocalShortlist(t, `{"items":`+string(items)+`}`,
-		`{"items":[`+strings.Join([]string{localWater, localEarth, localArrow, localScales}, ",")+`]}`)
+	assertFrozenShortlist(t, `{"items":`+string(items)+`}`,
+		`{"items":[`+strings.Join([]string{frozenWater, frozenEarth, frozenArrow, frozenScales}, ",")+`]}`)
 
 	// A preference change reaches A's next answer, and B's not at all.
 	put := `{"default_horizon_minutes":240,"members":false,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +

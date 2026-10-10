@@ -129,7 +129,7 @@ func TestRecommendationRetriesReplayTheStoredBytes(t *testing.T) {
 
 	f.market.skip.Store(0)
 	f.tick(t)
-	f.nowMs.Store(recScoreMs + int64(snapshot.MaxAgeIntervals*LiveShortlistIntervalSeconds*1000) + 1)
+	f.nowMs.Store(recScoreMs + int64(snapshot.MaxAgeIntervals*MarketSnapshotIntervalSeconds*1000) + 1)
 	if rr := postRecs(f.a, body); rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("new request on a stale snapshot = %d, want 503", rr.Code)
 	}
@@ -357,12 +357,12 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 			f := newRecFixture(t)
 			f.tick(t)
 			secondServer := mustNewServer(t, Config{
-				JournalPath: f.s.journalPath, UserID: recOwnerA, Cfg: f.s.cfg,
+				JournalPath: f.s.journalPath, Cfg: f.s.cfg,
 				Market: f.market,
 			})
 			secondServer.security = f.s.security
 			secondServer.snapshots = snapshot.NewStore(f.s.cfg.TradeHorizonMinutes,
-				LiveShortlistIntervalSeconds*time.Second, f.nowMs.Load)
+				MarketSnapshotIntervalSeconds*time.Second, f.nowMs.Load)
 			if secondState == "exhausted allowance" {
 				if err := secondServer.RunMarketTick(context.Background()); err != nil {
 					t.Fatal(err)

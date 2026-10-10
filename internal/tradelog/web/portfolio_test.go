@@ -1,99 +1,39 @@
 package web
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // secondOwnerID is the other Account on the shared journal these tests use.
 const secondOwnerID = auth.UserID("88888888-8888-4888-8888-888888888888")
 
-// twoServers builds two servers over ONE journal.db, each serving a
-// different Account -- the shape the shared service actually runs in, and
-// the only way to observe that a derived read cannot reach across the
-// boundary. Two pools over one file is deliberate: a single pool would
-// prove the scoping predicates and nothing about the connections.
+// twoServers builds two servers over ONE journal.db with both Accounts
+// seeded -- the shape the shared service actually runs in, and the only way
+// to observe that a derived read cannot reach across the boundary. Two pools
+// over one file is deliberate: a single pool would prove the scoping
+// predicates and nothing about the connections.
 func twoServers(t *testing.T) (*Server, *Server) {
 	t.Helper()
 	dir := t.TempDir()
 	journalPath := dir + "/journal.db"
-	build := func(owner auth.UserID) *Server {
-		seedAccount(t, journalPath, owner)
+	seedAccount(t, journalPath, secondOwnerID)
+	build := func() *Server {
 		return mustNewServer(t, Config{
 			JournalPath: journalPath,
-			UserID:      owner,
 			Cfg:         (*config.Config)(nil),
 		})
 	}
-	return build(testOwnerID), build(secondOwnerID)
-}
-
-// portfolioHooks records what the server handed it: which Account the
-// repository was scoped to, and which offers that repository could actually
-// reach. It is the seam's own witness -- LiveRemaining is the one place a
-// pipeline implementation is given a journal, so this is where a handle
-// scoped to the wrong Account (or to none) would show up.
-type portfolioHooks struct {
-	mu     sync.Mutex
-	owner  auth.UserID
-	prices []int64
-}
-
-func (h *portfolioHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
-	out := make(map[int]*snapshot.Snapshot, len(tiers))
-	for _, tier := range tiers {
-		out[tier] = snapshot.New(tier, 0, nil, nil)
-	}
-	return out, nil
-}
-
-func (h *portfolioHooks) LiveRemaining(ctx context.Context, u *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
-	rows, err := u.Offers().AllOffers()
-	if err != nil {
-		return 0, 0, LiveRemainingSummary{}, err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.owner = u.UserID()
-	h.prices = nil
-	for _, row := range rows {
-		h.prices = append(h.prices, row.Price)
-	}
-	return 0, 0, LiveRemainingSummary{RecentBuys: map[int64]int64{}}, nil
-}
-
-func (h *portfolioHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
-	return nil, nil
-}
-
-// A market tick has no Account repository and never reads either Portfolio.
-func TestMarketTickDoesNotReadPortfolio(t *testing.T) {
-	cfg := config.Default()
-	hooks := &portfolioHooks{}
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	hooks.mu.Lock()
-	defer hooks.mu.Unlock()
-	if hooks.owner != "" || len(hooks.prices) != 0 {
-		t.Fatalf("market tick read Portfolio: owner=%q prices=%v", hooks.owner, hooks.prices)
-	}
+	return build(), build()
 }
 
 // getOwnedJSON drives a personal read -- the owned Offer ledger or the
-// derived history -- whose owner is the CALLER's Principal rather than the
-// server's Config.UserID.
+// derived history -- whose owner is the CALLER's Principal.
 func getOwnedJSON[T any](t *testing.T, s *Server, path string, owner auth.UserID) T {
 	t.Helper()
 	rr := httptest.NewRecorder()
@@ -151,7 +91,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 		offerRecord("held-1", true, 50, 4, "BOUGHT", i64(3_000_000), 2, "Nature rune"),
 	)
-	seedOffers(t, bob,
+	seedOffersFor(t, bob, secondOwnerID,
 		offerRecord("buy-1", true, 1_000, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
 		offerRecord("sell-1", false, 1_100, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 		offerRecord("held-1", true, 500, 4, "BOUGHT", i64(3_000_000), 2, "Nature rune"),
@@ -162,8 +102,8 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 	// bob:   (1100*10 - floor(1100*0.02)*10) - 1000*10 = 10780 - 10000 = 780.
 	//
 	// Every read below is scoped to the CALLER, so all of them run against
-	// the SAME server: if a handler ever fell back to Config.UserID, both
-	// callers would see alice's numbers.
+	// the SAME server: if a handler ever picked an owner of its own, both
+	// callers would see one Account's numbers.
 	for _, tc := range []struct {
 		name       string
 		owner      auth.UserID
@@ -280,7 +220,7 @@ func TestOverridesCannotReachAnotherPortfolio(t *testing.T) {
 		offerRecord("buy-1", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
-	seedOffers(t, bob,
+	seedOffersFor(t, bob, secondOwnerID,
 		offerRecord("buy-1", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
@@ -334,9 +274,13 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 		t.Errorf("404 body echoes the probed uuid: %s", rr.Body.String())
 	}
 
-	scoped, err := alice.journalHandle()
+	raw, err := alice.rawJournal()
 	if err != nil {
-		t.Fatalf("journal handle: %v", err)
+		t.Fatalf("open journal: %v", err)
+	}
+	scoped, err := raw.ForUser(testOwnerID)
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
 	}
 	aliceOverrides, err := scoped.Overrides().AllOverrides()
 	if err != nil {

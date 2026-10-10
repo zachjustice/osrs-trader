@@ -23,8 +23,7 @@ import org.slf4j.LoggerFactory;
 /**
  * The Sidebar's Recommendations and the operator's Decisions over the Plugin
  * session: {@code POST /api/recommendations} and {@code POST /api/decisions}
- * with the bearer {@link PluginSession} hands out, and nothing else. Local mode
- * (no Server address) never reaches this class.
+ * with the bearer {@link PluginSession} hands out, and nothing else.
  *
  * <b>Idempotency.</b> {@link #poll} makes a new {@link RecommendationPoll} for
  * every logical poll, so each carries a fresh {@code Idempotency-Key}. Only a

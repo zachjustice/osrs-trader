@@ -186,35 +186,6 @@ func (w *Workdir) StartWebAt(t *testing.T, addr string, env map[string]string) *
 	return &WebProcess{WebProcess: proc, BaseURL: baseURL, Client: client, t: t}
 }
 
-// StartLocalWeb runs the existing loopback-only RuneLite adapter against a
-// disposable Account and the workdir's Offer History File.
-func (w *Workdir) StartLocalWeb(t *testing.T, apiBase string, now float64, owner string) *WebProcess {
-	t.Helper()
-	addr := FreeLoopbackAddr(t)
-	baseURL := "http://" + addr
-	cmdEnv := w.Env(apiBase, now)
-	cmdEnv = replaceEnv(cmdEnv, "FLIP_WEB_ADDR", addr)
-	cmdEnv = replaceEnv(cmdEnv, "FLIP_WEB_LOCAL_USER_ID", owner)
-	client := &http.Client{}
-	proc, err := hermetic.StartWeb(hermetic.WebOptions{
-		Argv: append(append([]string{}, flipBin()...), "web"),
-		Dir:  w.Dir,
-		Env:  cmdEnv,
-		Ready: func() error {
-			resp, err := client.Get(baseURL + "/api/tax-config")
-			if err != nil {
-				return err
-			}
-			return resp.Body.Close()
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(proc.Stop)
-	return &WebProcess{WebProcess: proc, BaseURL: baseURL, Client: client, t: t}
-}
-
 // Stop, and PID for OS-process-listing assertions, are the embedded
 // hermetic.WebProcess's, promoted unchanged. Stop stays safe to call more than
 // once, so a test that stops a process early -- e.g. to start a SECOND

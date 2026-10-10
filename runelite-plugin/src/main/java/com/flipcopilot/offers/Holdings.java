@@ -17,8 +17,8 @@ import javax.annotation.Nullable;
  * Spread Rail, so the card uses its own buy price instead.
  *
  * The price is local, not the server's last buy price: the server learns of
- * a new buy only when the outbox next drains, so after a re-buy it would
- * briefly bring back the old, far-off price.
+ * a new buy only when the evidence is next delivered, so after a re-buy it
+ * would briefly bring back the old, far-off price.
  *
  * Units are a running balance per item, clamped at zero. A sale of units the
  * operator never bought on the GE (loot) is not part of a flip and must not
@@ -30,9 +30,7 @@ import javax.annotation.Nullable;
  * later sell still clears it. Ties put sells before buys, so a tie can only
  * err toward still showing break-even while a buy is open, never hide it.
  *
- * Both offer stores feed the same walk through {@link Fill}, because only
- * one of them records at a time (the legacy file locally, the partition's
- * evidence with a Server address) and the rule must not differ between them.
+ * The partition's evidence feeds the walk through {@link Fill}.
  *
  * Pure: {@link OfferTracker} calls it on the client thread and publishes the
  * result for the EDT.
@@ -86,29 +84,7 @@ final class Holdings
 		}
 	}
 
-	/**
-	 * @param liveFilled the current cumulative fill of each offer still in a
-	 *                   GE slot, by uuid. The legacy history records only an
-	 *                   offer's post and its end, so without this a buy that
-	 *                   is partly filled would count as zero.
-	 * @return the held items' buy prices, by item id; an item not held is absent.
-	 */
-	static Map<Integer, Long> heldBuyPrices(OfferHistoryFile.PluginJson model, Map<String, Integer> liveFilled)
-	{
-		List<Fill> fills = new ArrayList<>();
-		for (OfferHistoryFile.TradeEntry entry : model.trades)
-		{
-			for (OfferHistoryFile.OfferRecord offer : entry.h.offers)
-			{
-				boolean live = liveFilled.containsKey(offer.uuid) && !OfferTracker.isTerminalState(offer.state);
-				fills.add(Fill.of(entry.id, offer.uuid, offer.buy, offer.price,
-					Math.max(offer.qtyFilled, liveFilled.getOrDefault(offer.uuid, 0)), live,
-					offer.completedAtMs, offer.tradeStartedAt));
-			}
-		}
-		return heldBuyPrices(fills);
-	}
-
+	/** @return the held items' buy prices, by item id; an item not held is absent. */
 	static Map<Integer, Long> heldBuyPrices(List<Fill> all)
 	{
 		Map<Integer, List<Fill>> byItem = new HashMap<>();

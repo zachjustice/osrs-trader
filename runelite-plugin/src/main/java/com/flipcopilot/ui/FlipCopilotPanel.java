@@ -53,11 +53,10 @@ import net.runelite.client.util.AsyncBufferedImage;
  * Every {@code show*} method is EDT-only; FlipCopilotPlugin's
  * renderCurrentCandidate() and renderStats() are the only callers and both
  * already hop here via SwingUtilities.invokeLater. The panel holds no state
- * the plugin does not own, with two exceptions, both of the same kind:
- * {@link #showShortlistUnreachable()} and {@link #showStatsUnavailable(String)}
- * only report the failure and leave the last good figures standing, because a
- * poll failing while the operator is mid-offer must not blank the numbers
- * they are reading.
+ * the plugin does not own, with one exception:
+ * {@link #showPersonalUnreachable()} only reports the failure and leaves the
+ * last good figures standing, because a poll failing while the operator is
+ * mid-offer must not blank the numbers they are reading.
  */
 public class FlipCopilotPanel extends PluginPanel
 {
@@ -79,7 +78,6 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/** {@link #shownItemId} before the card has ever drawn an item. */
 	private static final int NO_ITEM = -1;
-	private static final String LOCAL_OFFLINE_TEXT = "SERVER OFFLINE — RUN `flip web`";
 	private static final String PERSONAL_OFFLINE_TEXT = "SERVER OFFLINE — RETRYING";
 
 	/**
@@ -112,7 +110,7 @@ public class FlipCopilotPanel extends PluginPanel
 	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
 	private final JLabel unresolvedNotice = new JLabel();
 
-	/** The Plugin-session card and its holder, hidden in local mode. */
+	/** The Plugin-session card and its holder. */
 	private final ConnectionCard connectionCard = new ConnectionCard();
 	private final JPanel connectionHolder = new JPanel(new BorderLayout());
 
@@ -133,8 +131,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private final SpreadRail spreadRail = new SpreadRail();
 
 	/**
-	 * Shown next to the eyebrow once the last GET /api/recommendations
-	 * response's `generated_at` is older than
+	 * Shown next to the eyebrow once the last POST /api/recommendations
+	 * response's `score_generated_at_ms` is older than
 	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only,
 	 * per Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: it never dims or
 	 * hides the numbers themselves, it just tells the operator the score run
@@ -330,7 +328,7 @@ public class FlipCopilotPanel extends PluginPanel
 		add(column, BorderLayout.NORTH);
 
 		setConnected(true);
-		showMessage("Waiting for a shortlist", "Start `flip web`, then open the Grand Exchange.");
+		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
 	}
 
 	/**
@@ -360,7 +358,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * Shown for the pinned candidate once it has dropped out of the live
-	 * GET /api/recommendations response -- Change 4 of
+	 * POST /api/recommendations response -- Change 4 of
 	 * plans/done/2026_08_22-recommendation-query-layer.md requires the card to stay on
 	 * screen even then, so FlipCopilotPlugin fetches an on-demand
 	 * GET /api/quote/{item_id} for it instead (the same mechanism
@@ -433,11 +431,11 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Pricing item #" + itemId, "Fetching a suggested price.");
 	}
 
-	/** Shown for {@link #showViewingQuote}'s item when its GET /api/quote/{item_id} fetch failed (unknown item id, or `flip web` unreachable). */
+	/** Shown for {@link #showViewingQuote}'s item when its GET /api/quote/{item_id} fetch failed (unknown item id, or the server unreachable). */
 	public void showViewingQuoteUnavailable(int itemId)
 	{
 		showMessage("No price for item #" + itemId,
-			"The server did not return a quote. Check that `flip web` is running.");
+			"The server did not return a quote. Check that the server is reachable.");
 	}
 
 	/**
@@ -445,24 +443,6 @@ public class FlipCopilotPanel extends PluginPanel
 	 * screen are the last good ones and stay readable while the server is
 	 * down. Only a panel that never had a candidate falls back to the message
 	 * state.
-	 */
-	public void showShortlistUnreachable()
-	{
-		recommendationsUnreachable = false;
-		quoteUnreachable = false;
-		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
-		offlineNotice.setToolTipText(PanelTheme.tooltip(
-			"The plugin cannot reach the flip server. Start the server with `flip web`. The numbers below get old."));
-		setConnected(false);
-		if (shownItemId == NO_ITEM)
-		{
-			showMessage("Server unreachable", "Run `flip web`, then this panel fills in on its own.");
-		}
-	}
-
-	/**
-	 * {@link #showShortlistUnreachable()} for a Plugin session: the server is the
-	 * Account's own, so the notice does not tell the operator to start one.
 	 */
 	public void showPersonalUnreachable()
 	{
@@ -516,8 +496,9 @@ public class FlipCopilotPanel extends PluginPanel
 	}
 
 	/**
-	 * Shown instead of a candidate while a Server address is set but no Account is
-	 * connected. The connection card above carries the button that fixes it.
+	 * Shown instead of a candidate while no Account is connected. The connection
+	 * card above carries the button that fixes it, or says the Server address
+	 * is not set.
 	 */
 	public void showNotConnected()
 	{
@@ -616,17 +597,6 @@ public class FlipCopilotPanel extends PluginPanel
 		}
 	}
 
-	/**
-	 * The flip log could not be read. Same rule as
-	 * {@link #showShortlistUnreachable()}: the last good figures stay on
-	 * screen when there are any, and only the note changes -- a poll failing
-	 * is not a reason to take numbers away from the operator.
-	 */
-	public void showStatsUnavailable(String reason)
-	{
-		setStatsNote(reason);
-	}
-
 	private void setStatsNote(@Nullable String text)
 	{
 		statsNote.setVisible(text != null);
@@ -646,7 +616,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showSession(SessionView view)
 	{
 		connectionCard.show(view);
-		connectionHolder.setVisible(view.phase() != SessionView.Phase.LOCAL);
+		connectionHolder.setVisible(true);
 		revalidate();
 		repaint();
 	}
@@ -663,7 +633,7 @@ public class FlipCopilotPanel extends PluginPanel
 			: "Press " + fillKey + " to fill an open price or quantity box."));
 	}
 
-	/** Shows how old the server's shortlist is, from GET /api/recommendations' `generated_at`. */
+	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
 	public void setShortlistAge(@Nullable Double generatedAtEpochSeconds)
 	{
 		itemName.setToolTipText(PanelTheme.tooltip(generatedAtEpochSeconds == null
@@ -966,10 +936,9 @@ public class FlipCopilotPanel extends PluginPanel
 	{
 		offlineNotice.setFont(PanelTheme.EYEBROW);
 		offlineNotice.setForeground(PanelTheme.LOSS);
-		offlineNotice.setText(LOCAL_OFFLINE_TEXT);
+		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
-			"The plugin cannot reach the flip server. Start the server with `flip web`. "
-				+ "The numbers below stay on screen, but they get old."));
+			"The Account server did not answer. The plugin will retry. The numbers below get old."));
 		offlineNotice.setBorder(PanelTheme.pad(0, 2, 6, 2));
 		offlineNotice.setVisible(false);
 		return row(offlineNotice);
@@ -1039,7 +1008,7 @@ public class FlipCopilotPanel extends PluginPanel
 		card.add(group(instaSell, instaBuy));
 		card.add(Box.createVerticalStrut(8));
 		card.add(sectionHeader("Your trades",
-			"These are your own last offers for this item. The plugin reads them from your offer history."));
+			"These are your own last offers for this item. The plugin reads them from your server's offer history."));
 		card.add(group(lastBuy, lastSell, breakEven));
 
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);

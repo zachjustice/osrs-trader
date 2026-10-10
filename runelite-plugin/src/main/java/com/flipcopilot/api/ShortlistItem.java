@@ -4,9 +4,8 @@ import com.google.gson.annotations.SerializedName;
 import javax.annotation.Nullable;
 
 /**
- * One row of GET /api/recommendations's `items` array in flip/tradelog/web.py
- * (`_serialize_shortlist`), mirroring `_print_shortlist`'s columns in
- * flip/cli.py.
+ * One row of the `items` array of a POST /api/recommendations response
+ * (RecommendationSet).
  */
 public class ShortlistItem
 {
@@ -40,7 +39,7 @@ public class ShortlistItem
 	private Integer instaSell;
 
 	// The operator's own most recent offers for this item, pre-tax -- null if
-	// they've never bought/sold it (per the Offer History File).
+	// they've never bought/sold it (per the server's offer ledger).
 	@SerializedName("last_buy_price")
 	@Nullable
 	private Long lastBuyPrice;

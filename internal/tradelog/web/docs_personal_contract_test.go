@@ -272,8 +272,7 @@ func TestPersonalResponseSchemasAreExact(t *testing.T) {
 // TestSwaggerHasNoRetiredRecommendationContract is the removal check: the
 // authenticated surface documents no GET recommendation operation, no
 // comma-separated exclusion, and none of the seconds-based timestamp aliases
-// the millisecond fields replaced. The loopback adapter keeps those shapes for
-// the shipped Plugin, outside this spec.
+// the millisecond fields replaced.
 func TestSwaggerHasNoRetiredRecommendationContract(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 

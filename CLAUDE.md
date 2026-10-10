@@ -27,8 +27,8 @@ Any command touching personal rows (`grade`, `calibrate-fill`, `cmd/profile`,
 `cmd/misses`) takes an explicit `--user` (ids from `bin/flip accounts list`);
 market-only `collect`, `backtest` and `explain` take none. `flip web` takes no
 `--user`: it is configured only by `FLIP_WEB_*` / `FLIP_MAIL_*` and fails closed
-on a missing or malformed setting. `FLIP_WEB_LOCAL_USER_ID` selects a temporary
-loopback-only insecure adapter for the shipped Plugin; keep it on loopback.
+on a missing or malformed setting. The retired `FLIP_WEB_LOCAL_USER_ID` is
+refused at startup rather than ignored; there is no unauthenticated mode.
 
 ## Gotchas
 
@@ -46,6 +46,8 @@ loopback-only insecure adapter for the shipped Plugin; keep it on loopback.
   loudly. Strategy constants live in their owning packages.
 - **Model changes stay auditable** through `evaluate.Evaluate` and `flip explain`.
 - **Package doc comments** record invariants and intentional divergences.
+- **Comments explain why** the code is as it is, for a reader who never saw
+  the PR; the case for a change belongs in the PR body.
 - **Contracts:** frozen numeric fixtures, the Plugin DTO goldens, and the
   authorize page fixtures change only deliberately (regenerate with `-update`).
   CLI output or filter changes need e2e coverage; API changes need regenerated

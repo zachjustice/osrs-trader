@@ -93,6 +93,26 @@ func TestLoadSecurityConfigFailsClosedOnEachMissingSetting(t *testing.T) {
 	}
 }
 
+// TestLoadSecurityConfigRefusesTheRemovedLocalMode pins that the retired
+// FLIP_WEB_LOCAL_USER_ID is refused rather than ignored: an operator who still
+// sets it would otherwise believe the unauthenticated loopback mode is on.
+func TestLoadSecurityConfigRefusesTheRemovedLocalMode(t *testing.T) {
+	env := validSecurityEnv(t, t.TempDir())
+	env["FLIP_WEB_LOCAL_USER_ID"] = "77777777-7777-4777-8777-777777777777"
+	_, err := LoadSecurityConfig(getenvFromMap(env))
+	if err == nil {
+		t.Fatal("LoadSecurityConfig with FLIP_WEB_LOCAL_USER_ID set succeeded, want a fail-closed error")
+	}
+	for _, want := range []string{"FLIP_WEB_LOCAL_USER_ID", "removed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), env["FLIP_WEB_LOCAL_USER_ID"]) {
+		t.Errorf("error echoes the setting's value: %v", err)
+	}
+}
+
 // TestLoadSecurityConfigNeverLeaksKeyMaterial pins the "secret values never
 // appear in command output" acceptance criterion at the one place a key
 // value could otherwise leak: the error path itself, if a future edit

@@ -7,8 +7,7 @@ package web
 //
 // Every handler here resolves its journal through journalForPrincipal (see
 // web.go), so the Account whose rows it touches is the one policy.go's
-// PolicyVerifiedBrowser case authenticated -- never Config.UserID, and never
-// anything a caller could put in a path, query, header or body. The
+// PolicyVerifiedBrowser case authenticated -- never anything a caller could put in a path, query, header or body. The
 // repositories underneath are Account-scoped by construction
 // (journal.UserJournal), so there is no unscoped query for a handler here to
 // write even by accident.
@@ -223,14 +222,10 @@ type setOverrideResponse struct {
 	Override *string `json:"override"`
 }
 
-// maxOverrideBodyBytes is a per-route cap far smaller than the package-wide
-// maxRequestBody (8 MiB), exactly like maxLoginBodyBytes in auth.go and for
-// the same reason: maxRequestBody is sized for the largest legitimate body
-// this package accepts, one POST /api/offers batch, and applying it to a
-// route whose entire grammar is one short object would let an oversized body
-// reach decode for no reason. A route with a small fixed body gets a small
-// fixed cap. Over it, the 413 comes from decodeErrorResponse, never folded
-// into a 422 "malformed JSON".
+// maxOverrideBodyBytes is a small per-route cap, exactly like
+// maxLoginBodyBytes in auth.go: a route whose entire grammar is one short
+// object must not let an oversized body reach decode. Over it, the 413 comes
+// from decodeErrorResponse, never folded into a 422 "malformed JSON".
 const maxOverrideBodyBytes = 4 << 10
 
 // @Summary      Set or clear a flip-classification override on the caller's offer

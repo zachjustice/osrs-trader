@@ -11,8 +11,8 @@ import okhttp3.HttpUrl;
  * same scheme, host and effective port are equal, so they select the same
  * authorization, device hint and (later) local partition.
  *
- * An empty setting is not an origin: it keeps the loopback {@code flip web}
- * local mode exactly as it was ({@link #isLocalMode}).
+ * An empty setting is not an origin: it means no server is configured
+ * ({@link #isUnset}), and the Plugin session stays disconnected.
  */
 public final class ServerOrigin
 {
@@ -23,8 +23,8 @@ public final class ServerOrigin
 		this.url = url;
 	}
 
-	/** True when the setting is empty, which keeps today's host/port local mode. */
-	public static boolean isLocalMode(String raw)
+	/** True when the setting is empty: no server is configured. */
+	public static boolean isUnset(String raw)
 	{
 		return raw == null || raw.trim().isEmpty();
 	}

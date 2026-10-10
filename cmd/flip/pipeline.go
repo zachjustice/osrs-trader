@@ -5,8 +5,8 @@ package main
 // prevents those consumers from drifting apart.
 //
 // A scheduler tick fetches once (fetchStage) and scores every configured
-// tier once into a shared Market Snapshot (scoreTiers). The tick reads and
-// writes no Account data: an Account's shortlist is derived from a
+// tier once into a shared Market Snapshot (marketScorer.ScoreTiers). The tick
+// reads and writes no Account data: an Account's shortlist is derived from a
 // Snapshot on request.
 
 import (
@@ -19,11 +19,9 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
@@ -330,9 +328,8 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 
 // completeTimeseries reports whether every globally admitted item has the
 // history snapshot.Score needs. fetchStage intentionally leaves a failed item
-// out so the localhost compatibility scheduler can retain its legacy partial
-// shortlist; the production market scorer alone turns that partial input into
-// a failed shared Snapshot generation.
+// out; the market scorer turns that partial input into a failed shared
+// Snapshot generation.
 func completeTimeseries(in *snapshot.Inputs) (fetched int, complete bool) {
 	for _, m := range in.Measurements {
 		if _, ok := in.Series[m.ID]; ok {
@@ -342,26 +339,6 @@ func completeTimeseries(in *snapshot.Inputs) (fetched int, complete bool) {
 	return fetched, fetched == len(in.Measurements)
 }
 
-// scoreTiers is the per-tier half of a scheduler tick: each configured tier
-// is scored exactly once, item by item, into a shared Market Snapshot
-// (snapshot.Score, under the global admission profile). The tick's only
-// output is those ownerless Snapshots; an Account's shortlist is derived
-// from one later, on request, by applying that Account's Profile
-// (Snapshot.ForProfile) and allocating against its own Portfolio.
-//
-// score is the model pass; production passes evaluate.EvaluateGlobal.
-func scoreTiers(in *snapshot.Inputs, cfg *config.Config, score snapshot.Scorer, tiers []int) (map[int]*snapshot.Snapshot, error) {
-	out := make(map[int]*snapshot.Snapshot, len(tiers))
-	for _, minutes := range tiers {
-		snap, err := snapshot.Score(*in, cfg, minutes, score)
-		if err != nil {
-			return nil, err
-		}
-		out[minutes] = snap
-	}
-	return out, nil
-}
-
 // evaluateItem resolves an item by exact id or case-insensitive name,
 // fetches its data, and runs one model pass over it with score. Returns
 // (nil, nil) -- not an error -- when the item isn't in /mapping or its
@@ -369,9 +346,7 @@ func scoreTiers(in *snapshot.Inputs, cfg *config.Config, score snapshot.Scorer, 
 // `flip explain`).
 //
 // `flip explain` passes evaluate.Evaluate (or the EvaluateWideGrid
-// experiment) under the operator configuration; the local-mode quote passes
-// evaluate.EvaluateGlobal under snapshot.MarketConfig, the same pass a
-// scheduler tick scores a Market Snapshot with.
+// experiment) under the operator configuration.
 func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, score snapshot.Scorer) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
@@ -431,85 +406,4 @@ func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, score
 	live := buildLatest(latestMap, match.ID)
 	ev := score(meta, s5m, s1h, &live, cfg, clock.Now())
 	return &ev, nil
-}
-
-// liveSummary is _live_remaining's returned summary dict, reified.
-type liveSummary struct {
-	OpenOffers     int
-	CommittedGold  int64
-	RemainingGold  int64
-	RemainingSlots int
-	RecentBuys     map[int64]int64
-}
-
-// openOfferStates are the offer states that mean "still sitting in a GE
-// slot right now".
-var openOfferStates = map[string]bool{"BUYING": true, "SELLING": true}
-
-// liveRemaining resolves ONE Account's real remaining gold/slots from the GE
-// offers currently open in the Account's journal. It reads no server-local
-// file: the Offer History File is carried in once by a throwaway script, and
-// live state arrives through uploads.
-//
-// userJournal is the caller's already-scoped journal and is never closed
-// here: every command that reaches this point has already validated its
-// owner, so there is no path that could open a journal and pick one.
-func liveRemaining(cfg *config.Config, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
-	all, err := userJournal.Offers().AllOffers()
-	if err != nil {
-		return 0, 0, liveSummary{}, err
-	}
-	sinceMs := int64((clock.Now() - flipcopilot.BuyLimitWindowHours*3600) * 1000)
-	recentBuys, err := userJournal.Offers().RecentBuyQtyByItem(sinceMs)
-	if err != nil {
-		return 0, 0, liveSummary{}, err
-	}
-	if recentBuys == nil {
-		recentBuys = map[int64]int64{}
-	}
-
-	// Keep only the latest row per physical slot (offers already sorted
-	// newest-first); rows with no slot number are judged individually.
-	seen := make(map[string]bool, len(all))
-	var latestPerSlot []journal.Offer
-	for _, o := range all {
-		var key string
-		if o.Slot != nil {
-			key = "slot:" + strconv.FormatInt(*o.Slot, 10)
-		} else {
-			key = "uuid:" + o.UUID
-		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		latestPerSlot = append(latestPerSlot, o)
-	}
-
-	var openOffers []journal.Offer
-	for _, o := range latestPerSlot {
-		if openOfferStates[o.State] {
-			openOffers = append(openOffers, o)
-		}
-	}
-	var committedGold int64
-	for _, o := range openOffers {
-		if o.IsBuy {
-			committedGold += o.Price * o.QtyTotal
-		}
-	}
-	remainingGold := cfg.AvailableGold - committedGold
-	if remainingGold < 0 {
-		remainingGold = 0
-	}
-	remainingSlots := cfg.NSlots - len(openOffers)
-	if remainingSlots < 0 {
-		remainingSlots = 0
-	}
-
-	summary := liveSummary{
-		OpenOffers: len(openOffers), CommittedGold: committedGold,
-		RemainingGold: remainingGold, RemainingSlots: remainingSlots, RecentBuys: recentBuys,
-	}
-	return remainingGold, remainingSlots, summary, nil
 }

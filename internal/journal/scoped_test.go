@@ -3,12 +3,12 @@ package journal
 import (
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
 
 func fp(v float64) *float64 { return &v }
@@ -17,12 +17,22 @@ func sp(v string) *string { return &v }
 
 func newTestJournal(t *testing.T) *Journal {
 	t.Helper()
-	j, err := Open(filepath.Join(t.TempDir(), "journal.db"))
+	j, err := Open(journaltest.Fresh(t, createFreshJournal))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { j.Close() })
 	return j
+}
+
+// createFreshJournal is journaltest.Fresh's template recipe: what Open does
+// with an empty path, closed so the file stands alone.
+func createFreshJournal(path string) error {
+	j, err := Open(path)
+	if err != nil {
+		return err
+	}
+	return j.Close()
 }
 
 // seedUser inserts one `users` row directly, so a test can furnish Accounts

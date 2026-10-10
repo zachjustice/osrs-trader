@@ -47,8 +47,8 @@ const (
 	// (authenticateBrowser), so a verification or status change takes effect
 	// on the caller's next request without touching the session.
 	//
-	// The attached Principal -- never Config.UserID, never anything parsed
-	// out of the request -- is the owner every personal repository the
+	// The attached Principal -- never anything parsed out of the request --
+	// is the owner every personal repository the
 	// handler opens is scoped to (journalForPrincipal in web.go).
 	PolicyVerifiedBrowser
 
@@ -63,8 +63,8 @@ const (
 	// credential is 401; a valid one whose scope does not cover the route is
 	// 403. A caller that clears both reaches the pattern's registered
 	// handler with a Plugin Principal attached to the request context
-	// (withPluginAuth) -- never Config.UserID, exactly like
-	// PolicyVerifiedBrowser's Browser Principal.
+	// (withPluginAuth), exactly like PolicyVerifiedBrowser's Browser
+	// Principal.
 	PolicyPlugin
 
 	// PolicyBrowserOrPlugin admits a live Browser session OR a bearer access

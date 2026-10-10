@@ -144,9 +144,10 @@ func (w *Workdir) Env(apiBase string, now float64) []string {
 // result never depends on the developer's shell. See Env.
 var isolatedEnvVars = []string{
 	"FORCE_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "COLORTERM",
-	// Never let a developer's temporary localhost compatibility mode turn an
-	// unrelated compiled-server test into the insecure adapter. A test that
-	// exercises it supplies the variable explicitly through RunRawEnv.
+	// The retired local mode's selector makes `flip web` refuse to start, so
+	// never let a developer's leftover export fail an unrelated compiled-server
+	// test. The test that exercises the refusal supplies it explicitly through
+	// RunRawEnv.
 	"FLIP_WEB_LOCAL_USER_ID",
 }
 

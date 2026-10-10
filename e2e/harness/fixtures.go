@@ -5,10 +5,9 @@ import (
 	"strconv"
 )
 
-// Fixture builders for the plugin's Offer History File wire shape. Field
-// names are cross-checked against
-// runelite-plugin/src/main/java/com/flipcopilot/offers/OfferHistoryFile.java's
-// OfferRecord (the plugin's own writer of this exact file):
+// Fixture builders for the Offer History File wire shape: the file earlier
+// plugin versions wrote and `import-offer-history` still reads (the current
+// plugin neither reads nor writes it):
 //
 //	uuid, id, b(buy), p(price), t(completedAtMs), cQIT(qtyFilled),
 //	tQIT(qtyTotal), s(slot), st(state), tradeStartedAt
@@ -59,9 +58,8 @@ type TradeOffers struct {
 }
 
 // PluginJSON builds a Flipping-Utilities-shaped dump:
-// {"trades": [{"id","name","h":{"sO":[...]}}]} -- the exact shape
-// OfferHistoryFile.java's PluginJson/TradeEntry/History/OfferRecord
-// serialize to, and parse_plugin_json / import_offers consume.
+// {"trades": [{"id","name","h":{"sO":[...]}}]} -- the exact shape earlier
+// plugin versions serialized, and the one-time import consumes.
 func PluginJSON(items []TradeOffers) []byte {
 	trades := make([]map[string]any, 0, len(items))
 	for _, it := range items {

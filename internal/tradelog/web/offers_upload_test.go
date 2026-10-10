@@ -2,8 +2,8 @@ package web
 
 // offers_upload_test.go is issue #120's POST /api/offers: the strict
 // normalized Parent grammar, the monotonic merge across Linked devices and
-// Accounts, the shared upload budgets, and the loopback adapter's
-// unchanged legacy shape.
+// Accounts, the shared upload budgets, and the refusal of the removed
+// pre-login array shape.
 
 import (
 	"encoding/json"
@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
@@ -246,10 +249,9 @@ func TestOfferUploadRequiresOffersWriteScope(t *testing.T) {
 	}
 }
 
-func TestOfferUploadLegacyShapeIsLoopbackAdapterOnly(t *testing.T) {
+func TestOfferUploadRefusesTheRemovedLegacyShape(t *testing.T) {
 	legacy := `[{"id":561,"name":"Nature rune","offer":{"uuid":"legacy-1","b":true,"p":145,"cQIT":100,"tQIT":100,"st":"BOUGHT","t":1000000}}]`
 
-	// The authenticated route refuses the shipped shape.
 	s := secureTestServer(t)
 	client, token, _ := uploadFixture(t, s, "77777777-0000-4000-8000-777777777777", "legacy-reject@example.com")
 	if rr := uploadAsPlugin(s, token, legacy); rr.Code != http.StatusUnprocessableEntity {
@@ -259,16 +261,14 @@ func TestOfferUploadLegacyShapeIsLoopbackAdapterOnly(t *testing.T) {
 		t.Fatalf("legacy shape wrote %v", rows)
 	}
 
-	// The loopback adapter keeps accepting it for its configured Account.
-	local := newTestServer(t, nil, nil)
-	req := httptest.NewRequest(http.MethodPost, "/api/offers", strings.NewReader(legacy))
-	rr := httptest.NewRecorder()
-	local.InsecureLocalHandler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("adapter legacy upload = %d: %s", rr.Code, rr.Body.String())
-	}
-	if got := decode[map[string]any](t, rr.Body.Bytes()); got["accepted"] != float64(1) {
-		t.Fatalf("adapter response = %v", got)
+	// With no Plugin Principal the raw handler refuses rather than falling back
+	// to any other reader, whatever the body.
+	for _, path := range []string{"/api/offers", "/api/offer-observations"} {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, strings.NewReader(legacy)))
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s with no Plugin Principal = %d, want 401: %s", path, rr.Code, rr.Body.String())
+		}
 	}
 }
 
@@ -310,6 +310,13 @@ func TestOfferUploadAccountBudgetIsSharedAcrossDevices(t *testing.T) {
 	const owner = auth.UserID("99999999-9999-4999-8999-999999999999")
 	seedCredential(t, s.journalPath, owner, "account-budget@example.com", authTestPassword, "active", true)
 	client := loginAs(t, s, "account-budget@example.com")
+
+	// The production bucket refills one token a second, so a slow runner
+	// could earn a 61st upload mid-test. Keep its burst and stop the refill
+	// mattering: the test is about the burst being shared, not the rate.
+	slowRefill := uploadAccountLimiterConfig
+	slowRefill.Rate = rate.Every(time.Hour)
+	s.limits.uploadAccount = ratelimit.NewRegistry(slowRefill)
 
 	admitted, refused := 0, 0
 	for d := 0; d < 17 && refused == 0; d++ {

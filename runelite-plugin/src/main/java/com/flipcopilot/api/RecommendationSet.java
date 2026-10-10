@@ -17,9 +17,6 @@ import javax.annotation.Nullable;
  * are explicit and separate: {@code score_generated_at_ms} is when the shared
  * Market Snapshot was scored (the staleness signal), {@code requested_at_ms}
  * is when the server took this request. Both are Unix milliseconds.
- *
- * This is the authenticated contract's counterpart of {@link LiveShortlist},
- * which the local-mode transport still decodes.
  */
 public class RecommendationSet
 {
