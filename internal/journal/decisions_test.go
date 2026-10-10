@@ -228,8 +228,6 @@ func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
 	}
 	// The run row lands during InsertDecision's first wait, as it does when
 	// the scheduler's journal write trails its publish by a few milliseconds.
-	// Landing it from the wait itself, rather than from a goroutine on a
-	// timer, keeps the test independent of how busy the machine is.
 	pauses := 0
 	restore := pauseForDecisionRun
 	t.Cleanup(func() { pauseForDecisionRun = restore })

@@ -171,10 +171,7 @@ enters only through the run-once `cmd/import-offer-history`.
 - **Real SQLite, not fakes.** Owner scoping rests on composite foreign keys, the
   per-connection `_foreign_keys` pragma and owner-scoped conflict targets; a
   fake would pass while scoping was broken. A test that seeds rows itself opens
-  its connection with `_foreign_keys=on`, since the pragma defaults off. A test
-  that needs only an empty journal uses `journaltest.Fresh` (a copied template,
-  pinned to `Open`'s output by a parity test); creation and upgrade tests call
-  `Open` themselves.
+  its connection with `_foreign_keys=on`, since the pragma defaults off.
 - **Consumers declare narrow interfaces.** `journal` and `store` export
   concrete types; a consumer that needs a seam declares its own.
 - **Source guards, not review.** `consumers_test.go` fails on personal-table SQL

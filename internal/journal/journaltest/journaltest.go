@@ -1,11 +1,8 @@
 // Package journaltest lays down fresh, empty journal files for tests.
 //
-// Opening a journal that does not exist yet runs the whole current schema's
-// DDL through SQLite's parser, which costs about 3ms normally and about 60ms
-// under the race detector. Tests that merely need an empty journal at a path
-// pay that once per test; across the web and journal suites it was close to
-// half of their race-mode CPU. Fresh pays it once per test binary and copies
-// the resulting file.
+// Creating a journal runs the whole schema's DDL, which is expensive,
+// especially under the race detector. Fresh creates one per test binary and
+// copies the file.
 //
 // The copy is the file Open itself produced, so it is byte-for-byte what a
 // test would have gotten from opening an empty path with default options.

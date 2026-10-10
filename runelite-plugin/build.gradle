@@ -30,7 +30,7 @@ dependencies {
 
 test {
 	useJUnit()
-	// CI keeps no report, so a failure's message and stack trace must reach the log.
+	// Print failures in full, so the CI log alone is enough to diagnose them.
 	testLogging {
 		events 'failed'
 		exceptionFormat 'full'

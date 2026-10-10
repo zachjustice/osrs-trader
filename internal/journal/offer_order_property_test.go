@@ -176,10 +176,9 @@ type orderOutcome struct {
 
 func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, order []int) orderOutcome {
 	t.Helper()
-	// Reuse the schema and authenticated devices, but start every permutation
-	// with an empty offer history. Deleting all Offers also cascades their
-	// Observations, including unresolved evidence and retry identities. Each
-	// batch still runs and commits through the production merge transaction.
+	// Start every permutation from an empty offer history. Deleting the Offers
+	// cascades their Observations, including unresolved evidence and retry
+	// identities.
 	if _, err := f.j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice'`); err != nil {
 		t.Fatalf("clear offer history: %v", err)
 	}
@@ -318,11 +317,7 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 		t.Fatalf("unresolved = %v", want.Unresolved)
 	}
 
-	// Two independent file-backed journals let hosted runners use both CPUs
-	// without creating a database (and retaining its pool) for every order.
-	// Each worker resets only its own history; all permutations and production
-	// transaction boundaries are retained. Respect a single-CPU environment and
-	// testing's -parallel limit rather than starting unbounded goroutines.
+	// Split the orders across up to two workers, each with its own journal.
 	workers := min(2, runtime.GOMAXPROCS(0))
 	for worker := range workers {
 		t.Run(fmt.Sprintf("worker-%d", worker), func(t *testing.T) {
