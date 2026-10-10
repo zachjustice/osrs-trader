@@ -7,10 +7,7 @@ import (
 
 // MaxProfileDisplayNameChars bounds a self-service display-name change
 // (PUT /api/me/profile, plans/userlogin/contracts/api.md step 03: "1-80
-// chars"). It is a character count, not MaxDisplayNameBytes's byte count --
-// this is a distinct, later product rule for a caller changing their own
-// label post-registration, not a relaxation of bootstrap's operator-supplied
-// bound, which stays as it is for the command that already ships against it.
+// chars"). It is a character count (runes), not a byte count.
 const MaxProfileDisplayNameChars = 80
 
 // InvalidDisplayNameReasonControlCharacter reports that a candidate display
@@ -23,8 +20,8 @@ const InvalidDisplayNameReasonControlCharacter InvalidDisplayNameReason = "contr
 // trim surrounding whitespace, require something left, reject any Unicode
 // control character, and bound the result to MaxProfileDisplayNameChars
 // characters (runes, not bytes -- api.md's "80 chars" is a character count).
-// Like normalizeDisplayName, the result is neither lowercased nor unique: a
-// display name is a non-unique presentation label, not an identifier.
+// The result is neither lowercased nor unique: a display name is a
+// non-unique presentation label, not an identifier.
 func ValidateProfileDisplayName(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

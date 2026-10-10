@@ -1,13 +1,10 @@
 package journal
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
-	"github.com/zachjustice/osrs-trader/internal/accounts"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
@@ -34,13 +31,15 @@ type User struct {
 }
 
 // Accounts owns every query against the identity tables: users,
-// password_credentials, security_events, and bootstrap_state.
+// password_credentials, and security_events. The schema still carries
+// bootstrap_state, the historical marker of the journal's first
+// administrator, but no code path reads or writes it.
 //
 // It is the one repository in this package that is NOT Account-scoped, and
 // that is not an exception to the ownership rule -- it is what the rule is
 // built on. These tables are where an Account comes from, so there is no
 // owner to bind: `flip accounts list` must see every account before an
-// operator can name one, and the bootstrap write creates the very row
+// operator can name one, and registration creates the very row
 // UserJournal would have to be scoped to. Everything downstream of them is
 // reached through ForUser instead.
 //
@@ -252,84 +251,19 @@ func (a *Accounts) EmailClaimed(emailKey string) (bool, error) {
 	return true, nil
 }
 
-// -- bootstrap --------------------------------------------------------------
-
-// EventTypeBootstrapAdminCreated and OutcomeSuccess are the allowlisted
-// security_events classification for a successful bootstrap. Both are fixed
-// vocabulary, never caller-supplied text.
-const (
-	EventTypeBootstrapAdminCreated = "bootstrap.admin_created"
-	OutcomeSuccess                 = "success"
-)
-
-// bootstrapMetadata IS the allowlist for this event's
-// security_events.metadata_json. Expressing it as a closed struct with three
-// constant-valued fields, rather than as a map a caller fills in, is what
-// makes "never raw request bodies, email, credentials, IPs, or cookies"
-// (schema.md step 01) true by construction instead of by review: there is no
-// parameter through which anything else could arrive.
-type bootstrapMetadata struct {
-	Source string `json:"source"`
-	Role   string `json:"role"`
-	Status string `json:"status"`
-}
-
-// bootstrapStage names a boundary inside the bootstrap write, for
-// bootstrapStageHook. Every name here is bootstrap-prefixed because these
-// are package-level identifiers in a package with eleven other files: an
-// unqualified `stage` would read as a journal-wide concept rather than as
-// this one transaction's fault-injection points.
-type bootstrapStage string
-
-const (
-	bootstrapStageBeforeBegin     bootstrapStage = "before-begin"
-	bootstrapStageAfterAccount    bootstrapStage = "after-account"
-	bootstrapStageAfterCredential bootstrapStage = "after-credential"
-	bootstrapStageAfterPrefs      bootstrapStage = "after-preferences"
-	bootstrapStageAfterEvent      bootstrapStage = "after-event"
-	bootstrapStageAfterSetupMark  bootstrapStage = "after-setup-mark"
-)
-
-// allBootstrapStages is every hooked boundary, in execution order. The atomicity test
-// iterates it, so adding a step to the transaction and forgetting to list it
-// here means the new gap simply goes untested -- keep the two together.
-var allBootstrapStages = []bootstrapStage{
-	bootstrapStageBeforeBegin, bootstrapStageAfterAccount, bootstrapStageAfterCredential, bootstrapStageAfterPrefs,
-	bootstrapStageAfterEvent, bootstrapStageAfterSetupMark,
-}
-
-// bootstrapStageHook is a test seam at each boundary of the bootstrap write.
-// It is
-// nil in production, and tests use it two ways: returning an error from one
-// stage proves the transaction rolls every earlier insert back, and BLOCKING
-// at bootstrapStageBeforeBegin lets concurrent contenders be released onto the
-// transaction boundary together, so the race under test is a real one rather
-// than an accident of goroutine scheduling.
-//
-// It is one mutable package-level variable, so a test that sets it must not
-// call t.Parallel and must restore it with t.Cleanup.
-var bootstrapStageHook func(bootstrapStage) error
-
-func reachBootstrapStage(s bootstrapStage) error {
-	if bootstrapStageHook == nil {
-		return nil
-	}
-	return bootstrapStageHook(s)
-}
+// OutcomeSuccess is the security_events outcome the registration, lifecycle
+// and access-revocation events record. It is fixed vocabulary, never
+// caller-supplied text.
+const OutcomeSuccess = "success"
 
 // StorageOp names one step of a durable write, for a StorageError to report
 // without quoting any SQL.
 type StorageOp string
 
 const (
-	StorageOpBegin             StorageOp = "begin"
-	StorageOpReadSetupState    StorageOp = "read setup state"
 	StorageOpCreateAccount     StorageOp = "create account"
 	StorageOpStoreCredential   StorageOp = "store credential"
 	StorageOpCreatePreferences StorageOp = "create preferences"
-	StorageOpRecordEvent       StorageOp = "record security event"
-	StorageOpMarkSetup         StorageOp = "mark setup complete"
-	StorageOpCommit            StorageOp = "commit"
 	StorageOpUpdateDisplayName StorageOp = "update display name"
 )
 
@@ -342,25 +276,13 @@ const (
 //
 // Its text keeps the `accounts:` prefix every other error in this aggregate
 // carries. The prefix names the aggregate an operator is working with, not
-// the package a line of code sits in, and `flip accounts bootstrap`'s output
-// is a contract e2e asserts on.
+// the package a line of code sits in.
 type StorageError struct {
 	Op StorageOp
 }
 
 func (e *StorageError) Error() string {
 	return fmt.Sprintf("accounts: could not %s", e.Op)
-}
-
-// constraintViolation reports whether err is a SQLite constraint failure,
-// read from the driver's numeric result code rather than by matching on its
-// message text. The interface is declared here rather than importing
-// modernc.org/sqlite so this code stays driver-agnostic; SQLITE_CONSTRAINT
-// (19) is the primary code every extended constraint code is built from
-// (SQLITE_CONSTRAINT_PRIMARYKEY is 19 | 6<<8, and so on).
-func constraintViolation(err error) bool {
-	var coded interface{ Code() int }
-	return errors.As(err, &coded) && coded.Code()&0xFF == sqliteConstraint
 }
 
 // constraintViolationIs reports whether err is the ONE constraint failure
@@ -382,160 +304,6 @@ func constraintViolationIs(err error, extended int) bool {
 // SQLITE_CONSTRAINT_FOREIGNKEY is 19 | 3<<8 and SQLITE_CONSTRAINT_UNIQUE is
 // 19 | 8<<8.
 const (
-	sqliteConstraint           = 19
 	sqliteConstraintForeignKey = 19 | 3<<8
 	sqliteConstraintUnique     = 19 | 8<<8
 )
-
-// Bootstrap creates this journal's one initial administrator: an `admin`
-// account in `pending` status with no verified email, its password
-// credential, an allowlisted audit event, and the singleton bootstrap_state
-// completion marker -- all four in one transaction, or none of them.
-//
-// Exactly-once is enforced two ways, and both are needed. BEGIN IMMEDIATE
-// takes the write lock before the state is read, so no two contenders can
-// both observe an un-bootstrapped journal and then both write; and
-// bootstrap_state's `singleton INTEGER PRIMARY KEY CHECK (singleton = 1)`
-// makes a second completion marker physically unrepresentable, so even a
-// future caller that reached this table by another path cannot produce two.
-// A repeat or losing contender therefore fails closed with
-// accounts.ErrAlreadyBootstrapped, having changed nothing about the winner's
-// account, credential, marker, or audit event.
-//
-// The password is hashed BEFORE the transaction opens, by
-// accounts.PrepareBootstrap. Argon2id at internal/auth's profile deliberately
-// costs tens of milliseconds and 64 MiB; holding SQLite's write lock across
-// that would turn every concurrent contender's wait into a busy timeout
-// instead of a clean ErrAlreadyBootstrapped. What reaches writeBootstrap is
-// an accounts.BootstrapWrite, which carries no password bytes at all, so the
-// transaction has nothing left to hash.
-func (a *Accounts) Bootstrap(ctx context.Context, req accounts.BootstrapRequest) (accounts.BootstrapResult, error) {
-	write, err := accounts.PrepareBootstrap(req)
-	if err != nil {
-		return accounts.BootstrapResult{}, err
-	}
-	if err := a.writeBootstrap(ctx, write); err != nil {
-		return accounts.BootstrapResult{}, err
-	}
-	return write.Result(), nil
-}
-
-func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite) error {
-	metadata, err := json.Marshal(bootstrapMetadata{
-		Source: "cli",
-		Role:   string(auth.RoleAdmin),
-		Status: string(auth.StatusPending),
-	})
-	if err != nil {
-		return &StorageError{Op: StorageOpRecordEvent}
-	}
-
-	if err := reachBootstrapStage(bootstrapStageBeforeBegin); err != nil {
-		return err
-	}
-	// One physical connection for the whole transaction: BEGIN IMMEDIATE is
-	// a connection-scoped statement, and database/sql's pool would otherwise
-	// be free to run the statements that follow on a different one.
-	conn, err := a.db.Conn(ctx)
-	if err != nil {
-		return &StorageError{Op: StorageOpBegin}
-	}
-	defer conn.Close()
-
-	// IMMEDIATE, not the driver's default deferred transaction: the write
-	// lock must be held before bootstrap_state is READ, or two contenders
-	// can both read "not bootstrapped" and only discover the conflict when
-	// they try to upgrade -- which SQLite answers with SQLITE_BUSY rather
-	// than by waiting, since a deferred-to-exclusive upgrade cannot be
-	// resolved by the busy handler.
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return &StorageError{Op: StorageOpBegin}
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			// context.Background(), not ctx: a cancelled ctx must still be
-			// able to roll back, or the write lock outlives the failure.
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
-
-	var completed int
-	if err := conn.QueryRowContext(ctx,
-		`SELECT count(*) FROM bootstrap_state WHERE singleton = 1`).Scan(&completed); err != nil {
-		return &StorageError{Op: StorageOpReadSetupState}
-	}
-	if completed > 0 {
-		return accounts.ErrAlreadyBootstrapped
-	}
-
-	if _, err := conn.ExecContext(ctx, `INSERT INTO users
-		(user_id, email, email_key, display_name, status, role,
-		 email_verified_at_ms, created_at_ms, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-		string(w.UserID), w.Email.Display, w.Email.Key, w.DisplayName,
-		string(auth.StatusPending), string(auth.RoleAdmin), w.NowMS, w.NowMS,
-	); err != nil {
-		return &StorageError{Op: StorageOpCreateAccount}
-	}
-	if err := reachBootstrapStage(bootstrapStageAfterAccount); err != nil {
-		return err
-	}
-
-	if _, err := conn.ExecContext(ctx, `INSERT INTO password_credentials
-		(user_id, password_hash, changed_at_ms) VALUES (?, ?, ?)`,
-		string(w.UserID), string(w.Hash), w.NowMS,
-	); err != nil {
-		return &StorageError{Op: StorageOpStoreCredential}
-	}
-	if err := reachBootstrapStage(bootstrapStageAfterCredential); err != nil {
-		return err
-	}
-
-	// The Personal preferences row is part of creating the Account: if it
-	// cannot be written, nothing is.
-	if err := insertPreferences(ctx, conn, w.UserID, a.prefTemplate, w.NowMS); err != nil {
-		return &StorageError{Op: StorageOpCreatePreferences}
-	}
-	if err := reachBootstrapStage(bootstrapStageAfterPrefs); err != nil {
-		return err
-	}
-
-	// actor_user_id is NULL: a local operator running a CLI is not an
-	// authenticated principal, and naming the brand-new account as its own
-	// actor would assert an authentication that never happened.
-	if _, err := conn.ExecContext(ctx, `INSERT INTO security_events
-		(event_id, occurred_at_ms, actor_user_id, subject_user_id,
-		 event_type, outcome, request_id, metadata_json)
-		VALUES (?, ?, NULL, ?, ?, ?, NULL, ?)`,
-		w.EventID, w.NowMS, string(w.UserID),
-		EventTypeBootstrapAdminCreated, OutcomeSuccess, string(metadata),
-	); err != nil {
-		return &StorageError{Op: StorageOpRecordEvent}
-	}
-	if err := reachBootstrapStage(bootstrapStageAfterEvent); err != nil {
-		return err
-	}
-
-	if _, err := conn.ExecContext(ctx, `INSERT INTO bootstrap_state
-		(singleton, completed_at_ms, initial_owner_id) VALUES (1, ?, ?)`,
-		w.NowMS, string(w.UserID),
-	); err != nil {
-		// The singleton primary key is the backstop behind BEGIN IMMEDIATE:
-		// if it ever fires, a marker already exists, which means this journal
-		// is already bootstrapped -- report that, not a storage failure.
-		if constraintViolation(err) {
-			return accounts.ErrAlreadyBootstrapped
-		}
-		return &StorageError{Op: StorageOpMarkSetup}
-	}
-	if err := reachBootstrapStage(bootstrapStageAfterSetupMark); err != nil {
-		return err
-	}
-
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return &StorageError{Op: StorageOpCommit}
-	}
-	committed = true
-	return nil
-}

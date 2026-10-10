@@ -15,16 +15,8 @@ package auth
 // /api/auth/register, the public POST /api/auth/password/reset, and
 // POST /api/auth/reactivate must all enforce the identical rule, and a rule
 // with four enforcers needs one home. Issue #74 settled the directly
-// comparable display-name policy the same way (accounts.ValidateProfileDisplayName),
-// and internal/accounts' own InvalidPasswordError already records the boundary
-// this file sits on: that package refuses only the empty credential, and
-// "every other password policy -- the size bound, the prohibition on rewriting
-// password bytes -- belongs to internal/auth".
-//
-// `flip accounts bootstrap` is deliberately NOT a caller. It takes an
-// operator-supplied password for the one initial administrator through a pipe,
-// not a self-service choice through the API, and it keeps the bound it already
-// ships with (see cmd/flip/accounts.go and accounts.InvalidPasswordError).
+// comparable display-name policy the same way
+// (accounts.ValidateProfileDisplayName).
 
 import "unicode/utf8"
 

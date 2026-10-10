@@ -14,8 +14,8 @@ import (
 )
 
 // seedIsolationAccount inserts one `users` row through a test-owned
-// connection to the journal file, bypassing the bootstrap write path (which
-// is exactly-once and cannot furnish the two Portfolios this test needs).
+// connection to the journal file, so this test can furnish the two
+// Portfolios it needs without depending on internal/journal's write paths.
 func seedIsolationAccount(t *testing.T, journalPath string, userID auth.UserID, email string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")

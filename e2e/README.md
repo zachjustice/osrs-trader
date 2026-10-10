@@ -110,7 +110,7 @@ immediately as a wrong prefilter count and a blown golden.
 
 - `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml
   + trades.json), `FakeWiki` (httptest server serving `testdata/wiki/`, with
-  fault-injection knobs), `Run`/`RunRaw`/`RunStdin`/`StartStdinPipe`
+  fault-injection knobs), `Run`/`RunRaw`
   (subprocess exec, with and without a default owner), `SeedMarket`/
   `SeedRuns`/`SeedSuggestions`/`SeedOffers`/`SeedOverrides`/`SeedUsers`
   (direct SQLite writes matching `internal/store` and `internal/journal`'s

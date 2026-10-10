@@ -586,9 +586,8 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 }
 
 // TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse is criterion
-// 8's redemption half: the administrator `flip accounts bootstrap` created
-// proves its address through the same route, with the same token, and gains
-// nothing from its role.
+// 8's redemption half: a pending administrator proves its address through
+// the same route, with the same token, and gains nothing from its role.
 func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 	s, sink := registrationServer(t)
 	const adminEmail = "operator@example.com"

@@ -51,10 +51,6 @@ bin/flip calibrate-fill --user "$USER_ID"
 go run ./cmd/profile -user "$USER_ID" "Nature rune"
 go run ./cmd/misses -user "$USER_ID"
 
-# Create this journal's one initial administrator (setup, run once).
-printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
-    --email operator@example.com --display-name Operator --password-stdin
-
 # Build, develop, lint, or preview the web frontend. `flip web` serves the
 # built data-free login/account/trading shells under their explicit route
 # policies; build web/dist before compiling or exercising those pages.

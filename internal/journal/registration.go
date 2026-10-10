@@ -109,8 +109,8 @@ const (
 )
 
 // registrationMetadata IS the allowlist for a registration event's
-// security_events.metadata_json, exactly as bootstrapMetadata and
-// lifecycleMetadata are for theirs: a closed struct whose fields are filled
+// security_events.metadata_json, exactly as lifecycleMetadata is for
+// its own: a closed struct whose fields are filled
 // from this package and the caller's fixed vocabulary, so "never raw request
 // bodies, email, credentials, IPs, or cookies" (schema.md step 01) holds by
 // construction rather than by review. In particular it records no address:
@@ -193,9 +193,8 @@ var ErrRegistrationIncomplete = errors.New("journal: registration is missing a r
 //
 // write must have come from accounts.ValidatedRegistration.Prepare, which
 // applied every shared policy and did the Argon2id work OUTSIDE this
-// transaction -- the same division BootstrapWrite exists for, and for the
-// same reason: holding SQLite's write lock across a password hash would turn
-// every concurrent registration's wait into a busy timeout.
+// transaction: holding SQLite's write lock across a password hash would
+// turn every concurrent registration's wait into a busy timeout.
 //
 // BEGIN IMMEDIATE (withImmediateTx) is what makes the address check
 // trustworthy. The write lock is taken before `users` is read, so two
@@ -311,8 +310,8 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 	if existingStatus != string(auth.StatusPending) {
 		// Active, deactivated, and disabled again end here having changed
 		// nothing, and are indistinguishable from the absent address above --
-		// including for the administrator `flip accounts bootstrap` created,
-		// which reaches these branches with no privilege of any kind.
+		// including for an administrator, which reaches these branches with
+		// no privilege of any kind.
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
@@ -355,9 +354,8 @@ func resendVerification(
 // email_verified_at_ms is NULL and status is pending: a registration proves
 // nothing about the address it names, which is the entire reason a
 // verification action exists. role is `user` unconditionally -- there is no
-// request field, and no combination of them, that could ask for `admin`; the
-// one administrator this journal has is created by `flip accounts bootstrap`
-// (see Bootstrap) and by nothing else.
+// request field, and no combination of them, that could ask for `admin`.
+// No code path in this build creates an administrator.
 func createAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite, template preferences.Preferences) (Registration, error) {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO users
 		(user_id, email, email_key, display_name, status, role,
@@ -448,13 +446,12 @@ func issueVerification(
 // recordRegistrationEvent appends one registration security event on the
 // caller's open transaction.
 //
-// actor_user_id is the Account itself, not NULL: unlike `flip accounts
-// bootstrap`, whose actor is a local operator running a CLI rather than an
-// authenticated principal, a registration is an anonymous HTTP request acting
-// on the Account it is about. Naming the subject as its own actor is the
-// honest reading of "whoever submitted this claimed to be this Account", and
-// it keeps the column populated for the self-service events an operator
-// reviewing the trail will compare it against.
+// actor_user_id is the Account itself, not NULL: a registration is an
+// anonymous HTTP request acting on the Account it is about. Naming the
+// subject as its own actor is the honest reading of "whoever submitted this
+// claimed to be this Account", and it keeps the column populated for the
+// self-service events an operator reviewing the trail will compare it
+// against.
 //
 // request_id stays NULL, exactly as every other event writer in this package
 // leaves it: nothing in this build correlates a durable write with an HTTP

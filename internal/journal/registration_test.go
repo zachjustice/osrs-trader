@@ -211,6 +211,30 @@ func TestRegisterIsAtomic(t *testing.T) {
 	}
 }
 
+// TestRegisterStorageFailureIsTypedAndRedacted provokes a real driver error
+// -- not an injected one -- by removing a table the transaction writes to,
+// and proves what reaches the caller names the failing step and nothing else.
+func TestRegisterStorageFailureIsTypedAndRedacted(t *testing.T) {
+	j := newTestJournal(t)
+	if _, err := j.db.Exec(`DROP TABLE password_credentials`); err != nil {
+		t.Fatalf("drop password_credentials: %v", err)
+	}
+
+	_, err := j.Accounts().Register(context.Background(), registrationWrite(t, "operator@example.com", "Operator", 1))
+	var storage *StorageError
+	if !errors.As(err, &storage) {
+		t.Fatalf("error = %#v, want a *StorageError", err)
+	}
+	if storage.Op != StorageOpStoreCredential {
+		t.Errorf("Op = %q, want %q", storage.Op, StorageOpStoreCredential)
+	}
+	assertRedacted(t, err.Error())
+	// The failing write must take the account row with it.
+	if n := countRegistrationRows(t, j, `SELECT count(*) FROM users`); n != 0 {
+		t.Errorf("users rows = %d, want 0 after a rolled-back registration", n)
+	}
+}
+
 func TestRegisterRefusesAnIncompletePreparedWrite(t *testing.T) {
 	j := newTestJournal(t)
 	complete := registrationWrite(t, "incomplete@example.com", "Incomplete", 1)
@@ -385,7 +409,7 @@ func TestRegisterIgnoresAnAddressAnIneligibleAccountHolds(t *testing.T) {
 }
 
 // TestRegisterIgnoresAnAddressTheAdministratorHolds proves criterion 8's
-// registration half: the bootstrap administrator is reached by exactly the
+// registration half: a pending administrator is reached by exactly the
 // same branches as anybody else. Its Account is pending until it verifies, so
 // a registration naming its address resends -- it does not overwrite the
 // administrator's credential, and it does not create a second Account.
@@ -552,7 +576,7 @@ func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
 }
 
 // TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount
-// is criterion 8's resend half: the bootstrap administrator reaches the same
+// is criterion 8's resend half: a pending administrator reaches the same
 // branch as anybody else, with no privileged token and no bypass.
 func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t *testing.T) {
 	j := newTestJournal(t)

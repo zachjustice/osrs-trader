@@ -25,9 +25,8 @@ func newTestJournal(t *testing.T) *Journal {
 	return j
 }
 
-// seedUser inserts one `users` row directly, bypassing the bootstrap write
-// path in accounts.go -- which is exactly-once, so it can mint at most one
-// account and cannot furnish the two Portfolios most of these tests need.
+// seedUser inserts one `users` row directly, so a test can furnish Accounts
+// in any status and role without going through the registration write path.
 // Seeding the raw table also keeps the read and ownership paths tested
 // against the table shape rather than against another of this package's
 // writers.
