@@ -30,8 +30,9 @@ import net.runelite.client.game.ItemManager;
  * all 8 slots (not just Flip Copilot's own suggestions), matching what the
  * server's FIFO matching assumes: full account history.
  *
- * {@link PartitionedOfferEvidence} owns recording: one durable partition per
- * Account, Linked device and character, under a root the plugin names with
+ * {@link PartitionedOfferEvidence} owns recording: one durable character
+ * binding per Account, with a separate evidence partition per Linked device,
+ * under a root the plugin names with
  * {@link #configureAuthenticated}. Nothing is recorded before a Plugin session
  * is connected, so with no Server address (or no connection) the tracker keeps
  * nothing and writes no file. Recording starts only after a connected session
@@ -76,6 +77,14 @@ public class OfferTracker
 	private volatile PartitionedOfferEvidence authenticatedEvidence;
 	private volatile String[] connectedPartition;
 	private volatile String[] recordingPartition;
+	// True from the character login the connected Account's binding refused until
+	// anything that ends that login (a game logout, a disconnect, another identity).
+	// The Sidebar and every personal request read it from other threads.
+	private volatile boolean characterMismatch;
+	// Only a completed, successful binding check permits personal traffic.
+	private volatile boolean characterVerified;
+	// A busy Account lock is temporary; the Plugin retries while this login is current.
+	private volatile boolean bindingBusy;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
 	// The login's slot read, cancelled by anything that ends that login's
@@ -100,6 +109,9 @@ public class OfferTracker
 		recordingPartition = null;
 		connectedPartition = null;
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
+		characterVerified = false;
+		characterMismatch = false;
+		bindingBusy = false;
 		heldBuyPrices = Map.of();
 	}
 
@@ -163,6 +175,9 @@ public class OfferTracker
 			return false;
 		}
 		recordingPartition = null;
+		characterMismatch = false;
+		characterVerified = false;
+		bindingBusy = false;
 		connectedPartition = new String[]{origin, userId, deviceId};
 		cancelSlotRead();
 		deliverEvidence();
@@ -206,6 +221,9 @@ public class OfferTracker
 	{
 		connectedPartition = null;
 		recordingPartition = null;
+		characterMismatch = false;
+		characterVerified = false;
+		bindingBusy = false;
 		cancelSlotRead();
 	}
 
@@ -219,6 +237,9 @@ public class OfferTracker
 	{
 		cancelSlotRead();
 		reconciliation = null;
+		characterMismatch = false;
+		characterVerified = false;
+		bindingBusy = false;
 		if (authenticatedEvidence == null || connectedPartition == null)
 		{
 			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
@@ -232,15 +253,27 @@ public class OfferTracker
 			if (authenticatedEvidence.login(character))
 			{
 				recordingPartition = selected;
+				characterVerified = true;
 				log.info("Authenticated Offer evidence started; reconciling slots");
 				refreshHoldings();
 				reconcileSlots(selected);
 			}
 			else
 			{
+				// Nothing of this login is recorded, and nothing recorded under
+				// the refused partition stays in memory for the Sidebar.
+				characterMismatch = authenticatedEvidence.mismatch();
 				log.info("Authenticated Offer evidence not started: character known={}, mismatch={}",
-					character != null && !character.trim().isEmpty(), authenticatedEvidence.mismatch());
+					character != null && !character.trim().isEmpty(), characterMismatch);
+				refreshHoldings();
 			}
+		}
+		catch (PartitionedOfferEvidence.BindingBusyException e)
+		{
+			authenticatedEvidence.logout();
+			recordingPartition = null;
+			bindingBusy = true;
+			refreshHoldings();
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
@@ -338,6 +371,9 @@ public class OfferTracker
 		cancelSlotRead();
 		reconciliation = null;
 		recordingPartition = null;
+		characterMismatch = false;
+		characterVerified = false;
+		bindingBusy = false;
 		authenticatedEvidence.logout();
 		refreshHoldings();
 	}
@@ -365,9 +401,27 @@ public class OfferTracker
 		}
 	}
 
+	/**
+	 * True while the character in the game is not the one the connected Account
+	 * records on this installation: the login was refused, so nothing of it is
+	 * recorded and the plugin makes no personal request. Cleared by a game logout,
+	 * a disconnect or a newly connected identity. Safe to call from any thread.
+	 */
 	public boolean characterMismatch()
 	{
-		return authenticatedEvidence != null && authenticatedEvidence.mismatch();
+		return characterMismatch;
+	}
+
+	/** A binding check succeeded for the currently connected identity. */
+	public boolean characterVerified()
+	{
+		return characterVerified;
+	}
+
+	/** True when the Account marker lock was busy during this login. */
+	public boolean bindingBusy()
+	{
+		return bindingBusy;
 	}
 
 	Path authenticatedOutboxPath()

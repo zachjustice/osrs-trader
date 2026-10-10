@@ -5,6 +5,8 @@ import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -42,15 +44,17 @@ import net.runelite.api.GrandExchangeOfferState;
  * <p>The character key is whatever the plugin passes to {@link #login}:
  * {@code FlipCopilotPlugin.characterIdentity}, the account hash
  * ({@code account:<hash>}) with the username as the fallback when there is no
- * hash. The first key bound under an Account and Linked device is saved in the
- * partition's marker; a later login with another key is a {@link #mismatch}
+ * hash. The first key bound under an Account is saved in an account marker;
+ * each Linked device keeps its own evidence partition and marker. A later
+ * login with another key is a {@link #mismatch}
  * and binds nothing. A partition bound by username before the account-hash
  * change therefore mismatches the hash key. That is safe and deliberate: the
  * rejected recording login does not rewrite, migrate, relabel or assign that
  * evidence to another character. Delivery remains separate: a connected
  * original Account and Linked device can read, checkpoint and drain its
  * already queued evidence under that binding. The old key still opens the
- * partition. Explicit rebinding is #206's. {@code OfferTrackerTest} pins
+ * partition. There is no rebinding: another character records only under
+ * another Account, through Log out and Connect. {@code OfferTrackerTest} pins
  * this.
  *
  * <p>{@link #select} and {@link Partition} are the exception to the client
@@ -66,6 +70,8 @@ final class PartitionedOfferEvidence
 {
 	private static final int FORMAT_VERSION = 1;
 	private static final String MARKER_FILE = "character-binding.json";
+	private static final String ACCOUNT_MARKER_FILE = "account-character-binding.json";
+	private static final String ACCOUNT_LOCK_FILE = "account-character-binding.lock";
 	private static final String OUTBOX_FILE = "offer-observations.outbox.jsonl";
 	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
 	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
@@ -89,6 +95,11 @@ final class PartitionedOfferEvidence
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
 	private boolean mismatch;
+
+	/** A second client is still deciding this Account's character; retry later. */
+	static final class BindingBusyException extends IOException
+	{
+	}
 
 	PartitionedOfferEvidence(Path root, IntFunction<String> itemName)
 	{
@@ -121,20 +132,9 @@ final class PartitionedOfferEvidence
 		Path selectedSequences = accountDirectory.resolve(selectedCharacter).resolve(SEQUENCES_FILE);
 		Path selectedSnapshot = accountDirectory.resolve(selectedCharacter).resolve("offers.json");
 		Path marker = accountDirectory.resolve(MARKER_FILE);
-		// All components, including character, are selected before this read.
-		if (Files.exists(marker))
+		if (!bindCharacter(accountDirectory, marker, selectedCharacter))
 		{
-			Marker saved = readMarker(marker);
-			if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
-				|| !selectedCharacter.equals(saved.characterBinding))
-			{
-				mismatch = true;
-				return false;
-			}
-		}
-		else
-		{
-			writeMarker(marker, new Marker(binding, selectedCharacter));
+			return false;
 		}
 		createDirectoryDurably(selectedOutbox.getParent());
 
@@ -207,6 +207,107 @@ final class PartitionedOfferEvidence
 		writeSnapshot();
 		mismatch = false;
 		return true;
+	}
+
+	private boolean bindCharacter(Path accountDirectory, Path marker, String selectedCharacter) throws IOException
+	{
+		Path accountMarker = root.resolve(digest(binding.origin + "\n" + binding.userId))
+			.resolve(ACCOUNT_MARKER_FILE);
+		// The stable file lock serializes processes and survives atomic marker replacement.
+		// A busy lock must leave the client thread free to retry later.
+		createDirectoryDurably(accountMarker.getParent());
+		Path lockPath = accountMarker.getParent().toRealPath().resolve(ACCOUNT_LOCK_FILE);
+		try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE))
+		{
+			FileLock lock;
+			try
+			{
+				lock = channel.tryLock();
+			}
+			catch (OverlappingFileLockException e)
+			{
+				lock = null;
+			}
+			if (lock == null)
+			{
+				throw new BindingBusyException();
+			}
+			try (FileLock ignored = lock)
+			{
+				if (Files.exists(marker))
+				{
+					Marker saved = readMarker(marker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				if (Files.exists(accountMarker))
+				{
+					AccountMarker saved = readAccountMarker(accountMarker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION
+						|| !binding.origin.equals(saved.origin) || !binding.userId.equals(saved.userId)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				else
+				{
+					// Older installations have only device markers. Inspect all of them before
+					// establishing the Account binding; a conflict or unreadable marker
+					// cannot be silently claimed by the new device.
+					if (Files.exists(root))
+					{
+						try (java.util.stream.Stream<Path> children = Files.list(root))
+						{
+							for (Path child : (Iterable<Path>) children::iterator)
+							{
+								Path old = child.resolve(MARKER_FILE);
+								if (!Files.exists(old))
+								{
+									continue;
+								}
+								Marker saved = readMarker(old);
+								if (saved == null || saved.formatVersion != FORMAT_VERSION || saved.origin == null
+									|| saved.userId == null || saved.deviceId == null || saved.characterBinding == null
+									|| !old.equals(accountDirectory(root, new Binding(saved.origin, saved.userId, saved.deviceId))
+										.resolve(MARKER_FILE)))
+								{
+									throw new IOException("invalid existing character-binding metadata");
+								}
+								if (binding.origin.equals(saved.origin) && binding.userId.equals(saved.userId)
+									&& !selectedCharacter.equals(saved.characterBinding))
+								{
+									mismatch = true;
+									return false;
+								}
+							}
+						}
+					}
+					writeAtomic(accountMarker, GSON.toJson(new AccountMarker(binding, selectedCharacter)));
+				}
+				// All components, including character, are selected before this read.
+				if (Files.exists(marker))
+				{
+					Marker saved = readMarker(marker);
+					if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
+						|| !selectedCharacter.equals(saved.characterBinding))
+					{
+						mismatch = true;
+						return false;
+					}
+				}
+				else
+				{
+					writeMarker(marker, new Marker(binding, selectedCharacter));
+				}
+				return true;
+			}
+		}
 	}
 
 	void logout()
@@ -554,6 +655,18 @@ final class PartitionedOfferEvidence
 		}
 	}
 
+	private static AccountMarker readAccountMarker(Path marker) throws IOException
+	{
+		try
+		{
+			return GSON.fromJson(Files.readString(marker), AccountMarker.class);
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException("invalid account character-binding metadata", e);
+		}
+	}
+
 	/**
 	 * The partition recorded under one verified identity, chosen without a
 	 * game login: delivery needs only the Account and Linked device, and the
@@ -839,6 +952,25 @@ final class PartitionedOfferEvidence
 			origin = binding.origin;
 			userId = binding.userId;
 			deviceId = binding.deviceId;
+			this.characterBinding = characterBinding;
+		}
+	}
+
+	private static final class AccountMarker
+	{
+		@SerializedName("format_version")
+		int formatVersion;
+		String origin;
+		@SerializedName("user_id")
+		String userId;
+		@SerializedName("character_binding")
+		String characterBinding;
+
+		AccountMarker(Binding binding, String characterBinding)
+		{
+			formatVersion = FORMAT_VERSION;
+			origin = binding.origin;
+			userId = binding.userId;
 			this.characterBinding = characterBinding;
 		}
 	}

@@ -41,6 +41,24 @@ public class FlipCopilotPanelTest
 		assertFalse("the recovered Quote clears its own outage", notice.isVisible());
 	}
 
+	@Test
+	public void theCharacterNoticeNamesTheAccountAsTextAndHasNoControl() throws Exception
+	{
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		JLabel notice = (JLabel) field(panel, "characterNotice");
+		assertFalse(notice.isVisible());
+
+		panel.showCharacterMismatch("Op <b>Alpha</b>");
+
+		assertTrue(notice.isVisible());
+		assertTrue("the name is shown as text, never as markup",
+			notice.getText().contains("<i>Op &lt;b&gt;Alpha&lt;/b&gt;</i>"));
+		assertTrue(notice.getText().contains(". Log out and connect the Account for this character."));
+		assertTrue(notice.getText().contains("This character isn't linked to "));
+		panel.showCharacterMismatch(null);
+		assertFalse(notice.isVisible());
+	}
+
 	private static Object field(Object target, String name) throws Exception
 	{
 		Field field = target.getClass().getDeclaredField(name);

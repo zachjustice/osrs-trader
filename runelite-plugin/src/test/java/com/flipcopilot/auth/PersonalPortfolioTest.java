@@ -63,6 +63,7 @@ public class PersonalPortfolioTest
 	private final AtomicInteger unavailable = new AtomicInteger();
 	private final AtomicInteger available = new AtomicInteger();
 	private final AtomicBoolean offline = new AtomicBoolean();
+	private final AtomicBoolean characterAllowed = new AtomicBoolean(true);
 
 	@Before
 	public void setUp() throws Exception
@@ -92,7 +93,7 @@ public class PersonalPortfolioTest
 				available.incrementAndGet();
 				offline.set(false);
 			}
-		});
+		}, characterAllowed::get);
 	}
 
 	@After
@@ -232,6 +233,18 @@ public class PersonalPortfolioTest
 	}
 
 	// --- failures -------------------------------------------------------------
+
+	@Test
+	public void flipsRetryCannotSendWhileCharacterCheckIsPending() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		portfolio.refreshFlips();
+		awaitUi(() -> unavailable.get() == 1);
+		characterAllowed.set(false);
+		h.scheduler.fireLast();
+		h.settle();
+		assertEquals(1, h.server.requests(FLIPS).size());
+	}
 
 	@Test
 	public void a401RenewsTheSession() throws Exception

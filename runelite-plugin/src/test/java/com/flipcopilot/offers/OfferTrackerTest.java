@@ -12,6 +12,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -301,6 +305,56 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
 		assertEquals(1, new OfferObservationOutbox().readAll(path).size());
 		assertTrue(tracker.characterMismatch());
+	}
+
+	@Test
+	public void aMismatchEndsWithTheGameLogoutADisconnectOrAnotherIdentity() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		tracker.characterLogout();
+		assertFalse(tracker.characterMismatch());
+
+		login(tracker, "Character B");
+		assertTrue(tracker.characterMismatch());
+		assertFalse(tracker.isRecording());
+		// A renewal of the same identity is not a new one: the pause stays.
+		assertFalse(tracker.connected("https://example.com", "account-a", "device-a"));
+		assertTrue(tracker.characterMismatch());
+
+		// Logging out of the Account leaves nothing to be unlinked from.
+		tracker.disconnected();
+		assertFalse(tracker.characterMismatch());
+
+		// Another Account has no binding here yet, so the character binds to it.
+		assertTrue(tracker.connected("https://example.com", "account-b", "device-b"));
+		login(tracker, "Character B");
+		assertFalse(tracker.characterMismatch());
+		assertTrue(tracker.isRecording());
+
+		// The Account bound to the other character pauses it again, until the next game logout.
+		tracker.disconnected();
+		assertTrue(tracker.connected("https://example.com", "account-a", "device-a"));
+		login(tracker, "Character B");
+		assertTrue(tracker.characterMismatch());
+		tracker.characterLogout();
+		assertFalse(tracker.characterMismatch());
+	}
+
+	@Test
+	public void aMismatchedLoginHoldsNoPriceFromTheBoundCharacter() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A", offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+
+		tracker.characterLogout();
+		login(tracker, "Character B");
+
+		assertNull(tracker.heldBuyPrice(554));
 	}
 
 	/** Every file under {@code root}, by relative path, with its bytes: the store as it stands on disk. */
@@ -602,6 +656,117 @@ public class OfferTrackerTest
 		assertFalse(first.equals(second));
 		assertEquals(1, new OfferObservationOutbox().readAll(first).size());
 		assertEquals(1, new OfferObservationOutbox().readAll(second).size());
+	}
+
+	@Test
+	public void oneAccountKeepsSeparateDeviceEvidenceButOneCharacterBinding() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		assertTrue(tracker.characterVerified());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		Path first = tracker.authenticatedOutboxPath();
+
+		tracker.connected("https://example.com", "account-a", "device-b");
+		login(tracker, "Character A");
+		assertTrue(tracker.characterVerified());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
+		Path second = tracker.authenticatedOutboxPath();
+		assertFalse(first.equals(second));
+		assertTrue(Files.exists(first));
+		assertTrue(Files.exists(second));
+
+		tracker.connected("https://example.com", "account-a", "device-c");
+		login(tracker, "Character B");
+		assertFalse(tracker.isRecording());
+		assertFalse(tracker.characterVerified());
+		assertTrue(tracker.characterMismatch());
+		assertNull(PartitionedOfferEvidence.select(root, "https://example.com", "account-a", "device-c"));
+	}
+
+	@Test
+	public void concurrentClientsBindOnlyOneCharacterToAnAccount() throws Exception
+	{
+		ExecutorService clients = Executors.newFixedThreadPool(2);
+		try
+		{
+			for (int round = 0; round < 8; round++)
+			{
+				Path root = tmp.getRoot().toPath().resolve("concurrent-" + round);
+				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root, id -> "");
+				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root, id -> "");
+				first.connected("https://example.com", "account-a", "device-a");
+				second.connected("https://example.com", "account-a", "device-b");
+				CountDownLatch ready = new CountDownLatch(2);
+				CountDownLatch start = new CountDownLatch(1);
+				Future<Boolean> a = clients.submit(() -> {
+					ready.countDown();
+					start.await();
+					return loginOrBusy(first, "Character A");
+				});
+				Future<Boolean> b = clients.submit(() -> {
+					ready.countDown();
+					start.await();
+					return loginOrBusy(second, "Character B");
+				});
+				assertTrue(ready.await(5, TimeUnit.SECONDS));
+				start.countDown();
+				Boolean boundA = a.get(10, TimeUnit.SECONDS);
+				Boolean boundB = b.get(10, TimeUnit.SECONDS);
+				// A nonblocking loser retries after both first attempts have released the lock.
+				if (boundA == null)
+				{
+					boundA = first.login("Character A");
+				}
+				if (boundB == null)
+				{
+					boundB = second.login("Character B");
+				}
+				assertTrue("exactly one character may bind the Account", boundA ^ boundB);
+				assertTrue("the other client's login is a mismatch", boundA ? second.mismatch() : first.mismatch());
+				try (java.util.stream.Stream<Path> files = Files.walk(root))
+				{
+					assertEquals("only the winner has a device marker", 1, files.filter(path ->
+						path.getFileName().toString().equals("character-binding.json")).count());
+				}
+			}
+		}
+		finally
+		{
+			clients.shutdownNow();
+		}
+	}
+
+	private static Boolean loginOrBusy(PartitionedOfferEvidence evidence, String character) throws IOException
+	{
+		try
+		{
+			return evidence.login(character);
+		}
+		catch (PartitionedOfferEvidence.BindingBusyException e)
+		{
+			return null;
+		}
+	}
+
+	@Test
+	public void firstAccountMarkerRejectsConflictingOlderDeviceMarker() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, "Character A");
+		try (java.util.stream.Stream<Path> files = Files.walk(root))
+		{
+			Files.delete(files.filter(path -> path.getFileName().toString().equals("account-character-binding.json"))
+				.findFirst().orElseThrow(AssertionError::new));
+		}
+		tracker.connected("https://example.com", "account-a", "device-b");
+		login(tracker, "Character B");
+		assertFalse(tracker.characterVerified());
+		assertTrue(tracker.characterMismatch());
 	}
 
 	/**
