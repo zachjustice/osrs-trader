@@ -99,11 +99,13 @@ test('unsafe returns fall back safely and are not carried into supporting journe
   ).toBeVisible()
 })
 
-test('server return to an Account page survives sign-in', async ({ page }) => {
+test('server return to an old identity page survives sign-in at its Account section', async ({
+  page,
+}) => {
   await mockAccount(page)
-  await page.goto('/login?return_to=%2Faccount%2Fsessions%3Ftab%3Dcurrent')
+  await page.goto('/login?return_to=%2Faccount%2Fidentity')
   await signIn(page)
-  await expect(page).toHaveURL(/\/account\/sessions$/)
+  await expect(page).toHaveURL(/\/account#profile$/)
   await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
 })
 

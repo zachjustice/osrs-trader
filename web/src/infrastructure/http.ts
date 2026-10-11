@@ -48,7 +48,7 @@ export function retryRead(attempt: number, error: unknown) {
   )
 }
 type Options = {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT'
   body?: unknown
   signal?: AbortSignal | undefined
   personal?: boolean
@@ -105,7 +105,8 @@ export class HttpClient {
         if (!(
           error instanceof ApiError &&
           error.kind === 'csrf' &&
-          options.method === 'POST'
+          options.method !== undefined &&
+          options.method !== 'GET'
         ))
           throw error
         this.assertCurrent(lease, options.signal)
@@ -133,7 +134,7 @@ export class HttpClient {
     this.assertCurrent(lease, options.signal)
     const method = options.method ?? 'GET'
     const headers: Record<string, string> = { Accept: 'application/json' }
-    if (method === 'POST')
+    if (method !== 'GET')
       headers['X-CSRF-Token'] =
         freshToken ?? (await this.token(lease, false, options.signal))
     const body =

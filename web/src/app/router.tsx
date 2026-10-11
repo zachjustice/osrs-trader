@@ -33,6 +33,7 @@ import {
   ResetPassword,
 } from '../features/access/Recovery'
 import { Authorize } from '../features/authorization/Authorize'
+import { Account } from '../features/account/Account'
 import { Shell } from './Shell'
 import { Recovery } from './RecoveryBoundary'
 import { useIdentity, useSession } from './runtime'
@@ -139,14 +140,9 @@ export function createAppRouter(
     getParentRoute: () => root,
     path: '/account',
     beforeLoad: guard,
-    component: () => (
-      <Unavailable title="Account">
-        <p>
-          Your Account is signed in. Account management returns in a later
-          release.
-        </p>
-      </Unavailable>
-    ),
+    component: function AccountRoute() {
+      return <Account session={useSession()} identity={useIdentity()} />
+    },
   })
   const authorize = createRoute({
     getParentRoute: () => root,
@@ -213,26 +209,23 @@ export function createAppRouter(
   })
   const oldAccountPages = (
     [
-      '/account/email',
-      '/account/password',
-      '/account/profile',
-      '/account/sessions',
-      '/account/devices',
-      '/settings',
+      ['/account/identity', 'profile'],
+      ['/account/profile', 'profile'],
+      ['/account/email', 'email'],
+      ['/account/password', 'password'],
+      ['/account/sessions', 'profile'],
+      ['/account/devices', 'profile'],
+      ['/settings', 'trading-controls'],
     ] as const
-  ).map((path) =>
+  ).map(([path, hash]) =>
     createRoute({
       getParentRoute: () => root,
       path,
-      beforeLoad: guard,
-      component: () => (
-        <Unavailable title="Account">
-          <p>
-            Account controls are being consolidated here. Trading controls are
-            in the RuneLite Plugin.
-          </p>
-        </Unavailable>
-      ),
+      beforeLoad: (args) => {
+        const denied = guard(args)
+        if (denied) return denied
+        return redirect({ to: '/account', hash, replace: true })
+      },
     }),
   )
   return createRouter({

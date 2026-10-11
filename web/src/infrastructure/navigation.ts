@@ -5,6 +5,7 @@ const destinations = new Set([
   '/',
   '/history',
   '/account',
+  '/account/identity',
   '/account/email',
   '/account/password',
   '/account/profile',

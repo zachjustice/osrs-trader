@@ -5,7 +5,12 @@ import { expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
 import { SessionProvider } from './runtime'
 import { createSession } from '../infrastructure/session'
-import { getFixture, response, sessionFixtures } from '../../tests/fixtures'
+import {
+  getFixture,
+  preferencesFixtures,
+  response,
+  sessionFixtures,
+} from '../../tests/fixtures'
 
 it('routes anonymous Accounts to sign-in and refuses unsafe return destinations', async () => {
   const fetcher = vi.fn<typeof fetch>(() =>
@@ -218,6 +223,44 @@ it('explains retired reactivation links without sending anything', async () => {
       .getAttribute('href'),
   ).toBe('/forgot-password')
 })
+
+it.each([
+  ['/account/identity', 'profile'],
+  ['/account/profile', 'profile'],
+  ['/account/password', 'password'],
+  ['/account/email', 'email'],
+  ['/settings', 'trading-controls'],
+] as const)(
+  'moves old Account bookmark %s to its matching section',
+  async (path, hash) => {
+    const session = createSession({
+      fetcher: (input) =>
+        Promise.resolve(
+          response(
+            getFixture(
+              input === '/api/preferences'
+                ? preferencesFixtures
+                : sessionFixtures,
+              input === '/api/preferences' ? 'preferences' : 'me',
+            ),
+          ),
+        ),
+    })
+    const router = createAppRouter(session, {
+      history: createMemoryHistory({ initialEntries: [path] }),
+    })
+    render(
+      <SessionProvider value={session}>
+        <QueryClientProvider client={session.queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </SessionProvider>,
+    )
+    await screen.findByRole('heading', { name: 'Account' })
+    expect(router.state.location.pathname).toBe('/account')
+    expect(router.state.location.hash).toBe(hash)
+  },
+)
 
 it('keeps a Plugin request named by sign-in across registration', async () => {
   window.localStorage.clear()

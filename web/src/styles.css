@@ -236,6 +236,28 @@
   .placeholder {
     @apply mt-8 border-t border-line pt-6 text-muted;
   }
+  .account-sections {
+    @apply grid gap-5;
+  }
+  .account-section {
+    @apply border-t border-line pt-5;
+    scroll-margin-top: 1.5rem;
+  }
+  .account-section h2 {
+    @apply text-xl mt-0 mb-3;
+  }
+  .account-section details {
+    @apply rounded-panel border border-line bg-panel;
+  }
+  .account-section summary {
+    @apply cursor-pointer min-h-touch px-5 py-3 font-medium;
+  }
+  .inline-form {
+    @apply border-t border-line p-5 grid gap-4;
+  }
+  .coming-later {
+    @apply text-sm text-muted self-center;
+  }
   .decision-list {
     @apply grid gap-4 my-6;
   }

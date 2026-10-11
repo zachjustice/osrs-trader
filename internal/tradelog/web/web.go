@@ -502,6 +502,7 @@ func (s *Server) routes() {
 	// Home is a public, data-free shell. Personal APIs remain verified-only.
 	s.register("GET /{$}", PolicyPublic, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/identity", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
 	// Issue #191: one page per credential form, so a form's typed state is
