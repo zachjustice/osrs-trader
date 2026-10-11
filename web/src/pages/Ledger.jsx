@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, shapes } from '../api.js'
+import { useDisplay } from '../display.js'
 import { historyPath, interval, useHistoryFilters } from '../historyFilters.js'
 import { useRefreshRound } from '../refresh.js'
+import { chosenZone } from '../zone.js'
 import FilterBar from './FilterBar.jsx'
 import FlipLog from './FlipLog.jsx'
 import Graph from './Graph.jsx'
@@ -22,8 +24,11 @@ import TopEarners from './TopEarners.jsx'
 // The page reads through one shared refresh round (refresh.js). Refresh, a
 // changed filter, and the reload after an override is saved each re-read all
 // four of the Account's own history GETs together, with one interval, so the
-// views on screen always come from the same round and agree. "Last
-// received" is when the browser received the data. A failed read keeps what
+// views on screen always come from the same round and agree. Days are the
+// Account's: the interval is resolved at midnight in its display timezone and
+// the graph is asked for days in that same zone (tz), falling back to the
+// browser's zone until its preferences load; a changed zone starts a new
+// round. "Last received" is when the browser received the data. A failed read keeps what
 // that view showed, labelled stale -- that view only; a view that has
 // received nothing yet offers a retry instead.
 //
@@ -33,14 +38,14 @@ import TopEarners from './TopEarners.jsx'
 
 const views = { offers: 'Offers', timeseries: 'Daily profit and cashflow', topItems: 'Top Earners', flips: 'Flip Log' }
 
-function sourcesFor(filters) {
+function sourcesFor(filters, zone) {
   return () => {
-    const bounds = interval(filters, Date.now())
+    const bounds = interval(filters, Date.now(), zone)
     return {
       offers: { path: '/api/offers', expect: shapes.offers },
-      timeseries: { path: historyPath('/api/timeseries', bounds), expect: shapes.timeseries },
+      timeseries: { path: historyPath('/api/timeseries', bounds, { tz: zone }), expect: shapes.timeseries },
       topItems: { path: historyPath('/api/top-items', bounds), expect: shapes.topItems },
-      flips: { path: historyPath('/api/flips', bounds, filters.item), expect: shapes.flips },
+      flips: { path: historyPath('/api/flips', bounds, { item: filters.item }), expect: shapes.flips },
     }
   }
 }
@@ -141,7 +146,8 @@ function roundStatus(round) {
 
 export default function Ledger({ session }) {
   const [filters, setFilters] = useHistoryFilters(session.generation)
-  const sources = useMemo(() => sourcesFor(filters), [filters])
+  const zone = chosenZone(useDisplay().timezone)
+  const sources = useMemo(() => sourcesFor(filters, zone), [filters, zone])
   const round = useRefreshRound(sources)
   const itemOptions = round.panels.topItems.data?.items.map(item => item.item_name) ?? []
   const offers = round.panels.offers.data

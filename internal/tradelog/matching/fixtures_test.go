@@ -12,14 +12,14 @@ import (
 	_ "time/tzdata"
 )
 
-// TestMain pins time.Local to the timezone the fixture golden values were
-// generated against. BuildTimeseries buckets by local day (intentionally --
-// see its doc comment), so the frozen "date" values in
-// testdata/matching_scenarios.json are only reproducible under that specific
-// offset. Without pinning it here, the fixtures pass or fail depending on
-// the machine's or CI runner's system timezone rather than on behavior.
+// TestMain sets time.Local to a zone no fixture or test uses (UTC+14, no
+// daylight saving). BuildTimeseries takes its zone from the request and must
+// never consult the process's own, so any use of time.Local shifts a day
+// boundary and breaks the frozen "date" values in
+// testdata/matching_scenarios.json, whatever the machine's or CI runner's
+// system timezone is.
 func TestMain(m *testing.M) {
-	loc, err := time.LoadLocation("America/New_York")
+	loc, err := time.LoadLocation("Pacific/Kiritimati")
 	if err != nil {
 		panic(err)
 	}
@@ -37,6 +37,7 @@ type fixtureScenario struct {
 	ForceFlipUUIDs []string        `json:"force_flip_uuids"`
 	TSStartMs      *int64          `json:"ts_start_ms"`
 	TSEndMs        *int64          `json:"ts_end_ms"`
+	TSTimezone     string          `json:"ts_tz"`
 	Result         json.RawMessage `json:"result"`
 	Summary        json.RawMessage `json:"summary"`
 	RankItems      json.RawMessage `json:"rank_items"`
@@ -137,7 +138,7 @@ func stripLots(items []ItemSummary) []map[string]interface{} {
 // testdata/matching_scenarios.json (FIFO splitting across buy/sell
 // boundaries, the time gate, participation-state filtering, not_flip/
 // force_flip overrides, per-unit tax at its boundaries, /api/top-items
-// grouping+ROI, and local-day timeseries bucketing) through MatchOffers,
+// grouping+ROI, and calendar-day timeseries bucketing in each scenario's ts_tz) through MatchOffers,
 // Summarize, RankItems, and BuildTimeseries.
 func TestMatchOffersFixtures(t *testing.T) {
 	data, err := os.ReadFile("testdata/matching_scenarios.json")
@@ -183,7 +184,11 @@ func TestMatchOffersFixtures(t *testing.T) {
 			}
 			assertJSONEqual(t, "rank_items", gotRanked, sc.RankItems)
 
-			ts := mustBuildTimeseries(t, result.Lots, result.UnmatchedBuys, result.UnmatchedSells, sc.TSStartMs, sc.TSEndMs, DefaultTaxRules)
+			zone, err := time.LoadLocation(sc.TSTimezone)
+			if err != nil {
+				t.Fatalf("ts_tz %q: %v", sc.TSTimezone, err)
+			}
+			ts := mustBuildTimeseries(t, result.Lots, result.UnmatchedBuys, result.UnmatchedSells, sc.TSStartMs, sc.TSEndMs, zone, DefaultTaxRules)
 			gotTS, err := json.Marshal(ts)
 			if err != nil {
 				t.Fatalf("marshal timeseries: %v", err)

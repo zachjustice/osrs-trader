@@ -189,7 +189,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 				NonFlipIncome int64 `json:"non_flip_income"`
 				NonFlipSpend  int64 `json:"non_flip_spend"`
 			} `json:"days"`
-		}](t, alice, "/api/timeseries", tc.owner)
+		}](t, alice, "/api/timeseries?tz=America/New_York", tc.owner)
 
 		var spend, income, flipProfit int64
 		for _, day := range ts.Days {

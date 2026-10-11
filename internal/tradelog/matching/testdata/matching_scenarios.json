@@ -33,6 +33,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -162,6 +163,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -324,6 +326,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -496,6 +499,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -648,6 +652,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [],
       "unmatched_buys": [
@@ -722,6 +727,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [],
       "unmatched_buys": [],
@@ -849,6 +855,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -1071,6 +1078,7 @@
     ],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -1248,6 +1256,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": null,
     "ts_end_ms": null,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -1483,6 +1492,7 @@
     "force_flip_uuids": [],
     "ts_start_ms": 1785556800000,
     "ts_end_ms": 1785729599000,
+    "ts_tz": "America/New_York",
     "result": {
       "lots": [
         {
@@ -1639,6 +1649,496 @@
       ],
       "unrecognized_income": 588,
       "unrecognized_spend": 500
+    }
+  },
+  {
+    "name": "build_timeseries_daylight_saving_sydney",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Sydney 1",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1775303940000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Sydney 1",
+        "is_buy": false,
+        "price": 250,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1775307540000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b2",
+        "item_id": 2,
+        "item_name": "Sydney 2",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1775304000000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s2",
+        "item_id": 2,
+        "item_name": "Sydney 2",
+        "is_buy": false,
+        "price": 350,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1775307600000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b3",
+        "item_id": 3,
+        "item_name": "Sydney 3",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1775392200000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s3",
+        "item_id": 3,
+        "item_name": "Sydney 3",
+        "is_buy": false,
+        "price": 450,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1775395800000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b4",
+        "item_id": 4,
+        "item_name": "Sydney 4",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1775394000000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s4",
+        "item_id": 4,
+        "item_name": "Sydney 4",
+        "is_buy": false,
+        "price": 550,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1775397600000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b5",
+        "item_id": 5,
+        "item_name": "Sydney 5",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1775480400000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s5",
+        "item_id": 5,
+        "item_name": "Sydney 5",
+        "is_buy": false,
+        "price": 650,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1775484000000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": 1775134800000,
+    "ts_end_ms": 1775484000000,
+    "ts_tz": "Australia/Sydney",
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Sydney 1",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 250,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1775303940000,
+          "sell_completed_at_ms": 1775307540000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 100,
+          "tax": 5,
+          "sell_revenue_net": 245,
+          "profit": 145,
+          "standing_ms": null
+        },
+        {
+          "item_id": 2,
+          "item_name": "Sydney 2",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 350,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1775304000000,
+          "sell_completed_at_ms": 1775307600000,
+          "buy_uuid": "b2",
+          "sell_uuid": "s2",
+          "buy_cost": 100,
+          "tax": 7,
+          "sell_revenue_net": 343,
+          "profit": 243,
+          "standing_ms": null
+        },
+        {
+          "item_id": 3,
+          "item_name": "Sydney 3",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 450,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1775392200000,
+          "sell_completed_at_ms": 1775395800000,
+          "buy_uuid": "b3",
+          "sell_uuid": "s3",
+          "buy_cost": 100,
+          "tax": 9,
+          "sell_revenue_net": 441,
+          "profit": 341,
+          "standing_ms": null
+        },
+        {
+          "item_id": 4,
+          "item_name": "Sydney 4",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 550,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1775394000000,
+          "sell_completed_at_ms": 1775397600000,
+          "buy_uuid": "b4",
+          "sell_uuid": "s4",
+          "buy_cost": 100,
+          "tax": 11,
+          "sell_revenue_net": 539,
+          "profit": 439,
+          "standing_ms": null
+        },
+        {
+          "item_id": 5,
+          "item_name": "Sydney 5",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 650,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1775480400000,
+          "sell_completed_at_ms": 1775484000000,
+          "buy_uuid": "b5",
+          "sell_uuid": "s5",
+          "buy_cost": 100,
+          "tax": 13,
+          "sell_revenue_net": 637,
+          "profit": 537,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 5,
+          "item_name": "Sydney 5",
+          "qty": 1,
+          "profit": 537,
+          "buy_cost": 100,
+          "tax": 13,
+          "lot_count": 1
+        },
+        {
+          "item_id": 4,
+          "item_name": "Sydney 4",
+          "qty": 1,
+          "profit": 439,
+          "buy_cost": 100,
+          "tax": 11,
+          "lot_count": 1
+        },
+        {
+          "item_id": 3,
+          "item_name": "Sydney 3",
+          "qty": 1,
+          "profit": 341,
+          "buy_cost": 100,
+          "tax": 9,
+          "lot_count": 1
+        },
+        {
+          "item_id": 2,
+          "item_name": "Sydney 2",
+          "qty": 1,
+          "profit": 243,
+          "buy_cost": 100,
+          "tax": 7,
+          "lot_count": 1
+        },
+        {
+          "item_id": 1,
+          "item_name": "Sydney 1",
+          "qty": 1,
+          "profit": 145,
+          "buy_cost": 100,
+          "tax": 5,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 5,
+        "profit": 1705,
+        "buy_cost": 500,
+        "tax": 45,
+        "lot_count": 5
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 5,
+        "item_name": "Sydney 5",
+        "qty": 1,
+        "profit": 537,
+        "buy_cost": 100,
+        "tax": 13,
+        "lot_count": 1,
+        "roi": 5.37,
+        "profit_per_unit": 537.0
+      },
+      {
+        "item_id": 4,
+        "item_name": "Sydney 4",
+        "qty": 1,
+        "profit": 439,
+        "buy_cost": 100,
+        "tax": 11,
+        "lot_count": 1,
+        "roi": 4.39,
+        "profit_per_unit": 439.0
+      },
+      {
+        "item_id": 3,
+        "item_name": "Sydney 3",
+        "qty": 1,
+        "profit": 341,
+        "buy_cost": 100,
+        "tax": 9,
+        "lot_count": 1,
+        "roi": 3.41,
+        "profit_per_unit": 341.0
+      },
+      {
+        "item_id": 2,
+        "item_name": "Sydney 2",
+        "qty": 1,
+        "profit": 243,
+        "buy_cost": 100,
+        "tax": 7,
+        "lot_count": 1,
+        "roi": 2.43,
+        "profit_per_unit": 243.0
+      },
+      {
+        "item_id": 1,
+        "item_name": "Sydney 1",
+        "qty": 1,
+        "profit": 145,
+        "buy_cost": 100,
+        "tax": 5,
+        "lot_count": 1,
+        "roi": 1.45,
+        "profit_per_unit": 145.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "2026-04-03",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-04-04",
+          "flip_profit": 145,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-04-05",
+          "flip_profit": 584,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-04-06",
+          "flip_profit": 439,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "build_timeseries_skipped_midnight_havana",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1772978400000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "is_buy": false,
+        "price": 250,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1772982000000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": 1772859600000,
+    "ts_end_ms": 1773115200000,
+    "ts_tz": "America/Havana",
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Havana 1",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 250,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1772978400000,
+          "sell_completed_at_ms": 1772982000000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 100,
+          "tax": 5,
+          "sell_revenue_net": 245,
+          "profit": 145,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Havana 1",
+          "qty": 1,
+          "profit": 145,
+          "buy_cost": 100,
+          "tax": 5,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 1,
+        "profit": 145,
+        "buy_cost": 100,
+        "tax": 5,
+        "lot_count": 1
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "qty": 1,
+        "profit": 145,
+        "buy_cost": 100,
+        "tax": 5,
+        "lot_count": 1,
+        "roi": 1.45,
+        "profit_per_unit": 145.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "2026-03-07",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-08",
+          "flip_profit": 145,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-09",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
     }
   }
 ]

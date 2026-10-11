@@ -111,12 +111,23 @@ func ValidateStored(p Preferences) error {
 	if p.Display.Timezone == "" {
 		return errors.New("preferences: display.timezone is required")
 	}
-	// "Local" loads without error but names the server's own zone, not an
-	// entry in the timezone database.
-	if _, err := time.LoadLocation(p.Display.Timezone); err != nil || p.Display.Timezone == "Local" {
+	if _, err := LoadTimezone(p.Display.Timezone); err != nil {
 		return fmt.Errorf("preferences: display.timezone %q is not in the platform timezone database", p.Display.Timezone)
 	}
 	return nil
+}
+
+// LoadTimezone resolves an IANA zone name such as "America/New_York". It is
+// the one definition of a valid zone, shared by display.timezone and the
+// history routes' tz parameter so the two can never disagree about a name.
+// "" and "Local" load without error (UTC and the server's own zone) but name
+// no entry in the timezone database, so both are refused: a zone must never
+// silently mean the machine that happens to run `flip web`.
+func LoadTimezone(name string) (*time.Location, error) {
+	if name == "" || name == "Local" {
+		return nil, fmt.Errorf("preferences: timezone %q is not in the platform timezone database", name)
+	}
+	return time.LoadLocation(name)
 }
 
 // Template builds the deployment template from resolved operator

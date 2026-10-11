@@ -134,3 +134,17 @@ func TestTemplateRejectsAConfigurationThatCannotSeedARecord(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadTimezoneAcceptsOnlyDatabaseNames(t *testing.T) {
+	loc, err := LoadTimezone("America/New_York")
+	if err != nil || loc.String() != "America/New_York" {
+		t.Fatalf("LoadTimezone(America/New_York) = %v, %v", loc, err)
+	}
+	// "" and "Local" both load without error (UTC and the process's own
+	// zone), so only an explicit refusal keeps them out.
+	for _, name := range []string{"", "Local", "Mars/Olympus", "-04:00"} {
+		if loc, err := LoadTimezone(name); err == nil {
+			t.Errorf("LoadTimezone(%q) = %v, want an error", name, loc)
+		}
+	}
+}

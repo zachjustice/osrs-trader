@@ -6,6 +6,9 @@ package main
 import (
 	"fmt"
 	"os"
+	// An Account's timezone is any IANA zone its browser knows, so the
+	// server's set must not depend on the host's tzdata.
+	_ "time/tzdata"
 
 	"github.com/spf13/cobra"
 )

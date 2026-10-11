@@ -8,13 +8,26 @@ import (
 	"time"
 )
 
-// localMsFull returns epoch ms for a LOCAL calendar datetime (mirrors
-// matching.go's own local-time bucketing, so tests aren't tied to a
-// specific TZ, only to whatever this process' local TZ is at test time —
-// see BuildTimeseries's doc comment for why "local" always means the
-// machine running flip web, non-negotiably).
+// nyc is the zone most timeseries tests bucket days in. It differs from
+// time.Local, which TestMain sets to UTC+14.
+var nyc = mustZone("America/New_York")
+
+func mustZone(name string) *time.Location {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}
+
+// localMsFull returns epoch ms for a wall-clock datetime in nyc.
 func localMsFull(y int, mo, d, h, mi, s int) int64 {
-	return time.Date(y, time.Month(mo), d, h, mi, s, 0, time.Local).UnixMilli()
+	return zoneMs(nyc, y, mo, d, h, mi, s)
+}
+
+// zoneMs returns epoch ms for a wall-clock datetime in loc.
+func zoneMs(loc *time.Location, y int, mo, d, h, mi, s int) int64 {
+	return time.Date(y, time.Month(mo), d, h, mi, s, 0, loc).UnixMilli()
 }
 
 // offerRow builds one OfferRow with sensible defaults, so test scenarios
@@ -609,7 +622,7 @@ func TestTimeseriesConsistencyInvariantHolds(t *testing.T) {
 		offerRow("s1", false, 200, 5, "SOLD", localMs(2026, 8, 1, 12), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, toSet([]string{"b_both"}), nil, DefaultTaxRules)
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, nyc, DefaultTaxRules)
 
 	var seriesProfit, lotProfit int64
 	for _, d := range ts.Days {
@@ -831,7 +844,7 @@ func TestBuildTimeseriesFlipSeriesSumsToLotProfit(t *testing.T) {
 		offerRow("s2", false, 300, 5, "SOLD", localMsFull(2026, 8, 2, 11, 0, 0), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, nyc, DefaultTaxRules)
 	var total int64
 	for _, d := range ts.Days {
 		total += d.FlipProfit
@@ -856,7 +869,7 @@ func TestBuildTimeseriesBucketingBoundary(t *testing.T) {
 		offerRow("s2", false, 150, 1, "SOLD", localMsFull(2026, 8, 2, 0, 1, 0), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, nyc, DefaultTaxRules)
 	byDate := map[string]int64{}
 	for _, d := range ts.Days {
 		byDate[d.Date] = d.FlipProfit
@@ -879,7 +892,7 @@ func TestBuildTimeseriesZeroFillWhenRangeBounded(t *testing.T) {
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	startMs := localMsFull(2026, 8, 1, 0, 0, 0)
 	endMs := localMsFull(2026, 8, 5, 23, 59, 59)
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, nyc, DefaultTaxRules)
 	wantDates := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-05"}
 	if len(ts.Days) != len(wantDates) {
 		t.Fatalf("days = %+v, want %v", ts.Days, wantDates)
@@ -901,7 +914,7 @@ func TestBuildTimeseriesZeroFillWhenRangeBounded(t *testing.T) {
 }
 
 func TestBuildTimeseriesEmptyInputNoDays(t *testing.T) {
-	ts := mustBuildTimeseries(t, nil, nil, nil, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, nil, nil, nil, nil, nil, nyc, DefaultTaxRules)
 	if len(ts.Days) != 0 {
 		t.Errorf("days = %+v, want empty", ts.Days)
 	}
@@ -920,7 +933,7 @@ func TestBuildTimeseriesRangeFiltersOutOfBoundActivity(t *testing.T) {
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	startMs := localMsFull(2026, 8, 1, 0, 0, 0)
 	endMs := localMsFull(2026, 8, 1, 23, 59, 59)
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, nyc, DefaultTaxRules)
 	if len(ts.Days) != 1 || ts.Days[0].Date != "2026-08-01" {
 		t.Fatalf("days = %+v", ts.Days)
 	}
@@ -940,7 +953,7 @@ func TestBuildTimeseriesNonFlipIncomeAndSpend(t *testing.T) {
 	if len(r.UnmatchedBuys) != 1 || len(r.UnmatchedSells) != 1 {
 		t.Fatalf("r = %+v", r)
 	}
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, nyc, DefaultTaxRules)
 	day := ts.Days[0]
 	if want := int64((150-3)*5 - 100*5); day.FlipProfit != want {
 		t.Errorf("flip_profit = %d, want %d", day.FlipProfit, want)
@@ -962,7 +975,7 @@ func TestBuildTimeseriesUnknownCompletionExcludedButReported(t *testing.T) {
 	if r.UnmatchedBuys[0].Reason != "unknown_completion" || r.UnmatchedSells[0].Reason != "unknown_completion" {
 		t.Fatalf("r = %+v", r)
 	}
-	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, nyc, DefaultTaxRules)
 	if len(ts.Days) != 0 {
 		t.Errorf("days = %+v, want empty", ts.Days)
 	}
@@ -979,9 +992,9 @@ func TestBuildTimeseriesUnknownCompletionExcludedButReported(t *testing.T) {
 // about the budget itself ever reach it.
 const testMaxDays = 10_000
 
-func mustBuildTimeseries(t *testing.T, lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, taxRules TaxRules) Timeseries {
+func mustBuildTimeseries(t *testing.T, lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, loc *time.Location, taxRules TaxRules) Timeseries {
 	t.Helper()
-	ts, err := BuildTimeseries(lots, unmatchedBuys, unmatchedSells, startMs, endMs, taxRules, testMaxDays)
+	ts, err := BuildTimeseries(lots, unmatchedBuys, unmatchedSells, startMs, endMs, loc, taxRules, testMaxDays)
 	if err != nil {
 		t.Fatalf("BuildTimeseries: %v", err)
 	}
@@ -1021,7 +1034,7 @@ func flipAt(item int, sellMs int64) []OfferRow {
 func timeseriesOf(t *testing.T, offers []OfferRow, startMs, endMs *int64) Timeseries {
 	t.Helper()
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	return mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, startMs, endMs, DefaultTaxRules)
+	return mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, startMs, endMs, nyc, DefaultTaxRules)
 }
 
 // The dated filter is [start, end): a sell exactly at start counts, a sell
@@ -1083,8 +1096,7 @@ func TestBuildTimeseriesEndAtLocalMidnightAddsNoDay(t *testing.T) {
 	}
 }
 
-// Server-local calendar days across both 2026 America/New_York transitions
-// (TestMain pins time.Local): the 23-hour spring-forward day and the 25-hour
+// Calendar days across both 2026 America/New_York transitions: the 23-hour spring-forward day and the 25-hour
 // fall-back day each get exactly one bucket, and the bucket boundary is
 // local midnight rather than any multiple of 24 hours.
 func TestBuildTimeseriesDaylightSavingDays(t *testing.T) {
@@ -1121,6 +1133,66 @@ func TestBuildTimeseriesDaylightSavingDays(t *testing.T) {
 	}
 	if fall.Days[0].FlipProfit != 47 || fall.Days[1].FlipProfit != 47 {
 		t.Errorf("fall days = %+v, want 23:00 on the 25-hour day kept on that day", fall.Days)
+	}
+}
+
+// The zone is the request's, not the machine's or any fixed one: the same
+// instants fall on different calendar days in different zones. Sydney's
+// 2026-04-05 is the 25-hour day that ends daylight saving (+11 to +10), a
+// change New York does not share, in a process whose time.Local is neither.
+func TestBuildTimeseriesDaysFollowTheRequestedZone(t *testing.T) {
+	sydney := mustZone("Australia/Sydney")
+	at := func(d, h, mi int) int64 { return zoneMs(sydney, 2026, 4, d, h, mi, 0) }
+	if got := at(6, 0, 0) - at(5, 0, 0); got != 25*3600*1000 {
+		t.Fatalf("fixture premise: Sydney 2026-04-05 is %d ms long, want 25 hours", got)
+	}
+	offers := append(flipAt(1, at(4, 23, 59)), flipAt(2, at(5, 0, 0))...)
+	offers = append(offers, flipAt(3, at(5, 23, 30))...) // the 25th hour's last half hour
+	offers = append(offers, flipAt(4, at(6, 0, 0))...)
+	offers = append(offers, flipAt(5, at(7, 0, 0))...) // exactly the exclusive end
+	start, end := at(3, 0, 0), at(7, 0, 0)
+
+	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
+	build := func(loc *time.Location) Timeseries {
+		return mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &start, &end, loc, DefaultTaxRules)
+	}
+
+	got := build(sydney)
+	if want := []string{"2026-04-03", "2026-04-04", "2026-04-05", "2026-04-06"}; !equalStrings(dayDates(got.Days), want) {
+		t.Fatalf("Sydney days = %v, want %v", dayDates(got.Days), want)
+	}
+	for i, want := range []int64{0, 47, 94, 47} {
+		if got.Days[i].FlipProfit != want {
+			t.Errorf("Sydney %s flip_profit = %d, want %d", got.Days[i].Date, got.Days[i].FlipProfit, want)
+		}
+	}
+
+	// The same instants in New York start on 2026-04-02 and bucket the
+	// midnight sell on the previous day.
+	ny := build(nyc)
+	if want := []string{"2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05", "2026-04-06"}; !equalStrings(dayDates(ny.Days), want) {
+		t.Errorf("New York days = %v, want %v", dayDates(ny.Days), want)
+	}
+	if utc := build(time.UTC); equalStrings(dayDates(utc.Days), dayDates(got.Days)) {
+		t.Errorf("UTC days = %v, want a different series from Sydney's", dayDates(utc.Days))
+	}
+}
+
+// Only start given fills through "today" in the requested zone: the same
+// frozen instant is already tomorrow in Sydney while still today in New York.
+func TestBuildTimeseriesTodayIsTheRequestedZonesDay(t *testing.T) {
+	sydney := mustZone("Australia/Sydney")
+	now := zoneMs(nyc, 2026, 8, 3, 22, 0, 0) // 2026-08-04 12:00 in Sydney
+	t.Setenv("FLIP_NOW", strconv.FormatFloat(float64(now)/1000, 'f', -1, 64))
+	start := zoneMs(sydney, 2026, 8, 1, 0, 0, 0)
+	forZone := func(loc *time.Location) []string {
+		return dayDates(mustBuildTimeseries(t, nil, nil, nil, &start, nil, loc, DefaultTaxRules).Days)
+	}
+	if want := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04"}; !equalStrings(forZone(sydney), want) {
+		t.Errorf("Sydney days = %v, want %v", forZone(sydney), want)
+	}
+	if want := []string{"2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03"}; !equalStrings(forZone(nyc), want) {
+		t.Errorf("New York days = %v, want %v", forZone(nyc), want)
 	}
 }
 
@@ -1165,7 +1237,7 @@ func TestBuildTimeseriesRefusesSpansOverBudget(t *testing.T) {
 	offers := flipAt(1, localMsFull(2026, 8, 1, 9, 0, 0))
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	build := func(start, end *int64, maxDays int) error {
-		_, err := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, start, end, DefaultTaxRules, maxDays)
+		_, err := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, start, end, nyc, DefaultTaxRules, maxDays)
 		return err
 	}
 
@@ -1195,7 +1267,7 @@ func TestBuildTimeseriesRefusesSpansOverBudget(t *testing.T) {
 	// are as wide as the range between them.
 	far := append(flipAt(1, localMsFull(1971, 1, 1, 9, 0, 0)), flipAt(2, localMsFull(2026, 8, 1, 9, 0, 0))...)
 	rf := MatchOffers(far, nil, nil, DefaultTaxRules)
-	if _, err := BuildTimeseries(rf.Lots, rf.UnmatchedBuys, rf.UnmatchedSells, nil, nil, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+	if _, err := BuildTimeseries(rf.Lots, rf.UnmatchedBuys, rf.UnmatchedSells, nil, nil, nyc, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
 		t.Errorf("unbounded over 55 years of activity: err = %v, want ErrTimeseriesTooLarge", err)
 	}
 }
@@ -1205,7 +1277,7 @@ func TestBuildTimeseriesRefusesSpansOverBudget(t *testing.T) {
 func TestBuildTimeseriesRefusesDatesPastYear9999(t *testing.T) {
 	const maxSafe = int64(1)<<53 - 1
 	start, end := maxSafe-1, maxSafe
-	if _, err := BuildTimeseries(nil, nil, nil, &start, &end, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+	if _, err := BuildTimeseries(nil, nil, nil, &start, &end, nyc, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
 		t.Errorf("err = %v, want ErrTimeseriesTooLarge", err)
 	}
 }

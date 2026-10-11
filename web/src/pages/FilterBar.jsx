@@ -3,7 +3,8 @@ import { rangeProblem } from '../historyFilters.js'
 
 // FilterBar edits the history page's filters (historyFilters.js), ported from
 // the retired single-user page. A preset applies at once; a custom range of
-// local calendar days and an item name apply on submit, so nothing is read
+// calendar days (in the Account's timezone) and an item name apply on submit,
+// so nothing is read
 // for a half-typed value. The page mounts it under its filters' value, so
 // the drafts here restart from whatever was last applied.
 
