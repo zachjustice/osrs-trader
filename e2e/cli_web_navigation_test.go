@@ -93,7 +93,13 @@ func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
 		t.Fatalf("GET %s = %d: %s", asset[1], assetResp.StatusCode, body)
 	}
 
-	for _, target := range []string{"/?tab=current", "/account?tab=current", "/account/sessions?tab=current"} {
+	if home := mustGet(t, proc, "/"); home.StatusCode != http.StatusOK {
+		t.Fatalf("anonymous Home = %d: %s", home.StatusCode, readAndClose(t, home))
+	} else {
+		home.Body.Close()
+	}
+
+	for _, target := range []string{"/account?tab=current", "/account/sessions?tab=current"} {
 		resp := mustGet(t, proc, target)
 		body := readAndClose(t, resp)
 		if resp.StatusCode != http.StatusSeeOther {
@@ -162,7 +168,7 @@ func TestWebPageNavigationReloadsAccountState(t *testing.T) {
 	root := mustGet(t, proc, "/")
 	rootBody := readAndClose(t, root)
 	if root.StatusCode != http.StatusOK || !contains(rootBody, `id="root"`) {
-		t.Fatalf("pending GET / = %d %s, want the workspace shell", root.StatusCode, rootBody)
+		t.Fatalf("pending GET / = %d %s, want the public Home shell", root.StatusCode, rootBody)
 	}
 
 	db := harness.OpenJournalDB(t, w.JournalPath())

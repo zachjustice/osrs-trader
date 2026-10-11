@@ -131,8 +131,8 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 
 	// -- anonymous: nothing personal, and protected pages go to sign-in ------
 	requireMe("me_anonymous", http.StatusUnauthorized, `"code":"authentication_required"`)
+	requirePage("anonymous", "/", http.StatusOK)
 	for path, want := range map[string]string{
-		"/":                          "/login?return_to=%2F",
 		"/account?tab=profile":       "/login?return_to=%2Faccount%3Ftab%3Dprofile",
 		"/account/sessions":          "/login?return_to=%2Faccount%2Fsessions",
 		"/account/devices":           "/login?return_to=%2Faccount%2Fdevices",
@@ -223,7 +223,7 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 	}
 	status, _, body = get("/", html)
 	if status != http.StatusOK || !strings.Contains(body, `id="root"`) {
-		t.Fatalf("pending navigate / = %d %s, want workspace shell", status, body)
+		t.Fatalf("pending navigate / = %d %s, want public Home shell", status, body)
 	}
 
 	live.require(t)

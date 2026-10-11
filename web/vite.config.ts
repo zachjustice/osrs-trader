@@ -1,0 +1,54 @@
+import { defineConfig } from 'vitest/config'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+import {
+  referrerPolicyFor,
+  shellWithPolicy,
+} from './src/infrastructure/referrer-policy.ts'
+
+export default defineConfig({
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'document-referrer-policy',
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          res.setHeader(
+            'Referrer-Policy',
+            referrerPolicyFor(
+              new URL(req.originalUrl ?? req.url ?? '/', 'http://localhost')
+                .pathname,
+            ),
+          )
+          next()
+        })
+      },
+      transformIndexHtml: {
+        order: 'pre',
+        handler(html, context) {
+          return context.server
+            ? shellWithPolicy(
+                html,
+                referrerPolicyFor(
+                  new URL(context.originalUrl ?? '/', 'http://localhost')
+                    .pathname,
+                ),
+              )
+            : html
+        },
+      },
+    },
+  ],
+  server: {
+    watch: { usePolling: true },
+    proxy: { '/api': 'http://127.0.0.1:8000' },
+  },
+  test: {
+    environment: 'jsdom',
+    execArgv: ['--no-experimental-webstorage'],
+    include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.ts'],
+    setupFiles: ['./tests/setup.ts'],
+    restoreMocks: true,
+  },
+})

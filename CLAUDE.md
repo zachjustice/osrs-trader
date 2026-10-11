@@ -12,6 +12,7 @@ an operator choose manual passive offers; it does not automates play.
   [`docs/architecture.md`](docs/architecture.md)
 - One package's invariants: its package doc comment
 - One route's request and response: Swagger under `internal/tradelog/web/docs/`, then the handler file
+- Frontend UI, routing, forms, data access, styling and verification: [`web/AGENTS.md`](web/AGENTS.md).
 - e2e harness and manual QA: [`e2e/README.md`](e2e/README.md)
 
 ## Commands

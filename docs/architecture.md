@@ -2,6 +2,9 @@
 
 How the packages fit together and the cross-cutting rules no single package owns.
 
+Frontend boundaries and verification: [web/AGENTS.md](../web/AGENTS.md), with
+consequential choices in [ADR 0013](adr/0013-account-scoped-typescript-frontend.md).
+
 ## Layers
 
 ```

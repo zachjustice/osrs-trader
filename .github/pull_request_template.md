@@ -11,4 +11,4 @@ before and after, a screenshot of web UI, a backtest comparison. -->
 
 - [ ] `gofmt -l .`, `go vet ./...`, `go test ./internal/... ./cmd/...`
 - [ ] e2e suite against a fresh `bin/flip`
-- [ ] `npm run lint && npm run build` (web changes)
+- [ ] `cd web && npm ci && npm run check && npm run test:browser` (web changes; install Chromium, Firefox and WebKit first)

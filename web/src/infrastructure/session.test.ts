@@ -1,0 +1,232 @@
+import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { createSession } from './session'
+import {
+  getFixture,
+  response,
+  authorizationFixtures,
+  sessionFixtures as fixtures,
+} from '../../tests/fixtures'
+
+const fixture = (name: string) => response(getFixture(fixtures, name))
+function server() {
+  let identity = 'me'
+  const fetcher = vi.fn<typeof fetch>((input) => {
+    if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+    if (input === '/api/auth/login') return Promise.resolve(fixture('login'))
+    if (input === '/api/auth/logout') return Promise.resolve(fixture('logout'))
+    if (input === '/api/me') return Promise.resolve(fixture(identity))
+    throw new Error('Unexpected request')
+  })
+  return {
+    fetcher,
+    session: createSession({ fetcher }),
+    identity: (next: string) => {
+      identity = next
+    },
+  }
+}
+
+describe('Account transport and lifetime', () => {
+  it('rejects malformed success and error responses before exposing data', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    fetcher.mockResolvedValue(new Response('{"user":{}}', { status: 200 }))
+    await expect(session.resolveIdentity()).rejects.toMatchObject({
+      kind: 'malformed',
+    })
+    fetcher.mockResolvedValue(new Response('{"detail":42}', { status: 503 }))
+    await expect(session.resolveIdentity()).rejects.toMatchObject({
+      kind: 'malformed',
+    })
+  })
+
+  it('refreshes CSRF once after a confirmed CSRF rejection and never replays credential failures', async () => {
+    const { session, fetcher } = server()
+    let posts = 0
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/auth/login')
+        return Promise.resolve(
+          fixture(++posts === 1 ? 'csrf_rejected' : 'login_invalid'),
+        )
+      throw new Error('Unexpected request')
+    })
+    await expect(
+      session.signIn({ email: 'ledger@example.com', password: 'wrong' }),
+    ).rejects.toMatchObject({ kind: 'unauthorized' })
+    expect(posts).toBe(2)
+    const sent = fetcher.mock.calls.filter(
+      ([path]) => path === '/api/auth/login',
+    )
+    expect(sent[0]?.[1]).toMatchObject({
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': 'fixture-csrf-token' },
+    })
+    expect(
+      fetcher.mock.calls.filter(([path]) => path === '/api/auth/csrf'),
+    ).toHaveLength(2)
+    expect(session.queryClient.getMutationCache().getAll()).toHaveLength(0)
+  })
+
+  it('aborts personal reads and rejects late results after an Account change even if transport ignores abort', async () => {
+    const { session, fetcher, identity } = server()
+    await session.resolveIdentity()
+    let release: (value: Response) => void = () => {
+      throw new Error('Request did not start')
+    }
+    fetcher.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        }),
+    )
+    const lease = session.capture()
+    const delayed = session.read(
+      '/api/sessions',
+      z.object({ sessions: z.array(z.unknown()) }),
+      lease,
+    )
+    const failed = expect(delayed).rejects.toMatchObject({ kind: 'cancelled' })
+    identity('me_other')
+    await session.resolveIdentity()
+    expect(lease.signal.aborted).toBe(true)
+    release(new Response('{"sessions":[]}'))
+    await failed
+    expect(session.getSnapshot().user?.email).toBe('second@example.com')
+  })
+
+  it('retires Query data, mutation data and subscriptions on sign-out and authentication failure', async () => {
+    const { session, identity } = server()
+    await session.resolveIdentity()
+    session.queryClient.setQueryData(['personal', 'record'], 'private')
+    await session.signOut()
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+    expect(session.getSnapshot().user).toBeNull()
+    identity('me')
+    await session.resolveIdentity()
+    identity('me_anonymous')
+    expect(await session.resolveIdentity()).toBeNull()
+    expect(session.getSnapshot().status).toBe('anonymous')
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+  })
+
+  it('consumes a caller cancellation signal and rejects a late identity after retirement', async () => {
+    const { session, fetcher } = server()
+    let release: (value: Response) => void = () => {
+      throw new Error('Request did not start')
+    }
+    fetcher.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        }),
+    )
+    const request = session.resolveIdentity()
+    const failed = expect(request).rejects.toBeDefined()
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalled())
+    session.retire()
+    release(fixture('me'))
+    await failed
+    expect(session.getSnapshot().user).toBeNull()
+  })
+})
+
+it('removes a delayed personal Query and refuses an old authentication failure after Account change', async () => {
+  const { session, fetcher, identity } = server()
+  await session.resolveIdentity()
+  let release: (value: Response) => void = () => {
+    throw new Error('Request did not start')
+  }
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      }),
+  )
+  const options = session.authorizationOptions('opaque-281')
+  const request = session.queryClient.fetchQuery(options)
+  const cancelled = expect(request).rejects.toBeDefined()
+  identity('me_other')
+  await session.resolveIdentity()
+  release(response(getFixture(authorizationFixtures, 'preview')))
+  await cancelled
+  expect(session.queryClient.getQueryData(options.queryKey)).toBeUndefined()
+  expect(session.getSnapshot().user?.email).toBe('second@example.com')
+})
+
+it('honors caller cancellation without ending the current Account', async () => {
+  const { session, fetcher } = server()
+  await session.resolveIdentity()
+  const caller = new AbortController()
+  let release: (value: Response) => void = () => {
+    throw new Error('Request did not start')
+  }
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      }),
+  )
+  const request = session.read(
+    '/api/sessions',
+    z.unknown(),
+    session.capture(),
+    caller.signal,
+  )
+  const cancelled = expect(request).rejects.toMatchObject({ kind: 'cancelled' })
+  caller.abort()
+  expect(fetcher.mock.lastCall?.[1]?.signal?.aborted).toBe(true)
+  release(new Response('{}'))
+  await cancelled
+  expect(session.getSnapshot().status).toBe('verified')
+})
+
+it('keeps authorization CSRF outside Query data while supplying the current native form', async () => {
+  const { session, fetcher } = server()
+  await session.resolveIdentity()
+  fetcher.mockImplementation((input) => {
+    if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+      return Promise.resolve(
+        response(getFixture(authorizationFixtures, 'preview')),
+      )
+    if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+    throw new Error('Unexpected request')
+  })
+  const options = session.authorizationOptions('opaque-281')
+  const data = await session.queryClient.fetchQuery(options)
+  expect(data).toEqual(getFixture(authorizationFixtures, 'preview').body)
+  expect(session.queryClient.getQueryData(options.queryKey)).toEqual(data)
+  expect(
+    JSON.stringify(session.queryClient.getQueryCache().getAll()),
+  ).not.toContain('fixture-csrf-token')
+  expect(session.authorizationToken()).toBe('fixture-csrf-token')
+  session.retire()
+  expect(session.authorizationToken()).toBeNull()
+})
+
+it('re-resolves a pending Account after authorization eligibility changes', async () => {
+  const { session, fetcher } = server()
+  await session.resolveIdentity()
+  session.queryClient.setQueryData(['personal', 'record'], 'private')
+  fetcher.mockImplementation((input) => {
+    if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+      return Promise.resolve(
+        response(getFixture(authorizationFixtures, 'preview_pending')),
+      )
+    if (input === '/api/me') return Promise.resolve(fixture('me_pending'))
+    throw new Error('Unexpected request')
+  })
+  await expect(
+    session.queryClient.fetchQuery(session.authorizationOptions('opaque-281')),
+  ).rejects.toBeDefined()
+  await vi.waitFor(() => expect(session.getSnapshot().status).toBe('pending'))
+  expect(session.getSnapshot().status).toBe('pending')
+  expect(session.getSnapshot().user?.email).toBe('pending-shell@example.com')
+  expect(
+    session.queryClient.getQueryData(['personal', 'record']),
+  ).toBeUndefined()
+  expect(
+    fetcher.mock.calls.filter(([path]) => path === '/api/me'),
+  ).toHaveLength(2)
+})

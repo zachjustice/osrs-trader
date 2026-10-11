@@ -499,9 +499,8 @@ func (s *Server) routes() {
 	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
-	// The workspace shell admits a pending Account so the client can render
-	// its verification guidance. Its personal data APIs remain verified-only.
-	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
+	// Home is a public, data-free shell. Personal APIs remain verified-only.
+	s.register("GET /{$}", PolicyPublic, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
@@ -591,7 +590,7 @@ func (s *Server) routes() {
 // An unsafe return_to is stripped before the login shell is served so client
 // code can never accidentally consume an attacker-controlled destination.
 // Every page but /authorize is served under no-referrer (web/README.md's
-// referrer policy; web/src/referrerPolicy.js is the client's copy).
+// referrer policy; web/src/infrastructure/referrer-policy.ts is the client's copy).
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/authorize" {
 		s.serveAuthorizeShell(w, r)
