@@ -35,7 +35,7 @@
 #
 # Environment:
 #   RUNNER_TEMP    scratch dir for logs and the provider/limit files (/tmp).
-#   RUN_AGENT_SAFE 1 makes the implement mode keep permission prompts, for a
+#   RUN_AGENT_SAFE 1 keeps permission prompts for writing phases in a
 #                  supervised run; unset means unattended.
 set -uo pipefail
 
@@ -224,7 +224,15 @@ run_claude() {
       cat "$log" >&2
       ;;
     fix)
-      claude "${args[@]}" --permission-mode auto --output-format text \
+      # Fix rounds edit the same throwaway worktree as implementation. Claude's
+      # auto mode can refuse those edits in a non-interactive fallback run and
+      # exit 0 without the required OUTCOMES block.
+      if [[ "${RUN_AGENT_SAFE:-0}" == "1" ]]; then
+        args+=(--permission-mode auto)
+      else
+        args+=(--dangerously-skip-permissions)
+      fi
+      claude "${args[@]}" --output-format text \
         -p "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
       status="${PIPESTATUS[0]}"
       ;;
