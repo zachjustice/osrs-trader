@@ -98,7 +98,7 @@ export function applyDecision(prNumber, decision, { mergeEnabled }) {
         "comment",
         String(prNumber),
         "--body",
-        "Would merge here (merge authority disabled during rollout - see docs/agents/pr-workflow.md).",
+        "Would merge here (merge authority disabled during rollout).",
       ]);
     }
   }

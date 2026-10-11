@@ -1,6 +1,6 @@
 // Posts each finding from a schema-validated review-findings.schema.json
 // payload as its own PR comment, ending in exactly one invisible
-// pr-automation marker (docs/agents/pr-workflow.md). The marker is rendered
+// pr-automation marker. The marker is rendered
 // here from the schema-validated fixModel/fixEffort fields rather than
 // trusted verbatim from Codex output, so a malformed marker never reaches a
 // posted comment. pr-automation.mjs still re-validates model/effort at fix

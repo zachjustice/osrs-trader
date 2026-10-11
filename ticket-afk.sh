@@ -788,8 +788,7 @@ Closes #$num.
 Implemented by the unattended phase loop in \`ticket-afk.sh\`. It is gated on
 \`pr-ci.yml\` and on a local agent review: every finding that review raises is
 posted here as a review thread, answered by a fix round, and re-reviewed, and
-the PR only merges once CI is green and no findings remain. See
-[\`docs/agents/pr-workflow.md\`](docs/agents/pr-workflow.md).
+the PR only merges once CI is green and no findings remain.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF

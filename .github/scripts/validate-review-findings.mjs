@@ -1,6 +1,6 @@
 // Structural check for a review payload, run by run-agent.sh on both the
-// primary Codex path and the Claude fallback path
-// (docs/agents/pr-workflow.md's "Provider swap and usage limits"). Codex's
+// primary Codex path and the Claude fallback path (the usage-limit swap).
+// Codex's
 // `--output-schema` enforces review-findings.schema.json's shape at the API
 // level, but that schema format can't express "fixModel/fixEffort are
 // required when disposition is agent-fixable" (Codex's structured-output

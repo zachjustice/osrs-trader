@@ -1,5 +1,5 @@
-// Gathers the `gh`-shaped state object that is the boundary described in
-// docs/agents/pr-workflow.md: this script's only job is turning `gh`/GraphQL
+// Gathers the `gh`-shaped state object that is the boundary between GitHub and
+// pr-automation.mjs: this script's only job is turning `gh`/GraphQL
 // output into the plain object pr-automation.mjs's decideReview and
 // selectAllFixes expect. No decision logic lives here - a thread's marker is
 // parsed, never interpreted, and the fail-safe (anything but an exact
@@ -65,7 +65,7 @@ export function checkBucketConclusion(bucket) {
 }
 
 // Only pr-ci.yml's own checks count as "CI" - pr-ci.yml is the source of
-// truth for what CI means (see docs/agents/pr-workflow.md). `gh pr checks`
+// truth for what CI means. `gh pr checks`
 // otherwise returns every check-run on the PR, including any unrelated
 // workflow's, which would let an in-progress or failed run of one of those
 // poison the read of "is CI green".
@@ -270,7 +270,7 @@ export function gatherState(prNumber, { owner, repo }) {
     isFork: pr.isCrossRepository,
     // Forks are the only push-ineligibility this script detects up front.
     // A protected or foreign branch within the same repo is caught at
-    // runtime when the fix round's push is rejected, per docs/agents/pr-workflow.md.
+    // runtime when the fix round's push is rejected.
     canPush: true,
     checks: fetchChecks(prNumber),
     threads,

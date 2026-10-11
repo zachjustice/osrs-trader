@@ -1,6 +1,5 @@
 // Unwraps a markdown code fence that wraps an entire LLM response
-// (docs/agents/pr-workflow.md's "Provider swap and usage limits", run by
-// run-agent.sh). Claude's CLI has no equivalent to Codex's
+// (the usage-limit fallback in run-agent.sh). Claude's CLI has no equivalent to Codex's
 // `--output-schema`, so a fallback response can arrive as a fenced
 // ```json ... ``` block instead of raw JSON, which fails the bare
 // JSON.parse in both validate-review-findings.mjs and

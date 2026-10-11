@@ -71,7 +71,7 @@ test("isUsageLimit: prose about limits and quotas is not a limit event", () => {
   const messages = [
     "Added a test that the buy-limit quota is respected per Account.",
     "The handler returns 429 when the caller exceeds its rate limit budget.",
-    "TODO: document the usage-limit fallback in docs/agents/pr-workflow.md",
+    "TODO: document the usage-limit fallback in docs/agents/limits.md",
     // "session" is real domain vocabulary here (durable Browser sessions,
     // internal/tradelog/web/auth.go's session cap) and must not trip the new
     // signature on its own.

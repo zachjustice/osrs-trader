@@ -1,5 +1,7 @@
-// Pure decision module for the PR review/fix automation described in
-// docs/agents/pr-workflow.md (issue #59). decideReview and selectAllFixes are
+// Pure decision module for the PR review/fix automation (issue #59). Draft
+// status is its merge interlock: GitHub refuses to merge a draft PR, so a PR
+// mid-fix or awaiting judgment cannot merge whatever a comment or the diff
+// claims. decideReview and selectAllFixes are
 // the only seam between GitHub state and the automation's behavior: no
 // branching on labels, draft status, CI conclusions, forks, or the attempt
 // cap belongs anywhere else. Callers gather PR state with `gh`, pass it in as
@@ -19,6 +21,13 @@ export const MARKER_NEEDS_HUMAN = "needs-human";
 // (`model=gpt-6-luna`), so the allowlist below is the model names, not the
 // tiers. Keeping the tier map lets tests iterate every allowlisted model and
 // catch a typo in the allowlist rather than silently downgrading a fix.
+//
+// The allowlist is also a security boundary: the model in a marker lives in a
+// comment anyone with write access can edit, and it reaches `codex exec -m` as
+// a command argument. An absent, unrecognized or malformed model or effort
+// falls back to standard/high silently, never to the raw value and never to an
+// error. The review schema restricts the same enums when the reviewer writes
+// them, but only this module sees what the thread says by the time a fix runs.
 export const MODEL_TIERS = {
   cheap: "gpt-6-luna",
   standard: "gpt-5.6-terra",
