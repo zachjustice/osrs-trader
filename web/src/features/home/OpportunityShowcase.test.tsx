@@ -43,24 +43,22 @@ it('states the offer figures and a plotted latest price that agrees with them', 
   expect(screen.getByText(/Hardcoded example, not a live quote/)).toBeTruthy()
 })
 
-it('inspects any hour of the chart by keyboard and exposes every value to assistive technology', async () => {
-  const user = userEvent.setup()
+it('responds to its native range input and exposes every value to assistive technology', () => {
   render(<OpportunityShowcase />)
   const first = opportunities[0]
   if (!first) throw new Error('missing fixture')
   const slider = screen.getByRole('slider', { name: 'Hour in price history' })
-  await user.tab()
+  if (!(slider instanceof HTMLInputElement))
+    throw new Error('chart control is not a native range input')
   slider.focus()
-  await user.keyboard('{ArrowLeft}')
+  fireEvent.change(slider, { target: { value: '11' } })
   expect(slider.getAttribute('aria-valuetext')).toBe(
     `1h ago: buy ${formatGp(first.buyHistory[11] ?? 0)} gp, sell ${formatGp(first.sellHistory[11] ?? 0)} gp`,
   )
-  await user.keyboard('{Home}')
-  expect(slider.getAttribute('aria-valuenow')).toBe('0')
-  await user.keyboard('{ArrowLeft}')
-  expect(slider.getAttribute('aria-valuenow')).toBe('0')
-  await user.keyboard('{End}{ArrowRight}')
-  expect(slider.getAttribute('aria-valuenow')).toBe('12')
+  fireEvent.change(slider, { target: { value: '0' } })
+  expect(slider.value).toBe('0')
+  fireEvent.change(slider, { target: { value: '12' } })
+  expect(slider.value).toBe('12')
   expect(slider.getAttribute('aria-describedby')).toBeTruthy()
   const table = screen.getByRole('table', { name: /mock hourly prices/ })
   expect(within(table).getAllByRole('row')).toHaveLength(14)

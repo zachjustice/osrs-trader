@@ -374,9 +374,25 @@
     border-top-style: dashed;
   }
   .chart-slider {
-    @apply rounded-control;
+    @apply relative rounded-control;
     touch-action: pan-y;
     cursor: crosshair;
+  }
+  .chart-range {
+    appearance: none;
+    background: transparent;
+    cursor: inherit;
+    inset: 0;
+    margin: 0;
+    opacity: 0;
+    position: absolute;
+    touch-action: pan-y;
+    width: 100%;
+    z-index: 1;
+  }
+  .chart-range:focus-visible + svg {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 2px;
   }
   .chart-slider svg {
     @apply block w-full overflow-visible;

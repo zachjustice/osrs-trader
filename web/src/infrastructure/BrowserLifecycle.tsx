@@ -53,10 +53,10 @@ export function BrowserLifecycle({ session }: { session: Session }) {
       if (session.getSnapshot().status === 'anonymous')
         prepareDocumentNavigation('/login')
     })
-    // A page-section anchor keeps the visitor where the browser or router put
-    // them; any other resolved location starts at the top of a focused page.
+    // A location within the same page keeps its reading position and focus.
+    // Only a different page starts at the top of its main landmark.
     const unsubscribe = router.subscribe('onResolved', (event) => {
-      if (event.hashChanged && !event.pathChanged) return
+      if (!event.pathChanged) return
       document.getElementById('main')?.focus({ preventScroll: true })
       if (!event.toLocation.hash) window.scrollTo(0, 0)
     })

@@ -106,6 +106,23 @@ it('shows signed-out visitors Home with install, membership and help anchors and
   ).toBe('#pricing')
 })
 
+it('keeps focus and scroll position for query-only and hash-only navigation', async () => {
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  const router = await renderHome('me_anonymous')
+  await act(async () => {})
+  const focus = screen.getByRole('link', { name: 'See membership pricing' })
+  focus.focus()
+  scroll.mockClear()
+
+  await act(() => router.navigate({ to: '/', search: { example: '1' } }))
+  expect(document.activeElement).toBe(focus)
+  expect(scroll).not.toHaveBeenCalledWith(0, 0)
+
+  await act(() => router.navigate({ to: '/', hash: 'pricing' }))
+  expect(document.activeElement).toBe(focus)
+  expect(scroll).not.toHaveBeenCalledWith(0, 0)
+})
+
 it('shows signed-in Account holders Home with History and Account, never the retired workspace', async () => {
   await renderHome('me')
   const nav = screen.getByRole('navigation', { name: 'Main navigation' })

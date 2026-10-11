@@ -13,6 +13,20 @@ const clockState = (page: Page) =>
 const itemName = (page: Page) =>
   spotlight(page).getByRole('heading', { level: 2 })
 
+async function plottedPoint(page: Page, x: number, y: number) {
+  return page.locator('.chart-slider svg').evaluate(
+    (svg, point) => {
+      if (!(svg instanceof SVGSVGElement))
+        throw new Error('chart is not an SVG element')
+      const transform = svg.getScreenCTM()
+      if (!transform) throw new Error('chart has no screen transform')
+      const at = new DOMPoint(point.x, point.y).matrixTransform(transform)
+      return { x: at.x, y: at.y }
+    },
+    { x, y },
+  )
+}
+
 async function figure(card: Locator, label: string) {
   return (
     await card
@@ -100,13 +114,9 @@ test('every opportunity plots latest prices that agree with its figures and insp
         .first()
         .evaluate((t) => t.textContent ?? ''),
     )
-    // Pressing the chart reads the exact value at the oldest hour.
-    const box = await slider(page).boundingBox()
-    if (!box) throw new Error('chart is not rendered')
-    await slider(page).click({
-      position: { x: box.width * 0.14, y: box.height / 2 },
-    })
-    await expect(slider(page)).toHaveAttribute('aria-valuenow', '0')
+    await slider(page).focus()
+    await page.keyboard.press('Home')
+    await expect(slider(page)).toHaveValue('0')
     await expect(slider(page)).toHaveAttribute(
       'aria-valuetext',
       /^12h ago: buy/,
@@ -114,12 +124,51 @@ test('every opportunity plots latest prices that agree with its figures and insp
   }
   expect(histories.size).toBe(4)
   await slider(page).focus()
+  await expect(slider(page)).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(slider(page)).toHaveValue('0')
+  await page.keyboard.press('ArrowRight')
+  await expect(slider(page)).toHaveValue('1')
   await page.keyboard.press('End')
   await expect(slider(page)).toHaveAttribute('aria-valuetext', /^Now:/)
   await page.keyboard.press('ArrowLeft')
   await expect(slider(page)).toHaveAttribute('aria-valuetext', /^1h ago:/)
   await page.keyboard.press('Home')
-  await expect(slider(page)).toHaveAttribute('aria-valuenow', '0')
+  await expect(slider(page)).toHaveValue('0')
+})
+
+test('desktop pointer inspection uses the rendered plotted point', async ({
+  page,
+}) => {
+  await mockAccount(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await slider(page).scrollIntoViewIfNeeded()
+  await slider(page).focus()
+  await page.keyboard.press('Home')
+  const now = await plottedPoint(page, 350, 90)
+  await page.mouse.click(now.x, now.y)
+  await expect(slider(page)).toHaveValue('12')
+  const card = spotlight(page)
+  await expect(slider(page)).toHaveAttribute(
+    'aria-valuetext',
+    `Now: buy ${await figure(card, 'Buy at')} gp, sell ${await figure(card, 'Sell at')} gp`,
+  )
+})
+
+test('touching the chart changes the native range value', async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== 'mobile-webkit',
+    'touch gestures run in the mobile WebKit journey',
+  )
+  await mockAccount(page)
+  await page.goto('/')
+  await slider(page).scrollIntoViewIfNeeded()
+  const middle = await plottedPoint(page, 200, 90)
+  await page.touchscreen.tap(middle.x, middle.y)
+  await expect(slider(page)).toHaveValue('6')
 })
 
 test('advances every seven seconds and keeps focus on the item picker', async ({

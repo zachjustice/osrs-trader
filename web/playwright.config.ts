@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.pw.ts',
+  testIgnore: '**/*.production.pw.ts',
   fullyParallel: true,
   workers: process.env.CI ? 2 : 4,
   use: { baseURL: 'http://127.0.0.1:5174', trace: 'retain-on-failure' },

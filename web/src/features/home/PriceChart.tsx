@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import type { KeyboardEvent, PointerEvent } from 'react'
+import { useId, useRef, useState } from 'react'
+import type { PointerEvent } from 'react'
 import {
   formatAxisPrice,
   formatGp,
@@ -8,7 +8,6 @@ import {
 } from './opportunities'
 import type { Opportunity } from './opportunities'
 
-const WIDTH = 370
 const LEFT = 50
 const STEP = 25
 const TOP = 23
@@ -22,11 +21,12 @@ function range(series: readonly number[]) {
   return `${formatGp(Math.min(...series))} to ${formatGp(Math.max(...series))} gp`
 }
 
-// The chart is one slider so pointer, touch and keyboard inspect the same
-// hour. The slider's text value and the screen-reader table carry the data;
-// the drawing is decorative.
+// The range is the chart's semantic control. It remains visually quiet so the
+// plotted lines stay readable, while the drawing still accepts direct pointer
+// inspection at the plotted coordinate.
 export function PriceChart({ item }: { item: Opportunity }) {
   const descriptionId = useId()
+  const svg = useRef<SVGSVGElement>(null)
   const [hour, setHour] = useState(HISTORY_HOURS)
   const values = [...item.buyHistory, ...item.sellHistory]
   const padding = (Math.max(...values) - Math.min(...values)) * 0.2
@@ -42,32 +42,21 @@ export function PriceChart({ item }: { item: Opportunity }) {
   const buy = at(item.buyHistory, hour)
   const sell = at(item.sellHistory, hour)
 
-  function inspect(event: PointerEvent<HTMLDivElement>) {
-    const box = event.currentTarget.getBoundingClientRect()
-    if (box.width === 0) return
-    const position = ((event.clientX - box.left) / box.width) * WIDTH
-    setHour(clamp(Math.round((position - LEFT) / STEP)))
+  function inspect(event: PointerEvent<HTMLInputElement>) {
+    const transform = svg.current?.getScreenCTM()
+    if (!transform) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(
+      transform.inverse(),
+    )
+    setHour(clamp(Math.round((point.x - LEFT) / STEP)))
   }
-  function move(event: KeyboardEvent<HTMLDivElement>) {
-    switch (event.key) {
-      case 'ArrowLeft':
-      case 'ArrowDown':
-        setHour(clamp(hour - 1))
-        break
-      case 'ArrowRight':
-      case 'ArrowUp':
-        setHour(clamp(hour + 1))
-        break
-      case 'Home':
-        setHour(0)
-        break
-      case 'End':
-        setHour(HISTORY_HOURS)
-        break
-      default:
-        return
-    }
+  function beginInspection(event: PointerEvent<HTMLInputElement>) {
+    // The browser range maps its full transparent hit area. The plotted area
+    // can be letterboxed, so this gesture must use the SVG's own transform.
     event.preventDefault()
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture(event.pointerId)
+    inspect(event)
   }
 
   return (
@@ -90,22 +79,28 @@ export function PriceChart({ item }: { item: Opportunity }) {
       <p id={descriptionId} className="sr-only">
         {`Mock buy and sell prices for ${item.name} over the last twelve hours, one point each hour. Buy prices ranged from ${range(item.buyHistory)} and sell prices from ${range(item.sellHistory)}. Use the arrow keys, Home and End to inspect each hour.`}
       </p>
-      <div
-        className="chart-slider"
-        role="slider"
-        tabIndex={0}
-        aria-label="Hour in price history"
-        aria-describedby={descriptionId}
-        aria-orientation="horizontal"
-        aria-valuemin={0}
-        aria-valuemax={HISTORY_HOURS}
-        aria-valuenow={hour}
-        aria-valuetext={`${label}: buy ${formatGp(buy)} gp, sell ${formatGp(sell)} gp`}
-        onKeyDown={move}
-        onPointerDown={inspect}
-        onPointerMove={inspect}
-      >
-        <svg viewBox="0 0 370 187" aria-hidden="true" focusable="false">
+      <div className="chart-slider">
+        <input
+          className="chart-range"
+          type="range"
+          min="0"
+          max={HISTORY_HOURS}
+          step="1"
+          value={hour}
+          aria-label="Hour in price history"
+          aria-describedby={descriptionId}
+          aria-valuetext={`${label}: buy ${formatGp(buy)} gp, sell ${formatGp(sell)} gp`}
+          onChange={(event) => setHour(Number(event.currentTarget.value))}
+          onPointerDown={beginInspection}
+          onPointerMove={inspect}
+          onPointerUp={inspect}
+        />
+        <svg
+          ref={svg}
+          viewBox="0 0 370 187"
+          aria-hidden="true"
+          focusable="false"
+        >
           {[0, 0.5, 1].map((fraction) => {
             const price = low + fraction * (high - low)
             return (
