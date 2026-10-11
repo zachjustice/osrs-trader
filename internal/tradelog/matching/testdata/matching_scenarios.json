@@ -2024,5 +2024,121 @@
       "unrecognized_income": 0,
       "unrecognized_spend": 0
     }
+  },
+  {
+    "name": "build_timeseries_skipped_midnight_havana",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1772978400000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "is_buy": false,
+        "price": 250,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1772982000000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": 1772859600000,
+    "ts_end_ms": 1773115200000,
+    "ts_tz": "America/Havana",
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Havana 1",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 250,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1772978400000,
+          "sell_completed_at_ms": 1772982000000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 100,
+          "tax": 5,
+          "sell_revenue_net": 245,
+          "profit": 145,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Havana 1",
+          "qty": 1,
+          "profit": 145,
+          "buy_cost": 100,
+          "tax": 5,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 1,
+        "profit": 145,
+        "buy_cost": 100,
+        "tax": 5,
+        "lot_count": 1
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Havana 1",
+        "qty": 1,
+        "profit": 145,
+        "buy_cost": 100,
+        "tax": 5,
+        "lot_count": 1,
+        "roi": 1.45,
+        "profit_per_unit": 145.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "2026-03-07",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-08",
+          "flip_profit": 145,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        },
+        {
+          "date": "2026-03-09",
+          "flip_profit": 0,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
   }
 ]

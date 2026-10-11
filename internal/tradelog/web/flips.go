@@ -41,7 +41,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -88,10 +87,11 @@ func parseHistoryQuery(r *http.Request, route string, params historyParams) (his
 	if params.item {
 		optional = "item, start_ms and end_ms"
 	}
-	unsupported := fmt.Sprintf("%s accepts only the optional %s query parameters, each at most once.", route, optional)
+	required := ""
 	if params.tz {
-		unsupported = strings.TrimSuffix(unsupported, ".") + ", and requires tz."
+		required = ", and requires tz"
 	}
+	unsupported := fmt.Sprintf("%s accepts only the optional %s query parameters, each at most once%s.", route, optional, required)
 	if requestHasBody(r) {
 		return q, route + " accepts no request body.", false
 	}
@@ -235,7 +235,7 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // -- GET /api/timeseries -------------------------------------------------
 
 // @Summary      Get the caller's daily flip profit and non-flip cashflow
-// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), not server-local days, ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession

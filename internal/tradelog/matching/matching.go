@@ -735,10 +735,13 @@ func nowMs() int64 {
 	return int64(clock.Now() * 1000)
 }
 
-// zoneMidnight is the start of ms's calendar day in loc.
-func zoneMidnight(ms int64, loc *time.Location) time.Time {
-	t := time.UnixMilli(ms).In(loc)
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+// zoneDate is ms's calendar date in loc, held at midnight UTC. The fill
+// window needs dates, not instants: a zone that skips midnight at a daylight
+// saving change has no 00:00 to build in loc, and time.Date would normalize
+// it back into the previous day.
+func zoneDate(ms int64, loc *time.Location) time.Time {
+	y, m, d := time.UnixMilli(ms).In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
 // civilDay numbers a calendar date (its year, month and day only) as days
@@ -750,10 +753,9 @@ func civilDay(t time.Time) int64 {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400
 }
 
-// daterangeKeys returns every calendar day key from first's day to
-// last's day, inclusive. AddDate(0,0,1) advances the calendar-day field
-// directly, not a raw +24h, so this is correct across DST transitions.
-// Callers bound the span (see BuildTimeseries) before calling it.
+// daterangeKeys returns every calendar day key from first to last,
+// inclusive, both zoneDate values. Callers bound the span (see
+// BuildTimeseries) before calling it.
 func daterangeKeys(first, last time.Time) []string {
 	keys := make([]string, 0, civilDay(last)-civilDay(first)+1)
 	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
@@ -822,8 +824,7 @@ type dayBucket struct {
 //     introduce the day it begins.
 //   - only startMs (an open-ended "since N days ago" range): from startMs's
 //     day through "today" (the current instant's day in loc), so a quiet day
-//     inside the window
-//     plots as zero rather than collapsing the gap.
+//     inside the window plots as zero rather than collapsing the gap.
 //   - only endMs: from the first active day through the day holding
 //     endMs-1.
 //   - neither bound: from the first active day to the last active day.
@@ -915,7 +916,7 @@ func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatche
 
 	dayKeys := dataKeys
 	if fillFirst != nil {
-		first, last := zoneMidnight(*fillFirst, loc), zoneMidnight(*fillLast, loc)
+		first, last := zoneDate(*fillFirst, loc), zoneDate(*fillLast, loc)
 		if span := civilDay(last) - civilDay(first) + 1; span > 0 {
 			if span > int64(maxDays) || last.Year() > lastRepresentableYear {
 				return Timeseries{}, ErrTimeseriesTooLarge

@@ -409,7 +409,7 @@ retired `start`/`end`. The recorded numbers are New York's days, the zone
 the Playwright suite sends as `tz`. Regenerate with
 `go test . -run TestWebHistoryViews -update`.
 
-`cli_web_history_test.go` also pins issue #219's zone rule with the server in
+`cli_web_history_test.go` also pins the day-zone rule with the server in
 America/New_York: `/api/timeseries` requires one IANA `tz` (a missing,
 repeated, empty, `Local` or offset value is 422), and
 `TestWebHistoryDaysFollowTheRequestedZone` asks the same Account for

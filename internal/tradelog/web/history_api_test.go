@@ -575,7 +575,7 @@ func TestHistoryOperationsDocumentTheServedContract(t *testing.T) {
 		}
 	}
 	timeseries, _ := specOperation(t, spec, "get", "/api/timeseries")["description"].(string)
-	for _, phrase := range []string{"10000 days", "timeseries_too_large", "year 9999", "calendar days in tz", "not server-local"} {
+	for _, phrase := range []string{"10000 days", "timeseries_too_large", "year 9999"} {
 		if !strings.Contains(timeseries, phrase) {
 			t.Errorf("GET /api/timeseries description does not document the dense budget: missing %q", phrase)
 		}

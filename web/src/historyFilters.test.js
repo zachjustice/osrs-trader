@@ -96,8 +96,8 @@ describe('historyPath', () => {
 
 // matching_scenarios.json is the Go side's frozen day bucketing. Every
 // scenario names the zone its days are read in; the client must place the
-// same days on the same instants, including the one that crosses Sydney's
-// daylight saving change.
+// same days on the same instants, including across daylight saving changes
+// (Sydney's extra hour and Havana's skipped midnight).
 describe('the matching scenarios', () => {
   const scenarios = JSON.parse(readFileSync(new URL('../../internal/tradelog/matching/testdata/matching_scenarios.json', import.meta.url), 'utf8'))
   const pad = n => String(n).padStart(2, '0')
@@ -126,11 +126,14 @@ describe('the matching scenarios', () => {
     }
   })
 
-  it('resolves the Sydney range from its calendar days to the scenario instants', () => {
-    const sydney = scenarios.find(scenario => scenario.ts_tz === 'Australia/Sydney')
-    const days = sydney.timeseries.days.map(day => day.date)
-    // The server's first and last days are the range's calendar days; the exclusive end is the midnight after the last.
-    expect(dayStart(days[0], 'Australia/Sydney')).toBe(sydney.ts_start_ms)
-    expect(dayStart(days.at(-1), 'Australia/Sydney', 1)).toBe(sydney.ts_end_ms)
+  it('resolves each daylight saving range from its calendar days to the scenario instants', () => {
+    const zoned = scenarios.filter(scenario => scenario.ts_tz !== 'America/New_York')
+    expect(zoned.map(scenario => scenario.ts_tz)).toEqual(expect.arrayContaining(['Australia/Sydney', 'America/Havana']))
+    for (const scenario of zoned) {
+      const days = scenario.timeseries.days.map(day => day.date)
+      // The server's first and last days are the range's calendar days; the exclusive end is the midnight after the last.
+      expect(dayStart(days[0], scenario.ts_tz), scenario.name).toBe(scenario.ts_start_ms)
+      expect(dayStart(days.at(-1), scenario.ts_tz, 1), scenario.name).toBe(scenario.ts_end_ms)
+    }
   })
 })

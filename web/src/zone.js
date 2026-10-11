@@ -1,6 +1,6 @@
 // zone.js places calendar days in an IANA time zone with Intl alone, so the
 // history page can say what "a day" is in the Account's zone rather than the
-// browser's (issue #219). The host's own zone is never an input: every
+// browser's. The host's own zone is never an input: every
 // function takes the zone it works in.
 //
 // The page sends the same zone to GET /api/timeseries as tz, and the server

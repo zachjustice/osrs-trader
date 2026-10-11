@@ -125,20 +125,13 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 		}
 		return body
 	}
-	// withZone adds the tz /api/timeseries requires to a query string. The
-	// recorded numbers are New York's, the zone the Playwright suite sends.
-	withZone := func(query string) string {
-		if query == "" {
-			return "?tz=America/New_York"
-		}
-		return query + "&tz=America/New_York"
-	}
 	// views reads all three history views for one query and checks they
 	// agree on the realized flip profit.
 	views := func(client *http.Client, query, suffix string) (flips, series, top map[string]any) {
 		t.Helper()
 		flips = read(client, "/api/flips"+query, "flips"+suffix)
-		series = read(client, "/api/timeseries"+withZone(query), "timeseries"+suffix)
+		// The recorded numbers are New York's, the zone the Playwright suite sends.
+		series = read(client, "/api/timeseries"+withTZ(query, "America/New_York"), "timeseries"+suffix)
 		top = read(client, "/api/top-items"+query, "top_items"+suffix)
 		total := flips["totals"].(map[string]any)["profit"].(float64)
 		var graphed, ranked float64

@@ -230,26 +230,26 @@ const historyTZ = "America/New_York"
 // tsq is q plus the tz that /api/timeseries requires.
 func tsq(start, end *int64) string { return tsqIn(start, end, historyTZ) }
 
-func tsqIn(start, end *int64, zone string) string {
-	query := q(start, end)
+func tsqIn(start, end *int64, zone string) string { return withTZ(q(start, end), zone) }
+
+// withTZ adds tz=zone to query, which is empty or begins with "?".
+func withTZ(query, zone string) string {
 	if query == "" {
-		query = "?"
-	} else {
-		query += "&"
+		return "?tz=" + zone
 	}
-	return query + "tz=" + zone
+	return query + "&tz=" + zone
 }
 
 // historyPath is route?query for a read that must be judged on the query
 // alone: /api/timeseries gets the zone it requires, the others none.
 func historyPath(route, query string) string {
-	if route == "/api/timeseries" {
-		if query != "" {
-			query += "&"
-		}
-		query += "tz=" + historyTZ
+	if query != "" {
+		query = "?" + query
 	}
-	return route + "?" + query
+	if route == "/api/timeseries" {
+		query = withTZ(query, historyTZ)
+	}
+	return route + query
 }
 
 func assertExactKeys(t *testing.T, label string, m map[string]any, want ...string) {
@@ -732,8 +732,8 @@ func TestWebHistoryDaysFollowTheRequestedZone(t *testing.T) {
 	}
 
 	type day struct {
-		date            string
-		profit, outcome float64
+		date                 string
+		profit, nonFlipSpend float64
 	}
 	read := func(zone string) []day {
 		t.Helper()

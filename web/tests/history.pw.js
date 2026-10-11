@@ -8,7 +8,7 @@ import { expect, fulfill, held, loadFixtures, paths, test } from './support.js'
 // The recorded series are America/New_York's days, and so is this browser's
 // zone, which the page falls back to (and sends as tz) until, or unless, the
 // Account's own zone is known. Days follow the Account's display timezone,
-// not the browser's (issue #219): the tests that give the Account another zone
+// not the browser's: the tests that give the Account another zone
 // answer /api/preferences with the recorded Tokyo and London preferences.
 test.use({ timezoneId: 'America/New_York' })
 
@@ -491,7 +491,7 @@ test('the page does not overflow the viewport; wide views scroll in their own re
   expect(chart.width).toBeLessThanOrEqual(width)
 })
 
-// -- days follow the Account's zone (issue #219) ------------------------------
+// -- days follow the Account's zone -------------------------------------------
 //
 // The Account's display timezone comes from the recorded preferences: Tokyo
 // (preferences_other) and London (preferences_resaved). Neither is this
