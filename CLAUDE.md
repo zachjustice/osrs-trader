@@ -40,8 +40,12 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
   loudly. Strategy constants live in their owning packages.
 - **Model changes stay auditable** through `evaluate.Evaluate` and `flip explain`.
 - **Package doc comments** record invariants and intentional divergences.
-- **Comments explain why** the code is as it is, for a reader who never saw
-  the PR; the case for a change belongs in the PR body.
+- **Comments explain why over what** the code is as it is, for a reader who never saw
+  the PR; the case for a change belongs in the PR body. Avoid caveats, historical
+  references, and accruing a review trail via code comments and documentation.
+- **Documentation guidelines**: Documentation should describe "why" over "what",
+  critical information not found elsewhere, or high level guidance that saves
+  agents tokens.
 - **Avoid tautological tests**: prefer tests that exercise logic and edge cases
   and avoid tests that write the code twice. For example: asserting constants exist,
   config values exist, or the text in a SQL query.
@@ -51,6 +55,15 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
   Swagger (`go generate ./cmd/flip`).
 - **Manual QA** runs the production path via `cd e2e && go run ./tools/qa`;
   `flip web` has no test mode.
+- macOS sed -i needs an argument after -i
+
+## OSRS and Runelite Basics
+
+An Old-School Runescape (OSRS) player can only sign into their account on one device at a time. Users
+can play on mobile or desktop but only the RuneLite desktop client supports plugins. Users must logout
+from one session before logging in again which usually takes at least 30 seconds given the screens
+the user must click through. The Grand Exchange gives free-to-player (f2p) users 4 slots for trading
+and members 8 slots.
 
 ## Workflow
 
