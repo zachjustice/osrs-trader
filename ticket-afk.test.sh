@@ -2,12 +2,15 @@
 # Forced-limit rehearsal for ticket-afk.sh, run against a throwaway repo with
 # `gh` and both agent CLIs stubbed.
 #
-# It exists for one invariant: a usage limit must never reach hand_back. That is
+# A usage limit must never reach hand_back. That is
 # what burned tickets before the phase loop -- a rate-limited `claude -p` exits
 # non-zero, the driver read that as "the agent wants a human", stripped
 # ready-for-agent and commented on the issue. Here both engines report a limit on
 # the first implement attempt, and the test asserts the driver swapped, waited,
 # retried, and left the issue's labels and comments alone.
+#
+# Native relationship fixtures also exercise filtering, pagination, scheduling,
+# blocker validation, and GitHub failures through the actual driver.
 #
 # Run: bash ticket-afk.test.sh
 set -uo pipefail
@@ -75,12 +78,29 @@ case "$joined" in
       # instead of trying to open a real PR.
       printf '[{"number":1,"state":"MERGED","headRefOid":"deadbeef"}]'
     fi ;;
+  *"pr list"*"--head ticket/"*) printf '[]' ;;
   # The inflight guard, which reads ticket NUMBERS rather than a count. Empty
   # unless a scenario names some in $STATE/inflight.
   *"pr list"*"--state open"*)        cat "$STATE/inflight" 2>/dev/null ;;
   *"api user"*)                      printf 'stub-login' ;;
-  *"issue list"*)                     printf '87\n' ;;
-  *"api repos/"*"/issues/87"*)        printf '0' ;;
+  *"/sub_issues?per_page=100"*)
+    if [[ -f "$STATE/fail-children" ]]; then echo "GitHub unavailable" >&2; exit 23; fi
+    if [[ -f "$STATE/children.json" ]]; then
+      cat "$STATE/children.json"
+    else
+      printf '[[{"number":87,"repository_url":"https://api.github.com/repos/zachjustice/osrs-trader","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"stub-login"}],"body":""}]]'
+    fi ;;
+  *"api "*"/issues/"*)
+    num="${joined#*/issues/}"; num="${num%% *}"
+    query="${!#}"
+    if [[ -f "$STATE/blocker-$num.json" ]]; then
+      jq -r "$query" "$STATE/blocker-$num.json"
+    else
+      printf '{"issue_dependencies_summary":{"blocked_by":0}}' | jq -r "$query"
+    fi
+    exit $? ;;
+  *"issue view "*"--json body"*) printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
+  *"issue view "*"--json title"*) printf 'A stub ticket' ;;
   *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
   *"issue view "*"--json labels"*)
     if [[ -f "$STATE/human" ]]; then
@@ -88,8 +108,6 @@ case "$joined" in
     else
       printf 'ready-for-agent'
     fi ;;
-  *"issue view 87"*"--json body"*)    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
-  *"issue view 87"*"--json title"*)   printf 'A stub ticket' ;;
   *"issue edit 87"*"--add-assignee"*) ;;
   *"issue edit 87"*"--add-label ready-for-human"*) touch "$STATE/human" ;;
   *)                                  ;;
@@ -97,6 +115,12 @@ esac
 exit 0
 STUB
 chmod +x "$STUBS/gh"
+cat > "$STUBS/sleep" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == 5 ]] && exit 0
+exec /bin/sleep "$@"
+STUB
+chmod +x "$STUBS/sleep"
 
 # ---------------------------------------------------------------------------
 # Agent stubs: both report a usage limit on their first invocation. On the
@@ -300,7 +324,7 @@ check "the hand-back retains the blocker reason" in_out "Needs an operator decis
 check "no PR is opened for partial work" not_in_rec "pr create"
 check "the ticket is labelled for a human" in_rec "--add-label ready-for-human"
 
-printf '\n--- scenario 6: a handed-back PR and stale issue-list result ---\n'
+printf '\n--- scenario 6: a handed-back PR and stale sub-issue labels ---\n'
 printf '87\n' > "$STATE/inflight"
 : > "$RECORD"
 "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
@@ -309,8 +333,77 @@ HANDED_BACK_STATUS=$?
 
 OUT="$WORK/handed-back-out.txt"
 check "a handed-back PR does not block later iterations" not_in_out "Refusing to start"
-check "a stale issue-list hit is not reselected" in_out "Frontier is empty"
+check "stale sub-issue labels do not reselect a handed-back ticket" in_out "Frontier is empty"
 check "the driver exits cleanly after excluding the hand-back" test "$HANDED_BACK_STATUS" -eq 0
+
+
+printf '\n--- scenario 7: native filtering, assignment priority and paginated order ---\n'
+rm -rf "$STATE"; mkdir -p "$STATE"
+python3 - "$STATE" <<'FIXTURES'
+import json,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+def child(n, **kw):
+    result = dict(number=n, repository_url="https://api.github.com/repos/zachjustice/osrs-trader",
+                  state="open", labels=[{"name":"ready-for-agent"}], assignees=[], body="")
+    result.update(kw)
+    return result
+pages=[
+ [child(95),child(94,assignees=[{"login":"stub-login"}]),
+  child(1,state="closed"),child(2,labels=[]),
+  child(3,assignees=[{"login":"someone-else"}]),
+  child(4,repository_url="https://api.github.com/repos/other/repo",body="## Parent\n\n#6"),
+  child(93,body="## Parent\n\n#999"),child(92,assignees=[{"login":"stub-login"}])],
+ [child(91,assignees=[{"login":"someone-else"},{"login":"stub-login"}]),child(90)]]
+(d/"children.json").write_text(json.dumps(pages))
+FIXTURES
+: > "$RECORD"
+"$REPO_DIR/ticket-afk.sh" 10 6 --dry-run > "$WORK/frontier-out.txt" 2>&1
+FRONTIER_STATUS=$?
+OUT="$WORK/frontier-out.txt"
+actual="$(sed -n 's/^  ticket:   #\([0-9]*\) .*/\1/p' "$OUT" | paste -sd, -)"
+check "native filters preserve sibling order across pages within priority groups" test "$actual" = "94,92,91,95,93,90"
+check "native selection succeeds without parent body metadata" test "$FRONTIER_STATUS" -eq 0
+check "all sub-issue pages are requested" in_rec "--paginate --slurp"
+check "selection never uses issue search" not_in_rec "issue list"
+check "dry runs never invoke agents" test ! -f "$STATE/order"
+
+printf '\n--- scenario 8: native open and closed blockers ---\n'
+printf '{"issue_dependencies_summary":{"blocked_by":1,"total_blocked_by":2}}' > "$STATE/blocker-94.json"
+printf '{"issue_dependencies_summary":{"blocked_by":0,"total_blocked_by":2}}' > "$STATE/blocker-92.json"
+"$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/blockers-out.txt" 2>&1
+OUT="$WORK/blockers-out.txt"
+check "open blockers exclude a ticket; closed prerequisites allow selection" in_out "ticket:   #92"
+
+printf '\n--- scenario 9: missing and invalid dependency summaries ---\n'
+for summary in '{}' '{"issue_dependencies_summary":{"blocked_by":null}}' \
+  '{"issue_dependencies_summary":{"blocked_by":true}}' \
+  '{"issue_dependencies_summary":{"blocked_by":"0"}}' \
+  '{"issue_dependencies_summary":{"blocked_by":-1}}' \
+  '{"issue_dependencies_summary":{"blocked_by":0.5}}'; do
+  printf '%s' "$summary" > "$STATE/blocker-94.json"
+  "$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/invalid-out.txt" 2>&1
+  invalid_status=$?
+  OUT="$WORK/invalid-out.txt"
+  check "invalid summary fails the driver: $summary" test "$invalid_status" -ne 0
+  check "invalid summary is reported as a GitHub error" in_out "could not fetch #94's blocker count"
+done
+
+printf '\n--- scenario 10: exhausted GitHub retries ---\n'
+touch "$STATE/fail-children"
+: > "$RECORD"
+"$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/retries-out.txt" 2>&1
+retry_status=$?
+OUT="$WORK/retries-out.txt"
+check "exhausted retries fail the driver" test "$retry_status" -ne 0
+check "failure is not reported as an empty frontier" not_in_out "Frontier is empty"
+check "all four attempts ran" test "$(grep -c '/sub_issues?' "$RECORD")" -eq 4
+# Call the actual wrapper in isolation to check its original command status.
+wrapper="$(sed -n '/^gh_retry() {/,/^}/p' "$REPO_DIR/ticket-afk.sh")"
+( eval "$wrapper"; GH_RETRIES=1; GH_RETRY_DELAY=0
+  gh_retry api "repos/zachjustice/osrs-trader/issues/6/sub_issues?per_page=100" >/dev/null 2>&1 )
+check "retry wrapper preserves the command's exit status" test "$?" -eq 23
+
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'

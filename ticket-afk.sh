@@ -31,8 +31,10 @@ Usage: ./ticket-afk.sh <iterations> [epic-number] [options]
 
 Work the unblocked frontier of an epic, one ticket per iteration, each carried
 to a merged PR. The epic defaults to 36. A ticket is on the frontier when it is
-open, labelled ready-for-agent, names the epic as its parent, has no assignee,
-and has zero open blockers according to GitHub's issue dependencies.
+a direct native sub-issue in this repository, open, labelled ready-for-agent,
+unassigned or assigned to the authenticated operator, and has zero native open
+blockers. Operator-assigned tickets come first; GitHub sibling order is preserved
+within each assignment group.
 
   ./ticket-afk.sh 1                      # one ticket, model read from the ticket
   ./ticket-afk.sh 11 6 --base-branch user-login   # an epic's worth, unattended
@@ -285,8 +287,9 @@ gh_retry() {
     if out="$(gh "$@" 2>&1)"; then
       printf '%s' "$out"
       return 0
+    else
+      status=$?
     fi
-    status=$?
     if [[ $attempt -ge $GH_RETRIES ]]; then
       printf '%s\n' "$out" >&2
       return "$status"
@@ -308,30 +311,26 @@ fi
 # ---------------------------------------------------------------------------
 # Frontier
 #
-# An epic's children are NOT native GitHub sub-issues -- the parent link lives
-# only as a "## Parent / #<epic>" section in each body, so children are matched
-# on that. The blocking edges ARE native, so open-blocker counts come from the
-# API rather than from parsing the "## Blocked by" list. When those edges are
-# missing the frontier degenerates into numeric-order luck, which is why they
-# were backfilled for #6's children before this loop was first run.
-#
-# Candidates are tickets nobody has claimed PLUS tickets already claimed by this
-# driver's own login, the latter first. A ticket is claimed the moment the loop
-# starts it, so without that second set a killed run could never pick its own
-# work back up -- phase derivation would have had nothing to derive a phase for.
+# Native direct children define membership; the API's sibling order defines
+# scheduling order within each assignment group. Operator-assigned tickets go
+# first so a killed run can resume its claimed work.
 # ---------------------------------------------------------------------------
 frontier_candidates() {
-  gh_retry issue list --repo "$REPO" --state open --label ready-for-agent \
-    --limit 100 --json number,title,body,assignees \
-    --jq "[.[]
-           | select(.number != $EPIC)
-           | select(.body | test(\"## Parent\\\\s+#$EPIC\"))
-           | {number: .number,
-              mine: ([.assignees[].login] | index(\"$GH_LOGIN\") != null),
-              free: ((.assignees | length) == 0)}
-           | select(.mine or .free)]
-          | sort_by(.number) | sort_by(.mine | not)
-          | .[].number"
+  local pages
+  if ! pages="$(gh_retry api --paginate --slurp \
+      "repos/$REPO/issues/$EPIC/sub_issues?per_page=100")"; then
+    return 1
+  fi
+  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" '
+    [ .[][] |
+      select(.repository_url == $repo and .state == "open") |
+      select(any(.labels[]; .name == "ready-for-agent")) |
+      {number, mine: any(.assignees[]; .login == $login),
+       free: (.assignees | length == 0)} |
+      select(.mine or .free)
+    ] |
+    ((map(select(.mine))) + (map(select(.free)))) | .[].number
+  ' <<< "$pages"
 }
 
 # Open ticket/* PRs as bare ticket numbers, for the inflight guard.
@@ -341,7 +340,7 @@ inflight_tickets() {
            | .headRefName | ltrimstr("ticket/")] | .[]'
 }
 
-# `gh issue list --label` can lag a label edit. A direct issue read is the
+# A sub-issue list can lag a label edit. A direct issue read is the
 # current disposition for both frontier selection and the open-PR guard.
 TICKET_READY_NOW=0
 TICKET_HUMAN_NOW=0
@@ -368,7 +367,9 @@ OPEN_BLOCKERS=""
 open_blockers() {
   OPEN_BLOCKERS=""
   if ! OPEN_BLOCKERS="$(gh_retry api "repos/$REPO/issues/$1" \
-      --jq '.issue_dependencies_summary.blocked_by // 0')"; then
+      --jq '.issue_dependencies_summary.blocked_by |
+        if type == "number" and . >= 0 and floor == . then .
+        else error("missing or invalid open-blocker count") end')"; then
     echo "Error: could not fetch #$1's blocker count from GitHub." >&2
     return 1
   fi
@@ -402,7 +403,7 @@ next_ticket() {
     # print the same ticket every time instead of the sequence.
     if [[ $DRY_RUN -eq 1 && "$DRY_SEEN" == *" $n "* ]]; then continue; fi
     ticket_labels_now "$n"
-    # The list search may still contain an issue just handed back in this
+    # The sub-issue response may still contain a ticket just handed back in this
     # process. Never reselect it solely because that index has not caught up.
     if [[ $TICKET_READY_NOW -eq 0 || $TICKET_HUMAN_NOW -eq 1 ]]; then continue; fi
     if ! open_blockers "$n"; then
@@ -1264,7 +1265,9 @@ for ((i = 1; i <= ITERATIONS; i++)); do
       # A handed-back PR is intentionally left open and draft for inspection;
       # it must not prevent the driver from working unrelated tickets.
       if [[ $TICKET_HUMAN_NOW -eq 1 ]]; then continue; fi
-      printf '%s\n' "$resumable" | grep -qx -- "$n" || foreign="$foreign #$n"
+      if [[ $TICKET_READY_NOW -eq 0 ]] || ! printf '%s\n' "$resumable" | grep -qx -- "$n"; then
+        foreign="$foreign #$n"
+      fi
     done <<< "$inflight"
     if [[ -n "$foreign" ]]; then
       say "Refusing to start: open ticket/* PR(s) this loop will not resume:$foreign."
@@ -1278,7 +1281,7 @@ for ((i = 1; i <= ITERATIONS; i++)); do
       say "Frontier is empty: all $BLOCKED_SEEN remaining ready-for-agent" \
           "ticket(s) under #$EPIC are blocked."
     else
-      say "Frontier is empty: no unblocked, unassigned ready-for-agent ticket under #$EPIC."
+      say "Frontier is empty: no eligible ready-for-agent ticket under #$EPIC."
     fi
     say "Stopping after $((i - 1)) iteration(s)."
     exit 0

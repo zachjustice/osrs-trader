@@ -31,15 +31,49 @@ Create a GitHub issue.
 
 ## When a skill says "fetch the relevant ticket"
 
-Run `gh issue view <number> --comments`.
+Run `gh issue view <number> --comments`. Read its native parent, children, and
+blockers using the relationship commands below when assessing scope or readiness.
+
+## Github native relationships
+
+GitHub sub-issues define parent membership. Native dependency edges define
+prerequisites, including closed prerequisites.
+
+Use the REST API for relationships:
+```sh
+repo=zachjustice/osrs-trader
+child_id=$(gh api "repos/$repo/issues/$child" --jq .id)
+blocker_id=$(gh api "repos/$repo/issues/$blocker" --jq .id)
+
+# Read membership and prerequisites, including every page.
+gh api "repos/$repo/issues/$child/parent"
+gh api --paginate --slurp "repos/$repo/issues/$parent/sub_issues?per_page=100"
+gh api --paginate --slurp "repos/$repo/issues/$child/dependencies/blocked_by?per_page=100"
+
+# Add only missing edges after comparing the reads above.
+gh api --method POST "repos/$repo/issues/$parent/sub_issues" -F sub_issue_id="$child_id"
+gh api --method POST "repos/$repo/issues/$child/dependencies/blocked_by" -F issue_id="$blocker_id"
+
+# Set sibling order explicitly when needed; before_id is also supported.
+previous_id=$(gh api "repos/$repo/issues/$previous" --jq .id)
+gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
+  -F sub_issue_id="$child_id" -F after_id="$previous_id"
+```
+
+API reference: [sub-issues](https://docs.github.com/en/rest/issues/sub-issues)
+and [issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies).
 
 ## Wayfinding operations
 
-Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
+Used by `/wayfinder`. The **map** is a single issue with native **child** tickets.
+Follow the relationship and scheduling rules above.
 
-- **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (`gh api` on the sub-issues endpoint). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
-- **Blocking**: GitHub's **native issue dependencies**, the canonical, UI-visible representation. Add an edge with `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`, where `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`, _not_ the `#number` or `node_id`). GitHub reports `issue_dependencies_summary.blocked_by` (open blockers only, the live gate). Where dependencies aren't available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every blocker is closed.
-- **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
+- **Map**: an issue labelled `wayfinder:map`, holding Notes / Decisions-so-far / Fog.
+- **Child ticket**: attach to the map with the sub-issues API. Label
+  `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`).
+  Add `ready-for-agent` when actionable.
+- **Blocking / frontier**: record native dependencies and select the first
+  eligible unblocked child using the ordering above.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
-- **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+- **Resolve**: comment with the answer, close the child, then append a context
+  pointer (gist + link) to the map's Decisions-so-far.
