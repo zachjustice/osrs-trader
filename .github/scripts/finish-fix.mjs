@@ -1,9 +1,9 @@
 // Finishes one batched fix round for ticket-afk.sh's local phase loop
 // (plans/2026_09_26-ticket-afk-phase-loop.md): the ROUND is the unit, so one call
-// replies to and resolves every finding a single agent run answered, bumps the
-// attempt counter once, and updates labels/draft from decideReview. It never
-// merges and never removes ready-for-human -- the driver runs the next phase
-// itself.
+// replies to every finding a single agent run answered, resolves fixed ones,
+// bumps the attempt counter once, and updates labels/draft from decideReview.
+// It never merges and never removes ready-for-human -- the driver runs the next
+// phase itself.
 //
 // The reply is posted as a reply *in the finding's own review thread*, not as
 // a top-level PR comment: "Fixed using <model>" is only meaningful next to
@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 
 import { applyLabelsAndDraft } from "./apply-pr-decision.mjs";
 import { GENERAL_COMMENT_ID_PREFIX, MARKER_RE, gatherState } from "./gh-pr-state.mjs";
-import { LABEL_READY_FOR_HUMAN, decideReview } from "./pr-automation.mjs";
+import { LABEL_NEEDS_FIX, LABEL_READY_FOR_HUMAN, decideReview } from "./pr-automation.mjs";
 
 function gh(args) {
   execFileSync("gh", args, { stdio: "inherit" });
@@ -137,22 +137,25 @@ export function buildReplyBody({ model, effort, outcome, note = "", files = [], 
 }
 
 /**
- * A failed fix never clears ready-for-human and never merges, whatever
- * decideReview computed from the PR's remaining threads: the finding was
- * answered (its thread is resolved, so the cycle terminates) but not actually
- * fixed, and only a person can tell what to do next.
+ * A failed fix leaves the finding open and the PR in draft. The driver stops at
+ * ready-for-human before selecting another fix round, so an open finding stays
+ * visible without causing an unattended retry loop.
  *
  * @param {object} decision - decideReview's return value; mutated in place.
  * @param {object} state - the state that decision was computed from.
  */
 export function applyFailureOverride(decision, state) {
-  if (!decision.addLabels.includes(LABEL_READY_FOR_HUMAN)) {
+  decision.addLabels = decision.addLabels.filter((label) => label !== LABEL_NEEDS_FIX);
+  decision.removeLabels = decision.removeLabels.filter((label) => label !== LABEL_READY_FOR_HUMAN);
+  if (state.labels?.includes(LABEL_NEEDS_FIX) && !decision.removeLabels.includes(LABEL_NEEDS_FIX)) {
+    decision.removeLabels.push(LABEL_NEEDS_FIX);
+  }
+  if (!state.labels?.includes(LABEL_READY_FOR_HUMAN) && !decision.addLabels.includes(LABEL_READY_FOR_HUMAN)) {
     decision.addLabels.push(LABEL_READY_FOR_HUMAN);
   }
-  if (decision.action === "merge") {
-    decision.action = "label";
-    decision.setDraft = state.isDraft ? null : true;
-  }
+  decision.action = "label";
+  decision.setDraft = state.isDraft ? null : true;
+  decision.summary = "A fix attempt failed; the finding remains open for human attention. Holding in draft.";
   return decision;
 }
 
@@ -215,15 +218,12 @@ export function runBatch(
     if (result.threadId.startsWith(GENERAL_COMMENT_ID_PREFIX)) {
       comment(prNumber, body);
       const finding = priorState.threads.find((candidate) => candidate.id === result.threadId);
-      if (finding) {
+      if (finding && isFixed(result.outcome)) {
         markSpent(result.threadId.slice(GENERAL_COMMENT_ID_PREFIX.length), finding.body);
       }
     } else {
       reply(prNumber, result.threadId, body);
-      // Resolved even on failure: selectAllFixes picks unresolved threads, so a
-      // failed finding left open would be re-picked every round until the
-      // attempt cap. ready-for-human is what routes it to a person.
-      resolve_(result.threadId);
+      if (isFixed(result.outcome)) resolve_(result.threadId);
     }
   }
 

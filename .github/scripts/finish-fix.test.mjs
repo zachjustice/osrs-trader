@@ -244,8 +244,8 @@ test("runBatch: a mixed round handles threads and general comments in one pass",
 
 // One failed finding routes the whole PR to a human -- the round is the unit,
 // and a partially fixed round is not a clean pass.
-test("runBatch: any failed finding forces ready-for-human and blocks the merge", () => {
-  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })] });
+test("runBatch: a failed finding stays open and returns the PR to draft for a human", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })], labels: ["needs-fix"] });
   const { decision } = runBatch(
     {
       ...batchArgs,
@@ -256,8 +256,24 @@ test("runBatch: any failed finding forces ready-for-human and blocks the merge",
     },
     deps,
   );
-  assert.ok(decision.addLabels.includes("ready-for-human"));
-  assert.notEqual(decision.action, "merge");
+  assert.deepEqual(deps.calls.resolved, ["t1"]);
+  assert.deepEqual(decision.addLabels, ["ready-for-human"]);
+  assert.deepEqual(decision.removeLabels, ["needs-fix"]);
+  assert.equal(decision.setDraft, true);
+  assert.equal(decision.action, "label");
+});
+
+test("runBatch: a failed general-comment finding keeps its marker visible", () => {
+  const generalId = "comment:IC_kwDOfinding1";
+  const deps = fakeDeps({ threads: [finding({ id: generalId, isInline: false })] });
+  const { decision } = runBatch(
+    { ...batchArgs, results: [{ threadId: generalId, outcome: "failed", note: "cannot edit" }] },
+    deps,
+  );
+  assert.equal(deps.calls.comments.length, 1);
+  assert.deepEqual(deps.calls.spent, []);
+  assert.equal(decision.setDraft, true);
+  assert.deepEqual(decision.addLabels, ["ready-for-human"]);
 });
 
 test("runBatch: an unrecognized outcome is treated as failed, never as fixed", () => {
