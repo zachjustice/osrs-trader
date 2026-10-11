@@ -473,7 +473,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("tokenResponse required fields = %v, want exactly %v", tokenRequired, wantRequired)
 	}
 	// "without realistic secrets": no example value may look like a usable
-	// credential, and the documented lifetime is the real 12 hours.
+	// credential, and the documented lifetime is the real one hour.
 	for _, credential := range []string{"access_token", "refresh_token"} {
 		property := tokenProperties[credential].(map[string]any)
 		if _, hasExample := property["example"]; hasExample {

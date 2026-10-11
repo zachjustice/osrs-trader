@@ -124,7 +124,7 @@ replacing a version's key, or an unreadable file makes refreshes that need it
 answer `503 temporarily_unavailable`; the Plugin keeps its saved connection
 and retries, and nothing is revoked. Restore the file and they recover.
 
-The Plugin gets 12-hour access when you Connect. It keeps the
+The Plugin gets one-hour access when you Connect. It keeps the
 refresh credential privately and renews after restart, sleep, or access
 expiry. Each successful new rotation moves the idle deadline to at most 30
 days ahead, subject to 90 days from approval. A lost committed response can

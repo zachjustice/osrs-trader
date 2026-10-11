@@ -21,7 +21,7 @@ func TestWebPluginRenewsBeforeExpiryAndAfterSleepWithoutBrowser(t *testing.T) {
 	}
 	device := pluginDeviceIDFromMe(t, me)
 
-	clock.Set(t, 12*60*60-60) // the Plugin's one-minute renewal window
+	clock.Set(t, 60*60-60) // the Plugin's one-minute renewal window
 	beforeExpiry := mustRefreshPlugin(t, proc, connected.RefreshToken)
 	status, me = meAsPluginE2E(t, proc, beforeExpiry.AccessToken)
 	if status != http.StatusOK || pluginDeviceIDFromMe(t, me) != device {

@@ -76,7 +76,7 @@ public class AuthorizationRedactionTest
 		{
 			AuthorizationHarness.get(redirect, "/callback?code=the-code-value&state=" + state);
 			h.await(Phase.EXCHANGING);
-			h.exchanger.succeed(0, "the-bearer-value", 43200);
+			h.exchanger.succeed(0, "the-bearer-value", 3600);
 		}
 		else
 		{

@@ -250,7 +250,7 @@ public class BrowserAuthorizationTest
 		connect();
 		deliverCode("abc");
 		h.await(Phase.EXCHANGING);
-		h.exchanger.succeed(0, "token", 43200);
+		h.exchanger.succeed(0, "token", 3600);
 		h.await(Phase.AUTHORIZED);
 
 		assertEquals(before, h.storage);
@@ -462,7 +462,7 @@ public class BrowserAuthorizationTest
 		assertTrue(h.scheduler.cancelled.get(0));
 		assertNull(auth.credential());
 
-		h.exchanger.succeed(0, "bearer-secret", 43200);
+		h.exchanger.succeed(0, "bearer-secret", 3600);
 		AuthorizationStatus done = h.await(Phase.AUTHORIZED);
 		assertEquals("bearer-secret", done.token().value());
 		assertEquals("bearer-secret", auth.credential().value());
@@ -643,7 +643,7 @@ public class BrowserAuthorizationTest
 		assertEquals(Phase.CANCELLED, h.lastPhase());
 		assertTrue(h.exchanger.cancelled.get(0));
 
-		h.exchanger.succeed(0, "late-token", 43200);
+		h.exchanger.succeed(0, "late-token", 3600);
 
 		assertEquals(Phase.CANCELLED, h.lastPhase());
 		assertNull(auth.credential());
@@ -675,7 +675,7 @@ public class BrowserAuthorizationTest
 		h.await(Phase.EXCHANGING);
 
 		auth.connect(ORIGIN);
-		h.exchanger.succeed(0, "stale-token", 43200);
+		h.exchanger.succeed(0, "stale-token", 3600);
 		h.exchanger.fail(0);
 
 		assertNull(auth.credential());
@@ -718,7 +718,7 @@ public class BrowserAuthorizationTest
 		connect();
 		deliverCode("abc");
 		h.await(Phase.EXCHANGING);
-		h.exchanger.succeed(0, "token", 43200);
+		h.exchanger.succeed(0, "token", 3600);
 		assertNotNull(auth.credential());
 
 		auth.logout();
@@ -760,9 +760,9 @@ public class BrowserAuthorizationTest
 		connect();
 		deliverCode("abc");
 		h.await(Phase.EXCHANGING);
-		h.exchanger.succeed(0, "token", 43200);
+		h.exchanger.succeed(0, "token", 3600);
 
-		h.clock.now += 43200_000L - 1;
+		h.clock.now += 3_600_000L - 1;
 		assertNotNull(auth.credential());
 		h.clock.now += 1;
 		assertNull(auth.credential());
@@ -774,7 +774,7 @@ public class BrowserAuthorizationTest
 		connect();
 		deliverCode("abc");
 		h.await(Phase.EXCHANGING);
-		h.exchanger.succeed(0, "token", 43200);
+		h.exchanger.succeed(0, "token", 3600);
 
 		auth.invalidate();
 
@@ -788,7 +788,7 @@ public class BrowserAuthorizationTest
 		connect();
 		deliverCode("the-code");
 		h.await(Phase.EXCHANGING);
-		h.exchanger.succeed(0, "bearer-secret", 43200);
+		h.exchanger.succeed(0, "bearer-secret", 3600);
 		assertNotNull(auth.credential());
 
 		BrowserAuthorization restarted = h.build();

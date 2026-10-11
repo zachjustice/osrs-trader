@@ -86,14 +86,14 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	signal("approved-1", "")
 	wait("saved")
 	proc.Stop()
-	clock.Set(t, 12*3600)
+	clock.Set(t, 3600)
 	proc = w.StartWebAt(t, addr, env)
 	signal("restarted-1", "")
 	if pending := strings.TrimSpace(wait("lost")); pending == "" {
 		t.Fatal("Plugin did not retain a pending refresh request ID")
 	}
 	proc.Stop()
-	clock.Set(t, 24*3600)
+	clock.Set(t, 7200)
 	proc = w.StartWebAt(t, addr, env)
 	signal("restarted-2", "")
 	loggedOut := strings.TrimSpace(wait("logged-out"))

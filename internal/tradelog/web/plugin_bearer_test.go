@@ -269,7 +269,7 @@ func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
 }
 
 // TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest is the "no
-// caching" acceptance criterion: a 12-hour token never becomes
+// caching" acceptance criterion: a one-hour token never becomes
 // self-authorizing merely because its expiry has not arrived -- revoking the
 // Plugin session it belongs to must deny the very next request, well before
 // that expiry.

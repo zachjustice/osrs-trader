@@ -20,7 +20,7 @@ public class OkHttpTokenRefreshTest
 
 	private static String success(String refreshMember)
 	{
-		return "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":43200,\"scope\":\"trades:read\""
+		return "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"scope\":\"trades:read\""
 			+ refreshMember + "}";
 	}
 
