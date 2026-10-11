@@ -29,3 +29,10 @@ it('prioritizes pending Plugin context, expires it and retains safe ordinary ret
   expect(signInDestination('/account')).toBe('/account')
   window.localStorage.clear()
 })
+it('retains an allowlisted destination from a server return with a query', () => {
+  window.localStorage.clear()
+  expect(signInDestination('/account/sessions?tab=current')).toBe(
+    '/account/sessions',
+  )
+  expect(signInDestination('/account?note=two%20words')).toBe('/account')
+})

@@ -28,7 +28,10 @@ export function safeReturnPath(value: unknown): string | null {
     /[\\#\s]/.test(value)
   )
     return null
-  if (destinations.has(value)) return value
+  // Ordinary return destinations may carry page-local search state. The
+  // allowlisted pathname is enough to restore the requested page.
+  const pathname = value.split('?')[0]
+  if (pathname && destinations.has(pathname)) return pathname
   if (!value.startsWith('/authorize?')) return null
   const query = new URLSearchParams(value.slice('/authorize?'.length))
   const handle = authorizationHandle(query.get('request_id'))

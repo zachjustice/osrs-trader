@@ -58,11 +58,17 @@ export class HttpClient {
   constructor(
     private readonly fetcher: typeof fetch,
     private readonly current: (lease: Lease) => boolean,
-    private readonly expire: () => void,
+    private readonly expire: (
+      reason: 'unauthorized' | 'eligibility',
+    ) => Promise<void> | void,
   ) {}
   assertCurrent(lease: Lease, signal?: AbortSignal) {
     if (!this.current(lease) || lease.signal.aborted || signal?.aborted)
       throw new ApiError('cancelled')
+  }
+  currentToken(lease: Lease): string | null {
+    if (!this.current(lease) || lease.signal.aborted) return null
+    return this.csrf?.generation === lease.generation ? this.csrf.token : null
   }
   async token(
     lease: Lease,
@@ -108,13 +114,12 @@ export class HttpClient {
       }
     } catch (error) {
       this.assertCurrent(lease, options.signal)
-      if (
-        error instanceof ApiError &&
-        options.personal &&
-        ((error.status === 401 && error.code !== 'invalid_credentials') ||
-          error.code === 'email_verification_required')
-      )
-        this.expire()
+      if (error instanceof ApiError && options.personal) {
+        if (error.code === 'email_verification_required')
+          await this.expire('eligibility')
+        else if (error.status === 401 && error.code !== 'invalid_credentials')
+          await this.expire('unauthorized')
+      }
       throw error
     }
   }

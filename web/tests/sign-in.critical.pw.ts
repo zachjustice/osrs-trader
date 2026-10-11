@@ -101,6 +101,14 @@ test('unsafe returns fall back safely and unfinished journeys stay navigable', a
   ).toBeVisible()
 })
 
+test('server return to an Account page survives sign-in', async ({ page }) => {
+  await mockAccount(page)
+  await page.goto('/login?return_to=%2Faccount%2Fsessions%3Ftab%3Dcurrent')
+  await signIn(page)
+  await expect(page).toHaveURL(/\/account\/sessions$/)
+  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
+})
+
 for (const { decision, pending, newTab } of [
   { decision: 'approve', pending: false, newTab: false },
   { decision: 'deny', pending: false, newTab: false },

@@ -29,16 +29,38 @@ const architecture = {
       const resolved = source.startsWith('.')
         ? path.resolve(path.dirname(file), source).replace(/\.(tsx?|jsx?)$/, '')
         : source
+      const exported = node.type !== 'ImportDeclaration'
+      const specifiers = node.specifiers ?? []
+      const sourceName = (specifier) =>
+        name(exported ? specifier.local : specifier.imported)
       if (source === 'react') {
-        for (const specifier of node.specifiers ?? []) {
-          if (file !== adapter && effects.has(name(specifier.imported)))
+        if (
+          exported &&
+          node.type === 'ExportAllDeclaration' &&
+          file !== adapter
+        )
+          report(
+            node,
+            'Effects belong in a named infrastructure integration adapter.',
+          )
+        for (const specifier of specifiers) {
+          if (file !== adapter && effects.has(sourceName(specifier)))
             report(
               specifier,
               'Effects belong in a named infrastructure integration adapter.',
             )
           if (
-            specifier.type !== 'ImportSpecifier' ||
-            name(specifier.imported) === 'default'
+            exported &&
+            file !== adapter &&
+            sourceName(specifier) === 'default'
+          )
+            report(
+              specifier,
+              'Effects belong in a named infrastructure integration adapter.',
+            )
+          if (
+            (!exported && specifier.type !== 'ImportSpecifier') ||
+            (!exported && name(specifier.imported) === 'default')
           )
             reactNames.add(specifier.local.name)
         }
@@ -51,7 +73,7 @@ const architecture = {
           node.specifiers?.some(
             (specifier) =>
               !['AccountSession', 'Credentials'].includes(
-                name(specifier.imported),
+                sourceName(specifier),
               ),
           ))
       )
@@ -71,13 +93,16 @@ const architecture = {
       if (
         feature &&
         source === '@tanstack/react-query' &&
-        node.specifiers?.some(
-          (specifier) =>
-            specifier.type !== 'ImportSpecifier' ||
-            !['useQuery', 'useSuspenseQuery', 'useIsFetching'].includes(
-              name(specifier.imported),
-            ),
-        )
+        (node.type === 'ExportAllDeclaration' ||
+          specifiers.some(
+            (specifier) =>
+              !['ImportSpecifier', 'ExportSpecifier'].includes(
+                specifier.type,
+              ) ||
+              !['useQuery', 'useSuspenseQuery', 'useIsFetching'].includes(
+                sourceName(specifier),
+              ),
+          ))
       )
         report(
           node,
@@ -128,9 +153,9 @@ const architecture = {
       if (
         (feature || ui) &&
         source === '@tanstack/react-query' &&
-        node.specifiers?.some((specifier) =>
+        specifiers.some((specifier) =>
           ['QueryClient', 'useMutation', 'useQueryClient'].includes(
-            name(specifier.imported),
+            sourceName(specifier),
           ),
         )
       )

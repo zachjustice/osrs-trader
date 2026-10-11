@@ -54,7 +54,8 @@ function Decision({
         </Button>
       </Page>
     )
-  const { preview, csrf } = query.data
+  const preview = query.data
+  const csrf = session.authorizationToken()
   return (
     <Page title="Connect RuneLite" eyebrow="YOUR LINKED DEVICE">
       {query.isError && (
@@ -102,14 +103,15 @@ function Decision({
             action={'/api/auth/authorize/' + decision}
           >
             <input type="hidden" name="request_id" value={handle} />
-            <input type="hidden" name="gorilla.csrf.Token" value={csrf} />
+            <input type="hidden" name="gorilla.csrf.Token" value={csrf ?? ''} />
             <Button
               type="submit"
               variant={decision === 'approve' ? 'primary' : 'secondary'}
               disabled={
                 query.isFetching ||
                 query.isError ||
-                snapshot.status !== 'verified'
+                snapshot.status !== 'verified' ||
+                !csrf
               }
             >
               {decision === 'approve'

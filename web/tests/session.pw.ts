@@ -1,5 +1,5 @@
 import { test, expect, mockAccount, signIn, fulfill } from './browser'
-import { getFixture, sessionFixtures } from './fixtures'
+import { authorizationFixtures, getFixture, sessionFixtures } from './fixtures'
 
 test('holds submissions without allowing duplicate credentials or storing them', async ({
   page,
@@ -57,6 +57,23 @@ test('retires a revoked identity on navigation and permits a different Account',
     page.getByRole('heading', { name: 'Verify your email' }),
   ).toBeVisible()
   expect(await page.locator('body').textContent()).not.toContain('Ledger')
+})
+
+test('preview eligibility change re-resolves a signed-in pending Account', async ({
+  page,
+}) => {
+  const server = await mockAccount(page, 'verified')
+  await page.route('**/api/auth/authorize/preview?*', (route) => {
+    server.identity = 'pending'
+    return fulfill(route, getFixture(authorizationFixtures, 'preview_pending'))
+  })
+  await page.goto('/authorize?request_id=opaque-request-281')
+  await expect(
+    page.getByRole('heading', { name: 'Verify your email' }),
+  ).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Go to Account' }).click()
+  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
 })
 
 test('rendering failures show a safe recovery view and reload succeeds', async ({

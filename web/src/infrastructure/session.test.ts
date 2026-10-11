@@ -181,3 +181,52 @@ it('honors caller cancellation without ending the current Account', async () => 
   await cancelled
   expect(session.getSnapshot().status).toBe('verified')
 })
+
+it('keeps authorization CSRF outside Query data while supplying the current native form', async () => {
+  const { session, fetcher } = server()
+  await session.resolveIdentity()
+  fetcher.mockImplementation((input) => {
+    if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+      return Promise.resolve(
+        response(getFixture(authorizationFixtures, 'preview')),
+      )
+    if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+    throw new Error('Unexpected request')
+  })
+  const options = session.authorizationOptions('opaque-281')
+  const data = await session.queryClient.fetchQuery(options)
+  expect(data).toEqual(getFixture(authorizationFixtures, 'preview').body)
+  expect(session.queryClient.getQueryData(options.queryKey)).toEqual(data)
+  expect(
+    JSON.stringify(session.queryClient.getQueryCache().getAll()),
+  ).not.toContain('fixture-csrf-token')
+  expect(session.authorizationToken()).toBe('fixture-csrf-token')
+  session.retire()
+  expect(session.authorizationToken()).toBeNull()
+})
+
+it('re-resolves a pending Account after authorization eligibility changes', async () => {
+  const { session, fetcher } = server()
+  await session.resolveIdentity()
+  session.queryClient.setQueryData(['personal', 'record'], 'private')
+  fetcher.mockImplementation((input) => {
+    if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+      return Promise.resolve(
+        response(getFixture(authorizationFixtures, 'preview_pending')),
+      )
+    if (input === '/api/me') return Promise.resolve(fixture('me_pending'))
+    throw new Error('Unexpected request')
+  })
+  await expect(
+    session.queryClient.fetchQuery(session.authorizationOptions('opaque-281')),
+  ).rejects.toBeDefined()
+  await vi.waitFor(() => expect(session.getSnapshot().status).toBe('pending'))
+  expect(session.getSnapshot().status).toBe('pending')
+  expect(session.getSnapshot().user?.email).toBe('pending-shell@example.com')
+  expect(
+    session.queryClient.getQueryData(['personal', 'record']),
+  ).toBeUndefined()
+  expect(
+    fetcher.mock.calls.filter(([path]) => path === '/api/me'),
+  ).toHaveLength(2)
+})

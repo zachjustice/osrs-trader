@@ -48,7 +48,14 @@ export class Session {
     this.http = new HttpClient(
       fetcher,
       (lease) => this.isCurrent(lease),
-      () => this.retire('anonymous'),
+      async (reason) => {
+        if (reason === 'unauthorized') {
+          this.retire('anonymous')
+          return
+        }
+        this.retire()
+        await this.resolveIdentity()
+      },
     )
   }
   getSnapshot = () => this.state
@@ -190,12 +197,15 @@ export class Session {
           lease,
           signal,
         )
-        const csrf = await this.http.token(lease, false, signal)
+        await this.http.token(lease, false, signal)
         this.http.assertCurrent(lease, signal)
-        return { preview, csrf }
+        return preview
       },
       staleTime: 0,
     })
+  }
+  authorizationToken() {
+    return this.http.currentToken(this.capture())
   }
 }
 export function createSession(options: { fetcher?: typeof fetch } = {}) {
@@ -211,4 +221,5 @@ export type AccountSession = Pick<
   | 'signIn'
   | 'signOut'
   | 'authorizationOptions'
+  | 'authorizationToken'
 >

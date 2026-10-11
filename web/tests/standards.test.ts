@@ -7,6 +7,8 @@ const filename = path.resolve('src/features/sign-in/SignIn.tsx')
 const boundary = 'architecture/boundaries'
 it.each([
   ["import { useEffect as sync } from 'react'; sync(() => {}, [])", boundary],
+  ["export { useEffect as sync } from 'react'", boundary],
+  ["export * from 'react'", boundary],
   ["import React from 'react'; React.useEffect(() => {}, [])", boundary],
   [
     "import * as React from 'react'; React['useLayoutEffect'](() => {}, [])",
@@ -45,6 +47,8 @@ it.each([
     boundary,
   ],
   ["import * as Query from '@tanstack/react-query'; export {Query}", boundary],
+  ["export * from '@tanstack/react-query'", boundary],
+  ["export { QueryClient as cache } from '@tanstack/react-query'", boundary],
   ["import axios from 'axios'; axios('/api/me')", boundary],
   [
     "const result: any = JSON.parse('{}'); result.user()",
