@@ -15,18 +15,18 @@ export default defineConfig({
   },
   projects: [
     {
-      name: 'home-390',
+      name: 'phone-390',
       use: { ...devices['iPhone 13'], browserName: 'chromium' },
     },
     {
-      name: 'home-768',
+      name: 'tablet-768',
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 768, height: 1024 },
       },
     },
     {
-      name: 'home-1440',
+      name: 'desktop-1440',
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1440, height: 900 },

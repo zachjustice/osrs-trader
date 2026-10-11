@@ -21,6 +21,7 @@ export const errorSchema = z.object({
   detail: z.string(),
 })
 export const noContentSchema = z.undefined()
+export const messageSchema = z.object({ message: z.string().min(1) })
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

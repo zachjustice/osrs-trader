@@ -114,7 +114,7 @@ test('Home works through the compiled HTTPS deployment', async ({
     document.dispatchEvent(new Event('visibilitychange'))
   })
 
-  if (testInfo.project.name === 'home-390') {
+  if (testInfo.project.name === 'phone-390') {
     const middle = await plottedPoint(page, 200, 90)
     await page.touchscreen.tap(middle.x, middle.y)
     await expect(range).toHaveValue('6')
@@ -148,7 +148,7 @@ test('compiled Home rotates after seven seconds and respects reduced motion', as
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== 'home-1440',
+    testInfo.project.name !== 'desktop-1440',
     'one viewport covers the clock',
   )
   await page.goto('/')
@@ -170,7 +170,7 @@ test('signed-in navigation returns to compiled Home', async ({
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== 'home-1440',
+    testInfo.project.name !== 'desktop-1440',
     'one viewport covers sign-in',
   )
   const email = 'home-production@example.com'

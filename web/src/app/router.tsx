@@ -13,17 +13,29 @@ import {
   loadDocument,
   prepareDocumentNavigation,
   rememberAuthorization,
+  rememberReturn,
+  returnSearch,
   safeReturnPath,
   signInDestination,
 } from '../infrastructure/navigation'
 import { SignIn } from '../features/sign-in/SignIn'
 import { Home } from '../features/home/Home'
-import { Unavailable } from '../features/access/Unavailable'
+import {
+  NotFound,
+  Reactivate,
+  Unavailable,
+} from '../features/access/Unavailable'
+import { Register } from '../features/access/Register'
+import { VerifyEmail } from '../features/access/Verification'
+import {
+  ConfirmEmailChange,
+  ForgotPassword,
+  ResetPassword,
+} from '../features/access/Recovery'
 import { Authorize } from '../features/authorization/Authorize'
-import { Page } from '../ui/Page'
 import { Shell } from './Shell'
 import { Recovery } from './RecoveryBoundary'
-import { useSession } from './runtime'
+import { useIdentity, useSession } from './runtime'
 
 type Context = { session: Session; loadDocument: (path: string) => void }
 function RouteRecovery() {
@@ -51,14 +63,14 @@ export function createAppRouter(
     },
     component: Shell,
     errorComponent: RouteRecovery,
-    notFoundComponent: () => (
-      <Page title="Page not found">
-        <p>This address does not point to a flip page.</p>
-        <a href="/" referrerPolicy="no-referrer">
-          Go Home
-        </a>
-      </Page>
-    ),
+    notFoundComponent: function MissingPage() {
+      return <NotFound signedIn={useIdentity().user !== null} />
+    },
+  })
+  // Supporting journeys carry a validated return onward to sign-in, and a
+  // Plugin request it names is remembered so verification can resume it.
+  const returnTo = (search: Record<string, unknown>) => ({
+    return_to: safeReturnPath(search.return_to) ?? undefined,
   })
   const home = createRoute({
     getParentRoute: () => root,
@@ -68,21 +80,20 @@ export function createAppRouter(
   const login = createRoute({
     getParentRoute: () => root,
     path: '/login',
-    validateSearch: (search: Record<string, unknown>) => ({
-      return_to: safeReturnPath(search.return_to) ?? undefined,
-    }),
+    validateSearch: returnTo,
+    beforeLoad: ({ search }) => rememberReturn(search.return_to),
     component: function LoginRoute() {
       const { return_to: returnTo } = login.useSearch()
       const { session: current, loadDocument } = login.useRouteContext()
       const router = useRouter()
+      const connecting = signInDestination(returnTo).startsWith('/authorize?')
       return (
         <SignIn
           session={current}
-          returnContext={
-            returnTo ? '?return_to=' + encodeURIComponent(returnTo) : ''
-          }
+          returnContext={returnSearch(returnTo)}
+          connecting={connecting}
           onSignedIn={async () => {
-            const destination = signInDestination(returnTo)
+            const destination = await current.destinationAfterSignIn(returnTo)
             if (crossesAuthorizationBoundary('/login', destination)) {
               loadDocument(destination)
               return
@@ -153,22 +164,53 @@ export function createAppRouter(
       return <Authorize session={current} handle={handle ?? null} />
     },
   })
+  const register = createRoute({
+    getParentRoute: () => root,
+    path: '/register',
+    validateSearch: returnTo,
+    beforeLoad: ({ search }) => rememberReturn(search.return_to),
+    component: function RegisterRoute() {
+      const { return_to: destination } = register.useSearch()
+      const connecting =
+        signInDestination(destination).startsWith('/authorize?')
+      return (
+        <Register
+          session={useSession()}
+          returnTo={destination}
+          connecting={connecting}
+        />
+      )
+    },
+  })
+  const forgotPassword = createRoute({
+    getParentRoute: () => root,
+    path: '/forgot-password',
+    validateSearch: returnTo,
+    component: function ForgotPasswordRoute() {
+      const { return_to: destination } = forgotPassword.useSearch()
+      return <ForgotPassword session={useSession()} returnTo={destination} />
+    },
+  })
   const supporting = (
     [
-      ['/register', 'Create an Account'],
-      ['/verify-email', 'Verify your email'],
-      ['/forgot-password', 'Password recovery'],
-      ['/reset-password', 'Reset your password'],
-      ['/change-email/confirm', 'Confirm email change'],
-      ['/reactivate', 'Account access'],
+      ['/verify-email', VerifyEmail],
+      ['/reset-password', ResetPassword],
+      ['/change-email/confirm', ConfirmEmailChange],
     ] as const
-  ).map(([path, title]) =>
+  ).map(([path, Journey]) =>
     createRoute({
       getParentRoute: () => root,
       path,
-      component: () => <Unavailable title={title} />,
+      component: function SupportingRoute() {
+        return <Journey session={useSession()} />
+      },
     }),
   )
+  const reactivate = createRoute({
+    getParentRoute: () => root,
+    path: '/reactivate',
+    component: Reactivate,
+  })
   const oldAccountPages = (
     [
       '/account/email',
@@ -200,6 +242,9 @@ export function createAppRouter(
       history,
       account,
       authorize,
+      register,
+      forgotPassword,
+      reactivate,
       ...supporting,
       ...oldAccountPages,
     ]),

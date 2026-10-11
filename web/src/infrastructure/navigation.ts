@@ -53,6 +53,29 @@ export function rememberAuthorization(handle: string) {
     /* The validated return URL also carries the opaque handle. */
   }
 }
+// A Plugin request named by a sign-in or registration return is remembered so
+// verification, possibly in a later document, can resume it.
+export function rememberReturn(returnTo: unknown) {
+  const safe = safeReturnPath(returnTo)
+  if (!safe?.startsWith('/authorize?')) return
+  const handle = authorizationHandle(
+    new URLSearchParams(safe.slice('/authorize?'.length)).get('request_id'),
+  )
+  if (handle) rememberAuthorization(handle)
+}
+// A decided or unavailable request no longer outranks ordinary destinations.
+export function forgetAuthorization(handle: string) {
+  try {
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify(
+        recentAuthorizations().filter((entry) => entry.handle !== handle),
+      ),
+    )
+  } catch {
+    /* Expiry still retires the handle. */
+  }
+}
 export function recentAuthorizations() {
   try {
     const parsed: unknown = JSON.parse(
@@ -70,13 +93,48 @@ export function recentAuthorizations() {
     return []
   }
 }
+// Several open requests are ambiguous; the Plugin can start the chosen one again.
+export function pendingAuthorization() {
+  const recent = recentAuthorizations()
+  return recent.length === 1 && recent[0]
+    ? '/authorize?request_id=' + encodeURIComponent(recent[0].handle)
+    : null
+}
 export function signInDestination(returnTo: unknown) {
   const safe = safeReturnPath(returnTo)
   if (safe?.startsWith('/authorize?')) return safe
-  const recent = recentAuthorizations()
-  if (recent.length === 1 && recent[0])
-    return '/authorize?request_id=' + encodeURIComponent(recent[0].handle)
-  return safe ?? '/history'
+  return pendingAuthorization() ?? safe ?? '/history'
+}
+export function returnSearch(returnTo: unknown) {
+  const safe = safeReturnPath(returnTo)
+  return safe ? '?return_to=' + encodeURIComponent(safe) : ''
+}
+
+// Emailed action links carry a single-use credential in the fragment. It is
+// taken before the router starts and kept only in memory, so it never reaches
+// the address bar, browser history or a request URL. Reactivation links are
+// retired: their credential is removed and discarded.
+const actionPages = new Set([
+  '/verify-email',
+  '/reset-password',
+  '/change-email/confirm',
+  '/reactivate',
+])
+const tokenSchema = z.string().regex(/^[A-Za-z0-9_-]{16,256}$/)
+let emailed: { path: string; token: string } | null = null
+export function takeEmailedToken() {
+  const path = window.location.pathname
+  if (!actionPages.has(path) || !window.location.hash) return
+  const token = tokenSchema.safeParse(window.location.hash.slice(1))
+  window.history.replaceState(null, '', path + window.location.search)
+  emailed =
+    token.success && path !== '/reactivate' ? { path, token: token.data } : null
+}
+export function emailedToken(path: string) {
+  return emailed?.path === path ? emailed.token : null
+}
+export function spendEmailedToken() {
+  emailed = null
 }
 export function crossesAuthorizationBoundary(from: string, to: string) {
   return (
