@@ -53,9 +53,12 @@ export function BrowserLifecycle({ session }: { session: Session }) {
       if (session.getSnapshot().status === 'anonymous')
         prepareDocumentNavigation('/login')
     })
-    const unsubscribe = router.subscribe('onResolved', () => {
+    // A location within the same page keeps its reading position and focus.
+    // Only a different page starts at the top of its main landmark.
+    const unsubscribe = router.subscribe('onResolved', (event) => {
+      if (!event.pathChanged) return
       document.getElementById('main')?.focus({ preventScroll: true })
-      window.scrollTo(0, 0)
+      if (!event.toLocation.hash) window.scrollTo(0, 0)
     })
     document.addEventListener('click', leaving, true)
     window.addEventListener('focus', refresh)

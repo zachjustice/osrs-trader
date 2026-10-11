@@ -90,6 +90,10 @@ jobs:
           npm ci
           npm run build
 
+      - name: Install Chromium for compiled-server page checks
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
       - name: gofmt
         run: |
           unformatted="$(gofmt -l .)"

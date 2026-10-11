@@ -17,6 +17,7 @@ import {
   signInDestination,
 } from '../infrastructure/navigation'
 import { SignIn } from '../features/sign-in/SignIn'
+import { Home } from '../features/home/Home'
 import { Unavailable } from '../features/access/Unavailable'
 import { Authorize } from '../features/authorization/Authorize'
 import { Page } from '../ui/Page'
@@ -62,14 +63,7 @@ export function createAppRouter(
   const home = createRoute({
     getParentRoute: () => root,
     path: '/',
-    component: () => (
-      <Unavailable title="flip">
-        <p>
-          Discover the RuneLite companion here soon. Account holders can sign in
-          to check their access.
-        </p>
-      </Unavailable>
-    ),
+    component: Home,
   })
   const login = createRoute({
     getParentRoute: () => root,

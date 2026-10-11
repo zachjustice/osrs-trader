@@ -1,6 +1,6 @@
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
 import { SessionProvider } from './runtime'
@@ -63,4 +63,101 @@ it('retires the back/forward cached document and removes lifecycle listeners whe
     ),
   )
   expect(session.getSnapshot().generation).toBe(retired)
+})
+
+async function renderHome(fixture: 'me' | 'me_anonymous') {
+  const session = createSession({
+    fetcher: () =>
+      Promise.resolve(response(getFixture(sessionFixtures, fixture))),
+  })
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { level: 1, name: /good flip/ })
+  return router
+}
+
+it('shows signed-out visitors Home with install, membership and help anchors and a sign-in link', async () => {
+  await renderHome('me_anonymous')
+  const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+  expect(
+    within(nav).getByRole('link', { name: 'Install' }).getAttribute('href'),
+  ).toBe('/#install')
+  expect(
+    within(nav).getByRole('link', { name: 'Membership' }).getAttribute('href'),
+  ).toBe('/#pricing')
+  expect(
+    within(nav).getByRole('link', { name: 'Help' }).getAttribute('href'),
+  ).toBe('/#help')
+  expect(within(nav).getByRole('link', { name: 'Sign in' })).toBeTruthy()
+  for (const id of ['install', 'pricing', 'help'])
+    expect(document.getElementById(id)).toBeTruthy()
+  expect(
+    screen
+      .getByRole('link', { name: 'See membership pricing' })
+      .getAttribute('href'),
+  ).toBe('#pricing')
+})
+
+it('keeps focus and scroll position for query-only and hash-only navigation', async () => {
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  const router = await renderHome('me_anonymous')
+  await act(async () => {})
+  const focus = screen.getByRole('link', { name: 'See membership pricing' })
+  focus.focus()
+  scroll.mockClear()
+
+  await act(() => router.navigate({ to: '/', search: { example: '1' } }))
+  expect(document.activeElement).toBe(focus)
+  expect(scroll).not.toHaveBeenCalledWith(0, 0)
+
+  await act(() => router.navigate({ to: '/', hash: 'pricing' }))
+  expect(document.activeElement).toBe(focus)
+  expect(scroll).not.toHaveBeenCalledWith(0, 0)
+})
+
+it('shows signed-in Account holders Home with History and Account, never the retired workspace', async () => {
+  await renderHome('me')
+  const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+  expect(within(nav).getByRole('link', { name: 'History' })).toBeTruthy()
+  expect(within(nav).getByRole('link', { name: 'Account' })).toBeTruthy()
+  expect(within(nav).queryByRole('link', { name: 'Sign in' })).toBeNull()
+  for (const retired of [
+    'Workspace',
+    'Quotes',
+    'Offers',
+    'Top earners',
+    'Settings',
+  ])
+    expect(screen.queryByRole('link', { name: retired })).toBeNull()
+})
+
+it('presents membership as unavailable without a price or a working purchase control', async () => {
+  await renderHome('me_anonymous')
+  const pricing = document.getElementById('pricing')
+  if (!pricing) throw new Error('missing membership section')
+  const section = within(pricing)
+  expect(
+    section.getByText("Paid memberships aren't available yet."),
+  ).toBeTruthy()
+  const purchase = section.getByRole('button', { name: 'Get membership' })
+  expect(purchase.hasAttribute('disabled')).toBe(true)
+  expect(purchase.closest('form')).toBeNull()
+  expect(section.getByText('Coming later')).toBeTruthy()
+  expect(pricing.textContent).not.toMatch(/\d\s*(gp|USD|\$|£|€)|\$\d|£\d|€\d/i)
+})
+
+it('does not offer an install link without a confirmed distribution', async () => {
+  await renderHome('me_anonymous')
+  const install = document.getElementById('install')
+  if (!install) throw new Error('missing install section')
+  expect(within(install).queryAllByRole('link')).toHaveLength(0)
+  expect(install.textContent).toContain('not listed on the RuneLite Plugin Hub')
 })

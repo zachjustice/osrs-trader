@@ -10,6 +10,12 @@ import {
 import { BrowserLifecycle } from '../infrastructure/BrowserLifecycle'
 import { VerificationRequired } from '../features/access/Unavailable'
 
+const homeSections = [
+  ['install', 'Install'],
+  ['pricing', 'Membership'],
+  ['help', 'Help'],
+] as const
+
 export function Shell() {
   const session = useSession()
   const state = useIdentity()
@@ -56,6 +62,17 @@ export function Shell() {
           flip<span className="brand-caption">FOR RUNELITE</span>
         </Link>
         <nav className="site-nav" aria-label="Main navigation">
+          {location.pathname === '/' &&
+            homeSections.map(([section, label]) => (
+              <Link
+                key={section}
+                to="/"
+                hash={section}
+                referrerPolicy="no-referrer"
+              >
+                {label}
+              </Link>
+            ))}
           {state.user ? (
             <>
               <Link
