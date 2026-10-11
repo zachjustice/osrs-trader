@@ -1,5 +1,15 @@
-import { expect, it } from 'vitest'
-import { signInDestination, rememberAuthorization } from './navigation'
+import { describe, expect, it } from 'vitest'
+import {
+  emailedToken,
+  forgetAuthorization,
+  pendingAuthorization,
+  rememberAuthorization,
+  rememberReturn,
+  returnSearch,
+  signInDestination,
+  spendEmailedToken,
+  takeEmailedToken,
+} from './navigation'
 
 it.each([
   'https://attacker.example',
@@ -35,4 +45,67 @@ it('retains an allowlisted destination from a server return with a query', () =>
     '/account/sessions',
   )
   expect(signInDestination('/account?note=two%20words')).toBe('/account')
+})
+it('remembers the Plugin request a sign-in or registration return names and forgets it once decided', () => {
+  window.localStorage.clear()
+  rememberReturn('/authorize?request_id=opaque-274')
+  expect(pendingAuthorization()).toBe('/authorize?request_id=opaque-274')
+  expect(signInDestination(undefined)).toBe('/authorize?request_id=opaque-274')
+  forgetAuthorization('opaque-274')
+  expect(pendingAuthorization()).toBeNull()
+  expect(signInDestination(undefined)).toBe('/history')
+  rememberReturn('/authorize?request_id=opaque-274&redirect_uri=x')
+  rememberReturn('/account')
+  expect(pendingAuthorization()).toBeNull()
+})
+it('does not guess between several pending Plugin requests', () => {
+  window.localStorage.clear()
+  rememberAuthorization('first-274')
+  rememberAuthorization('second-274')
+  expect(pendingAuthorization()).toBeNull()
+  expect(signInDestination('/account')).toBe('/account')
+  window.localStorage.clear()
+})
+it('keeps only a safe return destination in supporting journey links', () => {
+  expect(returnSearch('/authorize?request_id=opaque-274')).toBe(
+    '?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274',
+  )
+  expect(returnSearch('/account/sessions?tab=current')).toBe(
+    '?return_to=%2Faccount%2Fsessions',
+  )
+  for (const unsafe of ['//attacker.example', 'https://attacker.example', ''])
+    expect(returnSearch(unsafe)).toBe('')
+  expect(returnSearch(undefined)).toBe('')
+})
+describe('emailed action links', () => {
+  const token = 'Zm9yLWFuLWVtYWlsZWQtbGluay0yNzQtdG9rZW4tdmFsdWU'
+  it('takes the fragment token for its own page and removes it from the address', () => {
+    window.history.replaceState(null, '', '/verify-email?from=mail#' + token)
+    takeEmailedToken()
+    expect(window.location.hash).toBe('')
+    expect(window.location.pathname + window.location.search).toBe(
+      '/verify-email?from=mail',
+    )
+    expect(emailedToken('/verify-email')).toBe(token)
+    expect(emailedToken('/reset-password')).toBeNull()
+    spendEmailedToken()
+    expect(emailedToken('/verify-email')).toBeNull()
+  })
+  it('removes a malformed or retired credential without keeping it', () => {
+    for (const [path, fragment] of [
+      ['/reset-password', 'not a token'],
+      ['/reactivate', token],
+    ] as const) {
+      window.history.replaceState(null, '', path + '#' + fragment)
+      takeEmailedToken()
+      expect(window.location.href).not.toContain('#')
+      expect(emailedToken(path)).toBeNull()
+    }
+  })
+  it('leaves fragments on ordinary pages alone', () => {
+    window.history.replaceState(null, '', '/#pricing')
+    takeEmailedToken()
+    expect(window.location.hash).toBe('#pricing')
+    expect(emailedToken('/')).toBeNull()
+  })
 })

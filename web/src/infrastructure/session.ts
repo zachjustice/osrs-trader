@@ -6,9 +6,11 @@ import {
   authorizationSchema,
   identitySchema,
   loginSchema,
+  messageSchema,
   noContentSchema,
 } from './schemas'
 import type { User } from './schemas'
+import { forgetAuthorization } from './navigation'
 
 export type SessionSnapshot = {
   generation: number
@@ -16,6 +18,11 @@ export type SessionSnapshot = {
   user: User | null
 }
 export type Credentials = { email: string; password: string }
+export type Registration = {
+  display_name: string
+  email: string
+  password: string
+}
 export class Session {
   readonly queryClient: QueryClient
   private readonly http: HttpClient
@@ -171,6 +178,75 @@ export class Session {
     )
     return request
   }
+  // Public Account actions name an address or carry an emailed credential;
+  // none of them authenticates the caller, so a refusal never retires the
+  // Browser identity. The server answers every address alike.
+  private act<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    body: unknown,
+    signal?: AbortSignal,
+  ) {
+    return this.http.request(path, schema, this.capture(), {
+      method: 'POST',
+      body,
+      signal,
+    })
+  }
+  async register(registration: Registration, signal?: AbortSignal) {
+    return (
+      await this.act('/api/auth/register', messageSchema, registration, signal)
+    ).message
+  }
+  async requestVerification(email: string, signal?: AbortSignal) {
+    return (
+      await this.act(
+        '/api/auth/email/verification',
+        messageSchema,
+        { email },
+        signal,
+      )
+    ).message
+  }
+  async requestPasswordReset(email: string, signal?: AbortSignal) {
+    return (
+      await this.act(
+        '/api/auth/password/reset-request',
+        messageSchema,
+        { email },
+        signal,
+      )
+    ).message
+  }
+  // A signed-in pending Account becomes verified on its next identity read.
+  async verifyEmail(token: string, signal?: AbortSignal) {
+    await this.act('/api/auth/email/verify', messageSchema, { token }, signal)
+    if (this.state.user) await this.resolveIdentity().catch(() => null)
+  }
+  // Both redemptions revoke every Browser session and expire the presented
+  // cookie, whichever Account this browser held.
+  async resetPassword(
+    token: string,
+    newPassword: string,
+    signal?: AbortSignal,
+  ) {
+    await this.act(
+      '/api/auth/password/reset',
+      noContentSchema,
+      { token, new_password: newPassword },
+      signal,
+    )
+    this.retire('anonymous')
+  }
+  async confirmEmailChange(token: string, signal?: AbortSignal) {
+    await this.act(
+      '/api/auth/email/change-confirm',
+      noContentSchema,
+      { token },
+      signal,
+    )
+    this.retire('anonymous')
+  }
   read<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -196,7 +272,15 @@ export class Session {
           authorizationSchema,
           lease,
           signal,
-        )
+        ).catch((error: unknown) => {
+          // An expired or decided request must not keep outranking History.
+          if (
+            error instanceof ApiError &&
+            error.code === 'authorization_unavailable'
+          )
+            forgetAuthorization(handle)
+          throw error
+        })
         await this.http.token(lease, false, signal)
         this.http.assertCurrent(lease, signal)
         return preview
@@ -222,4 +306,10 @@ export type AccountSession = Pick<
   | 'signOut'
   | 'authorizationOptions'
   | 'authorizationToken'
+  | 'register'
+  | 'requestVerification'
+  | 'requestPasswordReset'
+  | 'verifyEmail'
+  | 'resetPassword'
+  | 'confirmEmailChange'
 >

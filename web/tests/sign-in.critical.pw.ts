@@ -79,22 +79,20 @@ test('pending Accounts can open Account while History remains restricted', async
   ).toBeVisible()
 })
 
-test('unsafe returns fall back safely and unfinished journeys stay navigable', async ({
+test('unsafe returns fall back safely and are not carried into supporting journeys', async ({
   page,
 }) => {
   await mockAccount(page)
+  await page.goto('/register?return_to=%2F%2Fattacker.example')
+  await expect(
+    page.getByRole('main').getByRole('link', { name: 'Sign in' }),
+  ).toHaveAttribute('href', '/login')
   await page.goto('/login?return_to=%2F%2Fattacker.example')
+  await expect(
+    page.getByRole('link', { name: 'Forgot your password?' }),
+  ).toHaveAttribute('href', '/forgot-password')
   await signIn(page)
   await expect(page).toHaveURL(/\/history$/)
-  await page.goto('/forgot-password')
-  await expect(
-    page.getByRole('heading', { name: 'Password recovery' }),
-  ).toBeVisible()
-  await expect(
-    page.getByText(
-      'This part of flip is being rebuilt and is not available yet.',
-    ),
-  ).toBeVisible()
   await page.goto('/no-such-page')
   await expect(
     page.getByRole('heading', { name: 'Page not found' }),

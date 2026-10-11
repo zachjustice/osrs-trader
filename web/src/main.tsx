@@ -3,20 +3,15 @@ import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { createSession } from './infrastructure/session'
+import { takeEmailedToken } from './infrastructure/navigation'
 import { createAppRouter } from './app/router'
 import { SessionProvider } from './app/runtime'
 import { RecoveryBoundary } from './app/RecoveryBoundary'
 import './styles.css'
 
-// Supporting action UIs are staged separately. Do not retain an unusable
-// emailed credential in the document URL or router while showing availability.
-if (
-  ['/verify-email', '/reset-password', '/change-email/confirm'].includes(
-    location.pathname,
-  ) &&
-  location.hash
-)
-  history.replaceState(null, '', location.pathname + location.search)
+// Emailed credentials leave the address bar before the router or any request
+// can observe them.
+takeEmailedToken()
 
 const session = createSession()
 const router = createAppRouter(session)

@@ -161,3 +161,87 @@ it('does not offer an install link without a confirmed distribution', async () =
   expect(within(install).queryAllByRole('link')).toHaveLength(0)
   expect(install.textContent).toContain('not listed on the RuneLite Plugin Hub')
 })
+
+async function renderAt(path: string, fixture: 'me' | 'me_anonymous') {
+  const session = createSession({
+    fetcher: () =>
+      Promise.resolve(response(getFixture(sessionFixtures, fixture))),
+  })
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({ initialEntries: [path] }),
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { level: 1 })
+  return router
+}
+
+it.each([
+  ['me_anonymous', ['Home', 'Sign in']],
+  ['me', ['Home', 'History', 'Account']],
+] as const)(
+  'gives an unknown address useful destinations (%s)',
+  async (fixture, links) => {
+    await renderAt('/no-such-page', fixture)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Page not found',
+    )
+    const suggested = screen.getByRole('navigation', {
+      name: 'Suggested pages',
+    })
+    expect(
+      within(suggested)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(links)
+  },
+)
+
+it('explains retired reactivation links without sending anything', async () => {
+  await renderAt('/reactivate', 'me_anonymous')
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+    'Reactivation links are no longer used',
+  )
+  expect(
+    within(screen.getByRole('main'))
+      .getByRole('link', { name: 'Sign in' })
+      .getAttribute('href'),
+  ).toBe('/login')
+  expect(
+    screen
+      .getByRole('link', { name: 'Reset your password' })
+      .getAttribute('href'),
+  ).toBe('/forgot-password')
+})
+
+it('keeps a Plugin request named by sign-in across registration', async () => {
+  window.localStorage.clear()
+  await renderAt(
+    '/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274',
+    'me_anonymous',
+  )
+  expect(screen.getByText('CONNECT RUNELITE')).toBeTruthy()
+  expect(
+    screen
+      .getByRole('link', { name: 'Create an Account' })
+      .getAttribute('href'),
+  ).toBe('/register?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
+  expect(window.localStorage.getItem('flip.authorizationRequests')).toContain(
+    'opaque-274',
+  )
+  window.localStorage.clear()
+})
+
+it('drops an unsafe return from registration and recovery links', async () => {
+  await renderAt('/register?return_to=%2F%2Fattacker.example', 'me_anonymous')
+  expect(
+    within(screen.getByRole('main'))
+      .getByRole('link', { name: 'Sign in' })
+      .getAttribute('href'),
+  ).toBe('/login')
+})

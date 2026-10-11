@@ -9,7 +9,7 @@ export function Notice({
   focusOnMount = false,
 }: {
   children: ReactNode
-  tone?: 'info' | 'error'
+  tone?: 'info' | 'success' | 'error'
   focusOnMount?: boolean
 }) {
   return (

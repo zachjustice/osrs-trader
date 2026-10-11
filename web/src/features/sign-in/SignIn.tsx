@@ -17,10 +17,12 @@ export function SignIn({
   session,
   onSignedIn,
   returnContext = '',
+  connecting = false,
 }: {
   session: AccountSession
   onSignedIn: () => Promise<void> | void
   returnContext?: string
+  connecting?: boolean
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -81,9 +83,14 @@ export function SignIn({
     }
   }
   return (
-    <Page title="Sign in" eyebrow="YOUR FLIP ACCOUNT">
+    <Page
+      title="Sign in"
+      eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR FLIP ACCOUNT'}
+    >
       <p className="page-intro">
-        Welcome back. Your Grand Exchange history starts here.
+        {connecting
+          ? 'Sign in to review the RuneLite connection request you started. Nothing is connected until you approve it.'
+          : 'Welcome back. Your Grand Exchange history starts here.'}
       </p>
       <form
         ref={formRef}

@@ -1,0 +1,157 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type qaEvent struct {
+	Event   string `json:"event"`
+	BaseURL string `json:"base_url"`
+}
+
+// TestProductionBrowserJourneysUseQAHTTPSDeployment runs each
+// web/tests/*.production.pw.ts spec with Chromium against its own compiled
+// tools/qa deployment. A fresh deployment per spec gives each one a fresh
+// journal and fresh per-address mail and sign-in budgets, which a single
+// journey can otherwise exhaust. Every QA event is appended to the file
+// FLIP_QA_EVENTS names, so a spec reads delivered links from mail events.
+func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipBin := os.Getenv("FLIP_BIN")
+	if !filepath.IsAbs(flipBin) {
+		t.Fatal("FLIP_BIN must be an absolute path to the compiled flip binary")
+	}
+	playwright := filepath.Join(root, "web", "node_modules", ".bin", "playwright")
+	if _, err := os.Stat(playwright); err != nil {
+		t.Fatalf("production browser journeys need web dependencies: %v", err)
+	}
+	specs, err := filepath.Glob(filepath.Join(root, "web", "tests", "*.production.pw.ts"))
+	if err != nil || len(specs) == 0 {
+		t.Fatalf("no production browser journeys found: %v", err)
+	}
+
+	qaBin := filepath.Join(t.TempDir(), "qa")
+	build := exec.Command("go", "build", "-o", qaBin, "./tools/qa")
+	build.Dir = filepath.Join(root, "e2e")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build e2e/tools/qa: %v\n%s", err, output)
+	}
+
+	for _, spec := range specs {
+		name := strings.TrimSuffix(filepath.Base(spec), ".production.pw.ts")
+		t.Run(name, func(t *testing.T) {
+			baseURL, events, diagnostics := startQA(t, qaBin, root, flipBin)
+			browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", filepath.Base(spec))
+			browser.Dir = filepath.Join(root, "web")
+			browser.Env = withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events)
+			if output, err := browser.CombinedOutput(); err != nil {
+				t.Fatalf("production %s browser journey: %v\n%s\nQA diagnostics:\n%s", name, err, output, diagnostics.String())
+			}
+		})
+	}
+}
+
+// startQA starts one launcher, waits for its ready event, and keeps copying
+// its event stream to a file until the launcher stops at cleanup.
+func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.Buffer) {
+	t.Helper()
+	events := filepath.Join(t.TempDir(), "qa-events.ndjson")
+	sink, err := os.Create(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qa := exec.Command(qaBin, "-json", "-addr", "127.0.0.1:0", "-root", root, "-bin", flipBin)
+	diagnostics := &bytes.Buffer{}
+	qa.Stderr = diagnostics
+	stdout, err := qa.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := qa.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	readErr := make(chan error, 1)
+	fail := func(err error) {
+		select {
+		case readErr <- err:
+		default:
+		}
+	}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		defer sink.Close()
+		scanner := bufio.NewScanner(stdout)
+		announced := false
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if _, err := sink.Write(append(append([]byte{}, line...), '\n')); err != nil {
+				fail(fmt.Errorf("record QA event: %w", err))
+				return
+			}
+			var event qaEvent
+			if err := json.Unmarshal(line, &event); err != nil {
+				fail(fmt.Errorf("decode QA event: %w", err))
+				continue
+			}
+			if event.Event == "ready" && !announced {
+				announced = true
+				ready <- event.BaseURL
+			}
+		}
+		if !announced {
+			fail(scanner.Err())
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		<-copied
+		done <- qa.Wait()
+	}()
+	t.Cleanup(func() {
+		_ = qa.Process.Signal(os.Interrupt)
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			_ = qa.Process.Kill()
+			<-done
+		}
+	})
+
+	select {
+	case baseURL := <-ready:
+		return baseURL, events, diagnostics
+	case err := <-readErr:
+		if err == nil {
+			err = fmt.Errorf("QA exited before reporting ready")
+		}
+		t.Fatalf("start e2e/tools/qa: %v\n%s", err, diagnostics.String())
+	case <-time.After(45 * time.Second):
+		t.Fatalf("e2e/tools/qa did not report ready\n%s", diagnostics.String())
+	}
+	return "", "", nil
+}
+
+func withEnv(env []string, name, value string) []string {
+	prefix := name + "="
+	without := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			without = append(without, entry)
+		}
+	}
+	return append(without, prefix+value)
+}
