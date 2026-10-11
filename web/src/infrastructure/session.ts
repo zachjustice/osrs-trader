@@ -1,0 +1,214 @@
+import { QueryClient, queryOptions } from '@tanstack/react-query'
+import type { z } from 'zod'
+import { ApiError, HttpClient, retryRead, browserFetch } from './http'
+import type { Lease } from './http'
+import {
+  authorizationSchema,
+  identitySchema,
+  loginSchema,
+  noContentSchema,
+} from './schemas'
+import type { User } from './schemas'
+
+export type SessionSnapshot = {
+  generation: number
+  status: 'unknown' | 'anonymous' | 'pending' | 'verified'
+  user: User | null
+}
+export type Credentials = { email: string; password: string }
+export class Session {
+  readonly queryClient: QueryClient
+  private readonly http: HttpClient
+  private state: SessionSnapshot = {
+    generation: 0,
+    status: 'unknown',
+    user: null,
+  }
+  private controller = new AbortController()
+  private readonly listeners = new Set<() => void>()
+  private identityReceivedAt = 0
+  private resolving: Promise<User | null> | null = null
+  private signingOut: Promise<void> = Promise.resolve()
+  constructor(fetcher: typeof fetch) {
+    this.queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          staleTime: 30_000,
+          gcTime: 5 * 60_000,
+          retry: retryRead,
+          retryDelay: (attempt) => Math.min(500 * 2 ** attempt, 2000),
+          refetchOnMount: 'always',
+          refetchOnWindowFocus: true,
+          refetchOnReconnect: true,
+          networkMode: 'always',
+        },
+        mutations: { retry: false, networkMode: 'always', gcTime: 0 },
+      },
+    })
+    this.http = new HttpClient(
+      fetcher,
+      (lease) => this.isCurrent(lease),
+      () => this.retire('anonymous'),
+    )
+  }
+  getSnapshot = () => this.state
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+  capture(): Lease {
+    return { generation: this.state.generation, signal: this.controller.signal }
+  }
+  isCurrent(lease: Lease) {
+    return lease.generation === this.state.generation && !lease.signal.aborted
+  }
+  private publish(state: SessionSnapshot) {
+    this.state = state
+    for (const listener of this.listeners) listener()
+  }
+  // Retirement precedes notification: requests and both caches lose their
+  // Account before subscribers can mount the next Account's UI.
+  retire(status: SessionSnapshot['status'] = 'unknown') {
+    this.controller.abort()
+    this.controller = new AbortController()
+    this.resolving = null
+    this.queryClient.clear()
+    this.publish({ generation: this.state.generation + 1, status, user: null })
+  }
+  identityIsStale() {
+    return Date.now() - this.identityReceivedAt >= 30_000
+  }
+  resolveIdentity(): Promise<User | null> {
+    if (this.resolving) return this.resolving
+    const lease = this.capture()
+    const generation = lease.generation
+    const resolving = this.queryClient
+      .fetchQuery({
+        queryKey: ['identity', generation],
+        staleTime: 0,
+        queryFn: async ({ signal }) => {
+          try {
+            return (
+              await this.http.request(
+                '/api/me',
+                identitySchema,
+                this.captureGeneration(generation),
+                { signal },
+              )
+            ).user
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) return null
+            throw error
+          }
+        },
+      })
+      .then((user) => {
+        this.http.assertCurrent(lease)
+        const status = user
+          ? user.status === 'active' && user.email_verified
+            ? 'verified'
+            : 'pending'
+          : 'anonymous'
+        if (
+          user?.user_id !== this.state.user?.user_id ||
+          status !== this.state.status
+        )
+          this.retire(status)
+        this.identityReceivedAt = Date.now()
+        this.publish({ ...this.state, status, user })
+        return user
+      })
+      .catch((error: unknown) => {
+        this.http.assertCurrent(lease)
+        throw error
+      })
+    this.resolving = resolving
+    const clear = () => {
+      if (this.resolving === resolving) this.resolving = null
+    }
+    resolving.then(clear, clear)
+    return resolving
+  }
+  async signIn(credentials: Credentials, signal?: AbortSignal) {
+    const started = this.capture()
+    await this.signingOut
+    this.http.assertCurrent(started, signal)
+    this.retire('anonymous')
+    const lease = this.capture()
+    await this.http.request('/api/auth/login', loginSchema, lease, {
+      method: 'POST',
+      body: credentials,
+      signal,
+    })
+    this.http.assertCurrent(lease, signal)
+    this.retire()
+    // A login body is not proof of the browser's current identity.
+    const user = await this.resolveIdentity()
+    if (signal?.aborted) throw new ApiError('cancelled')
+    return user
+  }
+  signOut(): Promise<void> {
+    this.retire('anonymous')
+    const lease = this.capture()
+    const request = this.http.request(
+      '/api/auth/logout',
+      noContentSchema,
+      lease,
+      { method: 'POST' },
+    )
+    this.signingOut = request.then(
+      () => {},
+      () => {},
+    )
+    return request
+  }
+  read<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    lease = this.capture(),
+    signal?: AbortSignal,
+  ) {
+    if (!this.state.user) return Promise.reject(new ApiError('unauthorized'))
+    return this.http.request(path, schema, lease, { personal: true, signal })
+  }
+  private captureGeneration(generation: number) {
+    if (this.state.generation !== generation) throw new ApiError('cancelled')
+    return this.capture()
+  }
+  authorizationOptions(handle: string) {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'authorization', handle],
+      queryFn: async ({ signal }) => {
+        const lease = this.captureGeneration(generation)
+        const preview = await this.read(
+          '/api/auth/authorize/preview?request_id=' +
+            encodeURIComponent(handle),
+          authorizationSchema,
+          lease,
+          signal,
+        )
+        const csrf = await this.http.token(lease, false, signal)
+        this.http.assertCurrent(lease, signal)
+        return { preview, csrf }
+      },
+      staleTime: 0,
+    })
+  }
+}
+export function createSession(options: { fetcher?: typeof fetch } = {}) {
+  return new Session(options.fetcher ?? browserFetch())
+}
+
+export type AccountSession = Pick<
+  Session,
+  | 'getSnapshot'
+  | 'capture'
+  | 'isCurrent'
+  | 'subscribe'
+  | 'signIn'
+  | 'signOut'
+  | 'authorizationOptions'
+>

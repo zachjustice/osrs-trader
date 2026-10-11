@@ -71,7 +71,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/assets/shell.js"} {
+	for _, path := range []string{"/", "/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
@@ -82,7 +82,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/", "/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/authorize"} {
+	for _, path := range []string{"/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -376,7 +376,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
-		"GET /{$}":                              PolicyBrowserPage,
+		"GET /{$}":                              PolicyPublic,
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
 		"GET /account/devices":                  PolicyBrowserPage,

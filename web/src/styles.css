@@ -1,0 +1,223 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-canvas: #1b2230;
+  --color-panel: #252e3d;
+  --color-ink: #f2eddf;
+  --color-muted: #b2bac7;
+  --color-line: #424a57;
+  --color-control: #7a8394;
+  --color-gold: #f2bb73;
+  --color-teal: #91cfc9;
+  --color-danger: #ffb4ad;
+  --color-on-accent: #1b2230;
+  --font-body: 'DM Sans', sans-serif;
+  --font-display: 'Space Grotesk', sans-serif;
+  --radius-control: 0.3rem;
+  --radius-panel: 0.5rem;
+  --spacing-touch: 2.75rem;
+  --spacing-page: 2rem;
+  --container-content: 75rem;
+  --container-form: 30rem;
+  --default-transition-duration: 140ms;
+}
+@font-face {
+  font-family: 'DM Sans';
+  src: url('/assets/dm-sans-latin.ttf') format('truetype');
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('/assets/space-grotesk-latin.ttf') format('truetype');
+  font-weight: 400 700;
+  font-display: swap;
+}
+@layer base {
+  html {
+    @apply bg-canvas text-ink font-body;
+    color-scheme: dark;
+  }
+  body {
+    margin: 0;
+    min-width: 0;
+  }
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  h1,
+  h2 {
+    @apply font-display font-medium;
+    text-wrap: balance;
+  }
+  h1 {
+    @apply text-4xl tracking-tight;
+    margin-block: 0.5rem 1rem;
+  }
+  h2 {
+    @apply text-xl;
+  }
+  p {
+    line-height: 1.6;
+  }
+  a {
+    @apply text-gold underline underline-offset-4;
+  }
+  button,
+  input,
+  select {
+    font: inherit;
+  }
+  button,
+  a,
+  input,
+  select {
+    touch-action: manipulation;
+  }
+  button {
+    cursor: pointer;
+  }
+  :focus-visible {
+    @apply outline-2 outline-gold outline-offset-4;
+  }
+  :disabled {
+    cursor: default;
+  }
+  ::selection {
+    @apply bg-gold text-on-accent;
+  }
+}
+@layer components {
+  .site-shell {
+    @apply min-h-dvh flex flex-col;
+  }
+  .site-header {
+    @apply flex flex-wrap items-center justify-between gap-4 border-b border-line py-5 mx-auto w-full max-w-content px-6 md:px-10;
+  }
+  .brand {
+    @apply font-display text-3xl font-bold tracking-tight no-underline text-ink inline-flex items-center gap-2;
+  }
+  .brand-mark {
+    @apply text-gold text-4xl;
+  }
+  .brand-caption {
+    @apply hidden sm:inline text-muted font-body text-xs font-normal tracking-widest ml-4;
+  }
+  .site-nav {
+    @apply flex flex-wrap items-center gap-3 sm:gap-6 text-sm;
+  }
+  .site-nav a {
+    @apply no-underline py-3;
+  }
+  .site-nav a[aria-current='page'] {
+    @apply underline underline-offset-8;
+  }
+  .site-main {
+    @apply w-full max-w-content mx-auto px-6 md:px-10 py-10 md:py-16 flex-1;
+  }
+  .site-main:focus {
+    outline: none;
+  }
+  .site-footer {
+    @apply max-w-content w-full mx-auto border-t border-line px-6 md:px-10 py-6 text-muted text-xs flex flex-wrap gap-3;
+  }
+  .page {
+    @apply max-w-form mx-auto;
+    overflow-wrap: anywhere;
+  }
+  .eyebrow {
+    @apply text-xs font-semibold tracking-widest text-muted;
+  }
+  .page-intro {
+    @apply text-muted mb-8;
+  }
+  .form-panel {
+    @apply rounded-panel bg-panel border border-line p-6 sm:p-8 flex flex-col gap-5;
+  }
+  .field {
+    @apply flex flex-col gap-2;
+  }
+  .field label {
+    @apply text-sm font-medium;
+  }
+  .field input {
+    @apply w-full min-w-0 rounded-control border border-control bg-canvas text-ink px-3 py-3 min-h-touch;
+  }
+  .field input[aria-invalid='true'] {
+    @apply border-danger;
+  }
+  .field input:read-only {
+    @apply text-muted;
+  }
+  .field-help {
+    @apply text-xs text-muted m-0;
+  }
+  .field-error {
+    @apply text-sm text-danger m-0;
+  }
+  .button {
+    @apply inline-flex items-center justify-center min-h-touch rounded-control border px-5 py-3 text-sm font-bold no-underline transition-colors;
+  }
+  .button-primary {
+    @apply bg-gold text-on-accent border-gold;
+  }
+  .button-primary:hover:enabled {
+    @apply bg-ink border-ink;
+  }
+  .button-secondary {
+    @apply bg-transparent text-ink border-control;
+  }
+  .button-secondary:hover:enabled {
+    @apply bg-panel border-muted;
+  }
+  .button:disabled {
+    @apply opacity-60;
+  }
+  .notice {
+    @apply rounded-control border border-teal p-4 text-sm text-ink bg-canvas;
+  }
+  .notice-error {
+    @apply border-danger text-danger;
+  }
+  .form-aside {
+    @apply m-0 text-sm;
+  }
+  .form-followup {
+    @apply text-sm mt-6 text-muted;
+  }
+  .page-actions {
+    @apply flex flex-wrap gap-3 mt-6;
+  }
+  .placeholder {
+    @apply mt-8 border-t border-line pt-6 text-muted;
+  }
+  .decision-list {
+    @apply grid gap-4 my-6;
+  }
+  .decision-list dt {
+    @apply text-muted text-xs;
+  }
+  .decision-list dd {
+    @apply text-sm m-0 mt-1;
+  }
+  .skip-link {
+    @apply sr-only;
+  }
+  .skip-link:focus {
+    @apply not-sr-only fixed top-3 left-3 z-50 bg-gold text-on-accent px-4 py-3;
+  }
+  .numeric {
+    font-variant-numeric: tabular-nums;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

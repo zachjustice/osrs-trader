@@ -1,0 +1,29 @@
+import { z } from 'zod'
+import session from './fixtures/session-responses.json' with { type: 'json' }
+import authorization from './fixtures/authorize-responses.json' with { type: 'json' }
+import isolation from './fixtures/isolation-responses.json' with { type: 'json' }
+
+const fixture = z.object({
+  status: z.number().int(),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.unknown(),
+})
+const recorded = z.record(z.string(), fixture)
+export const sessionFixtures = recorded.parse(session)
+export const authorizationFixtures = recorded.parse(authorization)
+export const isolationFixtures = recorded.parse(isolation)
+export type Fixture = z.infer<typeof fixture>
+export function getFixture(
+  fixtures: Record<string, Fixture>,
+  name: string,
+): Fixture {
+  const value = fixtures[name]
+  if (!value) throw new Error('Missing server-produced fixture: ' + name)
+  return value
+}
+export function response(value: Fixture) {
+  return new Response(value.body === null ? null : JSON.stringify(value.body), {
+    status: value.status,
+    headers: { 'Content-Type': 'application/json', ...value.headers },
+  })
+}
