@@ -34,6 +34,13 @@ ESLint enforces these directions.
 - `HttpClient` is the only network boundary. Cookies are same-origin; it owns
   CSRF and the one retry following an explicit CSRF rejection. Pages never
   receive Plugin bearer credentials or arbitrary authentication headers.
+  The one other request, `sendClientError` beside it, posts failure reports
+  without credentials.
+- `infrastructure/reporting.ts` is the only path to hosted error reporting.
+  Its grammar (kind, error type, route definition, asset frames) is closed on
+  the server too; never add messages, URLs, identifiers or state, and never
+  install a provider SDK (ADR 0014). `main.tsx` connects it to both React
+  roots' error callbacks and the document's error events.
 - Query owns server data. Route loading coordinates Query and returns no
   personal records to the router cache. Personal query keys include the Account
   generation; capture its lease, consume Query's cancellation signal and check

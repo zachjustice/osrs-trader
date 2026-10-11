@@ -220,6 +220,12 @@ export function createAppRouter(
   })
 }
 export type AppRouter = ReturnType<typeof createAppRouter>
+// Failure reports name the matched route definition, never the location:
+// paths and search state can carry handles and History inputs.
+export function reportedRoute(router: AppRouter) {
+  const id = router.state.matches.at(-1)?.routeId
+  return id && id !== '__root__' ? id : 'unmatched'
+}
 declare module '@tanstack/react-router' {
   interface Register {
     router: AppRouter

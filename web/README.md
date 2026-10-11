@@ -37,7 +37,12 @@ The Go server and Vite apply the same policy. Outgoing authorization navigation
 sets no-referrer before leaving so the next document receives no handle.
 The authorization callback response also uses no-referrer.
 
-## Pre-launch
+## Error reporting
 
-Hosted browser error reporting is tracked in [#282](https://github.com/zachjustice/osrs-trader/issues/282).
-The current recovery boundary displays safe copy and supports retry/reload.
+Rendering failures and unhandled errors and rejections are reported through
+`src/infrastructure/reporting.ts` to the server's `/api/client-errors` relay,
+which forwards them to Sentry ([ADR 0014](../docs/adr/0014-relay-browser-failures-to-sentry-eu.md)).
+A report is only the failure kind, a known error type, the matched route
+definition and frames in this origin's bundles. The build emits hidden source
+maps for upload; operator setup and verification are in
+[`docs/browser-error-reporting.md`](../docs/browser-error-reporting.md).
