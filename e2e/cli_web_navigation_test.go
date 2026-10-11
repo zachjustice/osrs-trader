@@ -93,6 +93,12 @@ func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
 		t.Fatalf("GET %s = %d: %s", asset[1], assetResp.StatusCode, body)
 	}
 
+	// Home's example opportunities draw their item icons from the public asset tree.
+	iconResp := mustGet(t, proc, "/assets/items/death-rune.png")
+	if body := readAndClose(t, iconResp); iconResp.StatusCode != http.StatusOK || iconResp.Header.Get("Content-Type") != "image/png" {
+		t.Errorf("GET item icon = %d %q: %.80s", iconResp.StatusCode, iconResp.Header.Get("Content-Type"), body)
+	}
+
 	if home := mustGet(t, proc, "/"); home.StatusCode != http.StatusOK {
 		t.Fatalf("anonymous Home = %d: %s", home.StatusCode, readAndClose(t, home))
 	} else {

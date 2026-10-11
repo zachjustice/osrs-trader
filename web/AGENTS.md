@@ -81,6 +81,12 @@ need a concrete external synchronization requirement, lifecycle coverage and
 an explicit lint allowlist change. A hooks-directory exemption or a wrapper
 around an effect defeats this boundary.
 
+Timed UI uses the CSS animation as the clock. Home's opportunity rotation
+advances on the progress bar's `animationend`; each pause cause only pauses the
+animation, and reduced motion renders no clock because the global reduced-motion
+rule would otherwise end it instantly. Hash anchors rely on the browser's scroll:
+`BrowserLifecycle` resets scroll only when the path changes.
+
 Handle rejected promises explicitly. `void promise` is insufficient. An event
 handler must present a safe failure or intentionally handle cancellation.
 Type/lint directives and unchecked casts are rejected.

@@ -20,7 +20,7 @@ test('holds submissions without allowing duplicate credentials or storing them',
   await signIn(page)
   await expect(page.getByRole('button', { name: 'Signing in…' })).toBeDisabled()
   await page.getByLabel('Password', { exact: true }).press('Enter')
-  expect(posts).toBe(1)
+  await expect.poll(() => posts).toBe(1)
   const storage = await page.evaluate(() => {
     const state: unknown = history.state
     return JSON.stringify({
