@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One command to make a fresh checkout able to run the whole e2e suite and
-# tools/qa: the compiled flip binary and the built page shells. Safe to re-run.
+# tools/qa: the compiled flip binary, built page shells, and Playwright's
+# Chromium browser. Safe to re-run.
 #
 #   e2e/setup.sh
 #   cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./... -count=1
@@ -15,6 +16,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 cd "$root/web"
 [ -d node_modules ] || npm ci
+npx playwright install chromium
 npm run build
 
-echo "ready: $root/bin/flip and $root/web/dist"
+echo "ready: $root/bin/flip, $root/web/dist, and Playwright Chromium"

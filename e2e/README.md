@@ -19,8 +19,9 @@ deployment layout that points its page-shell asset lookup at `web/dist`.
 
 ## Running
 
-On a fresh checkout, build what the suite and `tools/qa` need (the `flip`
-binary, `web/node_modules` and the page shells) with one command:
+On a fresh checkout, prepare what the suite and `tools/qa` need (the `flip`
+binary, `web/node_modules`, Playwright's Chromium browser, and the page shells)
+with one command:
 
 ```sh
 e2e/setup.sh                                          # idempotent
@@ -33,6 +34,9 @@ cd e2e
 go test ./... -count=1                              # full suite, no test cache
 go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
 ```
+
+The Home browser journey drives `tools/qa`'s compiled HTTPS deployment with
+Chromium.
 
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run

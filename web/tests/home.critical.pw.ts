@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright'
 import type { Locator, Page } from '@playwright/test'
 import { test, expect, mockAccount } from './browser'
+import { plottedPoint } from './chart-point'
 
 const spotlight = (page: Page) =>
   page.getByRole('article', { name: 'Example flip opportunities' })
@@ -12,20 +13,6 @@ const clockState = (page: Page) =>
     .evaluate((node) => node.getAnimations().map((a) => a.playState))
 const itemName = (page: Page) =>
   spotlight(page).getByRole('heading', { level: 2 })
-
-async function plottedPoint(page: Page, x: number, y: number) {
-  return page.locator('.chart-slider svg').evaluate(
-    (svg, point) => {
-      if (!(svg instanceof SVGSVGElement))
-        throw new Error('chart is not an SVG element')
-      const transform = svg.getScreenCTM()
-      if (!transform) throw new Error('chart has no screen transform')
-      const at = new DOMPoint(point.x, point.y).matrixTransform(transform)
-      return { x: at.x, y: at.y }
-    },
-    { x, y },
-  )
-}
 
 async function figure(card: Locator, label: string) {
   return (

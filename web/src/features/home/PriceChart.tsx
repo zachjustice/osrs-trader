@@ -91,6 +91,14 @@ export function PriceChart({ item }: { item: Opportunity }) {
           aria-describedby={descriptionId}
           aria-valuetext={`${label}: buy ${formatGp(buy)} gp, sell ${formatGp(sell)} gp`}
           onChange={(event) => setHour(Number(event.currentTarget.value))}
+          onKeyDown={(event) => {
+            // Mobile Safari does not consistently take a range to its endpoint
+            // for Home and End, even with a hardware keyboard.
+            if (event.key === 'Home' || event.key === 'End') {
+              event.preventDefault()
+              setHour(event.key === 'Home' ? 0 : HISTORY_HOURS)
+            }
+          }}
           onPointerDown={beginInspection}
           onPointerMove={inspect}
           onPointerUp={inspect}
