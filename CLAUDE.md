@@ -67,7 +67,9 @@ and members 8 slots.
 
 ## Workflow
 
-Issues: GitHub, see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and [`triage-labels.md`](docs/agents/triage-labels.md).
+Before creating or splitting tickets, changing dependencies, or selecting work,
+read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) for GitHub native
+relationships and scheduling. Labels: [`triage-labels.md`](docs/agents/triage-labels.md).
 Branch naming convention: `ticket/<issue-number>` if there's a github issue or `<feature|bug>/<descriptive-name>`
 PR template: .github/pull_request_template.md
 
