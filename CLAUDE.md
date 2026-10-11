@@ -67,10 +67,12 @@ and members 8 slots.
 
 ## Workflow
 
-Before creating or splitting tickets, changing dependencies, or selecting work,
-read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) for GitHub native
-relationships and scheduling. Labels: [`triage-labels.md`](docs/agents/triage-labels.md).
-Branch naming convention: `ticket/<issue-number>` if there's a github issue or `<feature|bug>/<descriptive-name>`
-PR template: .github/pull_request_template.md
+- Issues: before creating or updating tickets read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)
+  or GitHub native relationships and scheduling.
+- Labels: [`triage-labels.md`](docs/agents/triage-labels.md).
+- Branch naming convention: `ticket/<issue-number>` if there's a github issue or `<feature|bug>/<descriptive-name>` otherwise
+- PR template: .github/pull_request_template.md
+- Ticket automation: The script `ticket-afk.sh` will use native github dependency edges and parent relationships to determine
+  the order of tickets to work. If those are not set correctly, the script will break and features will be missed or wrong.
 
 Branch protection on main is applied by hand, requires status checks, and requires no approvals because every PR shares one author.

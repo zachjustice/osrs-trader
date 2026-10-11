@@ -34,18 +34,12 @@ Create a GitHub issue.
 Run `gh issue view <number> --comments`. Read its native parent, children, and
 blockers using the relationship commands below when assessing scope or readiness.
 
-## Native relationships and scheduling
+## Github native relationships
 
 GitHub sub-issues define parent membership. Native dependency edges define
-prerequisites, including closed prerequisites. Bodies hold specifications,
-explanatory links, and model/effort annotations. Relationship metadata belongs
-in GitHub; body text and task lists do not select or unblock tickets.
+prerequisites, including closed prerequisites.
 
-Use the REST API for relationships. Endpoint paths take issue **numbers**;
-relationship fields take numeric database **IDs**, obtained from `.id`
-(not `.number` or `.node_id`). These examples use shell variables
-`repo`, `parent`, `child`, and `blocker`:
-
+Use the REST API for relationships:
 ```sh
 repo=zachjustice/osrs-trader
 child_id=$(gh api "repos/$repo/issues/$child" --jq .id)
@@ -65,29 +59,6 @@ previous_id=$(gh api "repos/$repo/issues/$previous" --jq .id)
 gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
   -F sub_issue_id="$child_id" -F after_id="$previous_id"
 ```
-
-An absent parent returns HTTP 404. Distinguish that response from authentication,
-permission, and network failures. Stop on a conflicting parent; leave
-`replace_parent` unset. Re-read relationships after writes and before removing
-obsolete metadata. Preserve specification links and explanatory prose. Retry
-transient failures with a bound, preserve the failing exit status, and stop if
-retries are exhausted. An API failure is never an empty frontier.
-
-For scheduling, read the parent's paginated direct sub-issues in GitHub sibling
-order. Keep children in this repository that are open, labelled
-`ready-for-agent`, and either unassigned or assigned to the authenticated
-operator (`gh api user --jq .login`). Put operator-assigned tickets first,
-preserving sibling order within both groups. Exclude `ready-for-human` tickets
-and re-read current labels before selecting or resuming work.
-
-Read each candidate with `gh api repos/$repo/issues/$child`.
-`issue_dependencies_summary.blocked_by` counts open blockers; zero admits the
-ticket even when closed prerequisites remain linked. Require a present,
-nonnegative integer JSON number: missing, null, or invalid summaries are errors.
-First eligible unblocked child wins. Use the same membership and assignment
-rules when deciding whether an open `ticket/*` PR can resume. Dependencies are
-direct edges; add only the stated prerequisites, without inferred transitive
-edges.
 
 API reference: [sub-issues](https://docs.github.com/en/rest/issues/sub-issues)
 and [issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies).
