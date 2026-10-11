@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { AccountSession } from '../../infrastructure/session'
 import { safeMessage } from '../../infrastructure/api'
-import { forgetAuthorization } from '../../infrastructure/navigation'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
@@ -102,7 +101,6 @@ function Decision({
             key={decision}
             method="post"
             action={'/api/auth/authorize/' + decision}
-            onSubmit={() => forgetAuthorization(handle)}
           >
             <input type="hidden" name="request_id" value={handle} />
             <input type="hidden" name="gorilla.csrf.Token" value={csrf ?? ''} />

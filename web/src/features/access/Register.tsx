@@ -16,6 +16,10 @@ import {
 const registrationSchema = z.object({
   display_name: z
     .string()
+    .refine(
+      (value) => !/\p{Cc}/u.test(value),
+      'Display name must not contain control characters.',
+    )
     .trim()
     .min(1, 'Enter a display name.')
     .refine(
@@ -127,7 +131,6 @@ export function Register({
           name="display_name"
           autoComplete="nickname"
           required
-          maxLength={80}
           value={displayName}
           onChange={(event) => setDisplayName(event.target.value)}
           error={errors.display_name}

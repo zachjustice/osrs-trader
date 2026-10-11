@@ -18,14 +18,14 @@ import { emailSchema, isUnusableLink, useSubmission } from './submission'
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const [token] = useState(() => emailedToken('/verify-email'))
-  const [state, setState] = useState<'ready' | 'unusable' | 'verified'>(
-    token ? 'ready' : 'unusable',
-  )
+  const [state, setState] = useState<
+    'ready' | 'unusable' | 'verified-self' | 'verified-other'
+  >(token ? 'ready' : 'unusable')
   const [authorization] = useState(pendingAuthorization)
   const { formRef, pending, failure, attempt, submit } = useSubmission()
   const connecting = authorization !== null
-  if (state === 'verified') {
-    const next = continuation(identity.user !== null, authorization)
+  if (state === 'verified-self' || state === 'verified-other') {
+    const next = continuation(state === 'verified-self', authorization)
     return (
       <Page title="Email verified" eyebrow="ACCOUNT VERIFICATION">
         <Notice tone="success" focusOnMount>
@@ -61,9 +61,14 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
               if (!token) return
               submit(async (signal) => {
                 try {
-                  await session.verifyEmail(token, signal)
+                  const verifiedCurrentAccount = await session.verifyEmail(
+                    token,
+                    signal,
+                  )
                   spendEmailedToken()
-                  setState('verified')
+                  setState(
+                    verifiedCurrentAccount ? 'verified-self' : 'verified-other',
+                  )
                 } catch (error) {
                   if (isUnusableLink(error)) {
                     spendEmailedToken()
@@ -92,14 +97,7 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
             : 'Open the verification link from your email in this browser. Links expire after 24 hours.'}
         </Notice>
       )}
-      {state !== 'ready' && (
-        <ResendVerification
-          session={session}
-          email={
-            identity.status === 'pending' ? identity.user?.email : undefined
-          }
-        />
-      )}
+      {state !== 'ready' && <ResendVerification session={session} />}
       {!identity.user && (
         <p className="form-followup">
           Already verified?{' '}

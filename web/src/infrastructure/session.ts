@@ -10,7 +10,11 @@ import {
   noContentSchema,
 } from './schemas'
 import type { User } from './schemas'
-import { forgetAuthorization } from './navigation'
+import {
+  forgetAuthorization,
+  safeReturnPath,
+  signInDestination,
+} from './navigation'
 
 export type SessionSnapshot = {
   generation: number
@@ -220,8 +224,15 @@ export class Session {
   }
   // A signed-in pending Account becomes verified on its next identity read.
   async verifyEmail(token: string, signal?: AbortSignal) {
+    const pendingUserId =
+      this.state.status === 'pending' ? this.state.user?.user_id : undefined
     await this.act('/api/auth/email/verify', messageSchema, { token }, signal)
     if (this.state.user) await this.resolveIdentity().catch(() => null)
+    return (
+      !!pendingUserId &&
+      this.state.status === 'verified' &&
+      this.state.user?.user_id === pendingUserId
+    )
   }
   // Both redemptions revoke every Browser session and expire the presented
   // cookie, whichever Account this browser held.
@@ -290,6 +301,33 @@ export class Session {
   }
   authorizationToken() {
     return this.http.currentToken(this.capture())
+  }
+
+  async destinationAfterSignIn(returnTo: string | undefined) {
+    const destination = signInDestination(returnTo)
+    if (
+      this.state.status !== 'verified' ||
+      !destination.startsWith('/authorize?')
+    )
+      return destination
+    const handle = new URLSearchParams(
+      destination.slice('/authorize?'.length),
+    ).get('request_id')
+    if (!handle) return destination
+    try {
+      await this.queryClient.fetchQuery(this.authorizationOptions(handle))
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === 'authorization_unavailable'
+      ) {
+        const ordinary = safeReturnPath(returnTo)
+        return signInDestination(
+          ordinary?.startsWith('/authorize?') ? undefined : ordinary,
+        )
+      }
+    }
+    return destination
   }
 }
 export function createSession(options: { fetcher?: typeof fetch } = {}) {

@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { VerifyEmail } from './Verification'
 import { ConfirmEmailChange, ResetPassword } from './Recovery'
 import { createSession } from '../../infrastructure/session'
+import { identitySchema } from '../../infrastructure/schemas'
 import {
   rememberAuthorization,
   takeEmailedToken,
@@ -30,8 +31,24 @@ function server(answers: Record<string, Fixture>, identity = 'me_anonymous') {
     const path = typeof input === 'string' ? input : ''
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/me')
+    if (path === '/api/me') {
+      if (identity === 'me_pending_verified') {
+        const user = identitySchema.parse(
+          getFixture(sessionFixtures, 'me_pending').body,
+        ).user
+        return Promise.resolve(
+          response({
+            status: 200,
+            body: {
+              auth_kind: 'browser',
+              device_id: null,
+              user: { ...user, status: 'active', email_verified: true },
+            },
+          }),
+        )
+      }
       return Promise.resolve(response(getFixture(sessionFixtures, identity)))
+    }
     const answer = answers[path]
     if (!answer) throw new Error('Unexpected request ' + path)
     sent.push({
@@ -80,7 +97,7 @@ it('sends a signed-in Account straight back to the request it started', async ()
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  become('me')
+  become('me_pending_verified')
   await userEvent
     .setup()
     .click(screen.getByRole('button', { name: 'Verify email' }))
@@ -92,6 +109,57 @@ it('sends a signed-in Account straight back to the request it started', async ()
     ).getAttribute('href'),
   ).toBe('/authorize?request_id=opaque-274')
   expect(session.getSnapshot().status).toBe('verified')
+})
+
+it('sends a different signed-in Account through sign-in after redeeming a link', async () => {
+  rememberAuthorization('opaque-274')
+  open('/verify-email')
+  const { session } = server(
+    { '/api/auth/email/verify': getFixture(authorizationFixtures, 'verify') },
+    'me',
+  )
+  await session.resolveIdentity()
+  render(<VerifyEmail session={session} />)
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Verify email' }))
+  expect(
+    (
+      await screen.findByRole('link', { name: 'Continue to sign in' })
+    ).getAttribute('href'),
+  ).toBe('/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
+  expect(session.getSnapshot().status).toBe('verified')
+})
+
+it('requires an address to resend when a signed-in Account opens an unusable link', async () => {
+  open('/verify-email')
+  const { sent, session } = server(
+    {
+      '/api/auth/email/verify': getFixture(
+        recoveryFixtures,
+        'reset_invalid_action',
+      ),
+      '/api/auth/email/verification': getFixture(
+        resendFixtures,
+        'verification_resend',
+      ),
+    },
+    'me_pending',
+  )
+  await session.resolveIdentity()
+  render(<VerifyEmail session={session} />)
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Verify email' }))
+  await screen.findByRole('alert')
+  expect(screen.getByLabelText('Email address')).toBeTruthy()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Send a new verification link' }))
+  expect(sent).toHaveLength(1)
+  expect(screen.getAllByRole('alert').at(-1)?.textContent).toContain(
+    'Enter a valid email address.',
+  )
 })
 
 it('explains an unusable verification link and offers the generic resend', async () => {

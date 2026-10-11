@@ -103,3 +103,47 @@ it('keeps the form and clears only the password when the server refuses', async 
   )
   expect(screen.getByLabelText('Password')).toHaveProperty('value', '')
 })
+
+it.each(['\tNew Operator', 'New Operator\t', 'New\u007fOperator'])(
+  'identifies a control character in the raw display name %j',
+  async (name) => {
+    const { fetcher, session } = server()
+    render(
+      <Register session={session} returnTo={undefined} connecting={false} />,
+    )
+    fireEvent.change(screen.getByLabelText('Display name'), {
+      target: { value: name },
+    })
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Create Account' }))
+    expect(
+      screen.getByLabelText('Display name').getAttribute('aria-invalid'),
+    ).toBe('true')
+    expect(screen.getByRole('alert').textContent).toContain(
+      'control characters',
+    )
+    expect(fetcher).not.toHaveBeenCalled()
+  },
+)
+
+it('submits a display name with 41 non-BMP characters', async () => {
+  const { fetcher, session, release } = server()
+  const name = '😀'.repeat(41)
+  const user = userEvent.setup()
+  render(<Register session={session} returnTo={undefined} connecting={false} />)
+  const field = screen.getByLabelText('Display name')
+  expect(field.hasAttribute('maxlength')).toBe(false)
+  await user.type(field, name)
+  await user.type(screen.getByLabelText('Email address'), 'new@example.com')
+  await user.type(screen.getByLabelText('Password'), 'a password long enough')
+  await user.click(screen.getByRole('button', { name: 'Create Account' }))
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  const requestBody = fetcher.mock.calls[1]?.[1]?.body
+  if (typeof requestBody !== 'string')
+    throw new Error('Missing registration body')
+  const parsed: unknown = JSON.parse(requestBody)
+  expect(parsed).toMatchObject({ display_name: name })
+  release(response(getFixture(authorizationFixtures, 'register')))
+  await screen.findByRole('heading', { name: 'Check your email' })
+})

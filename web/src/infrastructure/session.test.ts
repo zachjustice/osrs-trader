@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createSession } from './session'
 import type { Session } from './session'
+import { pendingAuthorization, rememberAuthorization } from './navigation'
 import {
   getFixture,
   response,
@@ -208,6 +209,37 @@ it('keeps authorization CSRF outside Query data while supplying the current nati
   session.retire()
   expect(session.authorizationToken()).toBeNull()
 })
+
+it.each([
+  ['preview', '/authorize?request_id=opaque-281'],
+  ['preview_unavailable', '/history'],
+] as const)(
+  'checks a remembered Plugin request after sign-in when preview is %s',
+  async (preview, destination) => {
+    window.localStorage.clear()
+    rememberAuthorization('opaque-281')
+    const { session, fetcher } = server()
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/auth/login') return Promise.resolve(fixture('login'))
+      if (input === '/api/me') return Promise.resolve(fixture('me'))
+      if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+        return Promise.resolve(
+          response(getFixture(authorizationFixtures, preview)),
+        )
+      throw new Error('Unexpected request')
+    })
+    await session.signIn({
+      email: 'ledger@example.com',
+      password: 'a long enough password',
+    })
+    expect(await session.destinationAfterSignIn(undefined)).toBe(destination)
+    expect(pendingAuthorization()).toBe(
+      preview === 'preview' ? '/authorize?request_id=opaque-281' : null,
+    )
+    window.localStorage.clear()
+  },
+)
 
 it('re-resolves a pending Account after authorization eligibility changes', async () => {
   const { session, fetcher } = server()

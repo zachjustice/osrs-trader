@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { test, expect, mockAccount, signIn } from './browser'
+import { test, expect, fulfill, mockAccount, signIn } from './browser'
 import { redirectServer } from './redirect-server'
 import { authorizationFixtures, getFixture } from './fixtures'
 
@@ -106,6 +106,77 @@ test('server return to an Account page survives sign-in', async ({ page }) => {
   await expect(page).toHaveURL(/\/account\/sessions$/)
   await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
 })
+
+for (const { decision, accepted } of [
+  { decision: 'approve', accepted: false },
+  { decision: 'deny', accepted: true },
+] as const) {
+  test(`a ${accepted ? 'successful' : 'failed'} native ${decision} decision chooses the next sign-in destination`, async ({
+    page,
+  }) => {
+    await mockAccount(page, 'verified')
+    let decided = false
+    await page.route('**/api/auth/authorize/preview?*', (route) =>
+      fulfill(
+        route,
+        getFixture(
+          authorizationFixtures,
+          decided ? 'preview_unavailable' : 'preview',
+        ),
+      ),
+    )
+    await page.route('**/api/auth/authorize/' + decision, async (route) => {
+      if (accepted) {
+        decided = true
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/plain',
+          body: 'Decision accepted',
+        })
+      } else {
+        await route.fulfill({
+          status: 503,
+          contentType: 'text/plain',
+          body: 'Decision failed',
+        })
+      }
+    })
+    await page.goto('/authorize?request_id=opaque-281')
+    await expect(
+      page.getByRole('button', {
+        name: accepted ? 'Deny connection' : 'Approve connection',
+      }),
+    ).toBeEnabled()
+    await page
+      .getByRole('button', {
+        name: accepted ? 'Deny connection' : 'Approve connection',
+      })
+      .click()
+    await expect(
+      page.getByText(accepted ? 'Decision accepted' : 'Decision failed'),
+    ).toBeVisible()
+    await page.goto('/login')
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('flip.authorizationRequests'),
+      ),
+    ).toContain('opaque-281')
+    await signIn(page)
+    if (accepted) {
+      await expect(page).toHaveURL(/\/history$/)
+      expect(
+        await page.evaluate(() =>
+          localStorage.getItem('flip.authorizationRequests'),
+        ),
+      ).not.toContain('opaque-281')
+    } else {
+      await expect(page).toHaveURL(/\/authorize\?request_id=opaque-281$/)
+      await expect(
+        page.getByRole('heading', { name: 'Connect RuneLite' }),
+      ).toBeVisible()
+    }
+  })
+}
 
 for (const { decision, pending, newTab } of [
   { decision: 'approve', pending: false, newTab: false },

@@ -245,3 +245,33 @@ it('drops an unsafe return from registration and recovery links', async () => {
       .getAttribute('href'),
   ).toBe('/login')
 })
+
+it.each(['/login', '/register'] as const)(
+  'updates RuneLite instructions when only %s search changes',
+  async (path) => {
+    window.localStorage.clear()
+    const router = await renderAt(
+      path + '?return_to=%2Fhistory',
+      'me_anonymous',
+    )
+    expect(
+      screen.getByText(
+        path === '/register' ? 'NEW ACCOUNT' : 'YOUR FLIP ACCOUNT',
+        { exact: true },
+      ),
+    ).toBeTruthy()
+    await act(() =>
+      router.navigate({
+        to: path,
+        search: { return_to: '/authorize?request_id=opaque-274' },
+      }),
+    )
+    expect(screen.getByText('CONNECT RUNELITE', { exact: true })).toBeTruthy()
+    window.localStorage.clear()
+    await act(() =>
+      router.navigate({ to: path, search: { return_to: '/history' } }),
+    )
+    expect(screen.queryByText('CONNECT RUNELITE', { exact: true })).toBeNull()
+    window.localStorage.clear()
+  },
+)

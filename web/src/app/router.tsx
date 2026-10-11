@@ -7,7 +7,6 @@ import {
 } from '@tanstack/react-router'
 import type { RouterHistory } from '@tanstack/react-router'
 import type { Session } from '../infrastructure/session'
-import { useState } from 'react'
 import {
   authorizationHandle,
   crossesAuthorizationBoundary,
@@ -87,16 +86,14 @@ export function createAppRouter(
       const { return_to: returnTo } = login.useSearch()
       const { session: current, loadDocument } = login.useRouteContext()
       const router = useRouter()
-      const [connecting] = useState(() =>
-        signInDestination(returnTo).startsWith('/authorize?'),
-      )
+      const connecting = signInDestination(returnTo).startsWith('/authorize?')
       return (
         <SignIn
           session={current}
           returnContext={returnSearch(returnTo)}
           connecting={connecting}
           onSignedIn={async () => {
-            const destination = signInDestination(returnTo)
+            const destination = await current.destinationAfterSignIn(returnTo)
             if (crossesAuthorizationBoundary('/login', destination)) {
               loadDocument(destination)
               return
@@ -174,9 +171,8 @@ export function createAppRouter(
     beforeLoad: ({ search }) => rememberReturn(search.return_to),
     component: function RegisterRoute() {
       const { return_to: destination } = register.useSearch()
-      const [connecting] = useState(() =>
-        signInDestination(destination).startsWith('/authorize?'),
-      )
+      const connecting =
+        signInDestination(destination).startsWith('/authorize?')
       return (
         <Register
           session={useSession()}
