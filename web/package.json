@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "prototype": "CHOKIDAR_USEPOLLING=true vite --mode prototype --host 127.0.0.1",
     "dev": "vite",
     "build": "vite build",
     "check": "npm run lint && npm test && npm run build",
