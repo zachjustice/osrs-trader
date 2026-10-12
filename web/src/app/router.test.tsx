@@ -1,11 +1,13 @@
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
 import { SessionProvider } from './runtime'
 import { createSession } from '../infrastructure/session'
 import {
+  accountSessionsFixtures,
   getFixture,
   preferencesFixtures,
   response,
@@ -306,6 +308,65 @@ it.each([
     expect(disclosure.getAttribute('open')).toBe('')
   },
 )
+
+it('opens only the anchored access disclosure when moving between old bookmarks and Account', async () => {
+  const user = userEvent.setup()
+  const session = createSession({
+    fetcher: (input) => {
+      const fixture =
+        input === '/api/preferences'
+          ? getFixture(preferencesFixtures, 'preferences')
+          : input === '/api/sessions'
+            ? getFixture(accountSessionsFixtures, 'sessions')
+            : input === '/api/devices'
+              ? getFixture(accountSessionsFixtures, 'devices')
+              : getFixture(sessionFixtures, 'me')
+      return Promise.resolve(response(fixture))
+    },
+  })
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({ initialEntries: ['/account'] }),
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { name: 'Account' })
+  const sessions = document.querySelector('#sessions details')
+  const devices = document.querySelector('#devices details')
+  if (!sessions || !devices) throw new Error('Missing access disclosures.')
+  expect(sessions.hasAttribute('open')).toBe(false)
+  expect(devices.hasAttribute('open')).toBe(false)
+
+  await act(() => router.navigate({ to: '/account/sessions' }))
+  await screen.findByText('This browser')
+  expect(sessions.hasAttribute('open')).toBe(true)
+  expect(devices.hasAttribute('open')).toBe(false)
+
+  await act(() => router.navigate({ to: '/account/devices' }))
+  await screen.findByRole('heading', {
+    name: 'Laptop <img src=x onerror=alert(1)>',
+  })
+  expect(sessions.hasAttribute('open')).toBe(false)
+  expect(devices.hasAttribute('open')).toBe(true)
+
+  await act(() => router.navigate({ to: '/account' }))
+  expect(sessions.hasAttribute('open')).toBe(false)
+  expect(devices.hasAttribute('open')).toBe(false)
+
+  await user.click(
+    screen.getByText('Browser sessions', { selector: 'summary' }),
+  )
+  expect(sessions.hasAttribute('open')).toBe(true)
+  await act(() => router.navigate({ to: '/account/devices' }))
+  expect(sessions.hasAttribute('open')).toBe(true)
+  await act(() => router.navigate({ to: '/account' }))
+  expect(sessions.hasAttribute('open')).toBe(true)
+  expect(devices.hasAttribute('open')).toBe(false)
+})
 
 it('keeps a Plugin request named by sign-in across registration', async () => {
   window.localStorage.clear()

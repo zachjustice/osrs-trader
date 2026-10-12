@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { Account } from './Account'
 import { SessionProvider } from '../../app/runtime'
 import { createSession } from '../../infrastructure/session'
@@ -19,6 +19,8 @@ function inputValue(element: HTMLElement) {
     throw new Error('Expected an input element.')
   return element.value
 }
+
+afterEach(() => vi.unstubAllEnvs())
 
 it('changes identity inline and saves only the display timezone from the full preference document', async () => {
   const fetcher = vi.fn<typeof fetch>((path) => {
@@ -195,6 +197,73 @@ it('lists named Browser, Plugin, and Linked-device access and confirms only its 
   expect(screen.getByText('This browser')).toBeTruthy()
 })
 
+it.each([
+  {
+    hash: 'sessions',
+    action: /Revoke Other browser, created/,
+  },
+  {
+    hash: 'devices',
+    action: /Disconnect Laptop <img src=x onerror=alert\(1\)>, created/,
+  },
+])(
+  'focuses the $hash revocation error after a failed request',
+  async ({ hash, action }) => {
+    const fetcher = vi.fn<typeof fetch>((path, init) => {
+      if (path === '/api/me')
+        return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+      if (path === '/api/auth/csrf')
+        return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+      if (path === '/api/preferences')
+        return Promise.resolve(
+          response(getFixture(preferencesFixtures, 'preferences')),
+        )
+      if (path === '/api/sessions')
+        return Promise.resolve(
+          response(getFixture(accountSessionsFixtures, 'sessions')),
+        )
+      if (path === '/api/devices')
+        return Promise.resolve(
+          response(getFixture(accountSessionsFixtures, 'devices')),
+        )
+      if (
+        path === '/api/sessions/session-browser-other' &&
+        init?.method === 'DELETE'
+      )
+        return Promise.resolve(
+          response(getFixture(accountSessionsFixtures, 'session_gone')),
+        )
+      if (path === '/api/devices/device-laptop' && init?.method === 'DELETE')
+        return Promise.resolve(
+          response(getFixture(accountSessionsFixtures, 'device_gone')),
+        )
+      throw new Error('Unexpected request')
+    })
+    const session = createSession({ fetcher })
+    await session.resolveIdentity()
+    const user = userEvent.setup()
+    render(
+      <SessionProvider value={session}>
+        <QueryClientProvider client={session.queryClient}>
+          <Account
+            session={session}
+            identity={session.getSnapshot()}
+            hash={hash}
+          />
+        </QueryClientProvider>
+      </SessionProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: action }))
+    const confirmation = screen.getByRole('form', { name: /confirmation/ })
+    expect(document.activeElement).toBe(confirmation)
+    await user.click(within(confirmation).getByRole('button', { name: action }))
+    const error = await within(confirmation).findByRole('alert')
+    expect(error.textContent).toContain('Something went wrong. Try again.')
+    expect(document.activeElement).toBe(error)
+  },
+)
+
 it('distinguishes duplicate access rows, restores keyboard focus after cancellation, and uses the Account timezone', async () => {
   const sessions = {
     status: 200,
@@ -306,6 +375,14 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
   )
 
   await screen.findByText('Times shown in Asia/Tokyo.')
+  const browserRows = within(
+    screen.getByRole('list', { name: 'Browser and Plugin sessions' }),
+  ).getAllByRole('listitem')
+  const firstBrowser = browserRows[0]
+  if (!firstBrowser) throw new Error('Missing first Browser session.')
+  expect(within(firstBrowser).getByRole('time').textContent).toBe(
+    'Jan 15, 2027, 5:10 PM',
+  )
   const otherBrowsers = screen.getAllByRole('button', {
     name: /Revoke Other browser, created/,
   })
@@ -341,11 +418,18 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
   await user.keyboard('{Enter}')
   expect(document.activeElement?.textContent).toBe(device.textContent)
   const deviceList = screen.getByRole('list', { name: 'Linked devices' })
-  expect(deviceList.textContent).toContain('Last used')
-  expect(deviceList.textContent).toContain('Disconnected')
+  const revokedDevice = within(deviceList).getAllByRole('listitem')[1]
+  if (!revokedDevice) throw new Error('Missing revoked device.')
+  expect(revokedDevice.textContent).toContain('ghijkl')
+  expect(revokedDevice.textContent).toContain('Last used')
+  expect(revokedDevice.textContent).toContain('Disconnected')
+  expect(within(revokedDevice).getAllByRole('time')[0]?.textContent).toBe(
+    'Jan 15, 2027, 6:10 PM',
+  )
 })
 
 it('labels browser-zone timestamps for a pending Account', async () => {
+  vi.stubEnv('TZ', 'America/New_York')
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
       return Promise.resolve(
@@ -357,10 +441,28 @@ it('labels browser-zone timestamps for a pending Account', async () => {
       return Promise.resolve(
         response(getFixture(accountSessionsFixtures, 'sessions')),
       )
+    if (path === '/api/devices')
+      return Promise.resolve(
+        response({
+          status: 200,
+          body: {
+            devices: [
+              {
+                id: 'device-pending',
+                name: 'Pending RuneLite',
+                created_at_ms: 1_800_003_600_000,
+                last_seen_at_ms: 1_800_004_200_000,
+                revoked_at_ms: null,
+              },
+            ],
+          },
+        }),
+      )
     throw new Error('Unexpected request')
   })
   const session = createSession({ fetcher })
   await session.resolveIdentity()
+  const user = userEvent.setup()
   render(
     <SessionProvider value={session}>
       <QueryClientProvider client={session.queryClient}>
@@ -374,6 +476,22 @@ it('labels browser-zone timestamps for a pending Account', async () => {
   )
   await screen.findByText(
     'Times shown in your browser timezone until your email is verified.',
+  )
+  const browserRows = within(
+    screen.getByRole('list', { name: 'Browser and Plugin sessions' }),
+  ).getAllByRole('listitem')
+  const firstBrowser = browserRows[0]
+  if (!firstBrowser) throw new Error('Missing first Browser session.')
+  expect(within(firstBrowser).getByRole('time').textContent).toBe(
+    'Jan 15, 2027, 6:10 AM',
+  )
+  await user.click(screen.getByText('Linked devices', { selector: 'summary' }))
+  const pendingDevice = within(
+    await screen.findByRole('list', { name: 'Linked devices' }),
+  ).getByRole('listitem')
+  expect(pendingDevice.textContent).toContain('Last used')
+  expect(within(pendingDevice).getByRole('time').textContent).toBe(
+    'Jan 15, 2027, 4:10 AM',
   )
   expect(fetcher).not.toHaveBeenCalledWith(
     '/api/preferences',

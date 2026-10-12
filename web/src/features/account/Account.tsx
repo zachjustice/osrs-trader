@@ -89,7 +89,10 @@ function InlineSection({
       <h2 id={id + '-title'}>{title}</h2>
       <details
         open={initiallyOpen}
-        onToggle={(event) => onToggle?.(event.currentTarget.open)}
+        onToggle={(event) => {
+          const open = event.currentTarget.open
+          if (open !== initiallyOpen) onToggle?.(open)
+        }}
       >
         <summary>{title}</summary>
         {children}
@@ -118,6 +121,10 @@ type Revocation = {
   action: string
   consequence: string
   revoke: () => Promise<void>
+}
+
+function focusConfirmation(node: HTMLFormElement | null) {
+  node?.focus()
 }
 
 function RevocationConfirmation({
@@ -332,7 +339,7 @@ function BrowserSessions({
                         value={selected}
                         pending={pending}
                         failure={failure}
-                        focusRef={(node) => node?.focus()}
+                        focusRef={focusConfirmation}
                         onCancel={() => {
                           restoreFocus.current = value.id
                           setSelected(null)
@@ -512,7 +519,7 @@ function LinkedDevices({
                       value={selected}
                       pending={pending}
                       failure={failure}
-                      focusRef={(node) => node?.focus()}
+                      focusRef={focusConfirmation}
                       onCancel={() => {
                         restoreFocus.current = value.id
                         setSelected(null)
