@@ -134,6 +134,7 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 	requirePage("anonymous", "/", http.StatusOK)
 	for path, want := range map[string]string{
 		"/account?tab=profile":       "/login?return_to=%2Faccount%3Ftab%3Dprofile",
+		"/account/identity":          "/login?return_to=%2Faccount%2Fidentity",
 		"/account/sessions":          "/login?return_to=%2Faccount%2Fsessions",
 		"/account/devices":           "/login?return_to=%2Faccount%2Fdevices",
 		"/settings":                  "/login?return_to=%2Fsettings",
@@ -185,7 +186,7 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 	}
 	live.record(t, "login", status, body)
 	requireMe("me", http.StatusOK, `"user_id":"`+sessionShellVerifiedID+`"`)
-	for _, path := range []string{"/", "/account", "/account/sessions", "/account/devices", "/settings"} {
+	for _, path := range []string{"/", "/account", "/account/identity", "/account/sessions", "/account/devices", "/settings"} {
 		requirePage("verified", path, http.StatusOK)
 	}
 
@@ -218,7 +219,7 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 	}
 	live.record(t, "login_pending", status, body)
 	requireMe("me_pending", http.StatusOK, `"status":"pending"`)
-	for _, path := range []string{"/account", "/account/sessions", "/account/devices", "/settings"} {
+	for _, path := range []string{"/account", "/account/identity", "/account/sessions", "/account/devices", "/settings"} {
 		requirePage("pending", path, http.StatusOK)
 	}
 	status, _, body = get("/", html)

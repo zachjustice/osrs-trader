@@ -5,6 +5,7 @@ import isolation from './fixtures/isolation-responses.json' with { type: 'json' 
 import recovery from './fixtures/recovery-responses.json' with { type: 'json' }
 import resend from './fixtures/resend-responses.json' with { type: 'json' }
 import account from './fixtures/account-responses.json' with { type: 'json' }
+import preferences from './fixtures/preferences-responses.json' with { type: 'json' }
 
 const fixture = z.object({
   status: z.number().int(),
@@ -18,6 +19,7 @@ export const isolationFixtures = recorded.parse(isolation)
 export const recoveryFixtures = recorded.parse(recovery)
 export const resendFixtures = recorded.parse(resend)
 export const accountFixtures = recorded.parse(account)
+export const preferencesFixtures = recorded.parse(preferences)
 export type Fixture = z.infer<typeof fixture>
 export function getFixture(
   fixtures: Record<string, Fixture>,

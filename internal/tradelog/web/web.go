@@ -502,11 +502,12 @@ func (s *Server) routes() {
 	// Home is a public, data-free shell. Personal APIs remain verified-only.
 	s.register("GET /{$}", PolicyPublic, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/identity", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
-	// Issue #191: one page per credential form, so a form's typed state is
-	// never remounted by a navigation to a sibling. A pending Account may use
-	// all three, like the APIs behind them.
+	// Legacy Account URLs stay Browser-page routes so bookmarks reach the
+	// matching inline Account section. A pending Account may use all three,
+	// like the APIs behind them.
 	s.register("GET /account/profile", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/password", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/email", PolicyBrowserPage, s.handlePageShell)

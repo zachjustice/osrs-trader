@@ -1,0 +1,300 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import { Account } from './Account'
+import { SessionProvider } from '../../app/runtime'
+import { createSession } from '../../infrastructure/session'
+import {
+  accountFixtures,
+  getFixture,
+  preferencesFixtures,
+  response,
+  sessionFixtures,
+} from '../../../tests/fixtures'
+
+function inputValue(element: HTMLElement) {
+  if (!(element instanceof HTMLInputElement))
+    throw new Error('Expected an input element.')
+  return element.value
+}
+
+it('changes identity inline and saves only the display timezone from the full preference document', async () => {
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences')
+      return Promise.resolve(
+        response(getFixture(preferencesFixtures, 'preferences')),
+      )
+    if (path === '/api/me/profile')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'login')))
+    if (path === '/api/me/password') return Promise.resolve(new Response())
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account session={session} identity={session.getSnapshot()} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await screen.findByLabelText('Display timezone')
+  await user.click(screen.getByText('Display name', { selector: 'summary' }))
+  const name = screen.getByLabelText('Display name')
+  await user.clear(name)
+  await user.type(name, 'Renamed Operator')
+  await user.click(screen.getByRole('button', { name: 'Save display name' }))
+  expect(fetcher).toHaveBeenCalledWith(
+    '/api/me/profile',
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ display_name: 'Renamed Operator' }),
+    }),
+  )
+
+  await user.click(
+    screen.getByText('Display timezone', { selector: 'summary' }),
+  )
+  await user.clear(screen.getByLabelText('Display timezone'))
+  await user.type(screen.getByLabelText('Display timezone'), 'Europe/London')
+  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
+  const saved = fetcher.mock.calls.find(
+    ([path, init]) => path === '/api/preferences' && init?.method === 'PUT',
+  )?.[1]
+  expect(saved).toMatchObject({
+    body: JSON.stringify({
+      default_horizon_minutes: 240,
+      members: true,
+      blacklist_ids: [4151],
+      min_profit_per_slot: 1000,
+      min_net_margin: 0.01,
+      display: { theme: 'system', timezone: 'Europe/London' },
+      notifications: { fills: true, sound: false },
+      version: 3,
+    }),
+  })
+  expect(
+    screen
+      .getByRole('button', { name: 'Manage billing' })
+      .hasAttribute('disabled'),
+  ).toBe(true)
+  expect(
+    screen
+      .getByRole('button', { name: 'Cancel membership' })
+      .hasAttribute('disabled'),
+  ).toBe(true)
+})
+
+it('recovers from timezone read failures and saves the refreshed preferences', async () => {
+  let preferences: 'failure' | 'original' | 'newer' = 'failure'
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences') {
+      if (init?.method === 'PUT')
+        return Promise.resolve(
+          response(getFixture(preferencesFixtures, 'preferences_resaved')),
+        )
+      if (preferences !== 'failure')
+        return Promise.resolve(
+          response(
+            getFixture(
+              preferencesFixtures,
+              preferences === 'original'
+                ? 'preferences'
+                : 'preferences_current',
+            ),
+          ),
+        )
+      return Promise.reject(new TypeError('Network request failed'))
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account session={session} identity={session.getSnapshot()} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await screen.findByRole('button', { name: 'Retry' }, { timeout: 4000 })
+  expect(screen.queryByLabelText('Display timezone')).toBeNull()
+
+  preferences = 'original'
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByLabelText('Display timezone')
+  await user.click(
+    screen.getByText('Display timezone', { selector: 'summary' }),
+  )
+
+  preferences = 'failure'
+  await session.queryClient
+    .fetchQuery(session.preferencesOptions())
+    .catch(() => {})
+  const stale = await screen.findByRole('alert')
+  expect(stale.textContent).toContain(
+    'Display timezone could not be refreshed.',
+  )
+  expect(stale.textContent).toContain('Last received')
+  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe('UTC')
+  await user.clear(screen.getByLabelText('Display timezone'))
+  await user.type(screen.getByLabelText('Display timezone'), 'Asia/Tokyo')
+
+  preferences = 'newer'
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
+    'America/New_York',
+  )
+
+  const timezone = screen.getByLabelText('Display timezone')
+  await user.clear(timezone)
+  await user.type(timezone, 'Europe/London')
+  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
+  await screen.findByText('Display timezone saved.')
+  const saved = fetcher.mock.calls.find(
+    ([path, init]) => path === '/api/preferences' && init?.method === 'PUT',
+  )?.[1]
+  expect(saved).toMatchObject({
+    body: JSON.stringify({
+      default_horizon_minutes: 480,
+      members: false,
+      blacklist_ids: [4151, 561],
+      min_profit_per_slot: 25000,
+      min_net_margin: 0.05,
+      display: { theme: 'dark', timezone: 'Europe/London' },
+      notifications: { fills: true, sound: false },
+      version: 4,
+    }),
+  })
+  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
+    'Europe/London',
+  )
+  expect(screen.getByText('Display timezone saved.')).toBeTruthy()
+})
+
+it('clears submitted passwords and superseded success notices without discarding other form values', async () => {
+  let emailAttempt = 0
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences')
+      return Promise.resolve(
+        response(getFixture(preferencesFixtures, 'preferences')),
+      )
+    if (path === '/api/me/profile')
+      return Promise.resolve(
+        response(getFixture(accountFixtures, 'profile_updated')),
+      )
+    if (path === '/api/me/email')
+      return Promise.resolve(
+        response(
+          getFixture(
+            accountFixtures,
+            ++emailAttempt === 1 ? 'email_requested' : 'email_wrong_password',
+          ),
+        ),
+      )
+    if (path === '/api/me/password')
+      return Promise.resolve(
+        response(getFixture(accountFixtures, 'password_wrong_current')),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account session={session} identity={session.getSnapshot()} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await screen.findByLabelText('Display timezone')
+  await user.click(screen.getByText('Display name', { selector: 'summary' }))
+  const name = screen.getByLabelText('Display name')
+  await user.clear(name)
+  await user.type(name, 'Renamed Operator')
+  await user.click(screen.getByRole('button', { name: 'Save display name' }))
+  await screen.findByText('Display name saved.')
+  await user.type(name, ' II')
+  expect(screen.queryByText('Display name saved.')).toBeNull()
+  await user.clear(name)
+  await user.type(name, '   ')
+  await user.click(screen.getByRole('button', { name: 'Save display name' }))
+  await within(screen.getByLabelText('Account profile update form')).findByRole(
+    'alert',
+  )
+  expect(screen.queryByText('Display name saved.')).toBeNull()
+
+  await user.click(screen.getByText('Email address', { selector: 'summary' }))
+  const email = screen.getByLabelText('Email address')
+  const emailPassword = screen.getByLabelText('Current password for email')
+  await user.clear(email)
+  await user.type(email, 'new@example.com')
+  await user.type(emailPassword, 'current password')
+  await user.click(screen.getByRole('button', { name: 'Change email address' }))
+  await screen.findByText(/confirmation link has been sent/)
+  expect(inputValue(emailPassword)).toBe('')
+  await user.clear(email)
+  await user.type(email, 'rejected@example.com')
+  expect(screen.queryByText(/confirmation link has been sent/)).toBeNull()
+  await user.type(emailPassword, 'wrong password')
+  await user.click(screen.getByRole('button', { name: 'Change email address' }))
+  await within(screen.getByLabelText('Account email update form')).findByRole(
+    'alert',
+  )
+  expect(inputValue(email)).toBe('rejected@example.com')
+  expect(inputValue(emailPassword)).toBe('')
+  expect(screen.queryByText(/confirmation link has been sent/)).toBeNull()
+
+  await user.click(screen.getByText('Password', { selector: 'summary' }))
+  expect(
+    screen
+      .getByRole('link', { name: 'Forgot your password?' })
+      .getAttribute('href'),
+  ).toBe('/forgot-password')
+  const currentPassword = screen.getByLabelText('Current password')
+  const newPassword = screen.getByLabelText('New password')
+  await user.type(currentPassword, 'wrong password')
+  await user.type(newPassword, 'a password long enough')
+  await user.click(screen.getByRole('button', { name: 'Change password' }))
+  await within(
+    screen.getByLabelText('Account password update form'),
+  ).findByRole('alert')
+  expect(inputValue(currentPassword)).toBe('')
+  expect(inputValue(newPassword)).toBe('')
+
+  await user.click(
+    screen.getByText('Display timezone', { selector: 'summary' }),
+  )
+  const timezone = screen.getByLabelText('Display timezone')
+  await user.clear(timezone)
+  await user.type(timezone, 'Europe/London')
+  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
+  await screen.findByText('Display timezone saved.')
+  await user.clear(timezone)
+  expect(screen.queryByText('Display timezone saved.')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
+  await within(
+    screen.getByLabelText('Account timezone update form'),
+  ).findByRole('alert')
+  expect(screen.queryByText('Display timezone saved.')).toBeNull()
+})

@@ -389,6 +389,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /favicon.svg":                      PolicyPublic,
 		"GET /{$}":                              PolicyPublic,
 		"GET /account":                          PolicyBrowserPage,
+		"GET /account/identity":                 PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
 		"GET /account/devices":                  PolicyBrowserPage,
 		"GET /account/profile":                  PolicyBrowserPage,

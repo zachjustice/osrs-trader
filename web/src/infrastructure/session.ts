@@ -8,8 +8,10 @@ import {
   loginSchema,
   messageSchema,
   noContentSchema,
+  preferencesSchema,
+  profileSchema,
 } from './schemas'
-import type { User } from './schemas'
+import type { Preferences, User } from './schemas'
 import {
   forgetAuthorization,
   safeReturnPath,
@@ -258,6 +260,104 @@ export class Session {
     )
     this.retire('anonymous')
   }
+  async updateDisplayName(displayName: string, signal?: AbortSignal) {
+    const lease = this.capture()
+    const updated = await this.http.request(
+      '/api/me/profile',
+      profileSchema,
+      lease,
+      {
+        method: 'PUT',
+        body: { display_name: displayName },
+        personal: true,
+        signal,
+      },
+    )
+    this.http.assertCurrent(lease, signal)
+    if (this.state.user?.user_id === updated.user.user_id)
+      this.publish({ ...this.state, user: updated.user })
+    return updated.user
+  }
+  async requestEmailChange(
+    email: string,
+    currentPassword: string,
+    signal?: AbortSignal,
+  ) {
+    return (
+      await this.http.request('/api/me/email', messageSchema, this.capture(), {
+        method: 'POST',
+        body: { new_email: email, current_password: currentPassword },
+        personal: true,
+        signal,
+      })
+    ).message
+  }
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    signal?: AbortSignal,
+  ) {
+    await this.http.request(
+      '/api/me/password',
+      noContentSchema,
+      this.capture(),
+      {
+        method: 'PUT',
+        body: { current_password: currentPassword, new_password: newPassword },
+        personal: true,
+        signal,
+      },
+    )
+    this.retire('anonymous')
+  }
+  preferencesOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'preferences'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/preferences',
+          preferencesSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  async updateDisplayTimezone(
+    preferences: Preferences,
+    timezone: string,
+    signal?: AbortSignal,
+  ) {
+    const lease = this.capture()
+    const updated = await this.http.request(
+      '/api/preferences',
+      preferencesSchema,
+      lease,
+      {
+        method: 'PUT',
+        body: {
+          default_horizon_minutes: preferences.default_horizon_minutes,
+          members: preferences.members,
+          blacklist_ids: preferences.blacklist_ids,
+          min_profit_per_slot: preferences.min_profit_per_slot,
+          min_net_margin: preferences.min_net_margin,
+          display: { ...preferences.display, timezone },
+          notifications: preferences.notifications,
+          version: preferences.version,
+        },
+        personal: true,
+        signal,
+      },
+    )
+    this.http.assertCurrent(lease, signal)
+    this.queryClient.setQueryData(
+      ['personal', lease.generation, 'preferences'],
+      updated,
+    )
+    return updated
+  }
   read<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -350,4 +450,9 @@ export type AccountSession = Pick<
   | 'verifyEmail'
   | 'resetPassword'
   | 'confirmEmailChange'
+  | 'updateDisplayName'
+  | 'requestEmailChange'
+  | 'changePassword'
+  | 'preferencesOptions'
+  | 'updateDisplayTimezone'
 >

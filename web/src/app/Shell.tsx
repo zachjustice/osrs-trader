@@ -34,6 +34,7 @@ export function Shell() {
     '/account/email',
     '/account/password',
     '/account/profile',
+    '/account/identity',
     '/account/sessions',
     '/account/devices',
     '/history',
