@@ -403,6 +403,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/preferences":                  PolicyBrowserOrPluginScope,
 		"PUT /api/preferences":                  PolicyVerifiedBrowser,
 		"GET /api/flips":                        PolicyBrowserOrPluginScope,
+		"GET /api/history":                      PolicyVerifiedBrowser,
 		"GET /api/timeseries":                   PolicyVerifiedBrowser,
 		"GET /api/top-items":                    PolicyVerifiedBrowser,
 		"GET /api/quote/{item_id}":              PolicyBrowserOrPluginScope,

@@ -545,6 +545,7 @@ func (s *Server) routes() {
 	// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
 	s.registerBrowserOrPluginScope("GET /api/flips", journal.PluginScopeTradesRead, s.handleFlips)
 	s.register("GET /api/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
+	s.register("GET /api/history", PolicyVerifiedBrowser, s.handleHistory)
 	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 
 	// Issue #161: the caller's personal Quote for one item (quote_api.go),

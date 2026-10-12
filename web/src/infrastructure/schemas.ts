@@ -39,6 +39,63 @@ export const preferencesSchema = z.object({
   available_horizons: z.array(z.number().int()),
 })
 export type Preferences = z.infer<typeof preferencesSchema>
+export const historySchema = z.object({
+  start_ms: z.number().int().safe(),
+  end_ms: z.number().int().safe(),
+  timezone: z.string().min(1),
+  bucket_interval: z.literal('calendar_day'),
+  sort: z.literal('completed_at'),
+  direction: z.literal('desc'),
+  generated_at_ms: z.number().int().safe(),
+  snapshot_id: z.string().min(1),
+  summary: z.object({
+    profit: z.number().int().safe(),
+    flip_count: z.number().int(),
+    matched_qty: z.number().int().safe(),
+    buy_cost: z.number().int().safe(),
+    tax: z.number().int().safe(),
+    sell_revenue_net: z.number().int().safe(),
+  }),
+  completeness: z.object({
+    status: z.enum(['complete', 'partial', 'unknown']),
+    unmatched_buy_count: z.number().int(),
+    unmatched_sell_count: z.number().int(),
+    unknown_time_count: z.number().int(),
+    partial_flip_count: z.number().int(),
+  }),
+  buckets: z.array(
+    z.object({ date: z.string(), cumulative_profit: z.number().int().safe() }),
+  ),
+  flips: z.array(
+    z.object({
+      sell_uuid: z.string(),
+      item_id: z.number().int(),
+      item_name: z.string(),
+      completed_at_ms: z.number().int().safe(),
+      matched_qty: z.number().int().safe(),
+      sold_qty: z.number().int().safe(),
+      unmatched_qty: z.number().int().safe(),
+      profit: z.number().int().safe(),
+      buy_cost: z.number().int().safe(),
+      tax: z.number().int().safe(),
+      sell_revenue_net: z.number().int().safe(),
+      lots: z.array(
+        z.object({
+          buy_uuid: z.string(),
+          qty: z.number().int().safe(),
+          buy_cost: z.number().int().safe(),
+          tax: z.number().int().safe(),
+          sell_revenue_net: z.number().int().safe(),
+          profit: z.number().int().safe(),
+          buy_completed_at_ms: z.number().int().safe().nullable(),
+          buy_posted_at_ms: z.number().int().safe().nullable(),
+        }),
+      ),
+    }),
+  ),
+  next_cursor: z.string().nullable(),
+})
+export type HistorySnapshot = z.infer<typeof historySchema>
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

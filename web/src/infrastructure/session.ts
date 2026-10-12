@@ -10,6 +10,7 @@ import {
   noContentSchema,
   preferencesSchema,
   profileSchema,
+  historySchema,
 } from './schemas'
 import type { Preferences, User } from './schemas'
 import {
@@ -325,6 +326,29 @@ export class Session {
       retry: retryRead,
     })
   }
+  historyOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'history', 'seven-day'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/history',
+          historySchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  historyPage(cursor: string, signal?: AbortSignal) {
+    return this.read(
+      '/api/history?cursor=' + encodeURIComponent(cursor),
+      historySchema,
+      this.capture(),
+      signal,
+    )
+  }
   async updateDisplayTimezone(
     preferences: Preferences,
     timezone: string,
@@ -454,5 +478,7 @@ export type AccountSession = Pick<
   | 'requestEmailChange'
   | 'changePassword'
   | 'preferencesOptions'
+  | 'historyOptions'
+  | 'historyPage'
   | 'updateDisplayTimezone'
 >

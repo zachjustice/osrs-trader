@@ -49,6 +49,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"sort"
 	"time"
 
@@ -166,6 +167,19 @@ func (f Fill) FillPrice() float64 {
 	return perUnitFillPrice(f.Price, f.Qty, f.Spent)
 }
 
+// allocatedMoney distributes an observed offer's exact gold over FIFO slices.
+// Cumulative integer division assigns every remainder exactly once.
+func allocatedMoney(f Fill, offset, qty int64) int64 {
+	if f.Spent == nil {
+		return f.Price * qty
+	}
+	at := func(n int64) int64 {
+		v := new(big.Int).Mul(big.NewInt(*f.Spent), big.NewInt(n))
+		return v.Div(v, big.NewInt(f.Qty)).Int64()
+	}
+	return at(offset+qty) - at(offset)
+}
+
 func isParticipating(o OfferRow) bool {
 	if _, ok := participatingStates[o.State]; !ok {
 		return false
@@ -251,10 +265,18 @@ type MatchedLot struct {
 	BuyUUID           string
 	SellUUID          string
 	TaxRules          TaxRules
+	exactBuyCost      int64
+	exactSellRevenue  int64
+	hasExactMoney     bool
 }
 
 // BuyCost is the total (untaxed — buys are never taxed) cost of the lot.
-func (l MatchedLot) BuyCost() int64 { return l.BuyPrice * l.Qty }
+func (l MatchedLot) BuyCost() int64 {
+	if l.hasExactMoney {
+		return l.exactBuyCost
+	}
+	return l.BuyPrice * l.Qty
+}
 
 // Tax is the lot's total GE sell tax: the per-unit tax (per l.TaxRules) at
 // the lot's sell price, times quantity. Computed per unit, never by
@@ -265,7 +287,12 @@ func (l MatchedLot) Tax() int64 {
 }
 
 // SellRevenueNet is the lot's sell revenue after tax.
-func (l MatchedLot) SellRevenueNet() int64 { return l.SellPrice*l.Qty - l.Tax() }
+func (l MatchedLot) SellRevenueNet() int64 {
+	if l.hasExactMoney {
+		return l.exactSellRevenue - l.Tax()
+	}
+	return l.SellPrice*l.Qty - l.Tax()
+}
 
 // Profit is the lot's net profit: sell revenue net of tax, minus buy cost.
 func (l MatchedLot) Profit() int64 { return l.SellRevenueNet() - l.BuyCost() }
@@ -520,6 +547,9 @@ func MatchOffers(offers []OfferRow, excludedUUIDs, forceFlipUUIDs map[string]str
 					BuyUUID:           head.fill.UUID,
 					SellUUID:          sell.UUID,
 					TaxRules:          taxRules,
+					exactBuyCost:      allocatedMoney(head.fill, head.fill.Qty-head.remaining, take),
+					exactSellRevenue:  allocatedMoney(sell, sell.Qty-sellRemaining, take),
+					hasExactMoney:     true,
 				})
 				head.remaining -= take
 				sellRemaining -= take
