@@ -107,6 +107,7 @@ function DisplayNameForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
+        setSuccess('')
         if (!name.trim()) {
           fail('Enter a display name.')
           return
@@ -124,7 +125,10 @@ function DisplayNameForm({
         name="display-name"
         autoComplete="nickname"
         value={name}
-        onChange={(event) => setName(event.target.value)}
+        onChange={(event) => {
+          setName(event.target.value)
+          setSuccess('')
+        }}
         readOnly={pending}
         required
       />
@@ -154,6 +158,7 @@ function EmailForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
+        setSuccess('')
         const result = emailSchema.safeParse(nextEmail.trim())
         if (!result.success) {
           fail(
@@ -167,10 +172,13 @@ function EmailForm({
           return
         }
         submit(async (signal) => {
-          setSuccess(
-            await session.requestEmailChange(result.data, password, signal),
-          )
-          setPassword('')
+          try {
+            setSuccess(
+              await session.requestEmailChange(result.data, password, signal),
+            )
+          } finally {
+            setPassword('')
+          }
         })
       }}
     >
@@ -182,7 +190,10 @@ function EmailForm({
         name="email"
         autoComplete="email"
         value={nextEmail}
-        onChange={(event) => setNextEmail(event.target.value)}
+        onChange={(event) => {
+          setNextEmail(event.target.value)
+          setSuccess('')
+        }}
         readOnly={pending}
         required
       />
@@ -192,7 +203,10 @@ function EmailForm({
         name="current-password-email"
         autoComplete="current-password"
         value={password}
-        onChange={(event) => setPassword(event.target.value)}
+        onChange={(event) => {
+          setPassword(event.target.value)
+          setSuccess('')
+        }}
         readOnly={pending}
         required
       />
@@ -228,7 +242,12 @@ function PasswordForm({ session }: { session: AccountSession }) {
           return
         }
         submit(async (signal) => {
-          await session.changePassword(currentPassword, result.data, signal)
+          try {
+            await session.changePassword(currentPassword, result.data, signal)
+          } finally {
+            setCurrentPassword('')
+            setNewPassword('')
+          }
         })
       }}
     >
@@ -254,6 +273,9 @@ function PasswordForm({ session }: { session: AccountSession }) {
         readOnly={pending}
         required
       />
+      <p className="form-aside">
+        <a href="/forgot-password">Forgot your password?</a>
+      </p>
       <Button type="submit" pending={pending}>
         {pending ? 'Changing…' : 'Change password'}
       </Button>
@@ -279,6 +301,7 @@ function TimezoneForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
+        setSuccess('')
         if (!timezone.trim()) {
           fail('Enter an IANA timezone, such as America/New_York.')
           return
@@ -297,7 +320,10 @@ function TimezoneForm({
         autoComplete="off"
         help="Use an IANA timezone, such as America/New_York. Personal timestamps use this timezone."
         value={timezone}
-        onChange={(event) => setTimezone(event.target.value)}
+        onChange={(event) => {
+          setTimezone(event.target.value)
+          setSuccess('')
+        }}
         readOnly={pending}
         required
       />
@@ -386,10 +412,37 @@ export function Account({
             </p>
           ) : preferences.isPending ? (
             <p role="status">Loading display timezone…</p>
-          ) : preferences.isError ? (
-            <Notice tone="error">{safeMessage(preferences.error)}</Notice>
           ) : preferences.data ? (
-            <TimezoneForm session={session} preferences={preferences.data} />
+            <>
+              {preferences.isError && (
+                <Notice tone="error">
+                  Display timezone could not be refreshed.{' '}
+                  {safeMessage(preferences.error)} Last received{' '}
+                  {new Date(preferences.dataUpdatedAt).toLocaleTimeString()}.{' '}
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      preferences.refetch().catch(() => {})
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </Notice>
+              )}
+              <TimezoneForm session={session} preferences={preferences.data} />
+            </>
+          ) : preferences.isError ? (
+            <Notice tone="error">
+              {safeMessage(preferences.error)}{' '}
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  preferences.refetch().catch(() => {})
+                }}
+              >
+                Retry
+              </Button>
+            </Notice>
           ) : null}
         </InlineSection>
         <section id="membership" className="account-section">

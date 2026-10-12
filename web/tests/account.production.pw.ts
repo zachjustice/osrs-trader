@@ -147,6 +147,11 @@ test('Account manages identity and timezone without inventing membership', async
 
   await nav(page).getByRole('link', { name: 'Account' }).click()
   await open(page, 'password')
+  await expect(
+    page
+      .locator('#password')
+      .getByRole('link', { name: 'Forgot your password?' }),
+  ).toHaveAttribute('href', '/forgot-password')
   await page
     .locator('#password')
     .getByLabel('Current password')
@@ -161,6 +166,10 @@ test('Account manages identity and timezone without inventing membership', async
     .locator('#password')
     .getByLabel('Current password')
     .fill(firstPassword)
+  await page
+    .locator('#password')
+    .getByLabel('New password')
+    .fill(secondPassword)
   await page.getByRole('button', { name: 'Change password' }).click()
   await expect(heading(page, 'Sign in')).toBeVisible()
   await signIn(page, changedEmail, firstPassword)
