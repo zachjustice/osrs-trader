@@ -213,8 +213,8 @@ export function createAppRouter(
       ['/account/profile', 'profile'],
       ['/account/email', 'email'],
       ['/account/password', 'password'],
-      ['/account/sessions', 'profile'],
-      ['/account/devices', 'profile'],
+      ['/account/sessions', 'sessions'],
+      ['/account/devices', 'devices'],
       ['/settings', 'trading-controls'],
     ] as const
   ).map(([path, hash]) =>

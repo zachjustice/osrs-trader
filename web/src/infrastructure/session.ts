@@ -10,6 +10,8 @@ import {
   noContentSchema,
   preferencesSchema,
   profileSchema,
+  linkedDevicesSchema,
+  sessionsSchema,
 } from './schemas'
 import type { Preferences, User } from './schemas'
 import {
@@ -325,6 +327,71 @@ export class Session {
       retry: retryRead,
     })
   }
+  sessionsOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'sessions'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/sessions',
+          sessionsSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  devicesOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'devices'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/devices',
+          linkedDevicesSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  async revokeSession(id: string, current: boolean, signal?: AbortSignal) {
+    const lease = this.capture()
+    await this.http.request(
+      '/api/sessions/' + encodeURIComponent(id),
+      noContentSchema,
+      lease,
+      { method: 'DELETE', personal: true, signal },
+    )
+    this.http.assertCurrent(lease, signal)
+    if (current) {
+      this.retire('anonymous')
+      return
+    }
+    await this.queryClient.invalidateQueries({
+      queryKey: ['personal', lease.generation, 'sessions'],
+    })
+  }
+  async revokeDevice(id: string, signal?: AbortSignal) {
+    const lease = this.capture()
+    await this.http.request(
+      '/api/devices/' + encodeURIComponent(id),
+      noContentSchema,
+      lease,
+      { method: 'DELETE', personal: true, signal },
+    )
+    this.http.assertCurrent(lease, signal)
+    await Promise.all([
+      this.queryClient.invalidateQueries({
+        queryKey: ['personal', lease.generation, 'devices'],
+      }),
+      this.queryClient.invalidateQueries({
+        queryKey: ['personal', lease.generation, 'sessions'],
+      }),
+    ])
+  }
   async updateDisplayTimezone(
     preferences: Preferences,
     timezone: string,
@@ -455,4 +522,8 @@ export type AccountSession = Pick<
   | 'changePassword'
   | 'preferencesOptions'
   | 'updateDisplayTimezone'
+  | 'sessionsOptions'
+  | 'devicesOptions'
+  | 'revokeSession'
+  | 'revokeDevice'
 >

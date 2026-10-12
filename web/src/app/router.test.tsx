@@ -229,6 +229,8 @@ it.each([
   ['/account/profile', 'profile'],
   ['/account/password', 'password'],
   ['/account/email', 'email'],
+  ['/account/sessions', 'sessions'],
+  ['/account/devices', 'devices'],
   ['/settings', 'trading-controls'],
 ] as const)(
   'moves old Account bookmark %s to its matching section',

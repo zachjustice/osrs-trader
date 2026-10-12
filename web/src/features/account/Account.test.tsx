@@ -7,6 +7,7 @@ import { SessionProvider } from '../../app/runtime'
 import { createSession } from '../../infrastructure/session'
 import {
   accountFixtures,
+  accountSessionsFixtures,
   getFixture,
   preferencesFixtures,
   response,
@@ -90,6 +91,100 @@ it('changes identity inline and saves only the display timezone from the full pr
       .getByRole('button', { name: 'Cancel membership' })
       .hasAttribute('disabled'),
   ).toBe(true)
+})
+
+it('lists named Browser, Plugin, and Linked-device access and confirms only its selected revocation', async () => {
+  let sessions = getFixture(accountSessionsFixtures, 'sessions')
+  let devices = getFixture(accountSessionsFixtures, 'devices')
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences')
+      return Promise.resolve(
+        response(getFixture(preferencesFixtures, 'preferences')),
+      )
+    if (path === '/api/sessions') return Promise.resolve(response(sessions))
+    if (path === '/api/devices') return Promise.resolve(response(devices))
+    if (
+      path === '/api/sessions/session-browser-other' &&
+      init?.method === 'DELETE'
+    ) {
+      sessions = getFixture(
+        accountSessionsFixtures,
+        'sessions_after_session_revoke',
+      )
+      return Promise.resolve(
+        response(getFixture(accountSessionsFixtures, 'session_revoked')),
+      )
+    }
+    if (path === '/api/devices/device-laptop' && init?.method === 'DELETE') {
+      devices = getFixture(
+        accountSessionsFixtures,
+        'devices_after_device_revoke',
+      )
+      sessions = getFixture(
+        accountSessionsFixtures,
+        'sessions_after_device_revoke',
+      )
+      return Promise.resolve(
+        response(getFixture(accountSessionsFixtures, 'device_revoked')),
+      )
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account session={session} identity={session.getSnapshot()} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await user.click(
+    screen.getByText('Browser sessions', { selector: 'summary' }),
+  )
+  await screen.findByText('This browser')
+  expect(screen.getByText('Other browser')).toBeTruthy()
+  expect(screen.getByText('Plugin session')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Revoke Other browser' }))
+  const sessionConfirmation = screen.getByLabelText(
+    'Revoke Other browser confirmation',
+  )
+  expect(sessionConfirmation.textContent).toContain(
+    'This ends access for that Browser session only.',
+  )
+  await user.click(
+    within(sessionConfirmation).getByRole('button', { name: 'Revoke session' }),
+  )
+  await vi.waitFor(() => expect(screen.queryByText('Other browser')).toBeNull())
+  expect(screen.getByText('This browser')).toBeTruthy()
+  expect(screen.getByText('Plugin session')).toBeTruthy()
+
+  await user.click(screen.getByText('Linked devices', { selector: 'summary' }))
+  await screen.findAllByText('Laptop <img src=x onerror=alert(1)>')
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Disconnect Laptop <img src=x onerror=alert(1)>',
+    }),
+  )
+  const deviceConfirmation = screen.getByLabelText(
+    'Disconnect Laptop <img src=x onerror=alert(1)> confirmation',
+  )
+  expect(deviceConfirmation.textContent).toContain(
+    'Reconnect this installation from RuneLite when you are ready.',
+  )
+  await user.click(
+    within(deviceConfirmation).getByRole('button', {
+      name: 'Disconnect device',
+    }),
+  )
+  await screen.findByText('Disconnected')
+  expect(screen.getByText('This browser')).toBeTruthy()
 })
 
 it('recovers from timezone read failures and saves the refreshed preferences', async () => {

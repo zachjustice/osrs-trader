@@ -255,6 +255,18 @@
   .inline-form {
     @apply border-t border-line p-5 grid gap-4;
   }
+  .access-list {
+    @apply m-0 list-none border-t border-line;
+  }
+  .access-item {
+    @apply flex flex-wrap items-center justify-between gap-4 border-b border-line p-5;
+  }
+  .access-item h3 {
+    @apply m-0 text-base;
+  }
+  .access-item p {
+    @apply my-1;
+  }
   .coming-later {
     @apply text-sm text-muted self-center;
   }

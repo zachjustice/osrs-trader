@@ -39,6 +39,31 @@ export const preferencesSchema = z.object({
   available_horizons: z.array(z.number().int()),
 })
 export type Preferences = z.infer<typeof preferencesSchema>
+export const managedSessionSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['browser', 'plugin']),
+  device_id: z.string().min(1).nullable(),
+  label: z.string(),
+  created_at_ms: z.number().int().safe(),
+  last_seen_at_ms: z.number().int().safe().nullable(),
+  expires_at_ms: z.number().int().safe(),
+  current: z.boolean(),
+})
+export const sessionsSchema = z.object({
+  sessions: z.array(managedSessionSchema),
+})
+export type ManagedSession = z.infer<typeof managedSessionSchema>
+export const linkedDeviceSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  created_at_ms: z.number().int().safe(),
+  last_seen_at_ms: z.number().int().safe().nullable(),
+  revoked_at_ms: z.number().int().safe().nullable(),
+})
+export const linkedDevicesSchema = z.object({
+  devices: z.array(linkedDeviceSchema),
+})
+export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),
