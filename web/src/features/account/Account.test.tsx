@@ -92,27 +92,30 @@ it('changes identity inline and saves only the display timezone from the full pr
   ).toBe(true)
 })
 
-it('offers Retry on an initial timezone failure and preserves cached timezone during a failed refresh', async () => {
-  let preferences = 'failure'
-  const fetcher = vi.fn<typeof fetch>((path) => {
+it('recovers from timezone read failures and saves the refreshed preferences', async () => {
+  let preferences: 'failure' | 'original' | 'newer' = 'failure'
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
     if (path === '/api/preferences') {
-      if (preferences === 'success')
+      if (init?.method === 'PUT')
         return Promise.resolve(
-          response(getFixture(preferencesFixtures, 'preferences')),
+          response(getFixture(preferencesFixtures, 'preferences_resaved')),
         )
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            code: 'invalid_fields',
-            detail: 'Display preferences could not be loaded.',
-          }),
-          { status: 422, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
+      if (preferences !== 'failure')
+        return Promise.resolve(
+          response(
+            getFixture(
+              preferencesFixtures,
+              preferences === 'original'
+                ? 'preferences'
+                : 'preferences_current',
+            ),
+          ),
+        )
+      return Promise.reject(new TypeError('Network request failed'))
     }
     throw new Error('Unexpected request')
   })
@@ -127,12 +130,15 @@ it('offers Retry on an initial timezone failure and preserves cached timezone du
     </SessionProvider>,
   )
 
-  await screen.findByRole('button', { name: 'Retry' })
+  await screen.findByRole('button', { name: 'Retry' }, { timeout: 4000 })
   expect(screen.queryByLabelText('Display timezone')).toBeNull()
 
-  preferences = 'success'
+  preferences = 'original'
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   await screen.findByLabelText('Display timezone')
+  await user.click(
+    screen.getByText('Display timezone', { selector: 'summary' }),
+  )
 
   preferences = 'failure'
   await session.queryClient
@@ -144,11 +150,40 @@ it('offers Retry on an initial timezone failure and preserves cached timezone du
   )
   expect(stale.textContent).toContain('Last received')
   expect(inputValue(screen.getByLabelText('Display timezone'))).toBe('UTC')
+  await user.clear(screen.getByLabelText('Display timezone'))
+  await user.type(screen.getByLabelText('Display timezone'), 'Asia/Tokyo')
 
-  preferences = 'success'
+  preferences = 'newer'
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe('UTC')
+  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
+    'America/New_York',
+  )
+
+  const timezone = screen.getByLabelText('Display timezone')
+  await user.clear(timezone)
+  await user.type(timezone, 'Europe/London')
+  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
+  await screen.findByText('Display timezone saved.')
+  const saved = fetcher.mock.calls.find(
+    ([path, init]) => path === '/api/preferences' && init?.method === 'PUT',
+  )?.[1]
+  expect(saved).toMatchObject({
+    body: JSON.stringify({
+      default_horizon_minutes: 480,
+      members: false,
+      blacklist_ids: [4151, 561],
+      min_profit_per_slot: 25000,
+      min_net_margin: 0.05,
+      display: { theme: 'dark', timezone: 'Europe/London' },
+      notifications: { fills: true, sound: false },
+      version: 4,
+    }),
+  })
+  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
+    'Europe/London',
+  )
+  expect(screen.getByText('Display timezone saved.')).toBeTruthy()
 })
 
 it('clears submitted passwords and superseded success notices without discarding other form values', async () => {

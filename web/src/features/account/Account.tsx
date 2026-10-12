@@ -290,7 +290,14 @@ function TimezoneForm({
   session: AccountSession
   preferences: Preferences
 }) {
-  const [timezone, setTimezone] = useState(preferences.display.timezone)
+  const [draft, setDraft] = useState({
+    version: preferences.version,
+    timezone: preferences.display.timezone,
+  })
+  const timezone =
+    draft.version === preferences.version
+      ? draft.timezone
+      : preferences.display.timezone
   const [success, setSuccess] = useState('')
   const { formRef, pending, failure, attempt, submit, fail } = useSubmission()
   return (
@@ -321,7 +328,10 @@ function TimezoneForm({
         help="Use an IANA timezone, such as America/New_York. Personal timestamps use this timezone."
         value={timezone}
         onChange={(event) => {
-          setTimezone(event.target.value)
+          setDraft({
+            version: preferences.version,
+            timezone: event.target.value,
+          })
           setSuccess('')
         }}
         readOnly={pending}
