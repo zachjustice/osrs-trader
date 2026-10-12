@@ -4,6 +4,7 @@ import {
   createRouter,
   redirect,
   useRouter,
+  useRouterState,
 } from '@tanstack/react-router'
 import type { RouterHistory } from '@tanstack/react-router'
 import type { Session } from '../infrastructure/session'
@@ -141,7 +142,10 @@ export function createAppRouter(
     path: '/account',
     beforeLoad: guard,
     component: function AccountRoute() {
-      return <Account session={useSession()} identity={useIdentity()} />
+      const hash = useRouterState({ select: (router) => router.location.hash })
+      return (
+        <Account session={useSession()} identity={useIdentity()} hash={hash} />
+      )
     },
   })
   const authorize = createRoute({

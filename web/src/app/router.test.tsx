@@ -264,6 +264,49 @@ it.each([
   },
 )
 
+it.each([
+  ['/account/sessions', 'sessions'],
+  ['/account/devices', 'devices'],
+] as const)(
+  'opens the old %s disclosure after client navigation from a mounted Account',
+  async (path, hash) => {
+    const session = createSession({
+      fetcher: (input) =>
+        Promise.resolve(
+          response(
+            getFixture(
+              input === '/api/preferences'
+                ? preferencesFixtures
+                : sessionFixtures,
+              input === '/api/preferences' ? 'preferences' : 'me',
+            ),
+          ),
+        ),
+    })
+    const router = createAppRouter(session, {
+      history: createMemoryHistory({ initialEntries: ['/account'] }),
+    })
+    render(
+      <SessionProvider value={session}>
+        <QueryClientProvider client={session.queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </SessionProvider>,
+    )
+    await screen.findByRole('heading', { name: 'Account' })
+    await act(() => router.navigate({ to: path }))
+    await vi.waitFor(() =>
+      expect(router.state.location).toMatchObject({
+        pathname: '/account',
+        hash,
+      }),
+    )
+    const disclosure = document.querySelector('#' + hash + ' details')
+    if (!disclosure) throw new Error('Missing redirected disclosure.')
+    expect(disclosure.getAttribute('open')).toBe('')
+  },
+)
+
 it('keeps a Plugin request named by sign-in across registration', async () => {
   window.localStorage.clear()
   await renderAt(

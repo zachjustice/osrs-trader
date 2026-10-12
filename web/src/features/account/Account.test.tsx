@@ -151,17 +151,23 @@ it('lists named Browser, Plugin, and Linked-device access and confirms only its 
   await screen.findByText('This browser')
   expect(screen.getByText('Other browser')).toBeTruthy()
   expect(screen.getByText('Plugin session')).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Revoke Other browser' }))
-  const sessionConfirmation = screen.getByLabelText(
-    'Revoke Other browser confirmation',
+  await user.click(
+    screen.getByRole('button', { name: /Revoke Other browser, created/ }),
   )
+  const sessionConfirmation = screen.getByLabelText(
+    /Revoke Other browser, created .* confirmation/,
+  )
+  expect(document.activeElement).toBe(sessionConfirmation)
   expect(sessionConfirmation.textContent).toContain(
     'This ends access for that Browser session only.',
   )
   await user.click(
-    within(sessionConfirmation).getByRole('button', { name: 'Revoke session' }),
+    within(sessionConfirmation).getByRole('button', {
+      name: /Revoke Other browser, created/,
+    }),
   )
   await vi.waitFor(() => expect(screen.queryByText('Other browser')).toBeNull())
+  expect(document.activeElement).toBe(screen.getByText('Session revoked.'))
   expect(screen.getByText('This browser')).toBeTruthy()
   expect(screen.getByText('Plugin session')).toBeTruthy()
 
@@ -169,22 +175,210 @@ it('lists named Browser, Plugin, and Linked-device access and confirms only its 
   await screen.findAllByText('Laptop <img src=x onerror=alert(1)>')
   await user.click(
     screen.getByRole('button', {
-      name: 'Disconnect Laptop <img src=x onerror=alert(1)>',
+      name: /Disconnect Laptop <img src=x onerror=alert\(1\)>, created/,
     }),
   )
   const deviceConfirmation = screen.getByLabelText(
-    'Disconnect Laptop <img src=x onerror=alert(1)> confirmation',
+    /Disconnect Laptop <img src=x onerror=alert\(1\)>, created .* confirmation/,
   )
+  expect(document.activeElement).toBe(deviceConfirmation)
   expect(deviceConfirmation.textContent).toContain(
     'Reconnect this installation from RuneLite when you are ready.',
   )
   await user.click(
     within(deviceConfirmation).getByRole('button', {
-      name: 'Disconnect device',
+      name: /Disconnect Laptop <img src=x onerror=alert\(1\)>, created/,
     }),
   )
-  await screen.findByText('Disconnected')
+  await screen.findByText(/Disconnected/)
+  expect(document.activeElement).toBe(screen.getByText('Device disconnected.'))
   expect(screen.getByText('This browser')).toBeTruthy()
+})
+
+it('distinguishes duplicate access rows, restores keyboard focus after cancellation, and uses the Account timezone', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [
+        {
+          id: 'browser-alpha-abcdef',
+          kind: 'browser',
+          device_id: null,
+          label: 'Browser',
+          created_at_ms: 1_800_000_000_000,
+          last_seen_at_ms: 1_800_000_600_000,
+          expires_at_ms: 1_802_592_000_000,
+          current: false,
+        },
+        {
+          id: 'browser-beta-ghijkl',
+          kind: 'browser',
+          device_id: null,
+          label: 'Browser',
+          created_at_ms: 1_800_003_600_000,
+          last_seen_at_ms: 1_800_004_200_000,
+          expires_at_ms: 1_802_595_600_000,
+          current: false,
+        },
+        {
+          id: 'plugin-alpha-mnopqr',
+          kind: 'plugin',
+          device_id: 'device-alpha',
+          label: 'Shared RuneLite',
+          created_at_ms: 1_800_007_200_000,
+          last_seen_at_ms: null,
+          expires_at_ms: 1_802_599_200_000,
+          current: false,
+        },
+        {
+          id: 'plugin-beta-stuvwx',
+          kind: 'plugin',
+          device_id: 'device-beta',
+          label: 'Shared RuneLite',
+          created_at_ms: 1_800_010_800_000,
+          last_seen_at_ms: null,
+          expires_at_ms: 1_802_602_800_000,
+          current: false,
+        },
+      ],
+    },
+  }
+  const devices = {
+    status: 200,
+    body: {
+      devices: [
+        {
+          id: 'device-alpha-abcdef',
+          name: 'Shared RuneLite',
+          created_at_ms: 1_800_000_000_000,
+          last_seen_at_ms: 1_800_000_600_000,
+          revoked_at_ms: null,
+        },
+        {
+          id: 'device-beta-ghijkl',
+          name: 'Shared RuneLite',
+          created_at_ms: 1_800_003_600_000,
+          last_seen_at_ms: 1_800_004_200_000,
+          revoked_at_ms: 1_800_004_800_000,
+        },
+      ],
+    },
+  }
+  const preferences = {
+    status: 200,
+    body: {
+      default_horizon_minutes: 240,
+      members: true,
+      blacklist_ids: [],
+      min_profit_per_slot: 1_000,
+      min_net_margin: 0.01,
+      display: { theme: 'dark', timezone: 'Asia/Tokyo' },
+      notifications: { fills: true, sound: false },
+      version: 1,
+      updated_at_ms: 1_800_000_000_000,
+      available_horizons: [240],
+    },
+  }
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences')
+      return Promise.resolve(response(preferences))
+    if (path === '/api/sessions') return Promise.resolve(response(sessions))
+    if (path === '/api/devices') return Promise.resolve(response(devices))
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account
+          session={session}
+          identity={session.getSnapshot()}
+          hash="sessions"
+        />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await screen.findByText('Times shown in Asia/Tokyo.')
+  const otherBrowsers = screen.getAllByRole('button', {
+    name: /Revoke Other browser, created/,
+  })
+  expect(otherBrowsers).toHaveLength(2)
+  expect(otherBrowsers[0]?.textContent).not.toBe(otherBrowsers[1]?.textContent)
+  const plugins = screen.getAllByRole('button', {
+    name: /Revoke Plugin session, created/,
+  })
+  expect(plugins).toHaveLength(2)
+  otherBrowsers[0]?.focus()
+  await user.keyboard('{Enter}')
+  const browserConfirmation = screen.getByRole('form', {
+    name: /Revoke Other browser, created/,
+  })
+  expect(document.activeElement).toBe(browserConfirmation)
+  within(browserConfirmation).getByRole('button', { name: 'Cancel' }).focus()
+  await user.keyboard('{Enter}')
+  expect(document.activeElement?.textContent).toBe(
+    otherBrowsers[0]?.textContent,
+  )
+
+  await user.click(screen.getByText('Linked devices', { selector: 'summary' }))
+  const device = await screen.findByRole('button', {
+    name: /Disconnect Shared RuneLite, created .*abcdef/,
+  })
+  device.focus()
+  await user.keyboard('{Enter}')
+  const deviceConfirmation = screen.getByRole('form', {
+    name: /Disconnect Shared RuneLite, created .*abcdef/,
+  })
+  expect(document.activeElement).toBe(deviceConfirmation)
+  within(deviceConfirmation).getByRole('button', { name: 'Cancel' }).focus()
+  await user.keyboard('{Enter}')
+  expect(document.activeElement?.textContent).toBe(device.textContent)
+  const deviceList = screen.getByRole('list', { name: 'Linked devices' })
+  expect(deviceList.textContent).toContain('Last used')
+  expect(deviceList.textContent).toContain('Disconnected')
+})
+
+it('labels browser-zone timestamps for a pending Account', async () => {
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(
+        response(getFixture(sessionFixtures, 'me_pending')),
+      )
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/sessions')
+      return Promise.resolve(
+        response(getFixture(accountSessionsFixtures, 'sessions')),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account
+          session={session}
+          identity={session.getSnapshot()}
+          hash="sessions"
+        />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByText(
+    'Times shown in your browser timezone until your email is verified.',
+  )
+  expect(fetcher).not.toHaveBeenCalledWith(
+    '/api/preferences',
+    expect.anything(),
+  )
 })
 
 it('recovers from timezone read failures and saves the refreshed preferences', async () => {

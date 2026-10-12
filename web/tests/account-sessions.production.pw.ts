@@ -8,12 +8,13 @@ const email = 'account-sessions-production@example.com'
 const password = 'account sessions production password'
 const firstDevice = 'Home RuneLite'
 const secondDevice = 'Office RuneLite'
+const pendingEmail = 'account-sessions-pending@example.com'
 
 const heading = (page: Page, name: string) =>
   page.getByRole('heading', { level: 1, name, exact: true })
 
-async function signIn(page: Page) {
-  await page.getByLabel('Email address').fill(email)
+async function signIn(page: Page, address = email) {
+  await page.getByLabel('Email address').fill(address)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
@@ -74,6 +75,10 @@ async function fits(page: Page) {
   }
 }
 
+async function navigateAccount(page: Page, path: string) {
+  await page.goto(path)
+}
+
 test('Account manages named Browser and RuneLite access in the compiled HTTPS deployment', async ({
   page,
   browser,
@@ -86,6 +91,7 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
   test.setTimeout(120_000)
   const plugins: { close: () => Promise<void> }[] = []
   let otherContext: Awaited<ReturnType<Browser['newContext']>> | undefined
+  let pendingContext: Awaited<ReturnType<Browser['newContext']>> | undefined
   try {
     await page.goto('/register')
     await page.getByLabel('Display name').fill('Session Operator')
@@ -103,9 +109,28 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
 
     const first = await connect(page, request, firstDevice)
     plugins.push(first.plugin)
-    await page.goto('/account/sessions')
+    let failedSessionReads = 0
+    await page.route('**/api/sessions', async (route) => {
+      if (failedSessionReads++ < 3) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'service_unavailable',
+            detail: 'Sessions are temporarily unavailable.',
+          }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    await navigateAccount(page, '/account/sessions')
     await expect(page).toHaveURL(/\/account#sessions$/)
     await expect(page.locator('#sessions details')).toHaveAttribute('open', '')
+    await expect(page.getByRole('alert')).toContainText(
+      'Browser and Plugin sessions could not be refreshed.',
+    )
+    await page.getByRole('button', { name: 'Retry' }).click()
     await expect(
       page.locator('#sessions').getByRole('heading', { name: 'This browser' }),
     ).toBeVisible()
@@ -126,9 +151,11 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       page.locator('#sessions').getByRole('heading', { name: 'Other browser' }),
     ).toBeVisible()
 
-    await page.getByRole('button', { name: 'Revoke Plugin session' }).click()
+    await page
+      .getByRole('button', { name: /Revoke Plugin session, created/ })
+      .click()
     const pluginConfirmation = page.getByLabel(
-      'Revoke Plugin session confirmation',
+      /Revoke Home RuneLite Plugin session, created .* confirmation/,
     )
     await expect(pluginConfirmation).toContainText(firstDevice)
     await expect(pluginConfirmation).toContainText(
@@ -145,8 +172,11 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       .object({ refresh_token: z.string().min(1) })
       .parse(await rotated.json())
     await pluginConfirmation
-      .getByRole('button', { name: 'Revoke session' })
+      .getByRole('button', {
+        name: /Revoke Home RuneLite Plugin session, created/,
+      })
       .click()
+    await expect(page.getByText('Session revoked.')).toBeVisible()
     const firstBearer = await request.get('/api/me', {
       headers: { Authorization: 'Bearer ' + first.token.access_token },
     })
@@ -165,25 +195,30 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
         )
       ).status(),
     ).toBe(400)
-    await expect(page.getByText(firstDevice)).toBeVisible()
+    await expect(page.getByText(firstDevice)).toHaveCount(0)
 
     const second = await connect(page, request, secondDevice)
     plugins.push(second.plugin)
-    await page.goto('/account/devices')
+    await navigateAccount(page, '/account/devices')
     await expect(page).toHaveURL(/\/account#devices$/)
     await expect(page.locator('#devices details')).toHaveAttribute('open', '')
     await page
-      .getByRole('button', { name: 'Disconnect ' + secondDevice })
+      .getByRole('button', {
+        name: new RegExp('Disconnect ' + secondDevice + ', created'),
+      })
       .click()
     const deviceConfirmation = page.getByLabel(
-      'Disconnect ' + secondDevice + ' confirmation',
+      new RegExp('Disconnect ' + secondDevice + ', created .* confirmation'),
     )
     await expect(deviceConfirmation).toContainText(
       'Reconnect this installation from RuneLite when you are ready.',
     )
     await deviceConfirmation
-      .getByRole('button', { name: 'Disconnect device' })
+      .getByRole('button', {
+        name: new RegExp('Disconnect ' + secondDevice + ', created'),
+      })
       .click()
+    await expect(page.getByText('Device disconnected.')).toBeVisible()
     await expect(page.locator('#devices')).toContainText('Disconnected')
     const secondBearer = await request.get('/api/me', {
       headers: { Authorization: 'Bearer ' + second.token.access_token },
@@ -191,16 +226,18 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
     expect(secondBearer.status()).toBe(401)
     await expect(page.locator('#devices')).toContainText(firstDevice)
 
-    await page.goto('/account/sessions')
-    await page.getByRole('button', { name: 'Revoke Other browser' }).click()
+    await navigateAccount(page, '/account/sessions')
+    await page
+      .getByRole('button', { name: /Revoke Other browser, created/ })
+      .click()
     const browserConfirmation = page.getByLabel(
-      'Revoke Other browser confirmation',
+      /Revoke Other browser, created .* confirmation/,
     )
     await expect(browserConfirmation).toContainText(
       'This ends access for that Browser session only.',
     )
     await browserConfirmation
-      .getByRole('button', { name: 'Revoke session' })
+      .getByRole('button', { name: /Revoke Other browser, created/ })
       .click()
     await expect(
       page.locator('#sessions').getByRole('heading', { name: 'This browser' }),
@@ -223,18 +260,45 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
     await expect(page.locator('#sessions summary')).toBeFocused()
     await fits(page)
 
-    await page.getByRole('button', { name: 'Revoke This browser' }).click()
+    pendingContext = await browser.newContext({ ignoreHTTPSErrors: true })
+    const pending = await pendingContext.newPage()
+    await pending.goto('/register')
+    await pending.getByLabel('Display name').fill('Pending Session Operator')
+    await pending.getByLabel('Email address').fill(pendingEmail)
+    await pending.getByLabel('Password', { exact: true }).fill(password)
+    await pending.getByRole('button', { name: 'Create Account' }).click()
+    await pending.getByRole('link', { name: 'Go to sign in' }).click()
+    await signIn(pending, pendingEmail)
+    await expect(
+      pending.getByRole('link', { name: 'Account', exact: true }),
+    ).toBeVisible()
+    await pending.getByRole('link', { name: 'Account', exact: true }).click()
+    await expect(heading(pending, 'Account')).toBeVisible()
+    await navigateAccount(pending, '/account/sessions')
+    await expect(pending).toHaveURL(/\/account#sessions$/)
+    await expect(pending.locator('#sessions details')).toHaveAttribute(
+      'open',
+      '',
+    )
+    await expect(pending.locator('#sessions')).toContainText(
+      'Times shown in your browser timezone until your email is verified.',
+    )
+
+    await page
+      .getByRole('button', { name: /Revoke This browser, created/ })
+      .click()
     const currentConfirmation = page.getByLabel(
-      'Revoke This browser confirmation',
+      /Revoke This browser, created .* confirmation/,
     )
     await expect(currentConfirmation).toContainText(
       'This signs you out of flip on this Browser.',
     )
     await currentConfirmation
-      .getByRole('button', { name: 'Revoke session' })
+      .getByRole('button', { name: /Revoke This browser, created/ })
       .click()
     await expect(heading(page, 'Sign in')).toBeVisible()
   } finally {
+    await pendingContext?.close()
     await otherContext?.close()
     for (const plugin of plugins) await plugin.close()
   }

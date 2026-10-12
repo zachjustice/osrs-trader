@@ -98,15 +98,21 @@ function InlineSection({
   )
 }
 
-function timestamp(ms: number | null) {
+function timestamp(ms: number | null, timezone?: string) {
   if (ms === null) return 'Not yet used'
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
+    timeZone: timezone,
   }).format(new Date(ms))
 }
 
+function accessIdentifier(createdAt: number, id: string, timezone?: string) {
+  return `created ${timestamp(createdAt, timezone)}, ID ending ${id.slice(-6)}`
+}
+
 type Revocation = {
+  id: string
   target: string
   confirmation: string
   action: string
@@ -118,19 +124,23 @@ function RevocationConfirmation({
   value,
   pending,
   failure,
+  focusRef,
   onCancel,
   onConfirm,
 }: {
   value: Revocation
   pending: boolean
   failure: string
+  focusRef: (node: HTMLFormElement | null) => void
   onCancel: () => void
   onConfirm: () => void
 }) {
   return (
     <form
+      ref={focusRef}
       className="inline-form"
       aria-label={value.confirmation}
+      tabIndex={-1}
       onSubmit={(event) => {
         event.preventDefault()
         onConfirm()
@@ -186,12 +196,30 @@ function ReadFailure({
   )
 }
 
-function BrowserSessions({ session }: { session: AccountSession }) {
-  const [open, setOpen] = useState(() => window.location.hash === '#sessions')
+function BrowserSessions({
+  session,
+  hash,
+  timezone,
+  pendingAccount,
+}: {
+  session: AccountSession
+  hash: string
+  timezone: string | undefined
+  pendingAccount: boolean
+}) {
+  const [manuallyOpen, setManuallyOpen] = useState(false)
   const [selected, setSelected] = useState<Revocation | null>(null)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const restoreFocus = useRef<string | null>(null)
+  const open = manuallyOpen || hash === 'sessions'
   const sessions = useQuery({ ...session.sessionsOptions(), enabled: open })
+  const timezoneNote = timezone
+    ? `Times shown in ${timezone}.`
+    : pendingAccount
+      ? 'Times shown in your browser timezone until your email is verified.'
+      : 'Times shown in your browser timezone.'
   function retry() {
     sessions.refetch().catch(() => {})
   }
@@ -203,6 +231,7 @@ function BrowserSessions({ session }: { session: AccountSession }) {
       () => {
         setPending(false)
         setSelected(null)
+        setSuccess('Session revoked.')
       },
       (error: unknown) => {
         setPending(false)
@@ -210,7 +239,7 @@ function BrowserSessions({ session }: { session: AccountSession }) {
       },
     )
   }
-  function choose(value: ManagedSession) {
+  function choose(value: ManagedSession, trigger: HTMLButtonElement) {
     const label = value.current
       ? 'This browser'
       : value.kind === 'browser'
@@ -218,11 +247,15 @@ function BrowserSessions({ session }: { session: AccountSession }) {
         : 'Plugin session'
     const target =
       value.kind === 'plugin' ? `${value.label} Plugin session` : label
+    const identifier = accessIdentifier(value.created_at_ms, value.id, timezone)
+    restoreFocus.current = null
     setFailure('')
+    setSuccess('')
     setSelected({
-      target: `Revoke ${target}?`,
-      confirmation: `Revoke ${label} confirmation`,
-      action: 'Revoke session',
+      id: value.id,
+      target: `Revoke ${target}, ${identifier}?`,
+      confirmation: `Revoke ${target}, ${identifier} confirmation`,
+      action: `Revoke ${target}, ${identifier}`,
       consequence: value.current
         ? 'This signs you out of flip on this Browser.'
         : value.kind === 'plugin'
@@ -230,13 +263,14 @@ function BrowserSessions({ session }: { session: AccountSession }) {
           : 'This ends access for that Browser session only.',
       revoke: () => session.revokeSession(value.id, value.current),
     })
+    trigger.focus()
   }
   return (
     <InlineSection
       id="sessions"
       title="Browser sessions"
       initiallyOpen={open}
-      onToggle={setOpen}
+      onToggle={setManuallyOpen}
     >
       {!open ? null : sessions.isPending ? (
         <p className="inline-form" role="status">
@@ -252,18 +286,13 @@ function BrowserSessions({ session }: { session: AccountSession }) {
               retry={retry}
             />
           )}
-          {selected ? (
-            <RevocationConfirmation
-              value={selected}
-              pending={pending}
-              failure={failure}
-              onCancel={() => {
-                setSelected(null)
-                setFailure('')
-              }}
-              onConfirm={confirm}
-            />
-          ) : sessions.data.sessions.length === 0 ? (
+          <p className="field-help">{timezoneNote}</p>
+          {success ? (
+            <Notice tone="success" focusOnMount>
+              {success}
+            </Notice>
+          ) : null}
+          {sessions.data.sessions.length === 0 ? (
             <p className="inline-form">No active Browser or Plugin sessions.</p>
           ) : (
             <ul
@@ -276,11 +305,17 @@ function BrowserSessions({ session }: { session: AccountSession }) {
                   : value.kind === 'browser'
                     ? 'Other browser'
                     : 'Plugin session'
+                const identifier = accessIdentifier(
+                  value.created_at_ms,
+                  value.id,
+                  timezone,
+                )
                 return (
                   <li key={value.id} className="access-item">
                     <div>
                       <h3>{label}</h3>
                       {value.kind === 'plugin' && <p>{value.label}</p>}
+                      <p className="field-help">Session {identifier}</p>
                       <p className="field-help">
                         Last used{' '}
                         <time
@@ -288,13 +323,37 @@ function BrowserSessions({ session }: { session: AccountSession }) {
                             value.last_seen_at_ms ?? value.created_at_ms,
                           ).toISOString()}
                         >
-                          {timestamp(value.last_seen_at_ms)}
+                          {timestamp(value.last_seen_at_ms, timezone)}
                         </time>
                       </p>
                     </div>
-                    <Button variant="secondary" onClick={() => choose(value)}>
-                      Revoke {label}
-                    </Button>
+                    {selected?.id === value.id ? (
+                      <RevocationConfirmation
+                        value={selected}
+                        pending={pending}
+                        failure={failure}
+                        focusRef={(node) => node?.focus()}
+                        onCancel={() => {
+                          restoreFocus.current = value.id
+                          setSelected(null)
+                          setFailure('')
+                        }}
+                        onConfirm={confirm}
+                      />
+                    ) : (
+                      <Button
+                        ref={(node) => {
+                          if (node && restoreFocus.current === value.id) {
+                            node.focus()
+                            restoreFocus.current = null
+                          }
+                        }}
+                        variant="secondary"
+                        onClick={(event) => choose(value, event.currentTarget)}
+                      >
+                        Revoke {label}, {identifier}
+                      </Button>
+                    )}
                   </li>
                 )
               })}
@@ -312,12 +371,30 @@ function BrowserSessions({ session }: { session: AccountSession }) {
   )
 }
 
-function LinkedDevices({ session }: { session: AccountSession }) {
-  const [open, setOpen] = useState(() => window.location.hash === '#devices')
+function LinkedDevices({
+  session,
+  hash,
+  timezone,
+  pendingAccount,
+}: {
+  session: AccountSession
+  hash: string
+  timezone: string | undefined
+  pendingAccount: boolean
+}) {
+  const [manuallyOpen, setManuallyOpen] = useState(false)
   const [selected, setSelected] = useState<Revocation | null>(null)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const restoreFocus = useRef<string | null>(null)
+  const open = manuallyOpen || hash === 'devices'
   const devices = useQuery({ ...session.devicesOptions(), enabled: open })
+  const timezoneNote = timezone
+    ? `Times shown in ${timezone}.`
+    : pendingAccount
+      ? 'Times shown in your browser timezone until your email is verified.'
+      : 'Times shown in your browser timezone.'
   function retry() {
     devices.refetch().catch(() => {})
   }
@@ -329,6 +406,7 @@ function LinkedDevices({ session }: { session: AccountSession }) {
       () => {
         setPending(false)
         setSelected(null)
+        setSuccess('Device disconnected.')
       },
       (error: unknown) => {
         setPending(false)
@@ -336,23 +414,28 @@ function LinkedDevices({ session }: { session: AccountSession }) {
       },
     )
   }
-  function choose(value: LinkedDevice) {
+  function choose(value: LinkedDevice, trigger: HTMLButtonElement) {
+    const identifier = accessIdentifier(value.created_at_ms, value.id, timezone)
+    restoreFocus.current = null
     setFailure('')
+    setSuccess('')
     setSelected({
-      target: `Disconnect ${value.name}?`,
-      confirmation: `Disconnect ${value.name} confirmation`,
-      action: 'Disconnect device',
+      id: value.id,
+      target: `Disconnect ${value.name}, ${identifier}?`,
+      confirmation: `Disconnect ${value.name}, ${identifier} confirmation`,
+      action: `Disconnect ${value.name}, ${identifier}`,
       consequence:
         'This ends its active Plugin access and keeps its recorded history. Reconnect this installation from RuneLite when you are ready.',
       revoke: () => session.revokeDevice(value.id),
     })
+    trigger.focus()
   }
   return (
     <InlineSection
       id="devices"
       title="Linked devices"
       initiallyOpen={open}
-      onToggle={setOpen}
+      onToggle={setManuallyOpen}
     >
       {!open ? null : devices.isPending ? (
         <p className="inline-form" role="status">
@@ -368,18 +451,13 @@ function LinkedDevices({ session }: { session: AccountSession }) {
               retry={retry}
             />
           )}
-          {selected ? (
-            <RevocationConfirmation
-              value={selected}
-              pending={pending}
-              failure={failure}
-              onCancel={() => {
-                setSelected(null)
-                setFailure('')
-              }}
-              onConfirm={confirm}
-            />
-          ) : devices.data.devices.length === 0 ? (
+          <p className="field-help">{timezoneNote}</p>
+          {success ? (
+            <Notice tone="success" focusOnMount>
+              {success}
+            </Notice>
+          ) : null}
+          {devices.data.devices.length === 0 ? (
             <p className="inline-form">No Linked RuneLite devices yet.</p>
           ) : (
             <ul className="access-list" aria-label="Linked devices">
@@ -387,6 +465,14 @@ function LinkedDevices({ session }: { session: AccountSession }) {
                 <li key={value.id} className="access-item">
                   <div>
                     <h3>{value.name}</h3>
+                    <p className="field-help">
+                      Device{' '}
+                      {accessIdentifier(
+                        value.created_at_ms,
+                        value.id,
+                        timezone,
+                      )}
+                    </p>
                     <p className="field-help">
                       {value.revoked_at_ms === null ? (
                         <>
@@ -396,26 +482,61 @@ function LinkedDevices({ session }: { session: AccountSession }) {
                               value.last_seen_at_ms ?? value.created_at_ms,
                             ).toISOString()}
                           >
-                            {timestamp(value.last_seen_at_ms)}
+                            {timestamp(value.last_seen_at_ms, timezone)}
                           </time>
                         </>
                       ) : (
                         <>
-                          Disconnected{' '}
+                          Last used{' '}
+                          <time
+                            dateTime={new Date(
+                              value.last_seen_at_ms ?? value.created_at_ms,
+                            ).toISOString()}
+                          >
+                            {timestamp(value.last_seen_at_ms, timezone)}
+                          </time>
+                          . Disconnected{' '}
                           <time
                             dateTime={new Date(
                               value.revoked_at_ms,
                             ).toISOString()}
                           >
-                            {timestamp(value.revoked_at_ms)}
+                            {timestamp(value.revoked_at_ms, timezone)}
                           </time>
                         </>
                       )}
                     </p>
                   </div>
-                  {value.revoked_at_ms === null ? (
-                    <Button variant="secondary" onClick={() => choose(value)}>
-                      Disconnect {value.name}
+                  {value.revoked_at_ms === null && selected?.id === value.id ? (
+                    <RevocationConfirmation
+                      value={selected}
+                      pending={pending}
+                      failure={failure}
+                      focusRef={(node) => node?.focus()}
+                      onCancel={() => {
+                        restoreFocus.current = value.id
+                        setSelected(null)
+                        setFailure('')
+                      }}
+                      onConfirm={confirm}
+                    />
+                  ) : value.revoked_at_ms === null ? (
+                    <Button
+                      ref={(node) => {
+                        if (node && restoreFocus.current === value.id) {
+                          node.focus()
+                          restoreFocus.current = null
+                        }
+                      }}
+                      variant="secondary"
+                      onClick={(event) => choose(value, event.currentTarget)}
+                    >
+                      Disconnect {value.name},{' '}
+                      {accessIdentifier(
+                        value.created_at_ms,
+                        value.id,
+                        timezone,
+                      )}
                     </Button>
                   ) : null}
                 </li>
@@ -733,9 +854,11 @@ function ResendVerification({
 export function Account({
   session,
   identity,
+  hash = '',
 }: {
   session: AccountSession
   identity: AccountIdentity
+  hash?: string
 }) {
   const preferences = useQuery({
     ...session.preferencesOptions(),
@@ -808,8 +931,18 @@ export function Account({
             </Notice>
           ) : null}
         </InlineSection>
-        <BrowserSessions session={session} />
-        <LinkedDevices session={session} />
+        <BrowserSessions
+          session={session}
+          hash={hash}
+          timezone={preferences.data?.display.timezone}
+          pendingAccount={identity.status === 'pending'}
+        />
+        <LinkedDevices
+          session={session}
+          hash={hash}
+          timezone={preferences.data?.display.timezone}
+          pendingAccount={identity.status === 'pending'}
+        />
         <section id="membership" className="account-section">
           <h2 id="membership-title">Membership</h2>
           <p className="field-help">
