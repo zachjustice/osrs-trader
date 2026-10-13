@@ -95,7 +95,13 @@ export function ciFromRun(run) {
   if (!run) return { checks: noVerdict, ciRun: null };
 
   const jobs = run.jobs ?? [];
-  const draft = jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
+  // The run's own conclusion as well as the job's: for a few seconds after a
+  // run completes, GitHub can list only some of its jobs, `changes` among the
+  // missing, and the skipped rest would read as a pass. A run in which
+  // `changes` ran never concludes skipped.
+  const draft =
+    run.conclusion === "skipped" ||
+    jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
   const ciRun = {
     id: run.databaseId,
     status: run.status,

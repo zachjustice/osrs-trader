@@ -82,6 +82,16 @@ test("ciFromRun: a run whose `changes` job skipped is a draft run with no verdic
   assert.equal(mergesOn(checks), false);
 });
 
+// Observed on a real draft run: completed, conclusion skipped, and for a few
+// seconds `gh run view` listed only two of its five jobs.
+test("ciFromRun: a skipped run is a draft run even before `changes` is listed", () => {
+  const partial = run({ conclusion: "skipped", jobs: [job("scripts", "skipped"), job("web", "skipped")] });
+  const { checks, ciRun } = ciFromRun(partial);
+  assert.equal(ciRun.draft, true);
+  assert.deepEqual(checks.map((check) => check.conclusion), [null]);
+  assert.equal(mergesOn(checks), false);
+});
+
 // Dependent jobs get check runs only after `changes` finishes, so a starting run
 // briefly shows `changes` alone and green.
 test("ciFromRun: an in-progress run is pending even when every job it shows passed", () => {
