@@ -11,7 +11,7 @@
   "properties": {
     "ciAssessment": {
       "type": "string",
-      "description": "One sentence on PR CI status as observed in the diff/checks context. Red CI must be named here rather than silently ignored; the merge/label decision itself is computed from the checks API, not from this field."
+      "description": "One sentence on PR CI. A draft runs no CI, so this normally says CI has not run yet; a red run must be named here rather than silently ignored. The merge/label decision itself is computed from the PR CI run, not from this field."
     },
     "findings": {
       "type": "array",
