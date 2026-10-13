@@ -15,6 +15,7 @@ import {
 } from './schemas'
 import type { Preferences, User } from './schemas'
 import {
+  clearAuthorizationRequests,
   forgetAuthorization,
   safeReturnPath,
   signInDestination,
@@ -185,6 +186,18 @@ export class Session {
       () => {},
     )
     return request
+  }
+  async signOutEverywhere(signal?: AbortSignal) {
+    const lease = this.capture()
+    await this.http.request(
+      '/api/me/sign-out-everywhere',
+      noContentSchema,
+      lease,
+      { method: 'POST', personal: true, signal },
+    )
+    this.http.assertCurrent(lease, signal)
+    this.retire('anonymous')
+    clearAuthorizationRequests()
   }
   // Public Account actions name an address or carry an emailed credential;
   // none of them authenticates the caller, so a refusal never retires the
@@ -509,6 +522,7 @@ export type AccountSession = Pick<
   | 'subscribe'
   | 'signIn'
   | 'signOut'
+  | 'signOutEverywhere'
   | 'authorizationOptions'
   | 'authorizationToken'
   | 'register'

@@ -105,6 +105,24 @@ func issuePluginBearerFrom(t *testing.T, proc *harness.WebProcess, browser *http
 // exchange issued, refresh credential included.
 func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Client, req pluginBearerRequest) tokenSuccessBody {
 	t.Helper()
+	code, redirectURI := approvePluginFrom(t, proc, browser, req)
+	plugin := independentWebClient(t)
+	form := tokenForm(code, redirectURI, tokenTestVerifier)
+	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, form)
+	if status != http.StatusOK {
+		t.Fatalf("token exchange = %d: %s", status, tokenBody)
+	}
+	var issued tokenSuccessBody
+	if err := json.Unmarshal([]byte(tokenBody), &issued); err != nil {
+		t.Fatal(err)
+	}
+	return issued
+}
+
+// approvePluginFrom is the Browser half of Connect: it returns the code the
+// Plugin's loopback listener received, not yet exchanged.
+func approvePluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Client, req pluginBearerRequest) (code, redirectURI string) {
+	t.Helper()
 	cb := startLoopbackCallback(t)
 	status, body := authorizeAt(t, proc.Client, proc.BaseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, req))
 	if status != http.StatusOK {
@@ -120,22 +138,11 @@ func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Cli
 		t.Fatalf("approval did not land on the loopback listener: %d %q", resp.StatusCode, captured)
 	}
 	values := cb.await(t)
-	code := values.Get("code")
+	code = values.Get("code")
 	if code == "" {
 		t.Fatalf("callback carried no code: %v", values)
 	}
-
-	plugin := independentWebClient(t)
-	form := tokenForm(code, cb.RedirectURI, tokenTestVerifier)
-	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, form)
-	if status != http.StatusOK {
-		t.Fatalf("token exchange = %d: %s", status, tokenBody)
-	}
-	var issued tokenSuccessBody
-	if err := json.Unmarshal([]byte(tokenBody), &issued); err != nil {
-		t.Fatal(err)
-	}
-	return issued
+	return code, cb.RedirectURI
 }
 
 // pushOfferAsPlugin POSTs a single normalized BUY Parent through a bearer-authenticated,

@@ -311,7 +311,7 @@ func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 	}
 	request := testPluginRequest(t, j, nil)
 	approved, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 2_000,
 	})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -358,7 +358,7 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	}
 	first := testPluginRequest(t, j, nil)
 	approved, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
-		RequestID: first.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+		RequestID: first.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: "hash0", NowMs: 2_000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	}
 	second := testPluginRequest(t, j, nil)
 	if _, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
-		RequestID: second.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+		RequestID: second.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: "hash0", NowMs: 2_000,
 	}); !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("second approval = %v, want capacity refusal", err)
 	}
@@ -391,10 +391,32 @@ func verifiedPluginAccount(t *testing.T, j *Journal, userID string) {
 	}
 }
 
+// approverSession returns the token hash of a live Browser session for
+// userID to approve with, committing one only when none is live, so repeated
+// approvals do not each spend a slot of the shared session capacity.
+func approverSession(t *testing.T, j *Journal, userID auth.UserID) string {
+	t.Helper()
+	var hash string
+	err := j.db.QueryRow(`SELECT token_hash FROM browser_sessions
+		WHERE user_id = ? AND token_hash LIKE 'approver-%' AND revoked_at_ms IS NULL
+		ORDER BY created_at_ms DESC LIMIT 1`, string(userID)).Scan(&hash)
+	if err == nil {
+		return hash
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("find approver session: %v", err)
+	}
+	var n int
+	if err := j.db.QueryRow(`SELECT count(*) FROM browser_sessions WHERE token_hash LIKE 'approver-%'`).Scan(&n); err != nil {
+		t.Fatalf("count approver sessions: %v", err)
+	}
+	return seedSession(t, j, userID, fmt.Sprintf("approver-%s-%d", userID, n), 1, 999_999_999_999)
+}
+
 func approvePluginRequest(t *testing.T, j *Journal, request PluginAuthorization, nowMs int64) ApprovedPluginAuthorization {
 	t.Helper()
 	a, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
-		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: nowMs,
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: nowMs,
 	})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -416,7 +438,7 @@ func TestPKCEExpiryAndExactBindings(t *testing.T) {
 		t.Fatalf("request expiry = %d", r.RequestExpiresAtMs)
 	}
 	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: r.RequestExpiresAtMs,
+		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: r.RequestExpiresAtMs,
 	}); !errors.Is(err, ErrPluginAuthorizationClosed) {
 		t.Fatalf("approval at expiry = %v", err)
 	}
@@ -456,7 +478,7 @@ func TestPKCEDeviceHintsAreAccountBound(t *testing.T) {
 	for _, hint := range []string{"foreign", "unknown"} {
 		r := testPluginRequest(t, j, &hint)
 		if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-			RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+			RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 2_000,
 		}); !errors.Is(err, ErrInvalidDeviceHint) {
 			t.Fatalf("hint %q error = %v", hint, err)
 		}
@@ -665,11 +687,12 @@ func TestPKCEConcurrentDecisionsAndRedemptionsHaveOneWinner(t *testing.T) {
 		err      error
 	}
 	decisions := make(chan decisionResult, 2)
+	approver := approverSession(t, j, "alice")
 	for _, repo := range []*PluginAuthorizations{j.PluginAuthorizations(), other.PluginAuthorizations()} {
 		go func(repo *PluginAuthorizations) {
 			<-start
 			a, err := repo.Approve(ctx, ApprovePluginAuthorization{RequestID: r.RequestID,
-				Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000})
+				Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approver, NowMs: 2_000})
 			decisions <- decisionResult{a, err}
 		}(repo)
 	}
@@ -800,7 +823,7 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 			return nil
 		}
 		a, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{RequestID: r.RequestID,
-			Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000})
+			Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 2_000})
 		if !errors.Is(err, failure) || a.Code != "" {
 			t.Fatalf("%s failure returned secret or wrong error: %+v, %v", stage, a.PluginAuthorization, err)
 		}
@@ -1018,7 +1041,7 @@ func TestPKCEDenialEndsRequestWithoutCreatingDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_001,
+		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 2_001,
 	}); !errors.Is(err, ErrPluginAuthorizationClosed) {
 		t.Fatalf("approval after denial = %v", err)
 	}
@@ -1048,7 +1071,7 @@ func TestPKCEHintRestorationRevokesEarlierCodeAtomically(t *testing.T) {
 		return nil
 	}
 	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 3_000,
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 3_000,
 	}); !errors.Is(err, failure) {
 		t.Fatalf("failed restoration = %v", err)
 	}
@@ -1105,7 +1128,7 @@ func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 				return nil
 			}
 			if a, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
-				RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 5_000,
+				RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, BrowserSessionHash: approverSession(t, j, "alice"), NowMs: 5_000,
 			}); !errors.Is(err, failure) || a.Code != "" {
 				t.Fatalf("failed restoration returned code or wrong error: %v", err)
 			}
@@ -1211,6 +1234,11 @@ func TestExchangeRechecksSharedSessionCapacity(t *testing.T) {
 	j := newTestJournal(t)
 	verifiedPluginAccount(t, j, "alice")
 	approved := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	// The approving session would otherwise be one more slot than the
+	// arithmetic below counts.
+	if _, err := j.db.Exec(`DELETE FROM browser_sessions WHERE token_hash LIKE 'approver-%'`); err != nil {
+		t.Fatal(err)
+	}
 	seedBrowserSessions(t, j, "alice", MaxActiveSessionsPerAccount)
 	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("exchange over the cap = %v, want capacity refusal", err)

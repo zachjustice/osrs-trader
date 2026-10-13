@@ -22,6 +22,81 @@ function inputValue(element: HTMLElement) {
 
 afterEach(() => vi.unstubAllEnvs())
 
+it('lets a pending Account confirm sign-out everywhere, keeps access on failure, and clears it on retry', async () => {
+  let attempts = 0
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(
+        response(getFixture(sessionFixtures, 'me_pending')),
+      )
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/sessions')
+      return Promise.resolve(
+        response(getFixture(accountSessionsFixtures, 'sessions')),
+      )
+    if (path === '/api/me/sign-out-everywhere')
+      return Promise.resolve(
+        response(
+          getFixture(
+            accountSessionsFixtures,
+            ++attempts === 1
+              ? 'sign_out_everywhere_failed'
+              : 'signed_out_everywhere',
+          ),
+        ),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const onSignedOut = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account
+          session={session}
+          identity={session.getSnapshot()}
+          onSignedOut={onSignedOut}
+        />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+
+  await user.click(screen.getByText('Security', { selector: 'summary' }))
+  await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
+  expect(fetcher).not.toHaveBeenCalledWith(
+    '/api/me/sign-out-everywhere',
+    expect.anything(),
+  )
+  const confirmation = screen.getByRole('form', {
+    name: 'Confirm sign out everywhere',
+  })
+  expect(document.activeElement).toBe(confirmation)
+  expect(confirmation.textContent).toContain('this browser')
+  expect(confirmation.textContent).toContain('Plugin')
+  expect(confirmation.textContent).toContain('password reset')
+  expect(confirmation.textContent).toContain('email change')
+  await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
+  expect(
+    screen.queryByRole('form', { name: 'Confirm sign out everywhere' }),
+  ).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm sign out everywhere' }),
+  )
+  await screen.findByRole('alert')
+  expect(screen.getByRole('alert').textContent).toContain('could not confirm')
+  expect(session.getSnapshot().status).toBe('pending')
+  expect(onSignedOut).not.toHaveBeenCalled()
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm sign out everywhere' }),
+  )
+  await vi.waitFor(() => expect(onSignedOut).toHaveBeenCalledOnce())
+  expect(session.getSnapshot().status).toBe('anonymous')
+})
+
 it('changes identity inline and saves only the display timezone from the full preference document', async () => {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')

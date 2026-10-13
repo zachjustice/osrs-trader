@@ -143,8 +143,14 @@ export function createAppRouter(
     beforeLoad: guard,
     component: function AccountRoute() {
       const hash = useRouterState({ select: (router) => router.location.hash })
+      const { loadDocument: navigateDocument } = account.useRouteContext()
       return (
-        <Account session={useSession()} identity={useIdentity()} hash={hash} />
+        <Account
+          session={useSession()}
+          identity={useIdentity()}
+          hash={hash}
+          onSignedOut={() => navigateDocument('/login')}
+        />
       )
     },
   })
