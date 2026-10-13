@@ -2,15 +2,12 @@ import AxeBuilder from '@axe-core/playwright'
 import type { Locator, Page } from '@playwright/test'
 import { test, expect, mockAccount } from './browser'
 import { plottedPoint } from './chart-point'
+import { clockState, clockTiming, finishClock } from './slide-clock'
 
 const spotlight = (page: Page) =>
   page.getByRole('article', { name: 'Example flip opportunities' })
 const slider = (page: Page) =>
   page.getByRole('slider', { name: 'Hour in price history' })
-const clockState = (page: Page) =>
-  page
-    .getByTestId('slide-clock')
-    .evaluate((node) => node.getAnimations().map((a) => a.playState))
 const itemName = (page: Page) =>
   spotlight(page).getByRole('heading', { level: 2 })
 
@@ -165,7 +162,11 @@ test('advances every seven seconds and keeps focus on the item picker', async ({
   await page.goto('/')
   const first = await itemName(page).innerText()
   await page.mouse.move(0, 0)
-  await expect(itemName(page)).not.toHaveText(first, { timeout: 9000 })
+  expect(await clockTiming(page)).toEqual([
+    { duration: 7000, playState: 'running' },
+  ])
+  await finishClock(page)
+  await expect(itemName(page)).not.toHaveText(first)
   expect(await clockState(page)).toEqual(['running'])
 })
 
@@ -222,6 +223,7 @@ test('reduced motion disables rotation and animation but not manual selection', 
   page,
 }) => {
   await mockAccount(page)
+  await page.clock.install()
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   await expect(page.getByTestId('slide-clock')).toHaveCount(0)
@@ -230,7 +232,7 @@ test('reduced motion disables rotation and animation but not manual selection', 
   ).toHaveCount(0)
   await expect(page.getByText('Automatic rotation is off')).toBeVisible()
   const first = await itemName(page).innerText()
-  await page.waitForTimeout(8000)
+  await page.clock.runFor(8_000)
   await expect(itemName(page)).toHaveText(first)
   expect(
     await page.evaluate(
