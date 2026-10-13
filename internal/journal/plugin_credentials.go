@@ -323,8 +323,9 @@ func revokePluginSession(ctx context.Context, conn *sql.Conn, userID auth.UserID
 }
 
 // pluginSessionFamily joins the Account-lifecycle revocation registry. A
-// password or identity change tombstones every Plugin session; access
-// credentials are rejected through those tombstones.
+// password or identity change, or signing out everywhere, tombstones every
+// Plugin session; access and refresh credentials are rejected through those
+// tombstones.
 type pluginSessionFamily struct{}
 
 func (pluginSessionFamily) family() CredentialFamily { return FamilyPluginSession }
@@ -334,6 +335,12 @@ func (pluginSessionFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID
 		SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
 		WHERE user_id = ?`, nowMs, string(userID)); err != nil {
 		return fmt.Errorf("journal: revoke plugin sessions: %w", err)
+	}
+	// Refresh already refuses recovery for an ended family; deleting the
+	// sealed results as well leaves no recoverable credential behind for any
+	// later key or code path to reach.
+	if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_refresh_recoveries WHERE user_id = ?`, string(userID)); err != nil {
+		return fmt.Errorf("journal: discard plugin refresh recoveries: %w", err)
 	}
 	return nil
 }

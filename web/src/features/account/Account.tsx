@@ -145,7 +145,7 @@ function RevocationConfirmation({
   return (
     <form
       ref={focusRef}
-      className="inline-form"
+      className="account-form"
       aria-label={value.confirmation}
       tabIndex={-1}
       onSubmit={(event) => {
@@ -208,11 +208,13 @@ function BrowserSessions({
   hash,
   timezone,
   pendingAccount,
+  onSignedOut,
 }: {
   session: AccountSession
   hash: string
   timezone: string | undefined
   pendingAccount: boolean
+  onSignedOut: () => void
 }) {
   const [manuallyOpen, setManuallyOpen] = useState(false)
   const [selected, setSelected] = useState<Revocation | null>(null)
@@ -281,7 +283,7 @@ function BrowserSessions({
     >
       <p className="field-help">Manage Browser and Plugin sessions.</p>
       {!open ? null : sessions.isPending ? (
-        <p className="inline-form" role="status">
+        <p className="account-form" role="status">
           Loading Browser and Plugin sessions…
         </p>
       ) : sessions.data ? (
@@ -301,7 +303,9 @@ function BrowserSessions({
             </Notice>
           ) : null}
           {sessions.data.sessions.length === 0 ? (
-            <p className="inline-form">No active Browser or Plugin sessions.</p>
+            <p className="account-form">
+              No active Browser or Plugin sessions.
+            </p>
           ) : (
             <ul
               className="access-list"
@@ -375,7 +379,96 @@ function BrowserSessions({
           retry={retry}
         />
       ) : null}
+      <SignOutEverywhere session={session} onSignedOut={onSignedOut} />
     </InlineSection>
+  )
+}
+
+function SignOutEverywhere({
+  session,
+  onSignedOut,
+}: {
+  session: AccountSession
+  onSignedOut: () => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const submitting = useRef(false)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  function confirm() {
+    if (submitting.current) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    session.signOutEverywhere().then(
+      () => onSignedOut(),
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        setFailure(
+          `Flip could not confirm sign-out. Some sessions may still be active. ${safeMessage(error)}`,
+        )
+      },
+    )
+  }
+  return (
+    <div className="account-form">
+      <p className="field-help">
+        End access across your Account when you no longer trust a signed-in
+        browser or Plugin.
+      </p>
+      {confirming ? (
+        <form
+          aria-label="Confirm sign out everywhere"
+          tabIndex={-1}
+          ref={focusConfirmation}
+          onSubmit={(event) => {
+            event.preventDefault()
+            confirm()
+          }}
+        >
+          {failure && (
+            <Notice tone="error" focusOnMount>
+              {failure}
+            </Notice>
+          )}
+          <p>
+            Sign out every Browser and Plugin session, including this browser?
+          </p>
+          <p className="field-help">
+            Plugin refresh access and interrupted refresh recovery, unused
+            RuneLite connection approvals, and unused verification, password
+            reset, and email change links will stop working. Your Linked devices
+            and history stay saved.
+          </p>
+          <div className="page-actions">
+            <Button type="submit" pending={pending}>
+              {pending ? 'Signing out…' : 'Confirm sign out everywhere'}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={() => {
+                setConfirming(false)
+                setFailure('')
+                trigger.current?.focus()
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <Button
+          ref={trigger}
+          variant="secondary"
+          onClick={() => setConfirming(true)}
+        >
+          Sign out everywhere
+        </Button>
+      )}
+    </div>
   )
 }
 
@@ -446,7 +539,7 @@ function LinkedDevices({
       onToggle={setManuallyOpen}
     >
       {!open ? null : devices.isPending ? (
-        <p className="inline-form" role="status">
+        <p className="account-form" role="status">
           Loading Linked devices…
         </p>
       ) : devices.data ? (
@@ -466,7 +559,7 @@ function LinkedDevices({
             </Notice>
           ) : null}
           {devices.data.devices.length === 0 ? (
-            <p className="inline-form">No Linked RuneLite devices yet.</p>
+            <p className="account-form">No Linked RuneLite devices yet.</p>
           ) : (
             <ul className="access-list" aria-label="Linked devices">
               {devices.data.devices.map((value) => (
@@ -573,7 +666,7 @@ function DisplayNameForm({
   return (
     <form
       ref={formRef}
-      className="inline-form"
+      className="account-form"
       aria-label="Account profile update form"
       noValidate
       onSubmit={(event) => {
@@ -624,7 +717,7 @@ function EmailForm({
   return (
     <form
       ref={formRef}
-      className="inline-form"
+      className="account-form"
       aria-label="Account email update form"
       noValidate
       onSubmit={(event) => {
@@ -695,7 +788,7 @@ function PasswordForm({ session }: { session: AccountSession }) {
   return (
     <form
       ref={formRef}
-      className="inline-form"
+      className="account-form"
       aria-label="Account password update form"
       noValidate
       onSubmit={(event) => {
@@ -774,7 +867,7 @@ function TimezoneForm({
   return (
     <form
       ref={formRef}
-      className="inline-form"
+      className="account-form"
       aria-label="Account timezone update form"
       noValidate
       onSubmit={(event) => {
@@ -831,7 +924,7 @@ function ResendVerification({
   ) : (
     <form
       ref={formRef}
-      className="inline-form"
+      className="account-form"
       aria-label="Account verification form"
       onSubmit={(event) => {
         event.preventDefault()
@@ -852,10 +945,12 @@ export function Account({
   session,
   identity,
   hash = '',
+  onSignedOut = () => {},
 }: {
   session: AccountSession
   identity: AccountIdentity
   hash?: string
+  onSignedOut?: () => void
 }) {
   const preferences = useQuery({
     ...session.preferencesOptions(),
@@ -933,6 +1028,7 @@ export function Account({
           hash={hash}
           timezone={preferences.data?.display.timezone}
           pendingAccount={identity.status === 'pending'}
+          onSignedOut={onSignedOut}
         />
         <LinkedDevices
           session={session}

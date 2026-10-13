@@ -252,8 +252,12 @@
   .account-section summary {
     @apply cursor-pointer min-h-touch px-5 py-3 font-medium;
   }
-  .inline-form {
-    @apply border-t border-line p-5 grid gap-4;
+  .account-form {
+    @apply min-w-0 border-t border-line p-5 grid gap-4;
+  }
+  .account-form .button {
+    @apply min-w-0 max-w-full;
+    overflow-wrap: anywhere;
   }
   .access-list {
     @apply m-0 list-none border-t border-line;

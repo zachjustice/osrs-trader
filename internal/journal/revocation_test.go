@@ -664,5 +664,17 @@ func revokingTransitions() []revokingTransition {
 				}
 			},
 		},
+		{
+			name: "sign out everywhere",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				caller := seedSession(t, j, "alice", "alice-signing-out", 1, 999_999_999_999)
+				if err := j.Accounts().SignOutEverywhere(ctx, SignOut{
+					UserID: "alice", BrowserSessionHash: caller, NowMs: nowMs,
+				}); err != nil {
+					t.Fatalf("SignOutEverywhere: %v", err)
+				}
+			},
+		},
 	}
 }

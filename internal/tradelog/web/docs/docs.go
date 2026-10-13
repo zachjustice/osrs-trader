@@ -1896,6 +1896,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/me/sign-out-everywhere": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body; the Account is the caller's. In one transaction ends every Browser session including this one, every Plugin session with its access and refresh credentials and interrupted-refresh recovery, every approved-but-unredeemed Plugin authorization code, and every unused emailed Account link (verification, password reset, email change). Linked devices, history and audit records are kept, so a Plugin reconnects through a new Browser approval. Success expires this browser's session cookie and every old credential is refused on its next request. A 500 has changed nothing and may be retried. A 401 means this Browser session had already ended.",
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Sign out every Browser and Plugin session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "no content"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/offer-observations": {
             "post": {
                 "security": [

@@ -241,16 +241,21 @@ func TestPreviewCollapsesEveryUnusableRequestIntoOneSafeResponse(t *testing.T) {
 		t.Fatalf("Deny: %v", err)
 	}
 
+	cookie, ok := client.sessionCookie()
+	if !ok {
+		t.Fatal("preview client holds no session cookie")
+	}
+	approver := sessionTokenHash(cookie.Value)
 	approvedRow := previewCreateAuthorization(t, s, "RuneLite desktop", "")
 	if _, err := j.PluginAuthorizations().Approve(ctx, journal.ApprovePluginAuthorization{
-		RequestID: approvedRow.RequestID, Principal: auth.Principal{UserID: previewOwner}, NowMs: nowMS(),
+		RequestID: approvedRow.RequestID, Principal: auth.Principal{UserID: previewOwner}, BrowserSessionHash: approver, NowMs: nowMS(),
 	}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
 	consumedRow := previewCreateAuthorizationWithChallenge(t, s, "RuneLite desktop", "", previewPKCEChallenge())
 	consumedApproved, err := j.PluginAuthorizations().Approve(ctx, journal.ApprovePluginAuthorization{
-		RequestID: consumedRow.RequestID, Principal: auth.Principal{UserID: previewOwner}, NowMs: nowMS(),
+		RequestID: consumedRow.RequestID, Principal: auth.Principal{UserID: previewOwner}, BrowserSessionHash: approver, NowMs: nowMS(),
 	})
 	if err != nil {
 		t.Fatalf("Approve (to consume): %v", err)

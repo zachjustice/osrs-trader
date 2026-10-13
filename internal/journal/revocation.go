@@ -151,13 +151,12 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 
 // LifecycleEventType is the allowlisted security_events.event_type for an
 // Account lifecycle change that closes every existing credential. It is
-// fixed vocabulary, never caller-supplied text, and the three values are
-// exactly the three transitions issue #5 defines as revoking ones: the
-// password reset (#78), the password change (#76), and the confirmed email
-// change (#75).
+// fixed vocabulary, never caller-supplied text: the password reset (#78), the
+// password change (#76), the confirmed email change (#75), and signing out
+// everywhere, which changes no credential and exists only to close them.
 //
-// The Browser-session password change (#76) redeems no action, but uses the
-// same event writer inside its own journal-owned transaction, so its event is
+// The Browser-session transitions redeem no action, but use the same event
+// writer inside their own journal-owned transactions, so their events are
 // declared alongside the two redemption events rather than using an ad-hoc
 // audit path.
 //
@@ -170,6 +169,7 @@ const (
 	EventTypeAccountPasswordReset   LifecycleEventType = "account.password_reset"
 	EventTypeAccountPasswordChanged LifecycleEventType = "account.password_changed"
 	EventTypeAccountEmailChanged    LifecycleEventType = "account.email_changed"
+	EventTypeAccountSignedOut       LifecycleEventType = "account.signed_out_everywhere"
 )
 
 // lifecycleEventTypes is the closed set recordLifecycleEvent accepts.
@@ -177,6 +177,7 @@ var lifecycleEventTypes = map[LifecycleEventType]bool{
 	EventTypeAccountPasswordReset:   true,
 	EventTypeAccountPasswordChanged: true,
 	EventTypeAccountEmailChanged:    true,
+	EventTypeAccountSignedOut:       true,
 }
 
 // ErrUnknownLifecycleEvent refuses an event_type outside that set. Like

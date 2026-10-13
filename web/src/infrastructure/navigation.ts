@@ -77,6 +77,13 @@ export function forgetAuthorization(handle: string) {
     /* Expiry still retires the handle. */
   }
 }
+export function clearAuthorizationRequests() {
+  try {
+    window.localStorage.removeItem(storageKey)
+  } catch {
+    /* Storage may be unavailable; expired handles still cannot grant access. */
+  }
+}
 export function recentAuthorizations() {
   try {
     const parsed: unknown = JSON.parse(

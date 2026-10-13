@@ -193,6 +193,18 @@ func reachActionStage(s actionStage) error {
 // so a test with a controllable clock exercises the same arithmetic
 // production does.
 func (a *AccountActions) Issue(ctx context.Context, req NewAction) (IssuedAction, error) {
+	return a.issue(ctx, req, nil)
+}
+
+// IssueForBrowser issues an action only while the caller's Browser session
+// is still live. The check shares Issue's write transaction with supersession
+// and insertion, so a sign-out committed after request authentication cannot
+// be followed by a newly issued action.
+func (a *AccountActions) IssueForBrowser(ctx context.Context, req NewAction, browserSessionHash string) (IssuedAction, error) {
+	return a.issue(ctx, req, &browserSessionHash)
+}
+
+func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessionHash *string) (IssuedAction, error) {
 	if strings.TrimSpace(string(req.UserID)) == "" {
 		return IssuedAction{}, ErrNoOwner
 	}
@@ -230,6 +242,11 @@ func (a *AccountActions) Issue(ctx context.Context, req NewAction) (IssuedAction
 	}
 
 	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		if browserSessionHash != nil {
+			if err := requireLiveBrowserSession(ctx, conn, req.UserID, *browserSessionHash, req.NowMs); err != nil {
+				return err
+			}
+		}
 		return writeIssuedAction(ctx, conn, issued)
 	}); err != nil {
 		return IssuedAction{}, err

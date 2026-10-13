@@ -337,6 +337,28 @@ func (s *Sessions) RevokeActiveByID(ctx context.Context, userID auth.UserID, id,
 	return revoked, current, nil
 }
 
+// requireLiveBrowserSession refuses with ErrSessionRevoked unless tokenHash
+// names userID's unrevoked, unexpired Browser session, read on the caller's
+// transaction.
+//
+// A write that a Browser session alone authorizes calls this under its own
+// write lock. The handler authenticated the session before the write began,
+// and an Account-wide revocation may have committed in between; checking
+// again here means a request admitted before that revocation cannot mint
+// access after it.
+func requireLiveBrowserSession(ctx context.Context, conn *sql.Conn, userID auth.UserID, tokenHash string, nowMs int64) error {
+	var live int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM browser_sessions
+		WHERE token_hash = ? AND user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
+		tokenHash, string(userID), nowMs).Scan(&live); err != nil {
+		return fmt.Errorf("journal: check browser session: %w", err)
+	}
+	if live != 1 {
+		return ErrSessionRevoked
+	}
+	return nil
+}
+
 // newSessionID mints the safe-to-display identifier the session-listing
 // endpoint exposes -- never the token or its hash.
 func newSessionID() (string, error) {
