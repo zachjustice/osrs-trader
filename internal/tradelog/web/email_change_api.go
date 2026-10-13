@@ -229,16 +229,21 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 	}
 
 	// Issuing supersedes every earlier change_email action of this Account
-	// regardless of target (journal.AccountActions.Issue), so a mistyped
+	// regardless of target (journal.AccountActions.IssueForBrowser), so a mistyped
 	// address named a moment ago stops being confirmable the instant a
 	// corrected one is requested.
-	issued, err := j.AccountActions().Issue(r.Context(), journal.NewAction{
+	issued, err := j.AccountActions().IssueForBrowser(r.Context(), journal.NewAction{
 		UserID:  principal.UserID,
 		Purpose: auth.ActionChangeEmail,
 		Target:  &proposed,
 		NowMs:   nowMS(),
-	})
+	}, sessionTokenHash(s.sessions.Token(r.Context())))
 	if err != nil {
+		if errors.Is(err, journal.ErrSessionRevoked) {
+			s.sessions.WriteSessionCookie(r.Context(), w, "", time.Time{})
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
+			return
+		}
 		s.logger.Printf("flip web: issue email-change action: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start the email change")
 		return
