@@ -441,20 +441,7 @@ it('labels browser-zone timestamps for a pending Account', async () => {
       )
     if (path === '/api/devices')
       return Promise.resolve(
-        response({
-          status: 200,
-          body: {
-            devices: [
-              {
-                id: 'device-pending',
-                name: 'Pending RuneLite',
-                created_at_ms: 1_800_003_600_000,
-                last_seen_at_ms: 1_800_004_200_000,
-                revoked_at_ms: null,
-              },
-            ],
-          },
-        }),
+        response(getFixture(accountSessionsFixtures, 'devices')),
       )
     throw new Error('Unexpected request')
   })
@@ -487,10 +474,10 @@ it('labels browser-zone timestamps for a pending Account', async () => {
   const pendingDevice = within(
     await screen.findByRole('list', { name: 'Linked devices' }),
   ).getByRole('listitem')
-  expect(pendingDevice.textContent).toContain('Last used')
-  expect(within(pendingDevice).getByRole('time').textContent).toBe(
-    'Jan 15, 2027, 4:10 AM',
+  expect(pendingDevice.textContent).toContain(
+    'Device created Jan 15, 2027, 4:00 AM, ID ending laptop',
   )
+  expect(pendingDevice.textContent).toContain('Last used Not yet used')
   expect(fetcher).not.toHaveBeenCalledWith(
     '/api/preferences',
     expect.anything(),
