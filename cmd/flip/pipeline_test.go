@@ -358,8 +358,12 @@ func TestFetchItemStageUnknownItemIgnoresUnrelatedPriceFailure(t *testing.T) {
 	for _, failed := range []string{"/latest", "/1h"} {
 		t.Run(failed, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// A body that is not a {"data": ...} object fails on the
+				// first attempt, where an HTTP error would sit through the wiki
+				// client's retry backoff. fetchItemStage treats every price
+				// error alike; the client's retries are internal/wiki's to test.
 				if r.URL.Path == failed {
-					http.Error(w, "unavailable", http.StatusInternalServerError)
+					w.Write([]byte(`[]`))
 					return
 				}
 				switch r.URL.Path {
@@ -378,7 +382,7 @@ func TestFetchItemStageUnknownItemIgnoresUnrelatedPriceFailure(t *testing.T) {
 			cfg.CacheDir = t.TempDir()
 			got, err := fetchItemStage(context.Background(), cfg, 999_999)
 			if got != nil || err != nil {
-				t.Errorf("unknown item with %s unavailable = %v, %v, want (nil, nil)", failed, got, err)
+				t.Errorf("unknown item with %s failing = %v, %v, want (nil, nil)", failed, got, err)
 			}
 		})
 	}
