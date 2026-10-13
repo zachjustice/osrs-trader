@@ -248,7 +248,8 @@ func ExcludedFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill 
 // offer Price: GE refunds can change the realized price. SellPrice is also
 // the per-unit tax basis. FIFO can split one Fill across several lots, so
 // exact gold is allocated to each slice independently of those rounded
-// prices; the slices sum to the Fill's observed Spent when present.
+// prices; for a fully matched Fill, its slices sum to its observed Spent
+// when present.
 // ge_offers.price is
 // never deleted from the underlying ledger -- see OfferRow.FillPrice's doc
 // comment -- only this derived, read-time view prefers the fill price.
