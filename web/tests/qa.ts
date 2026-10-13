@@ -69,6 +69,8 @@ export async function pluginRequest(deviceName: string) {
   })
   return {
     entry: '/api/auth/authorize?' + query.toString(),
+    verifier,
+    redirectURI: `http://127.0.0.1:${address.port}/callback`,
     state,
     callbacks,
     close: () =>

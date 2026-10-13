@@ -48,7 +48,7 @@ export function retryRead(attempt: number, error: unknown) {
   )
 }
 type Options = {
-  method?: 'GET' | 'POST' | 'PUT'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   body?: unknown
   signal?: AbortSignal | undefined
   personal?: boolean

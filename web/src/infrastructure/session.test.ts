@@ -10,9 +10,10 @@ import {
   recoveryFixtures,
   resendFixtures,
   preferencesFixtures,
+  accountSessionsFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
-import { preferencesSchema } from './schemas'
+import { preferencesSchema, sessionsSchema } from './schemas'
 import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
@@ -35,6 +36,45 @@ function server() {
 }
 
 describe('Account transport and lifetime', () => {
+  it('uses CSRF to revoke the current Browser session and retires its Account immediately', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    const generation = session.getSnapshot().generation
+    session.queryClient.setQueryData(
+      ['personal', generation, 'sessions'],
+      sessionsSchema.parse(
+        getFixture(accountSessionsFixtures, 'sessions').body,
+      ),
+    )
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/sessions/session-browser-current')
+        return Promise.resolve(
+          response(
+            getFixture(accountSessionsFixtures, 'current_session_revoked'),
+          ),
+        )
+      throw new Error('Unexpected request')
+    })
+
+    await session.revokeSession('session-browser-current', true)
+
+    const request = fetcher.mock.calls.find(
+      ([path]) => path === '/api/sessions/session-browser-current',
+    )?.[1]
+    expect(request?.method).toBe('DELETE')
+    expect(request?.headers).toMatchObject({
+      'X-CSRF-Token': 'fixture-csrf-token',
+    })
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'anonymous',
+      user: null,
+    })
+    expect(
+      session.queryClient.getQueryData(['personal', generation, 'sessions']),
+    ).toBeUndefined()
+  })
+
   it('rejects malformed success and error responses before exposing data', async () => {
     const { session, fetcher } = server()
     await session.resolveIdentity()
