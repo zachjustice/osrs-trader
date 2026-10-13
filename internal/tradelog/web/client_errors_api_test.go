@@ -195,9 +195,11 @@ func TestAssetRouteDoesNotServeSourceMaps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.webDist, "assets", "shell.js.map"), []byte(`{"sources":["src/main.tsx"]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/assets/shell.js.map"))
-	if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "src/main.tsx") {
-		t.Errorf("GET /assets/shell.js.map = %d %q, want 404", rr.Code, rr.Body.String())
+	for _, path := range []string{"/assets/shell.js.map", "/assets/shell.js.MAP", "/assets/shell.js.Map"} {
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, path))
+		if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "src/main.tsx") {
+			t.Errorf("GET %s = %d %q, want 404", path, rr.Code, rr.Body.String())
+		}
 	}
 }

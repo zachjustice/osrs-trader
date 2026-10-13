@@ -724,6 +724,11 @@ find web/dist beside that binary. When the ticket touches \`web/\`, also run
 already installed for you, so a browser that will not launch is a problem to
 report, not a reason to skip the suite.
 
+When adding a browser journey to the default e2e suite, keep \`e2e/setup.sh\`
+and \`e2e/README.md\` sufficient for a fresh checkout to run it. If the ticket
+requires production-path browser coverage, drive the compiled HTTPS deployment
+through \`e2e/tools/qa\` and cover the acceptance criteria there.
+
 This is a single, non-interactive run: this reply is your only turn, nothing
 you start in the background is ever checked on afterward, and no notification
 of any kind reaches you once you stop. Run every command you need the result

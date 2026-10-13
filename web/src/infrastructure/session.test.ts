@@ -1,12 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createSession } from './session'
+import type { Session } from './session'
+import { pendingAuthorization, rememberAuthorization } from './navigation'
 import {
   getFixture,
   response,
   authorizationFixtures,
+  recoveryFixtures,
+  resendFixtures,
+  preferencesFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
+import { preferencesSchema } from './schemas'
+import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
 function server() {
@@ -130,6 +137,74 @@ describe('Account transport and lifetime', () => {
     await failed
     expect(session.getSnapshot().user).toBeNull()
   })
+
+  it('refuses a late profile update after the Account changes', async () => {
+    const { session, fetcher, identity } = server()
+    await session.resolveIdentity()
+    let release: (value: Response) => void = () => {
+      throw new Error('Request did not start')
+    }
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/me/profile')
+        return new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      if (input === '/api/me') return Promise.resolve(fixture('me_other'))
+      throw new Error('Unexpected request')
+    })
+    const update = session.updateDisplayName('Renamed Operator')
+    const cancelled = expect(update).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
+    await vi.waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith(
+        '/api/me/profile',
+        expect.anything(),
+      ),
+    )
+    identity('me_other')
+    await session.resolveIdentity()
+    release(fixture('login'))
+    await cancelled
+    expect(session.getSnapshot().user?.email).toBe('second@example.com')
+  })
+
+  it('refuses a late preference update after Account retirement', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    let release: (value: Response) => void = () => {
+      throw new Error('Request did not start')
+    }
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/preferences')
+        return new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      throw new Error('Unexpected request')
+    })
+    const preferences = preferencesSchema.parse(
+      getFixture(preferencesFixtures, 'preferences').body,
+    )
+    const generation = session.getSnapshot().generation
+    const update = session.updateDisplayTimezone(preferences, 'Europe/London')
+    const cancelled = expect(update).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
+    await vi.waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith(
+        '/api/preferences',
+        expect.anything(),
+      ),
+    )
+    session.retire('anonymous')
+    release(response(getFixture(preferencesFixtures, 'preferences')))
+    await cancelled
+    expect(
+      session.queryClient.getQueryData(['personal', generation, 'preferences']),
+    ).toBeUndefined()
+  })
 })
 
 it('removes a delayed personal Query and refuses an old authentication failure after Account change', async () => {
@@ -205,6 +280,37 @@ it('keeps authorization CSRF outside Query data while supplying the current nati
   expect(session.authorizationToken()).toBeNull()
 })
 
+it.each([
+  ['preview', '/authorize?request_id=opaque-281'],
+  ['preview_unavailable', '/history'],
+] as const)(
+  'checks a remembered Plugin request after sign-in when preview is %s',
+  async (preview, destination) => {
+    window.localStorage.clear()
+    rememberAuthorization('opaque-281')
+    const { session, fetcher } = server()
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/auth/login') return Promise.resolve(fixture('login'))
+      if (input === '/api/me') return Promise.resolve(fixture('me'))
+      if (input === '/api/auth/authorize/preview?request_id=opaque-281')
+        return Promise.resolve(
+          response(getFixture(authorizationFixtures, preview)),
+        )
+      throw new Error('Unexpected request')
+    })
+    await session.signIn({
+      email: 'ledger@example.com',
+      password: 'a long enough password',
+    })
+    expect(await session.destinationAfterSignIn(undefined)).toBe(destination)
+    expect(pendingAuthorization()).toBe(
+      preview === 'preview' ? '/authorize?request_id=opaque-281' : null,
+    )
+    window.localStorage.clear()
+  },
+)
+
 it('re-resolves a pending Account after authorization eligibility changes', async () => {
   const { session, fetcher } = server()
   await session.resolveIdentity()
@@ -229,4 +335,123 @@ it('re-resolves a pending Account after authorization eligibility changes', asyn
   expect(
     fetcher.mock.calls.filter(([path]) => path === '/api/me'),
   ).toHaveLength(2)
+})
+
+describe('public Account actions', () => {
+  function actions(answers: Record<string, Fixture>, identity = 'me') {
+    const bodies: Record<string, unknown> = {}
+    const fetcher = vi.fn<typeof fetch>((input, init) => {
+      const path = typeof input === 'string' ? input : ''
+      if (path === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (path === '/api/me') return Promise.resolve(fixture(identity))
+      const answer = answers[path]
+      if (!answer) throw new Error('Unexpected request ' + path)
+      bodies[path] =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      return Promise.resolve(response(answer))
+    })
+    return {
+      fetcher,
+      bodies,
+      session: createSession({ fetcher }),
+      become: (next: string) => {
+        identity = next
+      },
+    }
+  }
+
+  it('send exactly the submitted fields and return the server’s generic acknowledgement', async () => {
+    const { session, bodies, fetcher } = actions({
+      '/api/auth/register': getFixture(authorizationFixtures, 'register'),
+      '/api/auth/email/verification': getFixture(
+        resendFixtures,
+        'verification_resend',
+      ),
+      '/api/auth/password/reset-request': getFixture(
+        recoveryFixtures,
+        'reset_request',
+      ),
+    })
+    const registration = {
+      display_name: 'New Operator',
+      email: 'new@example.com',
+      password: '  fifteen chars plus  ',
+    }
+    await expect(session.register(registration)).resolves.toMatch(
+      /^If that address can be used/,
+    )
+    await expect(
+      session.requestVerification('new@example.com'),
+    ).resolves.toMatch(/verification link/)
+    await expect(
+      session.requestPasswordReset('new@example.com'),
+    ).resolves.toMatch(/password reset link/)
+    expect(bodies).toEqual({
+      '/api/auth/register': registration,
+      '/api/auth/email/verification': { email: 'new@example.com' },
+      '/api/auth/password/reset-request': { email: 'new@example.com' },
+    })
+    for (const [path, init] of fetcher.mock.calls)
+      if (path !== '/api/auth/csrf')
+        expect(init).toMatchObject({
+          method: 'POST',
+          headers: { 'X-CSRF-Token': 'fixture-csrf-token' },
+        })
+  })
+
+  it('end the Browser identity after a password reset or email change', async () => {
+    for (const [path, act] of [
+      [
+        '/api/auth/password/reset',
+        (session: Session) =>
+          session.resetPassword('emailed-token', 'a new long password'),
+      ],
+      [
+        '/api/auth/email/change-confirm',
+        (session: Session) => session.confirmEmailChange('emailed-token'),
+      ],
+    ] as const) {
+      const { session } = actions({
+        [path]: { status: 204, body: null },
+      })
+      await session.resolveIdentity()
+      session.queryClient.setQueryData(['personal', 'record'], 'private')
+      const before = session.getSnapshot().generation
+      await act(session)
+      expect(session.getSnapshot()).toMatchObject({
+        status: 'anonymous',
+        user: null,
+      })
+      expect(session.getSnapshot().generation).toBeGreaterThan(before)
+      expect(
+        session.queryClient.getQueryData(['personal', 'record']),
+      ).toBeUndefined()
+    }
+  })
+
+  it('keep the identity and report an unusable link when redemption is refused', async () => {
+    const { session } = actions({
+      '/api/auth/password/reset': getFixture(
+        recoveryFixtures,
+        'reset_invalid_action',
+      ),
+    })
+    await session.resolveIdentity()
+    await expect(
+      session.resetPassword('used-token', 'a new long password'),
+    ).rejects.toMatchObject({ kind: 'invalid', code: 'invalid_action' })
+    expect(session.getSnapshot().status).toBe('verified')
+  })
+
+  it('re-resolve a signed-in pending Account after its email is verified', async () => {
+    const { session, become } = actions(
+      { '/api/auth/email/verify': getFixture(authorizationFixtures, 'verify') },
+      'me_pending',
+    )
+    await session.resolveIdentity()
+    expect(session.getSnapshot().status).toBe('pending')
+    become('me')
+    await session.verifyEmail('emailed-token')
+    expect(session.getSnapshot().status).toBe('verified')
+  })
 })

@@ -51,7 +51,7 @@ export default defineConfig({
     environment: 'jsdom',
     execArgv: ['--no-experimental-webstorage'],
     include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.ts'],
-    setupFiles: ['./tests/setup.ts'],
+    setupFiles: ['./tests/animation-event.ts', './tests/setup.ts'],
     restoreMocks: true,
   },
 })

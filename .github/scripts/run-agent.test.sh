@@ -27,6 +27,18 @@ for engine in codex claude; do
   cat > "$STUB_DIR/$engine" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "$engine" >> "\$CALLS"
+if [[ "$engine" == "claude" && "\${CLAUDE_NEEDS_EDIT:-0}" == "1" ]]; then
+  can_edit=0
+  for arg in "\$@"; do
+    [[ "\$arg" == "--dangerously-skip-permissions" ]] && can_edit=1
+  done
+  if [[ \$can_edit -eq 0 ]]; then
+    printf '%s\n' 'I need permission to edit e2e/setup.sh and e2e/README.md.'
+    exit 0
+  fi
+  printf '%s\n' 'OUTCOMES: [{"threadId":"comment:setup","outcome":"fixed","note":"Updated setup."}]'
+  exit 0
+fi
 printf '%s\n' "\${${upper}_SAYS:-did the work}"
 exit "\${${upper}_STATUS:-0}"
 STUB
@@ -103,6 +115,18 @@ check "exit status" "$STATUS" 0
 check "both engines ran, in order" "$CALLS_SEEN" "codex claude"
 check "provider is the engine that succeeded" "$PROVIDER" "claude claude-sonnet-5-5"
 check_match "the swap is announced" "$STDERR" "retrying the same prompt on claude"
+
+# #273's exact failure: Codex hit a quota, and the fallback Claude fixer
+# returned success while saying it needed permission to edit e2e/setup.sh.
+# The driver then treated its missing OUTCOMES block as a failed finding.
+CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_NEEDS_EDIT=1 \
+  run_case "fallback fixer can complete an unattended edit"
+check "exit status" "$STATUS" 0
+check_match "fix result was delivered" "$(cat "$RUNNER_TEMP/out.txt")" 'OUTCOMES:.*"outcome":"fixed"'
+
+RUN_AGENT_SAFE=1 CLAUDE_NEEDS_EDIT=1 CLAUDE_STATUS=0 \
+  run_case "supervised fixer keeps permission checks" claude
+check_match "edit still needs approval" "$(cat "$RUNNER_TEMP/out.txt")" 'need permission to edit'
 
 # Invariant 1: a limit message with a zero exit status is still a limit. This is
 # the case that burned tickets before -- and the reverse trap, a rate-limited

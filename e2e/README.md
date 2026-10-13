@@ -19,8 +19,9 @@ deployment layout that points its page-shell asset lookup at `web/dist`.
 
 ## Running
 
-On a fresh checkout, build what the suite and `tools/qa` need (the `flip`
-binary, `web/node_modules` and the page shells) with one command:
+On a fresh checkout, prepare what the suite and `tools/qa` need (the `flip`
+binary, `web/node_modules`, Playwright's Chromium browser, and the page shells)
+with one command:
 
 ```sh
 e2e/setup.sh                                          # idempotent
@@ -33,6 +34,12 @@ cd e2e
 go test ./... -count=1                              # full suite, no test cache
 go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
 ```
+
+The Home and Account access browser journeys drive separate `tools/qa`
+compiled HTTPS deployments with Chromium. Every
+`web/tests/*.production.pw.ts` file joins the default e2e suite and receives
+its own disposable journal and mail capture, so the Account lifecycle checks
+can follow real emailed links without sharing send budgets with another file.
 
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
@@ -378,7 +385,9 @@ than passing in a mocked browser. Regenerate after a deliberate change with
 go test . -run TestWebAuthorizeColdStart -update   # from e2e/, package . only
 ```
 
-There is deliberately no Playwright test spanning browser to token exchange.
+The production browser journey follows a real Plugin request through its
+loopback decision callback. The cold-start Go journey also exchanges the code
+for a Plugin token.
 
 `cli_web_workspace_recommendations_test.go` (issue #185) is the trading
 workspace's producer the same way, for `web/tests/fixtures/workspace-responses.json`:

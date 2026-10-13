@@ -150,7 +150,7 @@ func TestWebAccountManagement(t *testing.T) {
 	if got := header.Get("Referrer-Policy"); got != "no-referrer" {
 		t.Errorf("/change-email/confirm Referrer-Policy = %q, want no-referrer", got)
 	}
-	for _, path := range []string{"/account/profile", "/account/password", "/account/email"} {
+	for _, path := range []string{"/account/identity", "/account/profile", "/account/password", "/account/email"} {
 		if status, header, _ = page(browser, path); status != http.StatusSeeOther || header.Get("Location") != "/login?return_to="+strings.ReplaceAll(path, "/", "%2F") {
 			t.Errorf("anonymous %s = %d Location %q, want a safe redirect to sign-in", path, status, header.Get("Location"))
 		}
@@ -161,7 +161,7 @@ func TestWebAccountManagement(t *testing.T) {
 	pendingClient := independentWebClient(t)
 	login(pendingClient, accountMgmtPendingMail, loginFixturePassword)
 	step("me_pending", pendingClient, http.MethodGet, "/api/me", nil, http.StatusOK, "")
-	for _, path := range []string{"/account", "/account/profile", "/account/password", "/account/email"} {
+	for _, path := range []string{"/account", "/account/identity", "/account/profile", "/account/password", "/account/email"} {
 		if status, _, body = page(pendingClient, path); status != http.StatusOK || !strings.Contains(body, `id="root"`) {
 			t.Errorf("pending %s = %d, want the shell", path, status)
 		}
@@ -171,7 +171,7 @@ func TestWebAccountManagement(t *testing.T) {
 	login(browser, accountMgmtEmail, loginFixturePassword)
 	step("csrf", browser, http.MethodGet, "/api/auth/csrf", nil, http.StatusOK, "")
 	step("me", browser, http.MethodGet, "/api/me", nil, http.StatusOK, "")
-	for _, path := range []string{"/account", "/account/profile", "/account/password", "/account/email"} {
+	for _, path := range []string{"/account", "/account/identity", "/account/profile", "/account/password", "/account/email"} {
 		if status, _, _ = page(browser, path); status != http.StatusOK {
 			t.Errorf("verified %s = %d, want 200", path, status)
 		}

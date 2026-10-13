@@ -518,11 +518,11 @@ func (s *Server) routes() {
 	// Home is a public, data-free shell. Personal APIs remain verified-only.
 	s.registerPage("/", PolicyPublic)
 	s.registerPage("/account", PolicyBrowserPage)
+	s.registerPage("/account/identity", PolicyBrowserPage)
 	s.registerPage("/account/sessions", PolicyBrowserPage)
 	s.registerPage("/account/devices", PolicyBrowserPage)
-	// Issue #191: one page per credential form, so a form's typed state is
-	// never remounted by a navigation to a sibling. A pending Account may use
-	// all three, like the APIs behind them.
+	// Legacy Account URLs reach the matching inline section. A pending
+	// Account may use all three, like the APIs behind them.
 	s.registerPage("/account/profile", PolicyBrowserPage)
 	s.registerPage("/account/password", PolicyBrowserPage)
 	s.registerPage("/account/email", PolicyBrowserPage)
@@ -614,8 +614,9 @@ func (s *Server) registerPage(path string, policy RoutePolicy) {
 // handlePageShell serves one data-free Vite shell for every explicitly
 // registered page. The shell contains no Account/session state; React resolves
 // authorization previews through authenticated APIs after the page loads.
-// An unsafe return_to is stripped before the login shell is served so client
-// code can never accidentally consume an attacker-controlled destination.
+// An unsafe return_to is stripped before the login shell, or the registration
+// and recovery shells that carry it onward to login, is served so client code
+// can never accidentally consume an attacker-controlled destination.
 // Every page but /authorize is served under no-referrer (web/README.md's
 // referrer policy; web/src/infrastructure/referrer-policy.ts is the client's copy).
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
@@ -624,11 +625,11 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.URL.Path == "/login" {
+	if r.URL.Path == "/login" || r.URL.Path == "/register" || r.URL.Path == "/forgot-password" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(values["return_to"]) > 1 ||
 			(len(values["return_to"]) == 1 && !safeReturnDestination(values["return_to"][0])) {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 			return
 		}
 	}
@@ -719,7 +720,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	// Source maps are built for upload to the error reporting provider
 	// (ADR 0014), not for the public.
-	if strings.HasSuffix(clean, ".map") {
+	if strings.EqualFold(filepath.Ext(clean), ".map") {
 		http.NotFound(w, r)
 		return
 	}
