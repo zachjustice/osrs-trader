@@ -100,7 +100,13 @@ test("spendMarker: everything but the marker itself is preserved", () => {
 // dispatches a next step, because the driver is what runs the next phase.
 // ---------------------------------------------------------------------------
 
-function fakeDeps({ threads = [], attempts = 0, labels = [], checks = [{ conclusion: "success" }] } = {}) {
+function fakeDeps({
+  threads = [],
+  attempts = 0,
+  labels = [],
+  checks = [{ conclusion: "success" }],
+  isDraft = false,
+} = {}) {
   const calls = { replies: [], resolved: [], comments: [], spent: [], applied: [] };
   let gathered = 0;
   const deps = {
@@ -108,7 +114,7 @@ function fakeDeps({ threads = [], attempts = 0, labels = [], checks = [{ conclus
     gatherState: () => {
       gathered += 1;
       return {
-        isDraft: false,
+        isDraft,
         isFork: false,
         canPush: true,
         checks,
@@ -293,6 +299,25 @@ test("runBatch: an all-fixed round that clears the PR reaches the merge decision
     deps,
   );
   assert.equal(decision.action, "merge");
+  assert.deepEqual(decision.removeLabels, ["needs-fix"]);
+});
+
+// The ticket loop's own case: the fix round pushed a new head onto a draft, so
+// the head is unreviewed and its only run is a draft run. Clearing every
+// finding must leave it a draft for the re-review, not mark it ready.
+test("runBatch: clearing a round on a draft whose new head has no verdict never marks it ready", () => {
+  const deps = fakeDeps({
+    threads: [],
+    labels: ["needs-fix"],
+    isDraft: true,
+    checks: [{ name: "PR CI", conclusion: null }],
+  });
+  const { decision } = runBatch(
+    { ...batchArgs, results: [{ threadId: "t1", outcome: "fixed", note: "a" }] },
+    deps,
+  );
+  assert.notEqual(decision.action, "merge");
+  assert.equal(deps.calls.applied[0].decision.setDraft, null);
   assert.deepEqual(decision.removeLabels, ["needs-fix"]);
 });
 
