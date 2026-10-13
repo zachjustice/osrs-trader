@@ -78,6 +78,7 @@ type gradeJSONOut struct {
 // scripted caller never has to special-case an empty journal by parse
 // failure.
 func TestGradeEmptyJournal(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -100,6 +101,7 @@ func TestGradeEmptyJournal(t *testing.T) {
 // terminology aligned with the journal model while preserving its machine
 // output's legacy run_id field.
 func TestGradeHelpCallsSavedRowsRecommendations(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	res := w.RunRaw(t, "", 0, "grade", "--help")
 	if res.ExitCode != 0 {
@@ -129,6 +131,7 @@ func TestGradeHelpCallsSavedRowsRecommendations(t *testing.T) {
 // created_at + horizon(4h) + sell_window(36h) = 40h has already fully elapsed
 // (grade_all's `_ready_ts` gate) -- see TestGradePending for the inverse.
 func TestGradeStatuses(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -270,6 +273,7 @@ func TestGradeStatuses(t *testing.T) {
 // no_data misclassification here would prove the pending gate itself is
 // broken, not a coverage problem.
 func TestGradePending(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -307,6 +311,7 @@ func TestGradePending(t *testing.T) {
 // assert the JSON carries two separate calibration entries, each scoring
 // exactly its own row.
 func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -352,6 +357,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
 func TestGradeCSVHeader(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -431,6 +437,7 @@ func TestGradeCSVHeader(t *testing.T) {
 // does not exist all fail with a distinct message, before grading reads any
 // personal row.
 func TestGradeRequiresAnExplicitAccount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		args []string
@@ -473,6 +480,7 @@ func TestGradeRequiresAnExplicitAccount(t *testing.T) {
 // coincide -- and the one an analysis service must not blend on -- is the
 // item id.
 func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
+	t.Parallel()
 	const otherAccount = "33333333-3333-4333-8333-333333333333"
 	const itemID = 977
 
@@ -541,6 +549,7 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 // opens Journal) fails loudly: nonzero exit, and a message that names the
 // mismatch, not a silent "no suggestions found" success.
 func TestGradeJournalTooNewFails(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -580,6 +589,7 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 // TestGradeJournalTooOldFails pins that an old journal with no step path is
 // still refused.)
 func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -606,6 +616,7 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 // The --user validation open must carry the resolved template: it is the
 // first journal opener when grade runs against an older operator journal.
 func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	members := false
 	minProfit := int64(7654)
@@ -640,6 +651,7 @@ func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
 // preferences row copied from the operator's configuration. Opening it again
 // changes nothing.
 func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	members := false
 	minProfit := int64(4321)
@@ -745,6 +757,7 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 }
 
 func TestGradeJournalTooOldFails(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -777,6 +790,7 @@ func TestGradeJournalTooOldFails(t *testing.T) {
 // so this also covers the case that matters most in a shared journal: a row
 // whose owner exists but whose Recommendation belongs to somebody else.
 func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
@@ -821,6 +835,7 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 // without it, an over-optimistic buy-leg time is invisible to `flip grade`,
 // and the per-item slot cost that ranks the shortlist rests on it.
 func TestGradeBuyWaitCalibration(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -909,6 +924,7 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 // rows must still be reported under their own derived tier rather than
 // dropped or snapped to a configured one.
 func TestGradeCalibrationStratifiedByTier(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 // process actually failed -- not the exact error formatting, which is an
 // implementation detail the Go port is free to phrase differently.
 func TestConfigUnknownKey(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "not_a_real_key: 5\n")
 	res := w.Run(t, "", 0, "explain", "Nature rune")
@@ -42,6 +44,7 @@ func TestConfigUnknownKey(t *testing.T) {
 // (`lookback_hours` -> internal/evaluate.LookbackHours) since the message body
 // differs between the two.
 func TestConfigRemovedKey(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		yaml     string
@@ -77,6 +80,7 @@ func TestConfigRemovedKey(t *testing.T) {
 // *implicit* default path (./config.yaml absent) falls back silently (see
 // TestConfigEmptyFileDefaults / _config()'s existence check).
 func TestConfigMissingFile(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	res := w.Run(t, "", 0, "explain", "Nature rune", "--config", w.Path("does-not-exist.yaml"))
 	if res.ExitCode == 0 {
@@ -84,41 +88,23 @@ func TestConfigMissingFile(t *testing.T) {
 	}
 }
 
-// TestConfigEmptyFileDefaults: an empty (or whitespace-only) config.yaml
-// parses to `None` under yaml.safe_load, which load_config coerces to `{}`
-// -- so an empty file is valid and every Config field keeps its dataclass
-// default. We can't run the full pipeline hermetically here without a fake
-// wiki, so this only proves the config layer itself doesn't reject the
-// file: `flip explain` reaches past config loading and starts actually fetching
-// (it should NOT fail with a config-load exit before ever touching the
-// network). We point FLIP_API_BASE at a nonexistent local port to keep the
-// case offline, then assert the failure mode is "network error", not
-// "config rejected" -- i.e. no "Unknown config keys" / "removed" text.
-//
-// This is the suite's only "upstream down" coverage, and it was previously
-// under-asserting: it burned ~5s in the API client's real retry/backoff
-// (internal/wiki's `get`: 3 attempts, sleeping 1.5s then 3s between them --
-// this is unavoidable here, since exercising the real failure path means
-// paying flip's own real backoff cost; there is no knob in e2e/ to
-// shorten it) but checked only the ABSENCE of two config-rejection strings,
-// never the exit code or that a real failure actually happened. A Go port
-// that silently swallowed the network error and printed an empty shortlist
-// (exit 0) would have passed the old assertions unchanged. Tightened here
-// to also require a nonzero exit and non-empty stderr -- proof the run
-// reached the network stage and failed loudly there, not that it silently
-// did nothing.
+// An empty config file must be accepted with defaults. A working fake wiki
+// lets the CLI prove that by completing the command without a retry delay.
 func TestConfigEmptyFileDefaults(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteRawConfig(t, "   \n\n")
-	res := w.Run(t, "http://127.0.0.1:1", 1787273002, "explain", "Nature rune")
-	if strings.Contains(res.Stderr, "Unknown config keys") || strings.Contains(res.Stderr, "no longer operator knobs") {
-		t.Errorf("empty config.yaml should apply defaults, not be rejected; stderr:\n%s", res.Stderr)
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "Nature rune", "--json")
+	var got struct {
+		Item struct {
+			Name string `json:"name"`
+		} `json:"item"`
 	}
-	if res.ExitCode == 0 {
-		t.Errorf("an unreachable wiki API must fail the run (nonzero exit), not silently succeed; stdout:\n%s\nstderr:\n%s",
-			res.Stdout, res.Stderr)
+	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+		t.Fatal(err)
 	}
-	if strings.TrimSpace(res.Stderr) == "" {
-		t.Error("expected some error output on stderr for an unreachable wiki API, got none")
+	if got.Item.Name != "Nature rune" {
+		t.Errorf("empty config did not produce an explanation for Nature rune: %s", res.Stdout)
 	}
 }

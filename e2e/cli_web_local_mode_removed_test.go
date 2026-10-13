@@ -28,6 +28,7 @@ const shippedObservationBatch = `{"batch_id":"shipped-1","sent_at_ms":5000,` +
 // decisions routes refuse the local-mode requests, rather than serving the
 // Plugin-shaped payloads local mode served.
 func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerUserA, ledgerEmailA, "active", true)

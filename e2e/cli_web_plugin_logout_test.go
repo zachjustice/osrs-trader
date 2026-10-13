@@ -47,6 +47,7 @@ func mustRevokePlugin(t *testing.T, proc *harness.WebProcess, refreshToken strin
 }
 
 func TestWebPluginLogsOutSharedConnectionWithoutLiveAccess(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
@@ -101,6 +102,7 @@ func TestWebPluginLogsOutSharedConnectionWithoutLiveAccess(t *testing.T) {
 }
 
 func TestWebPluginLogoutWithTheConsumedPredecessorOfALostRefresh(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -124,6 +126,7 @@ func TestWebPluginLogoutWithTheConsumedPredecessorOfALostRefresh(t *testing.T) {
 }
 
 func TestWebPluginLogoutRacesRefreshAndDeviceRevocation(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

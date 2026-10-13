@@ -116,6 +116,7 @@ func e2ePostCSRF(t *testing.T, proc *harness.WebProcess, path string) *http.Resp
 // path over real HTTPS and pins every documented cookie attribute
 // (schema.md step 03) at once.
 func TestWebLoginSetsAConformingSessionCookie(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000001", "login@example.com", "active", true)
 	proc := w.StartWeb(t, nil)
@@ -159,6 +160,7 @@ func TestWebLoginSetsAConformingSessionCookie(t *testing.T) {
 // deactivated accounts through the real process: all four must answer the
 // identical 401 invalid_credentials, with no session cookie.
 func TestWebLoginFailuresAreIndistinguishable(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000002", "wrongpw@example.com", "active", true)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000003", "disabled@example.com", "disabled", true)
@@ -199,6 +201,7 @@ func TestWebLoginFailuresAreIndistinguishable(t *testing.T) {
 // story 17/18: valid credentials for a pending Account create a restricted
 // session that can use /api/me and log out.
 func TestWebPendingAccountLoginMeLogout(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000005", "pending@example.com", "pending", false)
 	proc := w.StartWeb(t, nil)
@@ -242,6 +245,7 @@ func TestWebPendingAccountLoginMeLogout(t *testing.T) {
 // opens the SAME journal.db, matching schema.md step 03's "Active sessions
 // remain valid across restart only within both limits."
 func TestWebSessionSurvivesRestartWithinLifetime(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000006", "restart@example.com", "active", true)
 	proc := w.StartWeb(t, nil)
@@ -285,6 +289,7 @@ func TestWebSessionSurvivesRestartWithinLifetime(t *testing.T) {
 // gorilla/csrf on POST /api/auth/login, not just the package-level unit
 // tests: no X-CSRF-Token and no CSRF cookie at all.
 func TestWebLoginWithoutCSRFIsForbidden(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000007", "nocsrf@example.com", "active", true)
 	proc := w.StartWeb(t, nil)
@@ -305,6 +310,7 @@ func TestWebLoginWithoutCSRFIsForbidden(t *testing.T) {
 // in security.go is what is under test, not a mock), and expects the sixth
 // to be refused with 429 and Retry-After.
 func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e0000000-0000-4000-8000-000000000008", "ratelimit@example.com", "active", true)
 	proc := w.StartWeb(t, nil)
@@ -337,6 +343,7 @@ const maxActiveSessionsPerAccount = 20
 // creations for the final slot, proves a later cap refusal evicts nobody,
 // and recovers capacity from both API revocation and expiry.
 func TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	userID := "e0000000-0000-4000-8000-000000000009"
 	seedLoginFixture(t, w, userID, "capacity@example.com", "active", true)

@@ -166,6 +166,7 @@ func waitForQuoteSnapshot(t *testing.T, client *http.Client, baseURL string) {
 // response for a passing item, a fixed-check rejection, personal-check
 // rejections, an item outside the Prefilter, and zero gold and Slots.
 func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -281,6 +282,7 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 }
 
 func TestWebQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	raw, err := os.ReadFile("testdata/wiki/mapping.json")
@@ -322,6 +324,7 @@ func TestWebQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
 // TestWebQuoteServesOnlyTheCallersPortfolio gives two Accounts opposite
 // histories over one Snapshot and shows each Quote reflects only its own.
 func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	if _, err := db.Exec(`UPDATE user_preferences SET members=1, blacklist_ids_json='[]', min_profit_per_slot=0,
@@ -396,6 +399,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 }
 
 func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -445,6 +449,7 @@ func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
 // never becomes usable, which also gates an item that would be evaluated on
 // demand, and for an on-demand evaluation that cannot be made.
 func TestWebQuoteStatuses(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -516,6 +521,7 @@ func TestWebQuoteStatuses(t *testing.T) {
 // whether or not it would have needed the Snapshot, and it fetches nothing of
 // its own.
 func TestWebQuoteIs503WithoutAUsableSnapshot(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	fw.FailTimeseries(recWater, "5m") // Water is admitted by the global prefilter.
@@ -552,6 +558,7 @@ func TestWebQuoteIs503WithoutAUsableSnapshot(t *testing.T) {
 // harness advances the process clock. Both lookup paths must stop at the same
 // freshness gate; an on-demand item must not fetch fresh data around it.
 func TestWebQuoteIs503AfterSnapshotBecomesStale(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
@@ -580,6 +587,7 @@ func TestWebQuoteIs503AfterSnapshotBecomesStale(t *testing.T) {
 // TestWebQuoteAuthorization pins who may call the route: a verified Browser
 // or a Plugin holding recommendations:read, and nobody else.
 func TestWebQuoteAuthorization(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())

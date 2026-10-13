@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       go: ${{ steps.filter.outputs.go }}
+      go_race: ${{ steps.filter.outputs.go_race }}
       web: ${{ steps.filter.outputs.web }}
       runelite: ${{ steps.filter.outputs.runelite }}
       scripts: ${{ steps.filter.outputs.scripts }}
@@ -34,6 +35,14 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/pr-ci.yml'
+            # The race command tests cmd and internal; compiled-server e2e still
+            # runs for web, Plugin, and e2e changes through the go filter.
+            go_race:
+              - 'cmd/**'
+              - 'internal/**'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
@@ -92,7 +101,7 @@ jobs:
 
       - name: Install Chromium for compiled-server page checks
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: gofmt
         run: |
@@ -116,11 +125,11 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        run: go test ./...
+        run: go test -parallel 4 ./...
 
   go-race:
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go_race == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -169,7 +178,7 @@ jobs:
         run: npm run check
 
       - name: Install browser engines
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: npx playwright install --with-deps --only-shell chromium firefox webkit
 
       - name: Browser tests
         run: npm run test:browser

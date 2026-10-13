@@ -14,6 +14,7 @@ import (
 // `backtest` command checks this BEFORE doing anything else (no config load,
 // no network), so this needs neither a workdir config nor a fake wiki.
 func TestBacktestBogusSource(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	res := w.Run(t, "", 0, "backtest", "--source", "bogus")
 	if res.ExitCode != 1 {
@@ -39,6 +40,7 @@ var sourceValidationRe = regexp.MustCompile(`(?i)--?source\b.*\bapi\b.*\bdb\b`)
 // at the CLI edge rather than reach either backend. No fake Wiki URL and no
 // seeded database is deliberate evidence that validation runs first.
 func TestBacktestNegativeTopNRejected(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	res := w.Run(t, "", 0, "backtest", "--top-n=-1")
 	if res.ExitCode == 0 {
@@ -62,6 +64,7 @@ var topNValidationRe = regexp.MustCompile(`(?i)--?top-n\b.*\b(greater than zero|
 // (valid) --top-n stays irrelevant and the command reaches the normal
 // empty-DB outcome.
 func TestBacktestExplicitItemsStillValidateTopN(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
@@ -91,6 +94,7 @@ func TestBacktestExplicitItemsStillValidateTopN(t *testing.T) {
 // short" message and exit 0 -- this is a normal/expected outcome ("not
 // enough data yet"), not a CLI error, so the process must not fail.
 func TestBacktestDBCoverageTooShort(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
@@ -164,6 +168,7 @@ func parseGP(s string) int64 {
 // individually plausible. That is the point -- it is how a stale wantGPHour
 // went unnoticed under the old 50 gp band.
 func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki") // only /mapping is used (names/limits)
 	minProfit := int64(100)
@@ -435,6 +440,7 @@ var (
 // values depend on quantile arithmetic that the rewrite is explicitly
 // allowed to differ on (the ordering+tolerance parity bar).
 func TestBacktestAPISourceReplays(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	cfg := marketFixtureConfig()
@@ -504,6 +510,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 // 30-minute tier this fixture selects nothing, which is a legitimate model
 // outcome and must not read as the command being broken.
 func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 
@@ -677,6 +684,7 @@ type backtestJSONAdmissionAudit struct {
 // admission epochs and proves the CLI emits the causal schedule identity,
 // its admitted union, and requested per-item audit rows in JSON.
 func TestBacktestDBHistoricalPrefilter(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{120}})
@@ -748,6 +756,7 @@ func TestBacktestDBHistoricalPrefilter(t *testing.T) {
 // available to the evaluator, while reported cycles, traces, and item totals
 // are restricted to the requested period and reconcile to the aggregate P&L.
 func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	minProfit := int64(100)
@@ -819,6 +828,7 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 // unpinned, the epoch range falls back to the decision grid, which legitimately
 // differs between the arms.
 func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
+	t.Parallel()
 	const (
 		startTS        = "1787193900"
 		lastDecisionTS = "1787230500"
@@ -883,6 +893,7 @@ func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
 // Like every other InsufficientDataError path this is an expected outcome,
 // not a CLI error: exit 0, message on stdout, and no report at all.
 func TestBacktestLastDecisionOverRunRefuses(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	minProfit := int64(100)

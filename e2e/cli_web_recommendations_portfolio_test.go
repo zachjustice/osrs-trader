@@ -15,6 +15,7 @@ import (
 // against one published Market Snapshot. Their recent buys, acquired stock,
 // live Offers, detached history, occupied Slots and last prices disagree.
 func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	// Both Accounts use the same market and Personal preferences so every

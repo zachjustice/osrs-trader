@@ -16,6 +16,7 @@ import (
 // CHECKs and write-once trigger, and user_version must agree before tests use
 // the harness's journal to seed one for the binary.
 func TestHarnessJournalMatchesTheBinary(t *testing.T) {
+	t.Parallel()
 	binaryWorkdir := harness.NewWorkdir(t)
 	result := binaryWorkdir.RunRaw(t, "", 0, "accounts", "list")
 	if result.ExitCode != 0 {

@@ -10,6 +10,7 @@ import (
 // TestRunCommandRemoved pins that the retired `flip run --live` loop stays
 // gone: `run` is an unknown command.
 func TestRunCommandRemoved(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	result := w.RunRaw(t, "", 0, "run", "--live")
 	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "unknown command") {

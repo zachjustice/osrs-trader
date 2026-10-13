@@ -52,6 +52,7 @@ const (
 )
 
 func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerUser, ledgerEmail, "active", true)
