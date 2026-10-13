@@ -238,19 +238,18 @@ func ExcludedFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill 
 }
 
 // MatchedLot is one FIFO-paired buy->sell slice, quantity-weighted across
-// buy/sell quantity boundaries. Its derived money fields (BuyCost, Tax,
-// SellRevenueNet, Profit, StandingMs) are methods, not stored fields, so
-// they can never drift from the rule set the lot was matched with
-// (TaxRules); MarshalJSON flattens them into the field set the web API
-// returns.
+// buy/sell quantity boundaries. Exact allocated buy cost and sell revenue
+// are stored for each slice. BuyCost exposes allocated cost; SellRevenueNet
+// subtracts derived Tax from allocated revenue. Profit uses those amounts;
+// StandingMs is derived from timestamps. MarshalJSON includes the derived
+// fields in the web API response.
 //
-// BuyPrice/SellPrice are populated from each fill's FillPrice() (rounded to
-// the nearest whole gp), not its raw offer Price -- the GE fills an offer
-// at its set price or better and refunds the difference, so the price
-// actually realized can differ from what the operator typed. Rounding is
-// needed because one Fill's constant per-unit FillPrice (Spent/Qty) can be
-// split, unchanged, across several MatchedLot sub-lots by FIFO, and GE gold
-// only ever moves in whole gp. ge_offers.price (the raw offer price) is
+// BuyPrice/SellPrice are rounded per-unit FillPrice() values, not the raw
+// offer Price: GE refunds can change the realized price. SellPrice is also
+// the per-unit tax basis. FIFO can split one Fill across several lots, so
+// exact gold is allocated to each slice independently of those rounded
+// prices; the slices sum to the Fill's observed Spent when present.
+// ge_offers.price is
 // never deleted from the underlying ledger -- see OfferRow.FillPrice's doc
 // comment -- only this derived, read-time view prefers the fill price.
 type MatchedLot struct {

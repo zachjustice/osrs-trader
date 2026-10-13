@@ -241,6 +241,21 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
   await page.getByRole('button', { name: 'Refresh' }).click()
   await expect(page.getByText('23 completed Flips')).toBeVisible()
   await expect(rows).toHaveCount(21)
+  const changedAgain = await request.post('/api/offers', {
+    headers: { Authorization: `Bearer ${access_token}` },
+    data: {
+      offers: [
+        parent('history-invalidation-buy', true, 10, 1, now - 120_000),
+        parent('history-invalidation-sell', false, 14, 1, now - 2),
+      ],
+    },
+  })
+  expect(changedAgain.status(), await changedAgain.text()).toBe(200)
+  await page.getByRole('button', { name: 'Load more Flips' }).click()
+  await expect(page.getByText('24 completed Flips')).toBeVisible()
+  await expect(rows).toHaveCount(21)
+  await page.getByRole('button', { name: 'Load more Flips' }).click()
+  await expect(rows).toHaveCount(25)
   await page
     .getByRole('navigation', { name: 'Main navigation' })
     .getByRole('link', { name: 'Account' })
@@ -283,4 +298,6 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     'aria-selected',
     'true',
   )
+  await page.getByRole('tab', { name: 'Flips' }).click()
+  await expect(rows).toHaveCount(21)
 })

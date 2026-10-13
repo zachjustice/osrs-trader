@@ -1,4 +1,8 @@
-import { QueryClient, queryOptions } from '@tanstack/react-query'
+import {
+  QueryClient,
+  infiniteQueryOptions,
+  queryOptions,
+} from '@tanstack/react-query'
 import type { z } from 'zod'
 import { ApiError, HttpClient, retryRead, browserFetch } from './http'
 import type { Lease } from './http'
@@ -25,6 +29,7 @@ export type SessionSnapshot = {
   user: User | null
 }
 export type Credentials = { email: string; password: string }
+export type HistorySnapshot = z.infer<typeof historySchema>
 export type Registration = {
   display_name: string
   email: string
@@ -341,13 +346,27 @@ export class Session {
       retry: retryRead,
     })
   }
-  historyPage(cursor: string, signal?: AbortSignal) {
-    return this.read(
-      '/api/history?cursor=' + encodeURIComponent(cursor),
-      historySchema,
-      this.capture(),
-      signal,
-    )
+  historyPagesOptions(snapshotId: string, firstCursor: string) {
+    const generation = this.state.generation
+    return infiniteQueryOptions({
+      queryKey: ['personal', generation, 'history', 'pages', snapshotId],
+      initialPageParam: firstCursor,
+      queryFn: ({ pageParam, signal }) =>
+        this.read(
+          '/api/history?cursor=' + encodeURIComponent(pageParam),
+          historySchema,
+          this.captureGeneration(generation),
+          signal,
+        ).then((page) => {
+          if (page.snapshot_id !== snapshotId)
+            throw new ApiError('invalid', 409, 'snapshot_invalidated')
+          return page
+        }),
+      getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+      enabled: false,
+      staleTime: 0,
+      retry: retryRead,
+    })
   }
   async updateDisplayTimezone(
     preferences: Preferences,
@@ -479,6 +498,6 @@ export type AccountSession = Pick<
   | 'changePassword'
   | 'preferencesOptions'
   | 'historyOptions'
-  | 'historyPage'
+  | 'historyPagesOptions'
   | 'updateDisplayTimezone'
 >

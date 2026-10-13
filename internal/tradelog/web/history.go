@@ -185,24 +185,13 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 		return
 	}
-	notFlip, forceFlip := map[string]struct{}{}, map[string]struct{}{}
-	for uuid, v := range evidence.Overrides {
-		if v == "not_flip" {
-			notFlip[uuid] = struct{}{}
-		}
-		if v == "force_flip" {
-			forceFlip[uuid] = struct{}{}
-		}
-	}
-	offers := make([]matching.OfferRow, 0, len(evidence.Offers))
 	soldQty := map[string]int64{}
 	for _, o := range evidence.Offers {
 		if !o.IsBuy {
 			soldQty[o.UUID] = o.QtyFilled
 		}
-		offers = append(offers, matching.OfferRow{UUID: o.UUID, ItemID: int(o.ItemID), ItemName: o.ItemName, IsBuy: o.IsBuy, Price: o.Price, QtyFilled: o.QtyFilled, State: o.State, CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs, Spent: o.Spent})
 	}
-	matched := matching.MatchOffers(offers, notFlip, forceFlip, s.taxRules)
+	matched := matchHistoryOffers(evidence.Offers, evidence.Overrides, s.taxRules)
 	grouped := map[string]*historyFlip{}
 	for _, lot := range matched.Lots {
 		if !matching.InInterval(lot.SellCompletedAtMs, &start, &end) {

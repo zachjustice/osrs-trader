@@ -1,12 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { ApiError, safeMessage } from '../../infrastructure/api'
 import type { AccountSession } from '../../infrastructure/session'
+import type { HistorySnapshot } from '../../infrastructure/session'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 
 type View = { tab: 'overview' | 'flips'; selected: number | null }
-type HistorySnapshot = Awaited<ReturnType<AccountSession['historyPage']>>
 const views = new WeakMap<AccountSession, { generation: number; view: View }>()
 function savedView(session: AccountSession): View {
   const generation = session.getSnapshot().generation
@@ -181,20 +181,21 @@ function ProfitChart({
 
 export function History({ session }: { session: AccountSession }) {
   const [view, setView] = useState(() => savedView(session))
-  const [pages, setPages] = useState<HistorySnapshot[]>([])
-  const [pageError, setPageError] = useState('')
-  const [loadingMore, setLoadingMore] = useState(false)
   const query = useQuery(session.historyOptions())
   const snapshot = query.data
-  const matchingPages = snapshot
-    ? pages.filter((page) => page.snapshot_id === snapshot.snapshot_id)
-    : []
+  const pageQuery = useInfiniteQuery(
+    session.historyPagesOptions(
+      snapshot?.snapshot_id ?? '',
+      snapshot?.next_cursor ?? '',
+    ),
+  )
+  const matchingPages = pageQuery.data?.pages ?? []
   const rows = snapshot
     ? [...snapshot.flips, ...matchingPages.flatMap((page) => page.flips)]
     : []
-  const cursor =
-    matchingPages.at(-1)?.next_cursor ??
-    (matchingPages.length ? null : snapshot?.next_cursor)
+  const cursor = matchingPages.length
+    ? pageQuery.hasNextPage
+    : Boolean(snapshot?.next_cursor)
   const receipt = query.dataUpdatedAt
     ? new Date(query.dataUpdatedAt).toLocaleTimeString()
     : ''
@@ -207,49 +208,22 @@ export function History({ session }: { session: AccountSession }) {
     setView(next)
   }
   const refresh = () => {
-    query
-      .refetch()
-      .then((result) => {
-        if (result.data && result.data.snapshot_id !== snapshot?.snapshot_id)
-          setPages([])
-      })
-      .catch(() => {})
+    query.refetch().catch(() => {})
   }
   const loadMore = () => {
-    if (!cursor || !snapshot || loadingMore) return
-    const lease = session.capture()
-    setLoadingMore(true)
-    setPageError('')
-    session
-      .historyPage(cursor, lease.signal)
-      .then(
-        (page) => {
-          if (!session.isCurrent(lease)) return
-          if (page.snapshot_id !== snapshot.snapshot_id) {
-            setPages([])
-            refresh()
-            return
-          }
-          setPages((current) => [
-            ...current.filter((p) => p.snapshot_id === snapshot.snapshot_id),
-            page,
-          ])
-        },
-        (error: unknown) => {
-          if (!session.isCurrent(lease)) return
-          if (
-            error instanceof ApiError &&
-            error.code === 'snapshot_invalidated'
-          ) {
-            setPages([])
-            refresh()
-            return
-          }
-          setPageError(safeMessage(error))
-        },
-      )
-      .finally(() => {
-        if (session.isCurrent(lease)) setLoadingMore(false)
+    if (!cursor || !snapshot || pageQuery.isFetchingNextPage) return
+    pageQuery
+      .fetchNextPage()
+      .then((result) => {
+        if (
+          result.error instanceof ApiError &&
+          result.error.code === 'snapshot_invalidated'
+        ) {
+          refresh()
+        }
+      })
+      .catch(() => {
+        // The query error is rendered beside Load more for Retry.
       })
   }
   return (
@@ -460,11 +434,17 @@ export function History({ session }: { session: AccountSession }) {
                     </tbody>
                   </table>
                 </div>
-                {pageError && <Notice tone="error">{pageError}</Notice>}
+                {pageQuery.isFetchNextPageError &&
+                  !(
+                    pageQuery.error instanceof ApiError &&
+                    pageQuery.error.code === 'snapshot_invalidated'
+                  ) && (
+                    <Notice tone="error">{safeMessage(pageQuery.error)}</Notice>
+                  )}
                 {cursor && (
                   <Button
                     variant="secondary"
-                    pending={loadingMore}
+                    pending={pageQuery.isFetchingNextPage}
                     onClick={loadMore}
                   >
                     Load more Flips
