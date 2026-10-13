@@ -2,6 +2,9 @@ name: PR CI
 
 on:
   pull_request:
+    # The default types omit ready_for_review, the event that starts CI on a
+    # PR opened as a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -14,10 +17,15 @@ concurrency:
 
 jobs:
   changes:
+    # A draft is still being reviewed and fixed, and every run on this private
+    # repo bills, so drafts skip CI. Every other job needs this one, so a draft
+    # push bills nothing. Marking the PR ready runs CI on its head.
+    # workflow_dispatch has no PR and always runs.
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       go: ${{ steps.filter.outputs.go }}
-      go_race: ${{ steps.filter.outputs.go_race }}
+      go_src: ${{ steps.filter.outputs.go_src }}
       web: ${{ steps.filter.outputs.web }}
       runelite: ${{ steps.filter.outputs.runelite }}
       scripts: ${{ steps.filter.outputs.scripts }}
@@ -38,9 +46,9 @@ jobs:
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
-            # The race command tests cmd and internal; compiled-server e2e still
-            # runs for web, Plugin, and e2e changes through the go filter.
-            go_race:
+            # The root module's Go sources, the only code vet and the race
+            # detector check; other changes run the unit tests plain.
+            go_src:
               - 'cmd/**'
               - 'internal/**'
               - 'go.mod'
@@ -63,9 +71,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
 
+      # warm-ci-caches.yml seeds this cache on main under the same key, built
+      # from go.mod and both go.sum files.
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -83,8 +94,6 @@ jobs:
 
       - name: Set up Gradle for compiled-server Plugin integration
         uses: gradle/actions/setup-gradle@v4
-        with:
-          build-root-directory: runelite-plugin
 
       - name: Set up Node for compiled-server page tests
         uses: actions/setup-node@v5
@@ -113,12 +122,35 @@ jobs:
           fi
 
       - name: go vet
+        if: needs.changes.outputs.go_src == 'true'
         run: go vet ./...
 
       - name: Build flip
         run: go build -o bin/flip ./cmd/flip
 
+      # Unit tests run once: under the race detector when Go sources change,
+      # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
+      # SQLite driver and checks no unsafe code of ours. An explicit
+      # `shell: bash` adds -o pipefail, so a failing test fails the step
+      # through tee.
+      - name: Unit tests (race)
+        id: race
+        if: needs.changes.outputs.go_src == 'true'
+        shell: bash
+        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 5m ./internal/... ./cmd/... | tee race.json
+
+      - name: Upload race results
+        if: always() && steps.race.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: race-results
+          path: race.json
+
+      # Internal tests read web/index.html, the Plugin contract fixtures under
+      # runelite-plugin/ and e2e/testdata, so web, Plugin and e2e changes still
+      # need them.
       - name: Unit tests
+        if: needs.changes.outputs.go_src != 'true'
         run: go test ./internal/... ./cmd/...
 
       - name: e2e tests
@@ -126,33 +158,6 @@ jobs:
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
         run: go test -parallel 4 ./...
-
-  go-race:
-    needs: changes
-    if: needs.changes.outputs.go_race == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      # checkptr is off: it doubles the CPU of the transpiled SQLite driver and
-      # checks no unsafe code of ours. The race detector stays on.
-      - name: Race tests
-        shell: bash
-        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 5m ./internal/... ./cmd/... | tee race.json
-
-      - name: Upload race results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: race-results
-          path: race.json
 
   web:
     needs: changes
@@ -201,8 +206,6 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          build-root-directory: runelite-plugin
 
       - name: Build and test
         run: ./gradlew build
