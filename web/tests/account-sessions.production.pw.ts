@@ -224,6 +224,15 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       headers: { Authorization: 'Bearer ' + second.token.access_token },
     })
     expect(secondBearer.status()).toBe(401)
+    expect(
+      (
+        await refresh(
+          request,
+          second.token.refresh_token,
+          randomBytes(32).toString('base64url'),
+        )
+      ).status(),
+    ).toBe(400)
     await expect(page.locator('#devices')).toContainText(firstDevice)
 
     await navigateAccount(page, '/account/sessions')
@@ -283,6 +292,30 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
     await expect(pending.locator('#sessions')).toContainText(
       'Times shown in your browser timezone until your email is verified.',
     )
+    await expect(
+      pending
+        .locator('#sessions')
+        .getByRole('heading', { name: 'This browser' }),
+    ).toBeVisible()
+    await expect(
+      pending
+        .locator('#sessions')
+        .getByRole('heading', { name: 'Other browser' }),
+    ).toHaveCount(0)
+    await expect(
+      pending
+        .locator('#sessions')
+        .getByRole('heading', { name: 'Plugin session' }),
+    ).toHaveCount(0)
+    await navigateAccount(pending, '/account/devices')
+    await expect(pending.locator('#devices')).toContainText(
+      'No Linked RuneLite devices yet.',
+    )
+    await expect(pending.locator('#devices')).not.toContainText(firstDevice)
+    await expect(pending.locator('#devices')).not.toContainText(secondDevice)
+    await navigateAccount(page, '/account/devices')
+    await expect(page.locator('#devices')).toContainText(secondDevice)
+    await navigateAccount(page, '/account/sessions')
 
     await page
       .getByRole('button', { name: /Revoke This browser, created/ })

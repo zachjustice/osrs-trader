@@ -275,10 +275,11 @@ function BrowserSessions({
   return (
     <InlineSection
       id="sessions"
-      title="Browser sessions"
+      title="Security"
       initiallyOpen={open}
       onToggle={setManuallyOpen}
     >
+      <p className="field-help">Manage Browser and Plugin sessions.</p>
       {!open ? null : sessions.isPending ? (
         <p className="inline-form" role="status">
           Loading Browser and Plugin sessions…
@@ -481,27 +482,16 @@ function LinkedDevices({
                       )}
                     </p>
                     <p className="field-help">
-                      {value.revoked_at_ms === null ? (
+                      Last used{' '}
+                      <time
+                        dateTime={new Date(
+                          value.last_seen_at_ms ?? value.created_at_ms,
+                        ).toISOString()}
+                      >
+                        {timestamp(value.last_seen_at_ms, timezone)}
+                      </time>
+                      {value.revoked_at_ms !== null && (
                         <>
-                          Last used{' '}
-                          <time
-                            dateTime={new Date(
-                              value.last_seen_at_ms ?? value.created_at_ms,
-                            ).toISOString()}
-                          >
-                            {timestamp(value.last_seen_at_ms, timezone)}
-                          </time>
-                        </>
-                      ) : (
-                        <>
-                          Last used{' '}
-                          <time
-                            dateTime={new Date(
-                              value.last_seen_at_ms ?? value.created_at_ms,
-                            ).toISOString()}
-                          >
-                            {timestamp(value.last_seen_at_ms, timezone)}
-                          </time>
                           . Disconnected{' '}
                           <time
                             dateTime={new Date(

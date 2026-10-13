@@ -357,9 +357,7 @@ it('opens only the anchored access disclosure when moving between old bookmarks 
   expect(sessions.hasAttribute('open')).toBe(false)
   expect(devices.hasAttribute('open')).toBe(false)
 
-  await user.click(
-    screen.getByText('Browser sessions', { selector: 'summary' }),
-  )
+  await user.click(screen.getByText('Security', { selector: 'summary' }))
   expect(sessions.hasAttribute('open')).toBe(true)
   await act(() => router.navigate({ to: '/account/devices' }))
   expect(sessions.hasAttribute('open')).toBe(true)

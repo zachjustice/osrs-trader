@@ -147,9 +147,7 @@ it('lists named Browser, Plugin, and Linked-device access and confirms only its 
     </SessionProvider>,
   )
 
-  await user.click(
-    screen.getByText('Browser sessions', { selector: 'summary' }),
-  )
+  await user.click(screen.getByText('Security', { selector: 'summary' }))
   await screen.findByText('This browser')
   expect(screen.getByText('Other browser')).toBeTruthy()
   expect(screen.getByText('Plugin session')).toBeTruthy()
