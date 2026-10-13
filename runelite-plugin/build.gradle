@@ -30,6 +30,11 @@ dependencies {
 
 test {
 	useJUnit()
+	// Two forks, not one per core: the suite mostly waits on loopback servers,
+	// file locks and peer JVMs, so two fit a two-vCPU runner, and past two the
+	// largest classes bound the wall time. Tests bind only port 0 and write
+	// only under their own temporary folders, so forks share nothing.
+	maxParallelForks = 2
 	// Print failures in full, so the CI log alone is enough to diagnose them.
 	testLogging {
 		events 'failed'
