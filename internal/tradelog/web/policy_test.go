@@ -103,16 +103,27 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, secureRequest(http.MethodGet, "/login?return_to=https://attacker.example/steal"))
-	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/login" {
-		t.Fatalf("unsafe login return_to = %d Location %q, want 303 to clean /login: %s", rr.Code, rr.Header().Get("Location"), rr.Body.String())
-	}
-	if strings.Contains(rr.Body.String(), "attacker.example") {
-		t.Error("login shell embedded an unsafe return_to")
-	}
-	if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {
-		t.Errorf("login Referrer-Policy = %q, want no-referrer", got)
+	// Registration and recovery carry the sign-in return onward, so they
+	// refuse an unsafe one the same way sign-in does.
+	for _, page := range []string{"/login", "/register", "/forgot-password"} {
+		for _, query := range []string{"return_to=https://attacker.example/steal", "return_to=%2F%2Fattacker.example", "return_to=%2Faccount&return_to=%2Fhistory"} {
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, secureRequest(http.MethodGet, page+"?"+query))
+			if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != page {
+				t.Errorf("unsafe %s %s = %d Location %q, want 303 to clean %s: %s", page, query, rr.Code, rr.Header().Get("Location"), page, rr.Body.String())
+			}
+			if strings.Contains(rr.Body.String(), "attacker.example") {
+				t.Errorf("%s shell embedded an unsafe return_to", page)
+			}
+			if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {
+				t.Errorf("%s Referrer-Policy = %q, want no-referrer", page, got)
+			}
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, secureRequest(http.MethodGet, page+"?return_to=%2Fauthorize%3Frequest_id%3Dopaque"))
+		if rr.Code != http.StatusOK {
+			t.Errorf("safe %s return_to = %d, want 200", page, rr.Code)
+		}
 	}
 }
 
@@ -378,6 +389,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /favicon.svg":                      PolicyPublic,
 		"GET /{$}":                              PolicyPublic,
 		"GET /account":                          PolicyBrowserPage,
+		"GET /account/identity":                 PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
 		"GET /account/devices":                  PolicyBrowserPage,
 		"GET /account/profile":                  PolicyBrowserPage,

@@ -130,11 +130,27 @@
   .eyebrow {
     @apply text-xs font-semibold tracking-widest text-muted;
   }
+  .page .eyebrow {
+    @apply flex items-center gap-2;
+  }
+  .page .eyebrow::before {
+    content: '';
+    @apply inline-block size-1.5 rounded-full bg-gold;
+    box-shadow: 0 0 0 4px rgb(242 187 115 / 0.1);
+  }
   .page-intro {
     @apply text-muted mb-8;
   }
   .form-panel {
     @apply rounded-panel bg-panel border border-line p-6 sm:p-8 flex flex-col gap-5;
+    box-shadow: 6px 6px 0 rgb(0 0 0 / 0.25);
+  }
+  .form-panel h2 {
+    @apply text-lg m-0;
+  }
+  .form-secondary {
+    @apply mt-10 bg-transparent;
+    box-shadow: none;
   }
   .field {
     @apply flex flex-col gap-2;
@@ -181,6 +197,15 @@
   .notice-error {
     @apply border-danger text-danger;
   }
+  .notice-success {
+    @apply border-0 border-l-2 border-gold rounded-none bg-transparent pl-4 text-base;
+  }
+  .notice:focus {
+    outline: none;
+  }
+  .notice:focus-visible {
+    @apply outline-2 outline-gold outline-offset-4;
+  }
   .form-aside {
     @apply m-0 text-sm;
   }
@@ -188,10 +213,50 @@
     @apply text-sm mt-6 text-muted;
   }
   .page-actions {
-    @apply flex flex-wrap gap-3 mt-6;
+    @apply flex flex-wrap items-center gap-x-6 gap-y-3 mt-6;
+  }
+  .text-action {
+    @apply inline-flex items-center min-h-touch text-sm;
+  }
+  .link-list {
+    @apply grid gap-0 m-0 p-0 list-none border-t border-line;
+  }
+  .link-list li {
+    @apply grid gap-1 border-b border-line py-4;
+  }
+  .link-list a {
+    @apply font-display text-lg no-underline;
+  }
+  .link-list a:hover {
+    @apply underline;
+  }
+  .link-list span {
+    @apply text-sm text-muted;
   }
   .placeholder {
     @apply mt-8 border-t border-line pt-6 text-muted;
+  }
+  .account-sections {
+    @apply grid gap-5;
+  }
+  .account-section {
+    @apply border-t border-line pt-5;
+    scroll-margin-top: 1.5rem;
+  }
+  .account-section h2 {
+    @apply text-xl mt-0 mb-3;
+  }
+  .account-section details {
+    @apply rounded-panel border border-line bg-panel;
+  }
+  .account-section summary {
+    @apply cursor-pointer min-h-touch px-5 py-3 font-medium;
+  }
+  .inline-form {
+    @apply border-t border-line p-5 grid gap-4;
+  }
+  .coming-later {
+    @apply text-sm text-muted self-center;
   }
   .decision-list {
     @apply grid gap-4 my-6;

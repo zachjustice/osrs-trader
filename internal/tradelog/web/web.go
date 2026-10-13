@@ -502,11 +502,12 @@ func (s *Server) routes() {
 	// Home is a public, data-free shell. Personal APIs remain verified-only.
 	s.register("GET /{$}", PolicyPublic, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/identity", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
-	// Issue #191: one page per credential form, so a form's typed state is
-	// never remounted by a navigation to a sibling. A pending Account may use
-	// all three, like the APIs behind them.
+	// Legacy Account URLs stay Browser-page routes so bookmarks reach the
+	// matching inline Account section. A pending Account may use all three,
+	// like the APIs behind them.
 	s.register("GET /account/profile", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/password", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/email", PolicyBrowserPage, s.handlePageShell)
@@ -587,8 +588,9 @@ func (s *Server) routes() {
 // handlePageShell serves one data-free Vite shell for every explicitly
 // registered page. The shell contains no Account/session state; React resolves
 // authorization previews through authenticated APIs after the page loads.
-// An unsafe return_to is stripped before the login shell is served so client
-// code can never accidentally consume an attacker-controlled destination.
+// An unsafe return_to is stripped before the login shell, or the registration
+// and recovery shells that carry it onward to login, is served so client code
+// can never accidentally consume an attacker-controlled destination.
 // Every page but /authorize is served under no-referrer (web/README.md's
 // referrer policy; web/src/infrastructure/referrer-policy.ts is the client's copy).
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
@@ -597,11 +599,11 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.URL.Path == "/login" {
+	if r.URL.Path == "/login" || r.URL.Path == "/register" || r.URL.Path == "/forgot-password" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(values["return_to"]) > 1 ||
 			(len(values["return_to"]) == 1 && !safeReturnDestination(values["return_to"][0])) {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 			return
 		}
 	}

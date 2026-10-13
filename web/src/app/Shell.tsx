@@ -1,4 +1,10 @@
-import { Link, Navigate, Outlet, useRouterState } from '@tanstack/react-router'
+import {
+  Link,
+  Navigate,
+  Outlet,
+  useRouter,
+  useRouterState,
+} from '@tanstack/react-router'
 import { useState } from 'react'
 import { useIdentity, useSession } from './runtime'
 import { Button } from '../ui/Button'
@@ -8,7 +14,7 @@ import {
   loadDocument,
 } from '../infrastructure/navigation'
 import { BrowserLifecycle } from '../infrastructure/BrowserLifecycle'
-import { VerificationRequired } from '../features/access/Unavailable'
+import { VerificationRequired } from '../features/access/Verification'
 
 const homeSections = [
   ['install', 'Install'],
@@ -19,12 +25,22 @@ const homeSections = [
 export function Shell() {
   const session = useSession()
   const state = useIdentity()
+  const router = useRouter()
   const location = useRouterState({ select: (router) => router.location })
   const [failure, setFailure] = useState('')
   const [ending, setEnding] = useState(false)
-  const personal =
-    location.pathname.startsWith('/account') ||
-    ['/history', '/settings', '/authorize'].includes(location.pathname)
+  const personal = [
+    '/account',
+    '/account/email',
+    '/account/password',
+    '/account/profile',
+    '/account/identity',
+    '/account/sessions',
+    '/account/devices',
+    '/history',
+    '/settings',
+    '/authorize',
+  ].includes(location.pathname)
   const verified = ['/history', '/settings', '/authorize'].includes(
     location.pathname,
   )
@@ -136,8 +152,17 @@ export function Shell() {
           />
         ) : personal && state.status === 'unknown' ? (
           <Notice>Checking your Account…</Notice>
-        ) : verified && state.status === 'pending' ? (
-          <VerificationRequired key={state.generation} />
+        ) : verified && state.status === 'pending' && state.user ? (
+          <VerificationRequired
+            key={state.generation}
+            session={session}
+            email={state.user.email}
+            onCheck={() => {
+              router.invalidate().catch(() => {
+                session.retire()
+              })
+            }}
+          />
         ) : (
           <div key={personal ? state.generation : 'public'}>
             <Outlet />

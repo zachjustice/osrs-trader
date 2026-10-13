@@ -21,6 +21,24 @@ export const errorSchema = z.object({
   detail: z.string(),
 })
 export const noContentSchema = z.undefined()
+export const messageSchema = z.object({ message: z.string().min(1) })
+export const profileSchema = z.object({ user: userSchema })
+export const preferencesSchema = z.object({
+  default_horizon_minutes: z.number().int(),
+  members: z.boolean(),
+  blacklist_ids: z.array(z.number().int()),
+  min_profit_per_slot: z.number().int(),
+  min_net_margin: z.number(),
+  display: z.object({
+    theme: z.enum(['system', 'light', 'dark']),
+    timezone: z.string().min(1),
+  }),
+  notifications: z.object({ fills: z.boolean(), sound: z.boolean() }),
+  version: z.number().int().positive(),
+  updated_at_ms: z.number().int(),
+  available_horizons: z.array(z.number().int()),
+})
+export type Preferences = z.infer<typeof preferencesSchema>
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

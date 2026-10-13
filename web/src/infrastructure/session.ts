@@ -6,9 +6,17 @@ import {
   authorizationSchema,
   identitySchema,
   loginSchema,
+  messageSchema,
   noContentSchema,
+  preferencesSchema,
+  profileSchema,
 } from './schemas'
-import type { User } from './schemas'
+import type { Preferences, User } from './schemas'
+import {
+  forgetAuthorization,
+  safeReturnPath,
+  signInDestination,
+} from './navigation'
 
 export type SessionSnapshot = {
   generation: number
@@ -16,6 +24,11 @@ export type SessionSnapshot = {
   user: User | null
 }
 export type Credentials = { email: string; password: string }
+export type Registration = {
+  display_name: string
+  email: string
+  password: string
+}
 export class Session {
   readonly queryClient: QueryClient
   private readonly http: HttpClient
@@ -171,6 +184,180 @@ export class Session {
     )
     return request
   }
+  // Public Account actions name an address or carry an emailed credential;
+  // none of them authenticates the caller, so a refusal never retires the
+  // Browser identity. The server answers every address alike.
+  private act<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    body: unknown,
+    signal?: AbortSignal,
+  ) {
+    return this.http.request(path, schema, this.capture(), {
+      method: 'POST',
+      body,
+      signal,
+    })
+  }
+  async register(registration: Registration, signal?: AbortSignal) {
+    return (
+      await this.act('/api/auth/register', messageSchema, registration, signal)
+    ).message
+  }
+  async requestVerification(email: string, signal?: AbortSignal) {
+    return (
+      await this.act(
+        '/api/auth/email/verification',
+        messageSchema,
+        { email },
+        signal,
+      )
+    ).message
+  }
+  async requestPasswordReset(email: string, signal?: AbortSignal) {
+    return (
+      await this.act(
+        '/api/auth/password/reset-request',
+        messageSchema,
+        { email },
+        signal,
+      )
+    ).message
+  }
+  // A signed-in pending Account becomes verified on its next identity read.
+  async verifyEmail(token: string, signal?: AbortSignal) {
+    const pendingUserId =
+      this.state.status === 'pending' ? this.state.user?.user_id : undefined
+    await this.act('/api/auth/email/verify', messageSchema, { token }, signal)
+    if (this.state.user) await this.resolveIdentity().catch(() => null)
+    return (
+      !!pendingUserId &&
+      this.state.status === 'verified' &&
+      this.state.user?.user_id === pendingUserId
+    )
+  }
+  // Both redemptions revoke every Browser session and expire the presented
+  // cookie, whichever Account this browser held.
+  async resetPassword(
+    token: string,
+    newPassword: string,
+    signal?: AbortSignal,
+  ) {
+    await this.act(
+      '/api/auth/password/reset',
+      noContentSchema,
+      { token, new_password: newPassword },
+      signal,
+    )
+    this.retire('anonymous')
+  }
+  async confirmEmailChange(token: string, signal?: AbortSignal) {
+    await this.act(
+      '/api/auth/email/change-confirm',
+      noContentSchema,
+      { token },
+      signal,
+    )
+    this.retire('anonymous')
+  }
+  async updateDisplayName(displayName: string, signal?: AbortSignal) {
+    const lease = this.capture()
+    const updated = await this.http.request(
+      '/api/me/profile',
+      profileSchema,
+      lease,
+      {
+        method: 'PUT',
+        body: { display_name: displayName },
+        personal: true,
+        signal,
+      },
+    )
+    this.http.assertCurrent(lease, signal)
+    if (this.state.user?.user_id === updated.user.user_id)
+      this.publish({ ...this.state, user: updated.user })
+    return updated.user
+  }
+  async requestEmailChange(
+    email: string,
+    currentPassword: string,
+    signal?: AbortSignal,
+  ) {
+    return (
+      await this.http.request('/api/me/email', messageSchema, this.capture(), {
+        method: 'POST',
+        body: { new_email: email, current_password: currentPassword },
+        personal: true,
+        signal,
+      })
+    ).message
+  }
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    signal?: AbortSignal,
+  ) {
+    await this.http.request(
+      '/api/me/password',
+      noContentSchema,
+      this.capture(),
+      {
+        method: 'PUT',
+        body: { current_password: currentPassword, new_password: newPassword },
+        personal: true,
+        signal,
+      },
+    )
+    this.retire('anonymous')
+  }
+  preferencesOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'preferences'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/preferences',
+          preferencesSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  async updateDisplayTimezone(
+    preferences: Preferences,
+    timezone: string,
+    signal?: AbortSignal,
+  ) {
+    const lease = this.capture()
+    const updated = await this.http.request(
+      '/api/preferences',
+      preferencesSchema,
+      lease,
+      {
+        method: 'PUT',
+        body: {
+          default_horizon_minutes: preferences.default_horizon_minutes,
+          members: preferences.members,
+          blacklist_ids: preferences.blacklist_ids,
+          min_profit_per_slot: preferences.min_profit_per_slot,
+          min_net_margin: preferences.min_net_margin,
+          display: { ...preferences.display, timezone },
+          notifications: preferences.notifications,
+          version: preferences.version,
+        },
+        personal: true,
+        signal,
+      },
+    )
+    this.http.assertCurrent(lease, signal)
+    this.queryClient.setQueryData(
+      ['personal', lease.generation, 'preferences'],
+      updated,
+    )
+    return updated
+  }
   read<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -196,7 +383,15 @@ export class Session {
           authorizationSchema,
           lease,
           signal,
-        )
+        ).catch((error: unknown) => {
+          // An expired or decided request must not keep outranking History.
+          if (
+            error instanceof ApiError &&
+            error.code === 'authorization_unavailable'
+          )
+            forgetAuthorization(handle)
+          throw error
+        })
         await this.http.token(lease, false, signal)
         this.http.assertCurrent(lease, signal)
         return preview
@@ -206,6 +401,33 @@ export class Session {
   }
   authorizationToken() {
     return this.http.currentToken(this.capture())
+  }
+
+  async destinationAfterSignIn(returnTo: string | undefined) {
+    const destination = signInDestination(returnTo)
+    if (
+      this.state.status !== 'verified' ||
+      !destination.startsWith('/authorize?')
+    )
+      return destination
+    const handle = new URLSearchParams(
+      destination.slice('/authorize?'.length),
+    ).get('request_id')
+    if (!handle) return destination
+    try {
+      await this.queryClient.fetchQuery(this.authorizationOptions(handle))
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === 'authorization_unavailable'
+      ) {
+        const ordinary = safeReturnPath(returnTo)
+        return signInDestination(
+          ordinary?.startsWith('/authorize?') ? undefined : ordinary,
+        )
+      }
+    }
+    return destination
   }
 }
 export function createSession(options: { fetcher?: typeof fetch } = {}) {
@@ -222,4 +444,15 @@ export type AccountSession = Pick<
   | 'signOut'
   | 'authorizationOptions'
   | 'authorizationToken'
+  | 'register'
+  | 'requestVerification'
+  | 'requestPasswordReset'
+  | 'verifyEmail'
+  | 'resetPassword'
+  | 'confirmEmailChange'
+  | 'updateDisplayName'
+  | 'requestEmailChange'
+  | 'changePassword'
+  | 'preferencesOptions'
+  | 'updateDisplayTimezone'
 >

@@ -63,7 +63,7 @@ const (
 )
 
 // isolationPages are every page shell a signed-in Browser can load.
-var isolationPages = []string{"/", "/history", "/settings", "/account", "/account/profile",
+var isolationPages = []string{"/", "/history", "/settings", "/account", "/account/identity", "/account/profile",
 	"/account/password", "/account/email", "/account/sessions", "/account/devices"}
 
 func TestWebAccountIsolation(t *testing.T) {
