@@ -24,6 +24,9 @@ type qaEvent struct {
 // journal and fresh per-address mail and sign-in budgets, which a single
 // journey can otherwise exhaust. Every QA event is appended to the file
 // FLIP_QA_EVENTS names, so a spec reads delivered links from mail events.
+//
+// Sharing no deployment, the specs run concurrently. Each Playwright run
+// empties its output directory when it starts, so each spec gets its own.
 func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -41,6 +44,11 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	if err != nil || len(specs) == 0 {
 		t.Fatalf("no production browser journeys found: %v", err)
 	}
+	// A launcher builds missing page shells itself, and concurrent launchers
+	// would race to rebuild the same directory.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(flipBin), "..", "web", "dist", "index.html")); err != nil {
+		t.Fatalf("production browser journeys need web/dist beside FLIP_BIN (e2e/setup.sh builds it): %v", err)
+	}
 
 	qaBin := filepath.Join(t.TempDir(), "qa")
 	build := exec.Command("go", "build", "-o", qaBin, "./tools/qa")
@@ -52,8 +60,10 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	for _, spec := range specs {
 		name := strings.TrimSuffix(filepath.Base(spec), ".production.pw.ts")
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			baseURL, events, diagnostics := startQA(t, qaBin, root, flipBin)
-			browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", filepath.Base(spec))
+			artifacts := filepath.Join(root, "web", "test-results", "production", name)
+			browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--output", artifacts, filepath.Base(spec))
 			browser.Dir = filepath.Join(root, "web")
 			browser.Env = withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events)
 			if output, err := browser.CombinedOutput(); err != nil {
