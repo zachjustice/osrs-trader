@@ -7,6 +7,7 @@ import {
   LABEL_READY_FOR_HUMAN,
   MODEL_TIERS,
   decideReview,
+  humanHold,
   roundModelEffort,
   selectAllFixes,
 } from "./pr-automation.mjs";
@@ -30,16 +31,77 @@ test("decideReview: green CI, no findings, not a draft -> merge", () => {
   assert.equal(decision.setDraft, null);
 });
 
-test("decideReview: green CI, no findings, currently draft -> mark ready then merge", () => {
+// A green run on a draft's head predates the PR going back to draft. Marking
+// it ready again starts the run that counts, and that is derive-phase's ready
+// phase, never this decision.
+test("decideReview: green CI, no findings, currently draft -> neither merge nor mark ready", () => {
   const decision = decideReview({ isDraft: true, checks: [{ conclusion: "success" }] });
-  assert.equal(decision.action, "merge");
-  assert.equal(decision.setDraft, false);
+  assert.notEqual(decision.action, "merge");
+  assert.equal(decision.setDraft, null);
 });
 
 test("decideReview: pending check -> no-op, never merge", () => {
   const decision = decideReview({ isDraft: false, checks: [{ conclusion: null }] });
   assert.equal(decision.action, "noop");
   assert.equal(decision.setDraft, null);
+});
+
+// gh-pr-state.mjs reports a head without a verdict (no run, or a draft run) as
+// one pending entry. finish-fix.mjs executes this decision right after a fix
+// push, on a head nobody has reviewed: it must neither merge nor un-draft there.
+test("decideReview: no verdict never merges and never marks the PR ready", () => {
+  const noVerdict = [{ name: "PR CI", conclusion: null }];
+  for (const isDraft of [true, false]) {
+    for (const labels of [[], [LABEL_NEEDS_FIX]]) {
+      for (const threads of [[], [thread({ isResolved: true })]]) {
+        const decision = decideReview({ isDraft, checks: noVerdict, labels, threads });
+        assert.notEqual(decision.action, "merge");
+        assert.equal(decision.setDraft, null);
+      }
+    }
+  }
+});
+
+// Under drafts CI has no verdict for the whole review/fix loop. The review
+// phase's bookkeeping still has to label a human-judgment finding then, or the
+// PR would be marked ready, spend a CI run, and only be held after it.
+test("decideReview: findings are labelled while CI has no verdict", () => {
+  const noVerdict = [{ name: "PR CI", conclusion: null }];
+  const human = decideReview({ isDraft: true, checks: noVerdict, threads: [thread({ marker: "needs-human" })] });
+  assert.deepEqual(human.addLabels, [LABEL_READY_FOR_HUMAN]);
+  assert.equal(human.action, "label");
+
+  const fixable = decideReview({ isDraft: false, checks: noVerdict, threads: [thread()] });
+  assert.deepEqual(fixable.addLabels, [LABEL_NEEDS_FIX]);
+  assert.equal(fixable.setDraft, true);
+});
+
+test("decideReview: a fix round that clears its findings drops needs-fix while CI has no verdict", () => {
+  const decision = decideReview({
+    isDraft: true,
+    checks: [{ name: "PR CI", conclusion: null }],
+    labels: [LABEL_NEEDS_FIX],
+    threads: [thread({ isResolved: true })],
+  });
+  assert.deepEqual(decision.removeLabels, [LABEL_NEEDS_FIX]);
+  assert.equal(decision.setDraft, null);
+});
+
+// apply-pr-decision.mjs no longer has a way to mark a PR ready, so this is the
+// whole of "nothing that executes decideReview starts a CI run".
+test("decideReview: setDraft is only ever true or null", () => {
+  const checkSets = [[], [{ conclusion: null }], [{ conclusion: "success" }], [{ conclusion: "failure" }]];
+  const threadSets = [[], [thread()], [thread({ marker: "needs-human" })], [thread({ isResolved: true })]];
+  for (const isDraft of [true, false]) {
+    for (const checks of checkSets) {
+      for (const threads of threadSets) {
+        for (const extra of [{}, { isFork: true }, { canPush: false }, { attempts: ATTEMPT_CAP }, { reviewFailed: true }]) {
+          const { setDraft } = decideReview({ isDraft, checks, threads, ...extra });
+          assert.ok(setDraft === true || setDraft === null, `setDraft ${setDraft}`);
+        }
+      }
+    }
+  }
 });
 
 test("decideReview: failed check -> label and draft, never merge", () => {
@@ -52,7 +114,7 @@ test("decideReview: failed check -> label and draft, never merge", () => {
 
 test("decideReview: all checks skipped (docs-only PR) -> treated as green", () => {
   const decision = decideReview({
-    isDraft: true,
+    isDraft: false,
     checks: [{ conclusion: "skipped" }, { conclusion: "neutral" }],
   });
   assert.equal(decision.action, "merge");
@@ -118,16 +180,16 @@ test("decideReview: fixer finishing with ready-for-human still present -> stay d
   assert.deepEqual(decision.removeLabels, [LABEL_NEEDS_FIX]);
 });
 
-test("decideReview: fixer finishing with no labels left -> remove needs-fix, mark ready", () => {
+test("decideReview: fixer finishing with no findings left -> remove needs-fix, stay draft for re-review", () => {
   const decision = decideReview({
     isDraft: true,
     checks: [{ conclusion: "success" }],
     labels: [LABEL_NEEDS_FIX],
     threads: [],
   });
-  assert.equal(decision.action, "merge");
+  assert.equal(decision.action, "label");
   assert.deepEqual(decision.removeLabels, [LABEL_NEEDS_FIX]);
-  assert.equal(decision.setDraft, false);
+  assert.equal(decision.setDraft, null);
 });
 
 test("decideReview: fork PR -> ready-for-human regardless of finding mix", () => {
@@ -198,6 +260,44 @@ test("decideReview: a needs-human finding posted as a general comment blocks the
   });
   assert.notEqual(decision.action, "merge");
   assert.deepEqual(decision.addLabels, [LABEL_READY_FOR_HUMAN]);
+});
+
+// ---------------------------------------------------------------------------
+// humanHold
+//
+// derive-phase.mjs asks this before marking a draft ready, so it must agree
+// with decideReview on what goes to a human, without reading CI.
+// ---------------------------------------------------------------------------
+
+test("humanHold: every reason decideReview routes to a human holds, whatever CI says", () => {
+  const held = [
+    { isFork: true },
+    { canPush: false },
+    { attempts: ATTEMPT_CAP },
+    { reviewFailed: true },
+    { threads: [thread({ marker: "needs-human" })] },
+    { threads: [generalCommentThread({ marker: "needs-human" })] },
+    { threads: [thread({ marker: undefined })] },
+    { threads: [thread(), thread({ id: "t2", marker: "needs-human" })] },
+  ];
+  for (const state of held) {
+    for (const checks of [[{ conclusion: null }], [{ conclusion: "success" }]]) {
+      assert.ok(humanHold({ ...state, checks }), JSON.stringify(state));
+      assert.ok(decideReview({ isDraft: true, ...state, checks }).addLabels.includes(LABEL_READY_FOR_HUMAN));
+    }
+  }
+});
+
+test("humanHold: agent-fixable or resolved findings and red CI are not a human's", () => {
+  for (const state of [
+    {},
+    { threads: [thread()] },
+    { threads: [thread({ marker: "needs-human", isResolved: true })] },
+    { checks: [{ conclusion: "failure" }] },
+    { attempts: ATTEMPT_CAP - 1 },
+  ]) {
+    assert.equal(humanHold(state), null, JSON.stringify(state));
+  }
 });
 
 // ---------------------------------------------------------------------------

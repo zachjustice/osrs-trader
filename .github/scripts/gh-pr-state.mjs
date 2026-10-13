@@ -47,73 +47,127 @@ function parseMarker(body = "") {
   return { marker: "agent-fixable", model: match[2], effort: match[3] };
 }
 
-// `gh pr checks --json` reports a `bucket` (pass|fail|pending|cancel|skipping),
-// which maps far more directly onto pr-automation.mjs's conclusion vocabulary
-// than the raw check-run `state` string does.
-const BUCKET_TO_CONCLUSION = {
-  pass: "success",
-  skipping: "skipped",
-  pending: null,
-  fail: "failure",
-  cancel: "failure",
-};
-
-export function checkBucketConclusion(bucket) {
-  return Object.hasOwn(BUCKET_TO_CONCLUSION, bucket)
-    ? BUCKET_TO_CONCLUSION[bucket]
-    : "failure";
-}
-
-// Only pr-ci.yml's own checks count as "CI" - pr-ci.yml is the source of
-// truth for what CI means. `gh pr checks`
-// otherwise returns every check-run on the PR, including any unrelated
-// workflow's, which would let an in-progress or failed run of one of those
-// poison the read of "is CI green".
+// pr-ci.yml is the source of truth for what CI means, so only its runs count:
+// another workflow's run on the same commit has no say in "is CI green".
 const CI_WORKFLOW_NAME = "PR CI";
 
-function fetchChecks(prNumber) {
-  let checks;
+// pr-ci.yml gates this one job on the PR not being a draft, and every other job
+// needs it. A run whose `changes` job was skipped therefore ran while the PR was
+// a draft: all of its jobs skipped, which reads as a pass, and it tested
+// nothing.
+const DRAFT_GATED_JOB = "changes";
+
+/**
+ * The run whose verdict counts for a commit: the newest by creation. A re-run
+ * keeps its run's createdAt, so re-running an older run (a draft run, say)
+ * never displaces the run that superseded it, while a re-run of the newest run
+ * reads back as that run's latest attempt.
+ *
+ * @param {{databaseId: number, createdAt: string}[]} runs
+ * @returns {object|null}
+ */
+export function newestRun(runs = []) {
+  const byCreation = [...runs].sort(
+    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.databaseId - a.databaseId,
+  );
+  return byCreation[0] ?? null;
+}
+
+/**
+ * Turns the head's newest PR CI run (`gh run view --json`, which carries the
+ * latest attempt's jobs) into pr-automation.mjs's checks list.
+ *
+ * A head with no verdict - no run yet, or only a draft run - reads as one
+ * pending entry, never as an empty list: decideReview's checksStatus treats an
+ * empty list as vacuously green. A real run contributes its jobs plus one entry
+ * for the run itself, pending until the run completes: dependent jobs get check
+ * runs only once `changes` has finished, so a starting run briefly shows
+ * `changes` alone, and that alone would read green.
+ *
+ * @param {{databaseId: number, status: string, conclusion?: string,
+ *   attempt?: number, event?: string,
+ *   jobs?: {name: string, status: string, conclusion?: string}[]}|null} run
+ * @returns {{checks: {name: string, conclusion: string|null}[],
+ *   ciRun: {id: number, status: string, attempt: number, event: string, draft: boolean}|null}}
+ */
+export function ciFromRun(run) {
+  const noVerdict = [{ name: CI_WORKFLOW_NAME, conclusion: null }];
+  if (!run) return { checks: noVerdict, ciRun: null };
+
+  const jobs = run.jobs ?? [];
+  const draft = jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
+  const ciRun = {
+    id: run.databaseId,
+    status: run.status,
+    attempt: run.attempt ?? 1,
+    event: run.event,
+    draft,
+  };
+  if (draft) return { checks: noVerdict, ciRun };
+
+  // A completed run or job without a conclusion is malformed. It must never
+  // read as a pass, and failing says so sooner than waiting out CI_WAIT_LIMIT.
+  const conclusionOf = (entry) => (entry.status === "completed" ? entry.conclusion || "failure" : null);
+  return {
+    checks: [
+      ...jobs.map((job) => ({ name: job.name, conclusion: conclusionOf(job) })),
+      { name: CI_WORKFLOW_NAME, conclusion: conclusionOf(run) },
+    ],
+    ciRun,
+  };
+}
+
+// Left uncaught, a token that cannot read Actions crashes with Node's generic
+// "Command failed" stack trace, and a shell pipeline (gh-pr-state.mjs |
+// pr-automation.mjs) still feeds the empty stdout to the next stage, which
+// fails again with an unrelated "Unexpected end of JSON input". Surface the
+// actionable cause once, here, instead.
+function ghActions(args) {
   try {
-    checks = ghJson(["pr", "checks", String(prNumber), "--json", "name,bucket,workflow"]);
+    return ghJson(args);
   } catch (err) {
-    // `gh pr checks` exits non-zero when checks are failing/pending, but
-    // still prints the JSON we asked for on stdout. A PR with no checks
-    // configured at all is a third case: stdout is empty and a plain-text
-    // message goes to stderr instead - treat that as zero checks (green,
-    // per checksStatus's vacuous case in pr-automation.mjs) rather than
-    // crashing the driver.
-    if (err.stdout) {
-      checks = JSON.parse(err.stdout);
-    } else if (/no checks reported/.test(err.stderr ?? "")) {
-      checks = [];
-    } else if (/Resource not accessible by (personal access token|integration)/.test(err.stderr ?? "")) {
-      // `gh pr checks` resolves via GraphQL's statusCheckRollup, which is
-      // gated by `checks:read` - a permission GitHub does not let a
-      // user-created fine-grained PAT hold at all (only classic PATs or a
-      // GitHub App's own token can have it; see
-      // https://github.com/cli/cli/pull/12653#issuecomment-4032229048).
-      // The token `gh` is authenticated with must be a classic PAT with `repo`
-      // scope (or `gh auth login`'s own OAuth token) for this reason. Left
-      // uncaught, this crashes with Node's generic "Command failed" stack
-      // trace, and a shell pipeline (gh-pr-state.mjs | jq | pr-automation.mjs)
-      // still feeds the empty stdout to the next stage, which fails again with
-      // an unrelated "Unexpected end of JSON input". Surface the actionable
-      // cause once, here, instead.
+    if (/Resource not accessible by (personal access token|integration)/.test(err.stderr ?? "")) {
       throw new Error(
-        `gh pr checks: the token gh is authenticated with cannot read check status (GraphQL statusCheckRollup ` +
-          `permission denied). It must be a classic PAT with the repo scope - fine-grained PATs ` +
-          `cannot be granted checks:read at all.\n\nOriginal error:\n${err.stderr}`,
+        `gh ${args.slice(0, 2).join(" ")}: the token gh is authenticated with cannot read GitHub Actions ` +
+          `runs. It needs Actions read access on this repository: a classic PAT with the repo scope, ` +
+          `gh auth login's own token, or a fine-grained PAT granted Actions: Read-only.\n\n` +
+          `Original error:\n${err.stderr}`,
       );
-    } else {
-      throw err;
     }
+    throw err;
   }
-  return checks
-    .filter((check) => check.workflow === CI_WORKFLOW_NAME)
-    .map((check) => ({
-      name: check.name,
-      conclusion: checkBucketConclusion(check.bucket),
-    }));
+}
+
+function fetchCi(headSha, ownerRepo) {
+  const runs = ghActions([
+    "run",
+    "list",
+    "--repo",
+    ownerRepo,
+    "--workflow",
+    CI_WORKFLOW_NAME,
+    "--commit",
+    headSha,
+    "--limit",
+    "20",
+    "--json",
+    "databaseId,status,conclusion,createdAt,event,attempt",
+  ]);
+  const newest = newestRun(runs);
+  if (!newest) return ciFromRun(null);
+  // Status and jobs come from the same view, so a run that completes between
+  // the list and the view is read whole rather than half from each.
+  return ciFromRun(
+    ghActions([
+      "run",
+      "view",
+      String(newest.databaseId),
+      "--repo",
+      ownerRepo,
+      "--json",
+      "databaseId,status,conclusion,attempt,event,jobs",
+    ]),
+  );
 }
 
 function fetchThreads(owner, repo, prNumber) {
@@ -259,11 +313,12 @@ export function gatherState(prNumber, { owner, repo }) {
     "view",
     String(prNumber),
     "--json",
-    "isDraft,isCrossRepository,labels,comments",
+    "isDraft,isCrossRepository,labels,comments,headRefOid,mergeable",
   ]);
 
   const threads = [...fetchThreads(owner, repo, prNumber), ...parseGeneralFindings(pr.comments)];
   const threadComments = threads.flatMap((thread) => thread.comments ?? []);
+  const { checks, ciRun } = fetchCi(pr.headRefOid, `${owner}/${repo}`);
 
   return {
     isDraft: pr.isDraft,
@@ -272,7 +327,16 @@ export function gatherState(prNumber, { owner, repo }) {
     // A protected or foreign branch within the same repo is caught at
     // runtime when the fix round's push is rejected.
     canPush: true,
-    checks: fetchChecks(prNumber),
+    // The head `checks` was read for.
+    headSha: pr.headRefOid,
+    // GitHub runs no pull_request workflow for a PR that conflicts with its
+    // base, so a CONFLICTING PR has no verdict coming.
+    mergeable: pr.mergeable,
+    checks,
+    // Read by derive-phase.mjs to tell "no run that can carry a verdict" from
+    // "a run in progress", and by ticket-afk.sh's ci-fix phase for the failed
+    // run's log.
+    ciRun,
     threads,
     labels: pr.labels.map((label) => label.name),
     attempts: Math.max(fetchAttempts(pr.comments), fetchAttempts(threadComments)),
