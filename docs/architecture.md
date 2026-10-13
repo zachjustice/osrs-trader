@@ -19,7 +19,8 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
-      auth, accounts, preferences, mail, taxes, config, ratelimit, tradelog/flipcopilot
+      auth, accounts, preferences, mail, errorreport, taxes, config, ratelimit,
+      tradelog/flipcopilot
 ```
 
 - `snapshot` never imports `journal` or `preferences`, so a Market Snapshot
@@ -159,6 +160,12 @@ enters only through the run-once `cmd/import-offer-history`.
   interrupted committed refresh can recover for at most 24 hours. Neither
   retry nor recovery moves a deadline. The Plugin is upgraded together with
   the server; older builds get no compatibility path and reconnect instead.
+- **`FLIP_ERROR_REPORTING_*` is optional at startup** like `FLIP_MAIL_*`:
+  none set discards browser failure reports, and a partial setting fails
+  closed. The server, not the page, holds the DSN and relays a closed report
+  grammar to Sentry's EU region ([ADR 0014](adr/0014-relay-browser-failures-to-sentry-eu.md),
+  [operator checklist](browser-error-reporting.md)). Tests and `tools/qa`
+  clear these variables so they never report to a real project.
 - **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
 - **There is no unauthenticated mode.** The loopback local mode and its
   `FLIP_WEB_LOCAL_USER_ID` switch are gone: `flip web` serves only

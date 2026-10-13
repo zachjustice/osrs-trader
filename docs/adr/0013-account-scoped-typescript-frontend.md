@@ -56,8 +56,8 @@ Native approval/denial still use the backend's CSRF fields and callback
 redirects; opaque handle context retains its existing limited lifetime.
 All other credentials, personal data and raw exceptions stay out of storage,
 logs and error diagnostics. Recovery offers retry/reload using safe copy.
-Hosted reporting remains a required pre-launch follow-up linked from the
-frontend README.
+Hosted reporting relays a closed failure grammar through the Go server
+([ADR 0014](0014-relay-browser-failures-to-sentry-eu.md)).
 
 Backend contracts, fixture producers and security/Plugin journeys remain
 independent of staged UI delivery. Browser tests for retired screens are

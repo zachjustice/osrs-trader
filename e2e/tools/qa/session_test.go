@@ -159,16 +159,19 @@ func TestSessionKeepsTheWorkdirWhenAsked(t *testing.T) {
 	}
 }
 
-// TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock pins the two
-// inherited variables that would break or quietly cheapen a QA pass.
+// TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock pins the
+// inherited variables that would break, quietly cheapen or leak a QA pass.
 //
 // FLIP_WEB_LOCAL_USER_ID is retired and `flip web` refuses to start with it
 // set, so a developer who left it exported would otherwise see the session
 // fail to come up. FLIP_NOW would freeze the clock, so every action token and
-// session in the run would share one instant.
+// session in the run would share one instant. A partial
+// FLIP_ERROR_REPORTING_* would refuse startup, and a complete one would send
+// disposable failures to a real provider project.
 func TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock(t *testing.T) {
 	t.Setenv("FLIP_WEB_LOCAL_USER_ID", "11111111-1111-4111-8111-111111111111")
 	t.Setenv("FLIP_NOW", "0")
+	t.Setenv("FLIP_ERROR_REPORTING_DSN", "https://0123456789abcdef@errors.invalid/1")
 
 	// Starting at all is most of the proof: the binary refuses a set
 	// FLIP_WEB_LOCAL_USER_ID, so the session could not come up with it set.
@@ -178,7 +181,7 @@ func TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock(t *testing.T) {
 	}
 	t.Cleanup(session.close)
 
-	for _, key := range []string{"FLIP_WEB_LOCAL_USER_ID=", "FLIP_NOW="} {
+	for _, key := range []string{"FLIP_WEB_LOCAL_USER_ID=", "FLIP_NOW=", "FLIP_ERROR_REPORTING_DSN="} {
 		var seen int
 		for _, entry := range session.serverEnv("127.0.0.1:0") {
 			if strings.HasPrefix(entry, key) {

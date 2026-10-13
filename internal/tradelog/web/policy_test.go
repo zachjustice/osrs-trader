@@ -362,6 +362,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/auth/authorize/deny":         PolicyVerifiedBrowser,
 		"POST /api/auth/token":                  PolicyPublic,
 		"POST /api/auth/revoke":                 PolicyPublic,
+		"POST /api/client-errors":               PolicyPublic,
 		"POST /api/auth/register":               PolicyPublic,
 		"POST /api/auth/email/verification":     PolicyPublic,
 		"POST /api/auth/email/verify":           PolicyPublic,

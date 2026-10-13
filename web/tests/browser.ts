@@ -74,23 +74,33 @@ export async function signIn(page: Page) {
 export const test = base.extend<{ requestContract: undefined }>({
   requestContract: [
     async ({ page }, use) => {
-      const requests: {
+      const requests: Promise<{
+        path: string
         method: string
         headers: Record<string, string>
         document: boolean
-      }[] = []
+      }>[] = []
       page.on('request', (request) => {
-        if (new URL(request.url()).pathname.startsWith('/api/'))
-          requests.push({
-            method: request.method(),
-            headers: request.headers(),
-            document: request.isNavigationRequest(),
-          })
+        const path = new URL(request.url()).pathname
+        if (path.startsWith('/api/'))
+          requests.push(
+            request.allHeaders().then((headers) => ({
+              path,
+              method: request.method(),
+              headers,
+              document: request.isNavigationRequest(),
+            })),
+          )
       })
       await use(undefined)
-      for (const request of requests) {
+      for (const request of await Promise.all(requests)) {
         expect(request.headers.authorization).toBeUndefined()
-        if (request.method !== 'GET' && !request.document)
+        // Failure reports carry no credential of any kind (ADR 0014).
+        if (request.path === '/api/client-errors') {
+          expect(request.headers.cookie).toBeUndefined()
+          expect(request.headers.referer).toBeUndefined()
+          expect(request.headers['x-csrf-token']).toBeUndefined()
+        } else if (request.method !== 'GET' && !request.document)
           expect(request.headers['x-csrf-token']).toBeTruthy()
       }
     },

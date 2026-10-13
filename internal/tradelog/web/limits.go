@@ -178,6 +178,14 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// clientErrorLimiterConfig bounds POST /api/client-errors per trusted
+	// client address. The client sends at most a handful of reports per
+	// document, so the budget only binds a caller forwarding junk to the
+	// provider, whose quota is shared by every Account.
+	clientErrorLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -189,7 +197,8 @@ var (
 // Browser preview of one such request, one for the public,
 // form-encoded PKCE code exchange, two for Offer uploads, one for
 // preferences writes, one for new Recommendation requests, and one for
-// Decision requests, and one for on-demand Quotes.
+// Decision requests, one for on-demand Quotes, and one for browser failure
+// reports.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -212,6 +221,7 @@ type limiters struct {
 	recommend      *ratelimit.Registry
 	decisions      *ratelimit.Registry
 	quotes         *ratelimit.Registry
+	clientErrors   *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -233,6 +243,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
 		decisions:      ratelimit.NewRegistry(decisionLimiterConfig),
 		quotes:         ratelimit.NewRegistry(quoteLimiterConfig),
+		clientErrors:   ratelimit.NewRegistry(clientErrorLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

@@ -195,3 +195,24 @@ export class HttpClient {
 export function browserFetch(): typeof fetch {
   return globalThis.fetch.bind(globalThis)
 }
+
+// Failure reports go to the server's relay, never to the provider, and carry
+// no cookie or referrer: the relay refuses credentials, and a report must not
+// depend on the session it may be describing. Delivery is best effort.
+export async function sendClientError(body: string): Promise<void> {
+  try {
+    await globalThis.fetch('/api/client-errors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      keepalive: true,
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    })
+  } catch {
+    /* A failed report must not become another failure. */
+  }
+}

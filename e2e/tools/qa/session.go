@@ -313,12 +313,13 @@ func startSession(opts options) (*session, error) {
 // the developer's own environment, plus a valid FLIP_WEB_* deployment, plus
 // the capture server's FLIP_MAIL_*.
 //
-// Three inherited variables are deliberately overwritten rather than passed
+// Some inherited variables are deliberately overwritten rather than passed
 // through. FLIP_WEB_LOCAL_USER_ID is a retired setting that makes `flip web`
 // refuse to start. FLIP_NOW would freeze the clock, and a
 // QA run's action tokens and session expiries have to move. FLIP_WEB_ADDR and
 // its siblings would point the server at somebody else's deployment
-// configuration instead of this session's.
+// configuration instead of this session's. FLIP_ERROR_REPORTING_* would send
+// a disposable session's failures to a real provider project (ADR 0014).
 func (s *session) serverEnv(addr string) []string {
 	env := map[string]string{
 		"FLIP_WEB_ADDR":                      addr,
@@ -331,6 +332,9 @@ func (s *session) serverEnv(addr string) []string {
 		"FLIP_WEB_LOCAL_USER_ID":             "",
 		"FLIP_NOW":                           "",
 		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": s.RecoveryKeyFile,
+		"FLIP_ERROR_REPORTING_DSN":           "",
+		"FLIP_ERROR_REPORTING_ENVIRONMENT":   "",
+		"FLIP_ERROR_REPORTING_CA_FILE":       "",
 	}
 	for key, value := range s.Mail.MailEnv(s.BaseURL) {
 		env[key] = value
