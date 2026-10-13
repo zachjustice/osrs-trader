@@ -41,6 +41,7 @@ func getLedgerWithBearer(t *testing.T, client *http.Client, baseURL, path, token
 }
 
 func TestWebPluginReadsItsOwnLastBuyAndFlips(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerPluginUserA, ledgerPluginEmailA, "active", true)

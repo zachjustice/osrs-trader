@@ -374,6 +374,7 @@ func loginFollowing(t *testing.T, proc *harness.WebProcess, email string) *http.
 // A failed per-item history request must fail the whole shared market pass;
 // otherwise the API could save Recommendations from a partial Snapshot.
 func TestWebRecommendationsRejectIncompleteMarketPass(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	fw.FailTimeseries(recWater, "5m") // Water is admitted by the global prefilter.
@@ -406,6 +407,7 @@ func TestWebRecommendationsRejectIncompleteMarketPass(t *testing.T) {
 // other's order or concurrency, and neither the requests nor a preference
 // write cause any market fetch.
 func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -518,6 +520,7 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 // body, the exact response shape, and its parity with the published Swagger
 // document.
 func TestWebRecommendationsContract(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -810,10 +813,11 @@ func assertRecommendationSwaggerParity(t *testing.T, docRaw, responseRaw string)
 	check("web.recommendationItem", response["items"].([]any)[0].(map[string]any))
 }
 
-// TestWebRecommendationsAllocation pins the joint live allocation over the
-// frozen market: zero and small budgets, every Slot count, jointly
-// affordable totals, ranking after caps, exclusions, and no fallback.
+// These requests pin that the compiled server passes the caller's budget,
+// Slots, and exclusions into allocation over the frozen market. Allocation's
+// full boundary table lives in internal/evaluate.
 func TestWebRecommendationsAllocation(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -824,14 +828,12 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 	}
 	recBefore, sugBefore := countRecommendationRows(t, w)
 
-	for _, body := range []string{`{"active_offers":[],"gold":0,"slots":8}`, `{"active_offers":[],"gold":1000000000,"slots":0}`, `{"active_offers":[],"gold":0,"slots":0}`} {
-		got := mustRecommend(t, a, proc.BaseURL, body)
-		if got.Items == nil || len(got.Items) != 0 {
-			t.Errorf("%s = %v, want an empty items array", body, got.ids())
-		}
+	empty := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8}`)
+	if empty.Items == nil || len(empty.Items) != 0 {
+		t.Errorf("zero gold = %v, want an empty items array", empty.ids())
 	}
-	if recs, sugs := countRecommendationRows(t, w); recs != recBefore+3 || sugs != sugBefore {
-		t.Errorf("empty answers saved %d Recommendations and %d Suggestions, want 3 and 0", recs-recBefore, sugs-sugBefore)
+	if recs, sugs := countRecommendationRows(t, w); recs != recBefore+1 || sugs != sugBefore {
+		t.Errorf("empty answer saved %d Recommendations and %d Suggestions, want 1 and 0", recs-recBefore, sugs-sugBefore)
 	}
 
 	small := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":100,"slots":8,"horizon_minutes":240}`)
@@ -839,31 +841,14 @@ func TestWebRecommendationsAllocation(t *testing.T) {
 		t.Errorf("100 gold = %+v, want 20 Water runes and nothing else", small.Items)
 	}
 
-	// Fewer Slots is a prefix of the same walk.
-	for slots := 0; slots <= 8; slots++ {
-		got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000,"slots":%d,"horizon_minutes":480}`, slots))
-		want := full.Items[:min(slots, len(full.Items))]
-		if !reflect.DeepEqual(got.Items, want) && !(len(got.Items) == 0 && len(want) == 0) {
-			t.Errorf("%d Slots = %v, want the first %d of %v", slots, got.ids(), slots, full.ids())
-		}
-		if got.RemainingSlots != slots {
-			t.Errorf("%d Slots: remaining_slots = %d", slots, got.RemainingSlots)
-		}
+	// One constrained request checks that the HTTP input reaches allocation.
+	twoSlots := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":2,"horizon_minutes":480}`)
+	if !reflect.DeepEqual(twoSlots.Items, full.Items[:2]) || twoSlots.RemainingSlots != 2 {
+		t.Errorf("two Slots = %v with remaining_slots %d, want the first two of %v", twoSlots.ids(), twoSlots.RemainingSlots, full.ids())
 	}
 
-	// Jointly affordable: the whole answer fits the gold, at every budget.
-	for _, horizon := range []int{240, 480} {
-		for _, gold := range []int64{1, 4, 5, 6, 99, 1000, 246_775, 300_000, 600_000, 1_000_000, 3_000_000, 1_000_000_000} {
-			got := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":8,"horizon_minutes":%d}`, gold, horizon))
-			if got.spend() > gold || got.RemainingGold != gold {
-				t.Errorf("%d gold at %d minutes: Suggestions cost %d (remaining_gold %d)", gold, horizon, got.spend(), got.RemainingGold)
-			}
-			for _, it := range got.Items {
-				if it.Qty < 1 || it.Qty > it.FullQty || it.Qty > it.RemainingBuyLimit {
-					t.Errorf("%d gold: item %d qty %d outside 1..min(full %d, limit %d)", gold, it.ItemID, it.Qty, it.FullQty, it.RemainingBuyLimit)
-				}
-			}
-		}
+	if capped := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":246775,"slots":8,"horizon_minutes":240}`); capped.spend() > 246775 || capped.RemainingGold != 246775 {
+		t.Errorf("capped Suggestions cost %d with remaining_gold %d", capped.spend(), capped.RemainingGold)
 	}
 
 	// Ranking after caps: with ample gold Zulrah's scales out-rank Earth runes
@@ -921,6 +906,7 @@ func gatedWiki(t *testing.T, fw *harness.FakeWiki, open <-chan struct{}) *httpte
 // longer offers, and a failed tick -- each saving nothing, and success
 // reporting the snapshot's own score time.
 func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
+	t.Parallel()
 	t.Run("before the first tick and a missing tier", func(t *testing.T) {
 		w := seedRecommendationsWorkdir(t)
 		open := make(chan struct{})
@@ -986,6 +972,7 @@ func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 // requests distinct identities, and proves a forced journal failure sends
 // nothing and leaves nothing.
 func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())

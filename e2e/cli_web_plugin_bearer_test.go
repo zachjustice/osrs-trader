@@ -221,6 +221,7 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 // shape) -- and each Account's own ledger holds only its own
 // push.
 func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -296,6 +297,7 @@ func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 // half of the route matrix: each bearer answers with ITS OWN Account and
 // auth_kind plugin, never the other Account's and never a Browser identity.
 func TestWebPluginBearerMeReportsTheIssuingAccountAndDevice(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	tokenA := issuePluginBearer(t, proc, previewMailA, "")
@@ -330,6 +332,7 @@ func TestWebPluginBearerMeReportsTheIssuingAccountAndDevice(t *testing.T) {
 // matrix: a token minted WITHOUT offers:write must not be able to push,
 // through the real compiled process rather than an injected Principal.
 func TestWebPluginBearerRefusesInsufficientScope(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	// Canonical subset preserving protocol order, deliberately omitting
@@ -353,6 +356,7 @@ func TestWebPluginBearerRefusesInsufficientScope(t *testing.T) {
 // belongs to must deny the very next request against the real process --
 // nothing about eligibility may be cached anywhere between two HTTP calls.
 func TestWebPluginBearerRevocationDeniesTheVeryNextRequest(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
@@ -382,6 +386,7 @@ func TestWebPluginBearerRevocationDeniesTheVeryNextRequest(t *testing.T) {
 // compiled process answers every unusable bearer the same collapsed 401,
 // on the fixed-scope upload route.
 func TestWebPluginBearerRefusesMalformedAndMissingCredentials(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -418,6 +423,7 @@ func TestWebPluginBearerRefusesMalformedAndMissingCredentials(t *testing.T) {
 // carrying both a live Browser session cookie and a bearer header is refused
 // before either credential is inspected.
 func TestWebPluginBearerCombinedWithCookieIsAmbiguous(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")

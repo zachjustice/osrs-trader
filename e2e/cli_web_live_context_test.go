@@ -14,6 +14,7 @@ import (
 // A second device sees reconciled stock without the first device's local files.
 // Late snapshots, retries, collection and restart cannot resurrect sold stock.
 func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, wiki.BaseURL())

@@ -194,6 +194,7 @@ type oauthErrorResponse struct {
 // TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow is the happy path
 // end to end, plus everything that must be true of the credential it returns.
 func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	cb := startLoopbackCallback(t)
@@ -331,6 +332,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 // refusals that must not consume the code: each one is answered, and the same
 // code then exchanges successfully.
 func TestWebPluginTokenExchangeRejectsWrongVerifierRedirectAndCookies(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	cb := startLoopbackCallback(t)
@@ -390,6 +392,7 @@ func TestWebPluginTokenExchangeRejectsWrongVerifierRedirectAndCookies(t *testing
 // The Basic and Bearer cases additionally pin RFC 6749 §5.2's matching
 // challenge at the process boundary.
 func TestWebPluginTokenMiddlewareDenialsUseOAuthErrors(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -476,6 +479,7 @@ func TestWebPluginTokenMiddlewareDenialsUseOAuthErrors(t *testing.T) {
 // restarted under a controlled clock: a code whose deadline equals now is
 // refused, and one a single millisecond later still exchanges.
 func TestWebPluginTokenExchangeHonorsTheExactCodeDeadlineAcrossARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	// The harness's default clock is frozen at FLIP_NOW=0, so both codes are
 	// approved with code_expires_at_ms = 120000 (the fixed two minutes).

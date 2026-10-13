@@ -52,6 +52,7 @@ func assertWebFailsClosed(t *testing.T, w *harness.Workdir, env map[string]strin
 // any journal, import, or listener work -- exactly the ordering
 // docs/architecture.md documents.
 func TestWebFailsClosedWithNoConfigurationAndCreatesNoJournal(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	// A plugin Offer History File is sitting right there, holding an offer
@@ -77,6 +78,7 @@ func TestWebFailsClosedWithNoConfigurationAndCreatesNoJournal(t *testing.T) {
 // its old selector, naming it, rather than ignoring it or starting a listener,
 // whether the value was a real Account id or not.
 func TestWebRefusesTheRemovedLocalUserSetting(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{harness.DefaultOwnerID, "not-an-account-id"} {
 		t.Run(value, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -105,6 +107,7 @@ func TestWebRefusesTheRemovedLocalUserSetting(t *testing.T) {
 // individual required setting, missing or malformed on its own (with every
 // other setting otherwise valid), fails the whole startup.
 func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for name, env := range map[string]map[string]string{
 		"missing origin":          {"FLIP_WEB_ORIGIN": ""},
@@ -136,6 +139,7 @@ func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
 // or one inside the journal's directory with journal.db and its backups,
 // stops startup before anything binds, and the error never echoes the key.
 func TestWebFailsClosedOnAnUnsafeRecoveryKeyFile(t *testing.T) {
+	t.Parallel()
 	for name, place := range map[string]func(t *testing.T, w *harness.Workdir) string{
 		"malformed": func(t *testing.T, w *harness.Workdir) string {
 			return harness.WriteRecoveryKeyFile(t, t.TempDir(), "1 abcd\n")
@@ -191,6 +195,7 @@ func selfContainedValidWebEnv(t *testing.T, dir string) map[string]string {
 // the denial responses carry the shared error contract (generic JSON
 // detail/code, no-store).
 func TestWebServesOnlyThePublicSurface(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -256,6 +261,7 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 // match the server's own configured FLIP_WEB_ORIGIN is rejected before
 // reaching any route, public or not.
 func TestWebRejectsCanonicalOriginMismatch(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -286,6 +292,7 @@ func TestWebRejectsCanonicalOriginMismatch(t *testing.T) {
 // configured, the identical forwarded header is ignored and the request is
 // judged on the real, direct Host instead.
 func TestWebHonorsForwardedHeadersOnlyFromATrustedProxy(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	// The server's OWN FLIP_WEB_ORIGIN deliberately names a different host
 	// than the bind address -- a forwarded chain's whole point, an

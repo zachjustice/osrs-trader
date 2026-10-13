@@ -71,6 +71,7 @@ func mustAcknowledgeAll(t *testing.T, proc *harness.WebProcess, token, body stri
 // before Account A has any evidence, never pairs with A's identical posted
 // Offer.
 func TestWebAdoptionPairsInEitherArrivalOrderWithinItsAccount(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
@@ -167,6 +168,7 @@ func TestWebAdoptionPairsInEitherArrivalOrderWithinItsAccount(t *testing.T) {
 // (posted first) and Account B (adopted first) alike both are counted and the
 // adoption alone occupies the slot.
 func TestWebPostedOfferItsPosterSawDepartNeverPairs(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
@@ -221,6 +223,7 @@ func TestWebPostedOfferItsPosterSawDepartNeverPairs(t *testing.T) {
 // or retried -- is acknowledged but unresolved as ambiguous_duplicate, and
 // neither the ledger nor the slot counts it.
 func TestWebAmbiguousAdoptionCandidatesStayUnresolved(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)

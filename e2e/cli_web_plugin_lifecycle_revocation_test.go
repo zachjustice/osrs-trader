@@ -39,6 +39,7 @@ const (
 // plugin_devices would turn a revocation into a permanent installation
 // lockout with a green suite.
 func TestWebPasswordChangeEndsALivePluginBearer(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, pluginLifecycleUser, pluginLifecycleMail, "active", true)
@@ -95,6 +96,7 @@ func TestWebPasswordChangeEndsALivePluginBearer(t *testing.T) {
 
 // TestWebPasswordResetEndsALivePluginBearer covers the mail-proven reset.
 func TestWebPasswordResetEndsALivePluginBearer(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, pluginLifecycleUser, pluginLifecycleMail, "active", true)
@@ -137,6 +139,7 @@ func TestWebPasswordResetEndsALivePluginBearer(t *testing.T) {
 // email change: the identity itself moves, and the Plugin bearer minted
 // under the old identity must not survive it.
 func TestWebConfirmedEmailChangeEndsALivePluginBearer(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, pluginLifecycleUser, pluginLifecycleMail, "active", true)

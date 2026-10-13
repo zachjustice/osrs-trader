@@ -123,6 +123,7 @@ func e2eMergedOffer(t *testing.T, proc *harness.WebProcess, browser *http.Client
 }
 
 func TestWebOfferUploadMergesTwoDevicesTwoAccountsInEitherOrderAcrossARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -198,6 +199,7 @@ func TestWebOfferUploadMergesTwoDevicesTwoAccountsInEitherOrderAcrossARestart(t 
 }
 
 func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
@@ -252,6 +254,7 @@ func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
 }
 
 func TestWebOfferUploadRefusesTheShippedFormat(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
@@ -265,6 +268,7 @@ func TestWebOfferUploadRefusesTheShippedFormat(t *testing.T) {
 }
 
 func TestWebOfferUploadRevocationBetweenUploadsStopsTheDevice(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	revoked := issuePluginBearer(t, proc, previewMailA, "")
@@ -306,6 +310,7 @@ func TestWebOfferUploadRevocationBetweenUploadsStopsTheDevice(t *testing.T) {
 }
 
 func TestWebOfferUploadBudgetsAnswer429WithRetryAfter(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")

@@ -125,7 +125,7 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        run: go test ./...
+        run: go test -parallel 4 ./...
 
   go-race:
     needs: changes

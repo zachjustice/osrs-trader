@@ -48,6 +48,7 @@ func loginDecisionClient(t *testing.T, proc *harness.WebProcess, email string) *
 }
 
 func TestWebPluginDecisionTwoAccountsDenialAndRestart(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	proc := w.StartWeb(t, nil)
 	requestID := createDecisionRequest(t, proc, "")
@@ -76,6 +77,7 @@ func TestWebPluginDecisionTwoAccountsDenialAndRestart(t *testing.T) {
 }
 
 func TestWebPluginDecisionOversizedFormIsRejectedBeforeCSRF(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	proc := w.StartWeb(t, nil)
 	requestID := createDecisionRequest(t, proc, "")
@@ -108,6 +110,7 @@ func TestWebPluginDecisionOversizedFormIsRejectedBeforeCSRF(t *testing.T) {
 }
 
 func TestWebPluginDecisionForeignAndUnknownHintsAreIndistinguishable(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	const deviceA = "7d5d39c7-50fa-4c09-92f9-f15c53bb9111"
 	const unknown = "7d5d39c7-50fa-4c09-92f9-f15c53bb9222"
@@ -147,6 +150,7 @@ func TestWebPluginDecisionForeignAndUnknownHintsAreIndistinguishable(t *testing.
 }
 
 func TestWebPluginDecisionApprovalCodeBindingAndHostileRedirect(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	proc := w.StartWeb(t, nil)
 	client := loginDecisionClient(t, proc, previewMailA)
@@ -198,6 +202,7 @@ func TestWebPluginDecisionApprovalCodeBindingAndHostileRedirect(t *testing.T) {
 }
 
 func TestWebPluginDecisionRollsBackOnAuditFailureAndExactExpiry(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	proc := w.StartWeb(t, nil)
 	client := loginDecisionClient(t, proc, previewMailA)
@@ -246,6 +251,7 @@ func TestWebPluginDecisionRollsBackOnAuditFailureAndExactExpiry(t *testing.T) {
 }
 
 func TestWebPluginDecisionConcurrentActionsHaveOneWinner(t *testing.T) {
+	t.Parallel()
 	w := decisionFixture(t)
 	proc := w.StartWeb(t, nil)
 	requestID := createDecisionRequest(t, proc, "")

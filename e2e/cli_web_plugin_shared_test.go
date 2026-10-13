@@ -16,6 +16,7 @@ import (
 )
 
 func TestWebPluginClientsShareOneConnection(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

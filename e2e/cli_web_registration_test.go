@@ -119,6 +119,7 @@ func verifyActionsFor(t *testing.T, w *harness.Workdir, email string) (string, [
 // -- across a process restart -- ask for a fresh link that supersedes the
 // first.
 func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	// Non-default trading values in every field the template carries, so the
 	// preferences read at the end can only match if registration copied them.
@@ -303,6 +304,7 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 // refusals alongside it: none of those consumes the send budget, so they fit
 // in the same instance.
 func TestWebRegistrationRevealsNothingAboutAnExistingAccount(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -395,6 +397,7 @@ func TestWebRegistrationRevealsNothingAboutAnExistingAccount(t *testing.T) {
 // TestWebRegistrationIsRateLimited pins the three-per-rolling-hour send
 // budget at the running server, where the limiter registry actually lives.
 func TestWebRegistrationIsRateLimited(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -422,6 +425,7 @@ func TestWebRegistrationIsRateLimited(t *testing.T) {
 // the compiled binary: the deployment still starts and serves everything
 // else, and no Account is left behind that could never be verified.
 func TestWebRegistrationIsUnavailableWithoutMailConfiguration(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

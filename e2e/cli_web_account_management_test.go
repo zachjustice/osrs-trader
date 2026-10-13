@@ -50,6 +50,7 @@ const (
 )
 
 func TestWebAccountManagement(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.SeedUsers(t, []harness.User{
 		{UserID: accountMgmtUserID, Email: accountMgmtEmail, DisplayName: accountMgmtName, Status: "active", Role: "user", CreatedAtMs: 1_700_000_000_000, UpdatedAtMs: 1_700_000_000_000},

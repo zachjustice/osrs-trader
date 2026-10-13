@@ -78,6 +78,7 @@ func strictTokenAnswer(t *testing.T, body string) tokenSuccessBody {
 // lifetime with the same access credential, after it without one, and never
 // once the 24-hour window has ended.
 func TestWebPluginRecoversALostRefreshAcrossServerRestarts(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
@@ -157,6 +158,7 @@ func TestWebPluginRecoversALostRefreshAcrossServerRestarts(t *testing.T) {
 // invalid_grant and a revoked family, though the ordinary 30-day idle window
 // is far from over.
 func TestWebPluginRecoveryEndsAfterTwentyFourHours(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
@@ -191,6 +193,7 @@ func TestWebPluginRecoveryEndsAfterTwentyFourHours(t *testing.T) {
 // nothing, a rotated file keeps opening retained versions while sealing
 // with the newest, and removing a version too early is again a 503.
 func TestWebPluginRecoveryKeyLifecycle(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	keyFile := filepath.Join(w.Dir, "recovery.keys")
@@ -248,6 +251,7 @@ func TestWebPluginRecoveryKeyLifecycle(t *testing.T) {
 // tampered stored result, concurrent retries of one operation, and a
 // mismatched request ID within seconds of the rotation.
 func TestWebPluginRecoveryRefusesTamperingAndRacesToOneResult(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

@@ -83,6 +83,7 @@ func e2eOfferFacts(t *testing.T, journalPath, owner, uuid string) (departed int,
 // in the freed slot. A then delivers its queue: the Offer ends terminal, fully
 // filled, departed, and counted exactly once.
 func TestWebCrashAndReturnFinalizesAnOfferAnotherDeviceSawDepart(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)
@@ -181,6 +182,7 @@ func TestWebCrashAndReturnFinalizesAnOfferAnotherDeviceSawDepart(t *testing.T) {
 // slot means a departure is missing, and another Account's Offers never
 // appear. The route accepts nothing but a trades:read bearer with no query.
 func TestWebSlotsShowsMissingDepartureAndIsAccountScoped(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)

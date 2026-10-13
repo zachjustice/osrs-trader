@@ -93,6 +93,7 @@ func countPluginAuthorizations(t *testing.T, w *harness.Workdir) int {
 // listener happened to bind, is accepted and persisted byte for byte as one
 // unowned, pending request.
 func TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -129,6 +130,7 @@ func TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts(t *testing.T) {
 // (StartWeb's default, harness/cli.go), so created_at_ms is a known value
 // rather than real wall-clock time.
 func TestWebAuthorizeExpiryIsExactlyThirtyMinutes(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -161,6 +163,7 @@ func TestWebAuthorizeExpiryIsExactlyThirtyMinutes(t *testing.T) {
 // suite; this pins that the compiled process answers the same way and
 // writes no row for any of them.
 func TestWebAuthorizeRejectsMalformedRequestsAndPersistsNothing(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -208,6 +211,7 @@ func TestWebAuthorizeRejectsMalformedRequestsAndPersistsNothing(t *testing.T) {
 // this new route: a mismatched Host is rejected before validation ever
 // looks at the query string, and the reused connection persists nothing.
 func TestWebAuthorizeIsSubjectToTheSameOriginAndForwardingGuardsAsEveryRoute(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -241,6 +245,7 @@ func TestWebAuthorizeIsSubjectToTheSameOriginAndForwardingGuardsAsEveryRoute(t *
 // unowned pending request, and the signed-in caller's Account is never
 // attached to it.
 func TestWebAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const signedInUser = "42424242-4242-4242-8242-424242424242"
@@ -284,6 +289,7 @@ func TestWebAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers(t *testing
 // journal, the earlier row is still readable and a fresh authorization
 // still succeeds.
 func TestWebAuthorizeRequestsSurviveARestart(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -329,6 +335,7 @@ func TestWebAuthorizeRequestsSurviveARestart(t *testing.T) {
 // so the eleventh is refused and -- the part that matters -- the table stops
 // growing at the budget rather than at the number of calls made.
 func TestWebAuthorizeRefusesAndPersistsNothingPastItsBudget(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
@@ -365,6 +372,7 @@ func TestWebAuthorizeRefusesAndPersistsNothingPastItsBudget(t *testing.T) {
 // request, so the stored population tracks recent traffic rather than every
 // request the deployment has ever served.
 func TestWebAuthorizeDiscardsExpiredRequestsAcrossARestart(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)

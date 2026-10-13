@@ -74,6 +74,7 @@ func withoutUpdatedAt(t *testing.T, raw string) string {
 }
 
 func TestWebPreferencesPutRoundTripsAcrossSessionsAndARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	a := loggedInClient(t, proc, prefsEmailA)
@@ -114,6 +115,7 @@ func TestWebPreferencesPutRoundTripsAcrossSessionsAndARestart(t *testing.T) {
 }
 
 func TestWebPreferencesPutStaleVersionIs409AndRepeatingTheCurrentOneCountsAgain(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	a := loggedInClient(t, proc, prefsEmailA)
@@ -139,6 +141,7 @@ func TestWebPreferencesPutStaleVersionIs409AndRepeatingTheCurrentOneCountsAgain(
 }
 
 func TestWebPreferencesPutRefusesEveryCallerThatMayNotWrite(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	a := loggedInClient(t, proc, prefsEmailA)
@@ -212,6 +215,7 @@ func TestWebPreferencesPutRefusesEveryCallerThatMayNotWrite(t *testing.T) {
 // bad bodies through the real server; the full table is in
 // internal/tradelog/web's httptest suite.
 func TestWebPreferencesPutValidationLeavesTheRecordUntouched(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	a := loggedInClient(t, proc, prefsEmailA)
@@ -249,6 +253,7 @@ func TestWebPreferencesPutValidationLeavesTheRecordUntouched(t *testing.T) {
 }
 
 func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartWeb(t, map[string]string{"FLIP_API_BASE": wiki.BaseURL()})
@@ -271,6 +276,7 @@ func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
 }
 
 func TestWebPreferencesPutIsLimitedPerAccountAcrossSessions(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	sessions := []*http.Client{

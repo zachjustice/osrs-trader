@@ -31,9 +31,13 @@ then:
 
 ```sh
 cd e2e
-go test ./... -count=1                              # full suite, no test cache
+go test -parallel 4 ./... -count=1                  # full suite, no test cache
 go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
 ```
+
+Top-level black-box cases run in parallel, capped at four by the CI command.
+Their workdirs and fake Wiki servers are per test. The Gradle transport test
+and Chromium journey stay serial because they launch separate test runners.
 
 The Home browser journey drives `tools/qa`'s compiled HTTPS deployment with
 Chromium.

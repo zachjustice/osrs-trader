@@ -95,6 +95,7 @@ func seedResetAction(t *testing.T, w *harness.Workdir, userID string, createdAtM
 // still works before redemption, a process restart, redemption, no
 // automatic login, and the new password at the login boundary.
 func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -217,6 +218,7 @@ func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
 // a fourth request here would be refused with 429 rather than prove anything
 // about enumeration safety.
 func TestWebPasswordResetRevealsNothingAboutAccountExistenceOrStatus(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	w.SeedUsers(t, []harness.User{
 		{UserID: "e2000000-0000-4000-8000-0000000078d4", Email: "reset-disabled@example.com", DisplayName: "Fixture", Status: "disabled", Role: "user", CreatedAtMs: 1_700_000_000_000, UpdatedAtMs: 1_700_000_000_000},
@@ -255,6 +257,7 @@ func TestWebPasswordResetRevealsNothingAboutAccountExistenceOrStatus(t *testing.
 // value; created_at_ms must be 0 too, since the schema forbids a negative
 // one.
 func TestWebPasswordResetExactExpiryBoundary(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -283,6 +286,7 @@ func TestWebPasswordResetExactExpiryBoundary(t *testing.T) {
 // contract: an owner selector in the query, a garbage token, and a missing
 // CSRF token on the public redemption route.
 func TestWebPasswordResetRejectsBadRequestsAndTokens(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -326,6 +330,7 @@ func TestWebPasswordResetRejectsBadRequestsAndTokens(t *testing.T) {
 // (internal/mail's Limiters, three per rolling hour) is what this pins,
 // consumed identically whether or not the named address exists.
 func TestWebPasswordResetRequestIsRateLimitedByClientAddress(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -393,6 +398,7 @@ func e2ePostJSONFrom(t *testing.T, client *http.Client, baseURL, path string, bo
 // time.Now(), not the FLIP_NOW seam harness.Workdir.Env pins, so nothing here
 // may depend on the rolling window refilling.
 func TestWebPasswordResetRequestIsRateLimitedByEmailAcrossClientAddresses(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	smtp := harness.StartMailServer(t, w.Dir)
 	// The mail environment startWebWithMail would supply, plus the trusted
@@ -451,6 +457,7 @@ func TestWebPasswordResetRequestIsRateLimitedByEmailAcrossClientAddresses(t *tes
 // once mail delivery becomes available -- "recoverable" in the sense that
 // nothing about the refused attempt is durable.
 func TestWebPasswordResetRequestRecoversFromAMailFailure(t *testing.T) {
+	t.Parallel()
 	w := seedPasswordResetWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

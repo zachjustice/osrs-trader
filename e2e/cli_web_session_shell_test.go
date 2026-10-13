@@ -73,6 +73,7 @@ func sessionShellRequest(t *testing.T, client *http.Client, method, target, acce
 }
 
 func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.SeedUsers(t, []harness.User{
 		{UserID: sessionShellVerifiedID, Email: sessionShellVerifiedEmail, DisplayName: sessionShellVerifiedName, Status: "active", Role: "user", CreatedAtMs: 1_700_000_000_000, UpdatedAtMs: 1_700_000_000_000},

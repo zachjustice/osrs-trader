@@ -50,6 +50,7 @@ func postRecovery(t *testing.T, proc *harness.WebProcess, path string, body []by
 }
 
 func TestWebRecoveryPagesResetPassword(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, recoveryVerifiedID, recoveryVerifiedEmail, "active", true)
@@ -139,6 +140,7 @@ func TestWebRecoveryPagesResetPassword(t *testing.T) {
 }
 
 func TestWebRecoveryPagesResendVerification(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, recoveryPendingID, recoveryPendingEmail, "pending", false)

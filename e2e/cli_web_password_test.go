@@ -77,6 +77,7 @@ func assertProcessLogsNoSecrets(t *testing.T, proc *harness.WebProcess, secrets 
 }
 
 func TestWebPasswordChangeRevokesSessionsExpiresCookieAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, passwordActiveUser, passwordActiveEmail, "active", true)
@@ -139,6 +140,7 @@ func TestWebPasswordChangeRevokesSessionsExpiresCookieAndSurvivesRestart(t *test
 }
 
 func TestWebPendingAccountCanChangePassword(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, passwordPendingUser, passwordPendingEmail, "pending", false)
@@ -184,6 +186,7 @@ func TestWebPendingAccountCanChangePassword(t *testing.T) {
 }
 
 func TestWebPasswordChangePinsBoundariesWrongCurrentCSRFAndSamePassword(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	for _, fixture := range []struct{ id, email string }{

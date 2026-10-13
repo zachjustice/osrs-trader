@@ -108,6 +108,7 @@ func persistedDecisions(t *testing.T, w *harness.Workdir) []persistedDecision {
 }
 
 func TestWebDecisionsRecordAcceptAndSkipWithTheExactOnScreenFields(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	accept, skip := f.recA.Items[0], f.recA.Items[1]
 	// A smaller order than the Suggestion's stays within the compatibility rule.
@@ -145,6 +146,7 @@ func TestWebDecisionsRecordAcceptAndSkipWithTheExactOnScreenFields(t *testing.T)
 }
 
 func TestWebDecisionsAreIdempotentPerAccount(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	item := f.recA.Items[0]
 	body := decisionPayload("e2e-same", f.recA.RecommendationID, item, "accept")
@@ -178,6 +180,7 @@ func TestWebDecisionsAreIdempotentPerAccount(t *testing.T) {
 }
 
 func TestWebDecisionsUnownedUnknownAndUnsuggestedAre404Alike(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	water := f.recB.Items[0]
 	// Earth rune is in the market and in A's Recommendation, but B's own
@@ -216,6 +219,7 @@ func TestWebDecisionsUnownedUnknownAndUnsuggestedAre404Alike(t *testing.T) {
 }
 
 func TestWebDecisionsRejectValuesOutsideTheCompatibilityRule(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	for name, mutate := range map[string]func(*e2eRecommendationItem){
 		"buy":      func(it *e2eRecommendationItem) { it.Buy++ },
@@ -251,6 +255,7 @@ func TestWebDecisionsRejectValuesOutsideTheCompatibilityRule(t *testing.T) {
 }
 
 func TestWebDecisionsAuthorization(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	item := f.recA.Items[0]
 
@@ -296,6 +301,7 @@ func TestWebDecisionsAuthorization(t *testing.T) {
 }
 
 func TestWebDecisionsAreLimitedTo60PerMinutePerAccount(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	token := issuePluginBearer(t, f.proc, recEmailA, "decisions:write")
 	item := f.recA.Items[0]

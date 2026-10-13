@@ -57,6 +57,7 @@ func e2eDecodeUser(t *testing.T, raw string) map[string]any {
 // core: boundary and invalid display_name values, the exact response wire
 // shape, and that one Account's update never reaches the other's row.
 func TestWebProfileUpdateBoundariesShapeAndIsolation(t *testing.T) {
+	t.Parallel()
 	w := seedProfileWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -127,6 +128,7 @@ func TestWebProfileUpdateBoundariesShapeAndIsolation(t *testing.T) {
 // "remain non-unique presentation labels rather than identifiers": two
 // distinct Accounts choosing the identical display name is not an error.
 func TestWebProfileUpdateAllowsDuplicateNamesAcrossAccounts(t *testing.T) {
+	t.Parallel()
 	w := seedProfileWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -162,6 +164,7 @@ func TestWebProfileUpdateAllowsDuplicateNamesAcrossAccounts(t *testing.T) {
 // hostile Origin, all refused even against an authenticated, otherwise
 // valid request.
 func TestWebProfileUpdateCSRF(t *testing.T) {
+	t.Parallel()
 	w := seedProfileWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -229,6 +232,7 @@ func TestWebProfileUpdateCSRF(t *testing.T) {
 // TestWebProfileUpdatePersistsAcrossRestart proves the change is durably
 // committed, not just echoed by the process that handled it.
 func TestWebProfileUpdatePersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	w := seedProfileWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -265,6 +269,7 @@ func TestWebProfileUpdatePersistsAcrossRestart(t *testing.T) {
 // observable from a single httptest.ResponseRecorder call the way the unit
 // suite's session-only check is.
 func TestWebProfileUpdateDoesNotRevokeSessionsOrActions(t *testing.T) {
+	t.Parallel()
 	w := seedProfileWorkdir(t)
 	w.SeedAccountActions(t, []harness.AccountAction{{
 		ActionID:    "profile-outstanding-action",

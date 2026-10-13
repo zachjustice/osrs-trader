@@ -26,6 +26,7 @@ type accountsJSON struct {
 // TestAccountsBootstrapRemoved: the one-time administrator bootstrap is gone,
 // so `flip accounts` no longer offers it and its flags are unknown.
 func TestAccountsBootstrapRemoved(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	help := w.RunRaw(t, "", 0, "accounts", "--help")
 	if help.ExitCode != 0 || strings.Contains(help.Stdout, "bootstrap") {
@@ -40,6 +41,7 @@ func TestAccountsBootstrapRemoved(t *testing.T) {
 // TestAccountsListEmpty: `flip accounts list --json` against a journal with
 // no users must print {"users":[]}, not an error and not a null array.
 func TestAccountsListEmpty(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	res := w.MustRun(t, "", 0, "accounts", "list", "--json")
@@ -59,6 +61,7 @@ func TestAccountsListEmpty(t *testing.T) {
 // TestAccountsListSingle: one seeded user round-trips through the exact
 // five-field shape the ticket specifies.
 func TestAccountsListSingle(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	w.SeedUsers(t, []harness.User{
@@ -83,6 +86,7 @@ func TestAccountsListSingle(t *testing.T) {
 // criterion that a pending administrator (or any other status/role
 // combination) is listed like any other account, no status/role filtering.
 func TestAccountsListIncludesPendingAdminUnfiltered(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	w.SeedUsers(t, []harness.User{
@@ -118,6 +122,7 @@ func TestAccountsListIncludesPendingAdminUnfiltered(t *testing.T) {
 // output must contain only the five documented fields per entry (no
 // password_hash, salt, or other credential/security-event key).
 func TestAccountsListRedactsCredentials(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	w.SeedUsers(t, []harness.User{

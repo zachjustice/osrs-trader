@@ -85,6 +85,7 @@ func stabilizeAccountBody(t *testing.T, body string, ids map[string]string) stri
 }
 
 func TestWebAccountSessionsAndDevicesPages(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	live := newPageFixtures("account-sessions-responses.json", nil)

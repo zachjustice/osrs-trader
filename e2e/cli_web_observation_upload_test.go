@@ -169,6 +169,7 @@ func e2eLedger(t *testing.T, journalPath, owner string) map[string]e2eLedgerRow 
 // as a Plugin whose response was lost would -- before and after a restart --
 // and expects byte-identical acknowledgements and one ledger row per event.
 func TestWebObservationBatchMixedResultsAndLostResponseRetry(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)
@@ -238,6 +239,7 @@ func TestWebObservationBatchMixedResultsAndLostResponseRetry(t *testing.T) {
 // receives the two batches in that order, Account B in reverse, with every
 // UUID, event ID and sequence equal across the two Accounts.
 func TestWebObservationBatchTwoDevicesEitherOrderAcrossAccounts(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
@@ -328,6 +330,7 @@ func TestWebObservationBatchTwoDevicesEitherOrderAcrossAccounts(t *testing.T) {
 }
 
 func TestWebObservationBatchRefusesTheShippedFormat(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")

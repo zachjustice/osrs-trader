@@ -104,6 +104,7 @@ func quoteAllAtOnce(t *testing.T, client *http.Client, baseURL string, items []i
 // Eight cold Slots quoted at once all succeed within one Account's burst, and
 // no more than two of their evaluations ever run at the same time.
 func TestWebQuoteEightColdItemsAtOnce(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
@@ -137,6 +138,7 @@ func TestWebQuoteEightColdItemsAtOnce(t *testing.T) {
 // evaluation; the cached market fact then answers each Account with its own
 // Portfolio and preferences, A's never reaching B.
 func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
@@ -231,6 +233,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 // A scheduler tick rotates the cache: the next Quote for an item evaluated
 // in the previous generation is evaluated again.
 func TestWebQuoteCacheRotatesOnSchedulerTick(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
@@ -265,6 +268,7 @@ func TestWebQuoteCacheRotatesOnSchedulerTick(t *testing.T) {
 // guidance, while another Account is still served the cached fact from its
 // own allowance; Snapshot hits are never limited.
 func TestWebQuoteRateLimitIsPerAccount(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)

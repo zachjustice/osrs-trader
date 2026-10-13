@@ -74,6 +74,7 @@ func seedPreviewDevice(t *testing.T, w *harness.Workdir, deviceID, userID string
 // SAME hint means nothing at all when previewed by the OTHER Account, and
 // an unknown UUID looks identical to a foreign one.
 func TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	const deviceA = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
 	seedPreviewDevice(t, w, deviceA, previewOwnerA)
@@ -133,6 +134,7 @@ func TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints(t *te
 // the request with nobody signed in, an anonymous preview attempt is
 // refused, and the SAME request is previewable once that browser signs in.
 func TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -176,6 +178,7 @@ func TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation(t *testing.T
 // a brand-new caller registers, verifies through a real mailed link, and
 // signs in.
 func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc, smtp := startWebWithMail(t, w)
@@ -235,6 +238,7 @@ func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T)
 // times, including after a process restart against the same journal, never
 // changes its status or answer.
 func TestWebAuthorizePreviewIsNonMutatingAcrossRepeatedReadsAndARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -289,6 +293,7 @@ func TestWebAuthorizePreviewIsNonMutatingAcrossRepeatedReadsAndARestart(t *testi
 // request's own 30-minute window has passed, preview answers the same safe
 // unavailable outcome as an unknown request_id.
 func TestWebAuthorizePreviewRejectsAnExpiredRequest(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

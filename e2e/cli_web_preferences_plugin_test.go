@@ -32,6 +32,7 @@ func getPreferencesWithBearer(t *testing.T, client *http.Client, baseURL, token 
 }
 
 func TestWebPluginWithRecommendationsReadReadsItsOwnAccountsPreferences(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -66,6 +67,7 @@ func TestWebPluginWithRecommendationsReadReadsItsOwnAccountsPreferences(t *testi
 }
 
 func TestWebPluginWithoutRecommendationsReadIsRefusedPreferences(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, prefsEmailA, "trades:read offers:write decisions:write")
@@ -90,6 +92,7 @@ func TestWebPluginWithoutRecommendationsReadIsRefusedPreferences(t *testing.T) {
 // credential through the real Browser routes, once as a Plugin session and
 // once as a Linked device.
 func TestWebPluginPreferencesReadFollowsRevocationOnTheNextRequest(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := followingWebClient(t)
@@ -155,6 +158,7 @@ func TestWebPluginPreferencesReadFollowsRevocationOnTheNextRequest(t *testing.T)
 // bearer is refused before either is inspected, and a Plugin holding every
 // scope still cannot PUT.
 func TestWebPluginPreferencesRefusesBothCredentialsAndAnyWrite(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := followingWebClient(t)
