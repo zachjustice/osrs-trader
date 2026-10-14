@@ -1,0 +1,99 @@
+name: Warm CI caches
+
+# A PR run can restore caches saved on its base branch, but never another PR's,
+# and setup-gradle saves only from the default branch. This workflow saves each
+# cache on main under the key PR CI looks up, so PR jobs restore compiled Go
+# packages, modules, npm packages and the Gradle home instead of building them
+# cold. It runs only when those dependencies change: setup-go and setup-node
+# never overwrite an existing key, so a run on unchanged dependencies saves
+# nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - 'e2e/go.mod'
+      - 'e2e/go.sum'
+      - 'web/package-lock.json'
+      - 'runelite-plugin/build.gradle'
+      - 'runelite-plugin/settings.gradle'
+      - 'runelite-plugin/gradle/wrapper/**'
+      - '.github/workflows/warm-ci-caches.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push warms the same dependencies or newer ones, so the older run's
+# caches are not worth finishing.
+concurrency:
+  group: warm-ci-caches
+  cancel-in-progress: true
+
+jobs:
+  # One job, so a warming run bills once.
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      # These inputs must match pr-ci.yml's go job, because they make the key.
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+
+      # -run '^$' compiles every test package and runs no test. The race flags
+      # must match pr-ci.yml's race step, since they change every package's
+      # build cache entry.
+      - name: Build root module packages
+        run: |
+          go vet ./...
+          go build -o bin/flip ./cmd/flip
+          go test -race -gcflags=all=-d=checkptr=0 -run '^$' ./internal/... ./cmd/...
+          go test -run '^$' ./internal/... ./cmd/...
+
+      # The production browser journeys build tools/qa from inside the e2e run.
+      - name: Build e2e packages
+        working-directory: e2e
+        run: |
+          go test -run '^$' ./...
+          go build -o /dev/null ./tools/qa
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Download npm packages
+        working-directory: web
+        run: npm ci
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      # setup-gradle keys the Gradle home on the job id, but by default
+      # (gradle-home-cache-strict-match false) a job with no entry of its own
+      # restores the newest entry from any job on the same OS, so PR CI's go and
+      # runelite-plugin jobs restore this one.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The runelite-plugin job's own task: compiling alone never downloads the
+      # test runtime classpath, which that job and the go job's Plugin
+      # integration test both run on.
+      - name: Build and test the Plugin
+        working-directory: runelite-plugin
+        run: ./gradlew build

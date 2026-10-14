@@ -1,12 +1,17 @@
 // Pure decision module for the PR review/fix automation (issue #59). Draft
 // status is its merge interlock: GitHub refuses to merge a draft PR, so a PR
 // mid-fix or awaiting judgment cannot merge whatever a comment or the diff
-// claims. decideReview and selectAllFixes are
-// the only seam between GitHub state and the automation's behavior: no
-// branching on labels, draft status, CI conclusions, forks, or the attempt
-// cap belongs anywhere else. Callers gather PR state with `gh`, pass it in as
-// a plain object, and execute the returned actions; this module never calls
-// `gh` itself and never reads process state beyond argv/stdin in main().
+// claims. This module only ever returns a PR to draft: marking one ready starts
+// PR CI, and only derive-phase.mjs's READY phase does that.
+//
+// Decisions about GitHub state live in two pure modules: this one decides what
+// to do with a PR (decideReview, humanHold, selectAllFixes), and
+// derive-phase.mjs decides which ticket-afk.sh phase runs next, taking its
+// merge verdict from decideReview. No branching on labels, draft status, CI
+// conclusions, forks, or the attempt cap belongs anywhere else. Callers gather
+// PR state with `gh`, pass it in as a plain object, and execute the returned
+// actions; this module never calls `gh` itself and never reads process state
+// beyond argv/stdin in main().
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -113,10 +118,50 @@ function routeToHuman(isDraft, labels, summary) {
   };
 }
 
+// The reasons a PR goes to a human before its threads are even read.
+function routingReason({ isFork, canPush, attempts, reviewFailed }) {
+  if (isFork) {
+    return "PR head is a fork; the automation never runs untrusted branch code on the runner. Routed to a human.";
+  }
+  if (!canPush) {
+    return "The fixer cannot push to this branch (protected or foreign branch). Routed to a human.";
+  }
+  if (attempts >= ATTEMPT_CAP) {
+    return `Fix attempts reached the cap (${ATTEMPT_CAP}); the review-fix cycle stops here. Routed to a human.`;
+  }
+  if (reviewFailed) {
+    return "The review output failed schema validation and is treated as a failed review, not a clean pass.";
+  }
+  return null;
+}
+
+/**
+ * Why this PR needs a human whatever CI says, or null. derive-phase.mjs asks
+ * before it marks a draft ready: marking ready starts PR CI, and a PR a human
+ * has to look at anyway should not spend a run first.
+ *
+ * @param {object} state - the same shape decideReview takes; checks are ignored.
+ * @returns {string|null}
+ */
+export function humanHold({
+  isFork = false,
+  canPush = true,
+  reviewFailed = false,
+  threads = [],
+  attempts = 0,
+} = {}) {
+  const reason = routingReason({ isFork, canPush, attempts, reviewFailed });
+  if (reason) return reason;
+  const { humanJudgment } = classifyThreads(threads);
+  if (humanJudgment === 0) return null;
+  return `${humanJudgment} finding${humanJudgment === 1 ? "" : "s"} needing human judgment`;
+}
+
 /**
  * Decide what to do with a PR given its current state. Pure function: same
  * input always produces the same output, and the caller is responsible for
- * executing addLabels/removeLabels/setDraft/action.
+ * executing addLabels/removeLabels/setDraft/action. setDraft is only ever true
+ * (return to draft) or null: see the module comment.
  *
  * @param {object} state
  * @param {boolean} [state.isDraft]
@@ -140,59 +185,38 @@ export function decideReview({
   labels = [],
   attempts = 0,
 } = {}) {
-  if (isFork) {
-    return routeToHuman(
-      isDraft,
-      labels,
-      "PR head is a fork; the automation never runs untrusted branch code on the runner. Routed to a human.",
-    );
-  }
-  if (!canPush) {
-    return routeToHuman(
-      isDraft,
-      labels,
-      "The fixer cannot push to this branch (protected or foreign branch). Routed to a human.",
-    );
-  }
-  if (attempts >= ATTEMPT_CAP) {
-    return routeToHuman(
-      isDraft,
-      labels,
-      `Fix attempts reached the cap (${ATTEMPT_CAP}); the review-fix cycle stops here. Routed to a human.`,
-    );
-  }
-  if (reviewFailed) {
-    return routeToHuman(
-      isDraft,
-      labels,
-      "The review output failed schema validation and is treated as a failed review, not a clean pass.",
-    );
-  }
+  const reason = routingReason({ isFork, canPush, attempts, reviewFailed });
+  if (reason) return routeToHuman(isDraft, labels, reason);
 
-  const ci = checksStatus(checks);
-  if (ci === "pending") {
-    return {
-      action: "noop",
-      addLabels: [],
-      removeLabels: [],
-      setDraft: null,
-      summary: "Waiting on PR CI before reviewing.",
-    };
-  }
-
+  // Threads before CI: a draft has no CI verdict for the whole review/fix
+  // loop, and its findings still have to reach their labels during it.
   const { agentFixable, humanJudgment } = classifyThreads(threads);
+  const ci = checksStatus(checks);
   const ciFailed = ci === "failed";
   const wantsNeedsFix = agentFixable > 0;
   const wantsReadyForHuman = humanJudgment > 0 || ciFailed;
   const { addLabels, removeLabels } = labelDelta(labels, wantsNeedsFix, wantsReadyForHuman);
 
   if (!wantsNeedsFix && !wantsReadyForHuman) {
+    if (ci === "green" && !isDraft) {
+      return {
+        action: "merge",
+        addLabels,
+        removeLabels,
+        setDraft: null,
+        summary: "CI is green and no findings remain; merging.",
+      };
+    }
+    // Even a green check list on a draft is not a merge: it can only be a run
+    // from before the PR last went back to draft.
     return {
-      action: "merge",
+      action: addLabels.length || removeLabels.length ? "label" : "noop",
       addLabels,
       removeLabels,
-      setDraft: isDraft ? false : null,
-      summary: "CI is green and no findings remain; merging.",
+      setDraft: null,
+      summary: isDraft
+        ? "No findings remain; waiting for the PR to be marked ready, which starts PR CI."
+        : "No findings remain; waiting on PR CI.",
     };
   }
 

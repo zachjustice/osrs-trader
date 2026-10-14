@@ -14,10 +14,11 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   `CONTRIBUTING.md`, package doc comments, ADRs under `docs/adr/` when the
   change touches scoring, filtering, allocation, or replay.
 - Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
-- `ciAssessment`: one sentence on whether PR CI is green, red, or pending, so
-  red CI is always named rather than silently ignored. The merge/label
-  decision itself is computed from the checks API, not from this field — it
-  exists so a broken branch is never reported as reviewed-and-fine.
+- `ciAssessment`: one sentence on PR CI. A draft runs no CI, so during the
+  review/fix loop this normally says CI has not run yet; when a run exists and
+  is red, name it rather than silently ignoring it. The merge/label decision is
+  computed from the PR CI run, not from this field — it exists so a broken
+  branch is never reported as reviewed-and-fine.
 
 ## Scope
 
@@ -85,4 +86,4 @@ single anchor point (e.g. "this PR needs an e2e test for the new endpoint").
 `agent-fixable`, and `null` when it is `needs-human`.
 
 AVOID: Inventing findings to have something to say.
-DO: Approve a PR with green CI and correct, high-quality code- a valid, common, and expected outcome.
+DO: Approve correct, high-quality code with no findings - a valid, common, and expected outcome. CI runs after your approval, so its absence is not a finding.

@@ -12,6 +12,11 @@
 # Native relationship fixtures also exercise filtering, pagination, scheduling,
 # blocker validation, and GitHub failures through the actual driver.
 #
+# The last two scenarios drive a ticket to merge against a stubbed GitHub whose
+# PR CI runs follow pr-ci.yml's draft gate, to prove the loop spends one CI run
+# per ready head: reviewed and fixed as a draft, marked ready only after a clean
+# review, and merged only on a finished run.
+#
 # Run: bash ticket-afk.test.sh
 set -uo pipefail
 
@@ -44,29 +49,116 @@ git -C "$REPO_DIR" push --quiet -u origin main
 # ---------------------------------------------------------------------------
 # gh stub: answers the handful of reads one iteration makes, and RECORDS every
 # call so the test can assert on what was never done.
+#
+# With $STATE/flow it also plays GitHub for one PR: draft status, comments,
+# labels, and PR CI runs. Runs follow pr-ci.yml's draft gate -- a head pushed
+# or opened while the PR is a draft gets a draft run (`changes` skipped), and
+# marking a draft ready starts a real run on its head -- so the test can count
+# what the loop would really have billed.
 # ---------------------------------------------------------------------------
+cat > "$STUBS/add-run" <<'STUB'
+#!/usr/bin/env bash
+id=$(( $(wc -l < "$STATE/runs" 2>/dev/null || echo 0) + 100 ))
+kind=real; [[ -f "$STATE/draft" ]] && kind=draft
+printf '%s %s %s\n' "$id" "$1" "$kind" >> "$STATE/runs"
+STUB
+chmod +x "$STUBS/add-run"
+
+# Pushes reach the stubbed GitHub through the bare origin, as they would the
+# real one: recorded in order with every gh call, and run as a synchronize event.
+cat > "$ORIGIN/hooks/pre-receive" <<'STUB'
+#!/usr/bin/env bash
+while read -r _old new ref; do
+  printf 'push %s %s\n' "$ref" "$new" >> "$RECORD"
+  if [[ -f "$STATE/flow" && -f "$STATE/pr-created" && "$ref" == refs/heads/ticket/87 ]]; then
+    add-run "$new"
+  fi
+done
+STUB
+chmod +x "$ORIGIN/hooks/pre-receive"
+
 cat > "$STUBS/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$RECORD"
 joined="$*"
+origin_head() { git --git-dir="$ORIGIN" rev-parse refs/heads/ticket/87 2>/dev/null; }
+# The value after a flag, or after a `key=` prefix.
+arg_after() { local prev="" a; for a in "${@:2}"; do [[ "$prev" == "$1" ]] && { printf '%s' "$a"; return; }; prev="$a"; done; }
+arg_prefixed() { local a; for a in "${@:2}"; do [[ "$a" == "$1"* ]] && { printf '%s' "${a#"$1"}"; return; }; done; }
 case "$joined" in
   *"pr view 1"*"--json state"*)
-    # What GitHub says after `pr merge` ran: still open, i.e. the merge did not
-    # take. The driver must not clean up on this.
-    printf 'OPEN' ;;
+    # Outside a flow scenario: what GitHub says after `pr merge` ran is still
+    # open, i.e. the merge did not take. The driver must not clean up on this.
+    if [[ -f "$STATE/merged" ]]; then printf 'MERGED'; else printf 'OPEN'; fi ;;
   *"pr view 1"*"isCrossRepository"*)
-    # gh-pr-state.mjs's gatherState. The reviewed marker names the worktree's
-    # real HEAD, which is what makes derive-phase walk past the review row.
-    printf '{"isDraft":false,"isCrossRepository":false,"labels":[],"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
-      "$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)" ;;
+    if [[ -f "$STATE/flow" ]]; then
+      draft=false; [[ -f "$STATE/draft" ]] && draft=true
+      jq -n --argjson isDraft "$draft" --arg head "$(origin_head)" \
+        --slurpfile comments "$STATE/comments.jsonl" --rawfile labels "$STATE/labels" \
+        '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: "MERGEABLE",
+          comments: $comments, labels: [$labels | split("\n")[] | select(length > 0) | {name: .}]}'
+    else
+      # gh-pr-state.mjs's gatherState on a PR already ready at this head. The
+      # reviewed marker names the worktree's real HEAD, which is what makes
+      # derive-phase walk past the review row.
+      head="$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)"
+      printf '{"isDraft":false,"isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","labels":[],"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
+        "$head" "$head"
+    fi ;;
   *"pr view 1"*"--json comments"*)   printf '{"comments":[]}' ;;
-  *"pr checks 1"*)                   printf '[{"name":"go","bucket":"pass","workflow":"PR CI"}]' ;;
+  *"run list"*"--workflow PR CI"*)
+    if [[ -f "$STATE/flow" ]]; then
+      jq -Rn --arg sha "$(arg_after --commit "$@")" '[inputs | split(" ") | select(.[1] == $sha)
+        | {databaseId: (.[0] | tonumber), createdAt: "2026-10-13T10:\((.[0] | tonumber) - 90):00Z",
+           status: "completed", conclusion: "success"}]' < "$STATE/runs"
+    else
+      printf '[{"databaseId":1,"createdAt":"2026-10-13T09:00:00Z","status":"completed","conclusion":"success"}]'
+    fi ;;
+  *"run view "*"--json"*)
+    id="$3"
+    kind="$(awk -v id="$id" '$1 == id { print $3 }' "$STATE/runs" 2>/dev/null)"
+    views=$(( $(cat "$STATE/views-$id" 2>/dev/null || echo 0) + 1 )); printf '%s' "$views" > "$STATE/views-$id"
+    if [[ "$kind" == "draft" ]]; then
+      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"}]}' "$id"
+    elif [[ "$kind" == "real" && $views -eq 1 ]]; then
+      # `changes` done, its dependents not created yet: green so far, and not a verdict.
+      printf '{"databaseId":%s,"status":"in_progress","conclusion":"","jobs":[{"name":"changes","status":"completed","conclusion":"success"}]}' "$id"
+    else
+      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
+    fi ;;
+  *"api graphql"*"updateIssueComment"*)
+    jq -c --arg id "$(arg_prefixed id= "$@")" --arg body "$(arg_prefixed body= "$@")" \
+      'if .id == $id then .body = $body else . end' "$STATE/comments.jsonl" > "$STATE/comments.tmp" \
+      && mv "$STATE/comments.tmp" "$STATE/comments.jsonl" ;;
   *"api graphql"*)
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
-  *"pr merge"*)                      ;;
-  *"pr create"*)                     touch "$STATE/pr-created" ;;
+  *"pr comment 1"*)
+    if [[ -f "$STATE/flow" ]]; then
+      n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
+      jq -cn --arg id "IC_$n" --arg body "$(arg_after --body "$@")" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
+    fi ;;
+  *"-X DELETE"*"/issues/1/labels/"*)
+    label="${joined##*/labels/}"
+    grep -vxF -- "$label" "$STATE/labels" > "$STATE/labels.tmp"; mv "$STATE/labels.tmp" "$STATE/labels" ;;
+  *"/issues/1/labels"*)              arg_prefixed 'labels[]=' "$@" >> "$STATE/labels"; echo >> "$STATE/labels" ;;
+  *"pr ready 1"*"--undo"*)           touch "$STATE/draft" ;;
+  *"pr ready 1"*)
+    # gh's own behaviour: marking a PR that is already ready changes nothing.
+    if [[ -f "$STATE/draft" ]]; then rm -f "$STATE/draft"; add-run "$(origin_head)"; fi ;;
+  *"pr merge"*)                      [[ -f "$STATE/flow" ]] && touch "$STATE/merged" ;;
+  *"pr create"*)
+    touch "$STATE/pr-created"
+    [[ "$joined" == *"--draft"* ]] && touch "$STATE/draft"
+    [[ -f "$STATE/flow" ]] && add-run "$(origin_head)" ;;
   *"pr list"*"--head ticket/87"*)
-    if [[ ! -f "$STATE/committed" ]] \
+    if [[ -f "$STATE/flow" ]]; then
+      if [[ ! -f "$STATE/pr-created" ]]; then
+        printf '[]'
+      else
+        state=OPEN; [[ -f "$STATE/merged" ]] && state=MERGED
+        printf '[{"number":1,"state":"%s","headRefOid":"%s"}]' "$state" "$(origin_head)"
+      fi
+    elif [[ ! -f "$STATE/committed" ]] \
         || { [[ -f "$STATE/stop-scenario" ]] && [[ ! -f "$STATE/pr-created" ]]; }; then
       printf '[]'
     elif [[ -f "$STATE/merge-scenario" ]]; then
@@ -125,10 +217,50 @@ chmod +x "$STUBS/sleep"
 # ---------------------------------------------------------------------------
 # Agent stubs: both report a usage limit on their first invocation. On the
 # second, claude does the work (a commit, which is what run_implement checks).
+#
+# AGENT_REPLY_MODE=flow instead plays a whole ticket without limits: claude
+# implements, codex's first review raises one agent-fixable finding, its fix
+# round answers it, and every later review is clean.
 # ---------------------------------------------------------------------------
+cat > "$STUBS/agent-flow" <<'STUB'
+#!/usr/bin/env bash
+engine="$1"; shift
+if [[ "$engine" == "claude" ]]; then
+  git commit --quiet --allow-empty -m "stub implement" && touch "$STATE/committed"
+  printf 'Implemented the ticket.\n\nOUTCOME: complete\n'
+  exit 0
+fi
+out="" review=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output-schema) review=1; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ $review -eq 1 ]]; then
+  n=$(( $(cat "$STATE/reviews" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$STATE/reviews"
+  findings='[]'
+  if [[ $n -eq 1 ]]; then
+    findings='[{"summary":"Rename the helper.","file":null,"line":null,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
+  fi
+  printf '{"ciAssessment":"No CI runs on a draft.","findings":%s}' "$findings" > "$out"
+  exit 0
+fi
+# A fix round: answer every finding the prompt on stdin names.
+ids="$(grep -o 'thread id: `[^`]*`' | sed 's/thread id: `\(.*\)`/\1/')"
+git commit --quiet --allow-empty -m "stub fix"
+printf 'Fixed.\n\nOUTCOMES: ['
+sep=""
+for id in $ids; do printf '%s{"threadId":"%s","outcome":"fixed","note":"Renamed it."}' "$sep" "$id"; sep=","; done
+printf ']\n'
+STUB
+chmod +x "$STUBS/agent-flow"
+
 for engine in claude codex; do
   cat > "$STUBS/$engine" <<STUB
 #!/usr/bin/env bash
+[[ "\${AGENT_REPLY_MODE:-}" == "flow" ]] && exec agent-flow "$engine" "\$@"
 count_file="\$STATE/$engine-count"
 count=\$(( \$(cat "\$count_file" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "\$count" > "\$count_file"
@@ -159,7 +291,7 @@ export PATH="$STUBS:$PATH"
 # WT_PATH lets the gh stub read the worktree's real HEAD, so the reviewed marker
 # it reports back matches what derive-phase is comparing against.
 WT_PATH="$WORK/wt/osrs-ticket-87"
-export RECORD STATE WT_PATH
+export RECORD STATE WT_PATH ORIGIN
 
 # LIMIT_RETRY_INTERVAL=2 so the wait is observable but the test is not. It is
 # used only because the stub names no reset time; a real reset stamp is floored
@@ -185,6 +317,7 @@ check() {
 # not_in_rec assertion pass for the wrong reason.
 in_out()      { grep -qF -- "$1" "$OUT"; }
 not_in_out()  { ! grep -qF -- "$1" "$OUT"; }
+not_in_out_re() { ! grep -qE -- "$1" "$OUT"; }
 in_rec()      { grep -qF -- "$1" "$RECORD"; }
 not_in_rec()  { ! grep -qF -- "$1" "$RECORD"; }
 
@@ -241,10 +374,13 @@ check "the worktree still exists" test -d "$WORK/wt2/osrs-ticket-87"
 # assertions above are about the guard and not about never getting there.
 check "the merge was attempted" in_rec "pr merge"
 # ...and that it got there through real phase derivation (gh-pr-state.mjs read
-# the PR's checks and threads) rather than by short-circuiting. The stub reports
-# the PR already open at the worktree's HEAD with a reviewed marker for it, so
-# this scenario walks straight to merge without re-running a review agent.
-check "PR state was really gathered" in_rec "pr checks 1"
+# the PR's CI run and threads) rather than by short-circuiting. The stub reports
+# the PR already open and ready at the worktree's HEAD, with a reviewed marker
+# and a finished green run for it, so this scenario walks straight to merge
+# without re-running a review agent.
+check "PR state was really gathered" in_rec "run view 1"
+check "an already-open ready PR with a finished run is neither re-readied nor waited on" \
+  not_in_out_re "phase=(ready|wait-ci)"
 
 printf '\n--- scenario 3: the inflight guard vs. resuming a killed run ---\n'
 # ---------------------------------------------------------------------------
@@ -404,6 +540,87 @@ wrapper="$(sed -n '/^gh_retry() {/,/^}/p' "$REPO_DIR/ticket-afk.sh")"
   gh_retry api "repos/zachjustice/osrs-trader/issues/6/sub_issues?per_page=100" >/dev/null 2>&1 )
 check "retry wrapper preserves the command's exit status" test "$?" -eq 23
 
+# Line numbers in the gh call record, so the next two scenarios can assert on
+# the ORDER of what the driver did. A missing line reads as 0.
+record_line() { local n; n="$(grep -n "$1" "$RECORD" | sed -n "${2:-1}p" | cut -d: -f1)"; printf '%s' "${n:-0}"; }
+phase_sequence() { sed -n 's/^  pass [0-9]*: phase=\([a-z-]*\) .*/\1/p' "$OUT" | paste -sd, -; }
+READY_CALL='^pr ready 1 --repo zachjustice/osrs-trader$'
+UNDO_CALL='^pr ready 1 --repo zachjustice/osrs-trader --undo$'
+
+printf '\n--- scenario 11: a ticket from draft to merge on one CI run ---\n'
+# ---------------------------------------------------------------------------
+# The whole new flow through the real driver: open as a draft, review, fix,
+# re-review, mark ready, wait out the one CI run (which first shows `changes`
+# alone and green), merge. The stub's runs follow pr-ci.yml's draft gate, so the
+# run list at the end is what the loop would have cost.
+# ---------------------------------------------------------------------------
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt5/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
+: > "$RECORD"
+WT_PATH="$WORK/wt11/osrs-ticket-87"
+export WT_PATH
+# The CI limits are short so a regression fails here in seconds rather than
+# polling out the real half hour.
+AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=12 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt11" > "$WORK/flow-out.txt" 2>&1
+FLOW_STATUS=$?
+
+OUT="$WORK/flow-out.txt"
+check "the ticket merges" test "$FLOW_STATUS" -eq 0
+check "review and fix run on the draft, then one ready, one CI wait, merge" \
+  test "$(phase_sequence)" = "implement,open-pr,review,fix,review,ready,wait-ci,merge"
+check "the PR is opened as a draft" grep -qE -- "^pr create .*--draft" "$RECORD"
+# Opened as a draft, the fix pushed onto a draft, and the one real run is the one
+# marking the reviewed head ready started.
+check "only the ready head ran CI" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "draft,draft,real"
+check "the PR is marked ready exactly once" test "$(grep -c "$READY_CALL" "$RECORD")" -eq 1
+check "it is marked ready only after its final head's review" \
+  test "$(record_line "$READY_CALL")" -gt "$(record_line 'reviewed sha=' 2)"
+check "the second review was of the fixed head" \
+  grep -q "reviewed sha=$(git --git-dir="$ORIGIN" rev-parse ticket/87)" "$RECORD"
+check "the fix round returns the PR to draft before it pushes" \
+  test "$(record_line "$UNDO_CALL")" -gt 0 -a "$(record_line "$UNDO_CALL")" -lt "$(record_line '^push refs/heads/ticket/87 ' 2)"
+check "it merges only after the run is conclusive" in_out "CI is conclusive after"
+
+printf '\n--- scenario 12: a ready PR whose head never got a CI run ---\n'
+# ---------------------------------------------------------------------------
+# A PR left ready at a reviewed head with no run on it -- the ready_for_review
+# run never came. Waiting would spend CI_WAIT_LIMIT and hand back; instead the
+# driver returns it to draft, and the ready phase marks it ready again, which
+# is the one way to ask GitHub for that run.
+# ---------------------------------------------------------------------------
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt11/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/labels" "$STATE/runs"
+WT_PATH="$WORK/wt12/osrs-ticket-87"
+export WT_PATH
+git -C "$REPO_DIR" worktree add --quiet -b ticket/87 "$WT_PATH" origin/main
+git -C "$WT_PATH" commit --quiet --allow-empty -m "reviewed work"
+git -C "$WT_PATH" push --quiet -u origin ticket/87 >/dev/null 2>&1
+touch "$STATE/pr-created"
+jq -cn --arg body "Reviewed. <!-- pr-automation: reviewed sha=$(git -C "$WT_PATH" rev-parse HEAD) -->" \
+  '{id: "IC_1", body: $body}' > "$STATE/comments.jsonl"
+: > "$RECORD"
+CI_POLL_INTERVAL=1 CI_KICK_AFTER=1 CI_WAIT_LIMIT=6 PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt12" > "$WORK/kick-out.txt" 2>&1
+KICK_STATUS=$?
+
+OUT="$WORK/kick-out.txt"
+check "the ticket merges" test "$KICK_STATUS" -eq 0
+check "a missing run is asked for again, not waited out" \
+  test "$(phase_sequence)" = "wait-ci,ready,wait-ci,merge"
+check "the wait says why it returned the PR to draft" in_out "returned PR #1 to draft"
+check "asking again started exactly one CI run" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "real"
+check "the return to draft precedes marking it ready" \
+  test "$(record_line "$UNDO_CALL")" -gt 0 -a "$(record_line "$UNDO_CALL")" -lt "$(record_line "$READY_CALL")"
+
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
@@ -420,7 +637,11 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/block-out.txt" 2>/dev/null
   printf '\n--- scenario 6 driver output ---\n'
   cat "$WORK/handed-back-out.txt" 2>/dev/null
-  printf '\n--- gh calls (scenario 2) ---\n'
+  printf '\n--- scenario 11 driver output ---\n'
+  cat "$WORK/flow-out.txt" 2>/dev/null
+  printf '\n--- scenario 12 driver output ---\n'
+  cat "$WORK/kick-out.txt" 2>/dev/null
+  printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"
   exit 1

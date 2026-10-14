@@ -2,15 +2,12 @@ import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import { z } from 'zod'
 import { plottedPoint } from './chart-point'
+import { clockState, clockTiming, finishClock } from './slide-clock'
 
 const card = (page: Page) =>
   page.getByRole('article', { name: 'Example flip opportunities' })
 const slider = (page: Page) =>
   page.getByRole('slider', { name: 'Hour in price history' })
-const clockState = (page: Page) =>
-  page
-    .getByTestId('slide-clock')
-    .evaluate((node) => node.getAnimations().map((a) => a.playState))
 async function figure(spotlight: Locator, label: string) {
   return (
     await spotlight
@@ -151,16 +148,21 @@ test('compiled Home rotates after seven seconds and respects reduced motion', as
     testInfo.project.name !== 'desktop-1440',
     'one viewport covers the clock',
   )
+  await page.clock.install()
   await page.goto('/')
   await page.mouse.move(0, 0)
   const name = card(page).getByRole('heading', { level: 2 })
   const first = await name.innerText()
-  await expect(name).not.toHaveText(first, { timeout: 9000 })
+  expect(await clockTiming(page)).toEqual([
+    { duration: 7000, playState: 'running' },
+  ])
+  await finishClock(page)
+  await expect(name).not.toHaveText(first)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(page.getByTestId('slide-clock')).toHaveCount(0)
   await expect(page.getByText('Automatic rotation is off')).toBeVisible()
   const still = await name.innerText()
-  await page.waitForTimeout(8000)
+  await page.clock.runFor(8_000)
   await expect(name).toHaveText(still)
   await card(page).getByRole('button', { name: "Zulrah's scales" }).click()
   await expect(name).toHaveText("Zulrah's scales")

@@ -5,7 +5,12 @@
 # one reads it from the issue tracker: it computes the unblocked frontier of an
 # epic from GitHub's native dependency edges, picks the next ticket, and then
 # drives that ticket all the way to a merged PR -- implement, open PR, review,
-# fix, CI-fix, merge -- before moving to the next one.
+# fix, ready, CI-fix, merge -- before moving to the next one.
+#
+# The PR is a draft for the whole review/fix loop, and pr-ci.yml runs nothing on
+# a draft, so the loop costs no CI minutes. Only a head the review passed is
+# marked ready, which starts its one CI run, and every push the driver makes
+# returns the PR to draft first.
 #
 # Each iteration re-derives its PHASE from git and GitHub at entry (see
 # derive_phase), so there is no state file and no resume protocol: kill the
@@ -120,8 +125,8 @@ REVIEW_EFFORT="high"
 REVIEW_ENGINE="codex"
 
 # A red CI gets its own budget, separate from pr-automation.mjs's ATTEMPT_CAP,
-# and it is consulted BEFORE decideReview -- decideReview treats red CI as
-# ready-for-human outright, and that pure function and its tests stay untouched.
+# and derive-phase.mjs consults it BEFORE decideReview, which treats red CI as
+# ready-for-human outright.
 CI_FIX_CAP="${CI_FIX_CAP:-2}"
 # Red CI after the implement agent already ran the suite means something
 # non-obvious, and there is no finding to read a tier off, so ci-fix runs deep.
@@ -135,6 +140,10 @@ PHASE_CAP="${PHASE_CAP:-24}"
 # How long run_wait_ci polls for a conclusive PR CI.
 CI_WAIT_LIMIT="${CI_WAIT_LIMIT:-1800}"
 CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
+# How long a ready PR may show no run that can carry a verdict before
+# run_wait_ci decides the ready_for_review run is not coming. GitHub creates it
+# within seconds.
+CI_KICK_AFTER="${CI_KICK_AFTER:-120}"
 # Used only when an engine names no reset time of its own.
 LIMIT_RETRY_INTERVAL="${LIMIT_RETRY_INTERVAL:-600}"
 # run-agent.sh's EX_TEMPFAIL: both engines reported a usage limit.
@@ -248,6 +257,19 @@ push_branch() {
   return 0
 }
 
+# Every push onto an open PR lands on a draft. Pushed onto a ready PR, the new
+# head would start a CI run while it waits for the re-review that may well
+# replace it; on a draft it costs nothing until run_ready marks it ready.
+# `gh pr ready --undo` on a draft is a no-op, so nothing here asks first.
+push_to_draft() {
+  local wt="$1" num="$2" pr="$3" failure="$4"
+  if ! gh_retry pr ready "$pr" --repo "$REPO" --undo >> "$LOG" 2>&1; then
+    PHASE_FAILURE="could not return PR #$pr to draft, so nothing was pushed"
+    return 1
+  fi
+  push_branch "$wt" "$num" "$failure"
+}
+
 # Every phase entry prints one of these, so `tail -f` on a ticket log reads as a
 # timeline rather than an undifferentiated wall of agent output.
 banner() {
@@ -271,12 +293,11 @@ banner() {
 # frontier. A network blip should abort loudly, not hand a ticket back to a
 # human or silently stop the loop.
 #
-# Three gh calls deliberately stay raw, because for them a non-zero status is
+# Two gh calls deliberately stay raw, because for them a non-zero status is
 # information rather than a blip: `gh pr create` (fails when the PR already
-# exists, which run_open_pr reads as a relaunch), `gh pr checks` (fails whenever
-# any check is not a plain pass, which run_wait_ci reads as "still pending"),
-# and `gh run view --log-failed` (best-effort log tail). Retrying those would
-# turn a normal answer into a multi-second stall.
+# exists, which run_open_pr reads as a relaunch) and `gh run view --log-failed`
+# (best-effort log tail). Retrying those would turn a normal answer into a
+# multi-second stall.
 # ---------------------------------------------------------------------------
 GH_RETRIES=4
 GH_RETRY_DELAY=5
@@ -791,16 +812,18 @@ run_open_pr() {
   cat > "$body_file" <<EOF
 Closes #$num.
 
-Implemented by the unattended phase loop in \`ticket-afk.sh\`. It is gated on
-\`pr-ci.yml\` and on a local agent review: every finding that review raises is
-posted here as a review thread, answered by a fix round, and re-reviewed, and
-the PR only merges once CI is green and no findings remain.
+Implemented by the unattended phase loop in \`ticket-afk.sh\`. It is gated on a
+local agent review and on \`pr-ci.yml\`: every finding that review raises is
+posted here as a review thread, answered by a fix round, and re-reviewed while
+the PR stays a draft. Only a head the review passes is marked ready, which runs
+CI, and the PR only merges once that run is green and no findings remain.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
   push_branch "$wt" "$num" "could not push ticket/$num" -u || return 1
 
-  gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" \
+  # A draft, so neither this head nor the review/fix loop's pushes run CI.
+  gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" --draft \
     --title "$title" --body-file "$body_file" 2>&1 | tee -a "$LOG"
   if [[ ${PIPESTATUS[0]} -eq 0 ]]; then
     return 0
@@ -824,9 +847,20 @@ EOF
 }
 
 run_push() {
-  local num="$1" wt="$2"
+  local num="$1" wt="$2" pr="$3"
   banner "$num" "push"
-  push_branch "$wt" "$num" "could not push ticket/$num to catch the PR up with local commits"
+  push_to_draft "$wt" "$num" "$pr" "could not push ticket/$num to catch the PR up with local commits"
+}
+
+# The driver's only `gh pr ready`.
+run_ready() {
+  local num="$1" pr="$2"
+  banner "$num" "ready" "PR #$pr"
+  if ! gh_retry pr ready "$pr" --repo "$REPO" >> "$LOG" 2>&1; then
+    PHASE_FAILURE="could not mark PR #$pr ready for review"
+    return 1
+  fi
+  log_say "  marked ready; PR CI starts on this head"
 }
 
 run_review() {
@@ -887,11 +921,11 @@ EOF
     return 1
   fi
 
-  # Labels/draft bookkeeping, so a needs-human finding shows up as a label and
-  # not only as a comment. Re-read from GitHub rather than reusing
-  # derive_phase's snapshot: that snapshot predates the findings this round
-  # just posted, and deciding against it would read the PR as clean and undraft
-  # it.
+  # Labels/draft bookkeeping, so a needs-human finding shows up as a label --
+  # which the next pass hands back on, before marking anything ready -- and not
+  # only as a comment. Re-read from GitHub rather than reusing derive_phase's
+  # snapshot: that snapshot predates the findings this round just posted, and
+  # deciding against it would read the PR as clean and label nothing.
   node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
     | node "$SCRIPTS_DIR/pr-automation.mjs" decide-review \
     | node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" labels-only 2>&1 | tee -a "$LOG"
@@ -970,7 +1004,7 @@ run_fix() {
 
   # Push before finishing the round: finish-fix re-reads the PR to decide
   # labels, and a decision computed against an un-pushed fix would be stale.
-  push_branch "$wt" "$num" "could not push the fix round to ticket/$num" || return 1
+  push_to_draft "$wt" "$num" "$pr" "could not push the fix round to ticket/$num" || return 1
 
   # Checked, because this is what charges the round its one attempt. Unchecked,
   # a failure here returned 0 with no attempt spent, and the next pass re-derived
@@ -994,10 +1028,11 @@ run_ci_fix() {
   banner "$num" "ci-fix" "PR #$pr, round $round/$CI_FIX_CAP at $CI_FIX_MODEL/$CI_FIX_EFFORT"
   rm -f "$out_file"
 
-  run_id="$(gh_retry run list --repo "$REPO" --branch "ticket/$num" \
-    --workflow pr-ci.yml --limit 1 --json databaseId --jq '.[0].databaseId' || true)"
-  if [[ -z "$run_id" || "$run_id" == "null" ]]; then
-    PHASE_FAILURE="CI is red but no pr-ci.yml run was found for ticket/$num"
+  # The very run derive-phase judged red. The branch's newest run need not be
+  # it, and a draft run has no failed job to show the agent.
+  run_id="$(jq -r '.ciRun.id // empty' "$STATE_FILE" 2>/dev/null || true)"
+  if [[ -z "$run_id" ]]; then
+    PHASE_FAILURE="CI is red but PR #$pr's state names no PR CI run"
     return 1
   fi
   # --log-failed is still thousands of lines on a Go suite; the tail is where
@@ -1044,7 +1079,8 @@ EOF
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
     return 1
   fi
-  push_branch "$wt" "$num" "could not push the ci-fix round to ticket/$num" || return 1
+  # Onto a draft like every other push: the fix is reviewed before it runs CI.
+  push_to_draft "$wt" "$num" "$pr" "could not push the ci-fix round to ticket/$num" || return 1
 
   # Recorded on the PR, not in a shell variable: the budget has to survive a
   # relaunch or it bounds nothing (gh-pr-state.mjs's parseCiFixRounds reads it
@@ -1056,30 +1092,53 @@ EOF
     || log_say "  warning: could not record ci-fix round $round on PR #$pr"
 }
 
+# Polls the state gh-pr-state.mjs gathers through derive-phase.mjs's ci-status
+# entry point, so "conclusive" here is exactly what the next pass decides by: a
+# draft run's skipped jobs never are, and neither is `changes` finishing green
+# before the jobs that need it exist.
+#
+# "absent" -- no run on the head that can carry a verdict -- is normal for the
+# seconds after run_ready. Past CI_KICK_AFTER the ready_for_review run is not
+# coming, so the PR goes back to draft and the next pass's ready phase marks it
+# ready again, which is the one way to ask GitHub for that run. Once per PR per
+# driver process: a head GitHub will not run CI for at all (a `[skip ci]`
+# commit) then waits out CI_WAIT_LIMIT and hands back, rather than cycling
+# ready -> wait-ci until PHASE_CAP.
+CI_KICKED=" "
+
 run_wait_ci() {
-  local num="$1" pr="$2" waited=0 buckets
+  local num="$1" pr="$2" waited=0 line status reason
   banner "$num" "wait-ci" "PR #$pr, up to ${CI_WAIT_LIMIT}s"
   while :; do
-    # `gh pr checks` exits non-zero whenever any check is not a plain pass, but
-    # still prints the JSON on stdout -- capture it regardless of status and use
-    # it only to detect "still pending". Scoped to pr-ci.yml's own checks, per
-    # gh-pr-state.mjs's CI_WORKFLOW_NAME.
-    buckets="$(gh pr checks "$pr" --repo "$REPO" --json bucket,workflow \
-      --jq '[.[] | select(.workflow == "PR CI") | .bucket]' 2>/dev/null || true)"
-    # An empty list is "not registered yet", not "green": same reason
-    # derive_phase treats zero checks as pending.
-    if [[ -n "$buckets" && "$buckets" != "[]" ]] \
-       && ! printf '%s' "$buckets" | grep -q '"pending"'; then
-      log_say "  CI is conclusive after ${waited}s: $buckets"
-      return 0
+    if ! line="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
+        | node "$SCRIPTS_DIR/derive-phase.mjs" ci-status)"; then
+      PHASE_FAILURE="could not read PR #$pr's CI state"
+      return 1
     fi
+    status="${line%%$'\t'*}"
+    reason="${line#*$'\t'}"
+    case "$status" in
+      green|failed)
+        log_say "  CI is conclusive after ${waited}s: $reason"
+        return 0 ;;
+      absent)
+        if [[ $waited -ge $CI_KICK_AFTER && "$CI_KICKED" != *" $pr "* ]]; then
+          CI_KICKED="$CI_KICKED$pr "
+          if ! gh_retry pr ready "$pr" --repo "$REPO" --undo >> "$LOG" 2>&1; then
+            PHASE_FAILURE="PR #$pr has no CI run after ${waited}s and could not be returned to draft"
+            return 1
+          fi
+          log_say "  no CI run after ${waited}s ($reason); returned PR #$pr to draft for the ready phase"
+          return 0
+        fi ;;
+    esac
     if [[ $waited -ge $CI_WAIT_LIMIT ]]; then
-      PHASE_FAILURE="CI never left pending after ${CI_WAIT_LIMIT}s"
+      PHASE_FAILURE="PR CI gave no verdict within ${CI_WAIT_LIMIT}s: $reason"
       return 1
     fi
     sleep "$CI_POLL_INTERVAL"
     waited=$((waited + CI_POLL_INTERVAL))
-    printf '  ... waiting on CI: %ss / %ss\n' "$waited" "$CI_WAIT_LIMIT" | tee -a "$LOG"
+    printf '  ... waiting on CI (%s): %ss / %ss\n' "$status" "$waited" "$CI_WAIT_LIMIT" | tee -a "$LOG"
   done
 }
 
@@ -1191,9 +1250,10 @@ work_ticket() {
     case "$PHASE" in
       implement) run_implement "$num" "$wt" "$title" "$model" "$effort" ;;
       open-pr)   run_open_pr "$num" "$wt" "$title" ;;
-      push)      run_push "$num" "$wt" ;;
+      push)      run_push "$num" "$wt" "$PR_NUMBER" ;;
       review)    run_review "$num" "$wt" "$PR_NUMBER" ;;
       fix)       run_fix "$num" "$wt" "$PR_NUMBER" ;;
+      ready)     run_ready "$num" "$PR_NUMBER" ;;
       ci-fix)    run_ci_fix "$num" "$wt" "$PR_NUMBER" ;;
       wait-ci)   run_wait_ci "$num" "$PR_NUMBER" ;;
       merge)     run_merge "$num" "$wt" "$PR_NUMBER" ;;

@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -188,9 +189,12 @@ public class CompiledWebSessionTest
 		return new ConnectionStore(dir).locked(target, Duration.ofSeconds(5), ConnectionStore.Locked::read);
 	}
 
+	/** The driver reads a signal as soon as it exists, so it appears already written. */
 	private void signal(String name, String body) throws Exception
 	{
-		Files.writeString(exchange.resolve(name), body, StandardCharsets.UTF_8);
+		Path staged = exchange.resolve(name + ".tmp");
+		Files.writeString(staged, body, StandardCharsets.UTF_8);
+		Files.move(staged, exchange.resolve(name), StandardCopyOption.ATOMIC_MOVE);
 	}
 
 	private String await(String name) throws Exception

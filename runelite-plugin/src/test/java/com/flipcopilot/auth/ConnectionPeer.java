@@ -51,7 +51,9 @@ public final class ConnectionPeer
 		Map<String, String> options = new HashMap<>();
 		for (String arg : args)
 		{
-			if (arg.startsWith("--"))
+			// Every option carries "=", which base64url never does, so a
+			// positional secret that happens to start with "--" stays positional.
+			if (arg.startsWith("--") && arg.contains("="))
 			{
 				String[] kv = arg.substring(2).split("=", 2);
 				options.put(kv[0], kv[1]);

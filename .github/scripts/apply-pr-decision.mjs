@@ -77,10 +77,10 @@ export function applyLabelsAndDraft(prNumber, decision) {
     ghAddLabels(prNumber, decision.addLabels);
   }
 
+  // Only ever back to draft: finish-fix.mjs runs this right after a fix push,
+  // before any re-review, and marking ready would start CI on that head.
   if (decision.setDraft === true) {
     gh(["pr", "ready", String(prNumber), "--undo"]);
-  } else if (decision.setDraft === false) {
-    gh(["pr", "ready", String(prNumber)]);
   }
 }
 
