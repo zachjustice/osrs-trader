@@ -19,14 +19,15 @@ type qaEvent struct {
 }
 
 // TestProductionBrowserJourneysUseQAHTTPSDeployment runs each
-// web/tests/*.production.pw.ts spec with Chromium against its own compiled
-// tools/qa deployment. A fresh deployment per spec gives each one a fresh
-// journal and fresh per-address mail and sign-in budgets, which a single
-// journey can otherwise exhaust. Every QA event is appended to the file
+// web/tests/*.production.pw.ts spec with Chromium against a compiled
+// tools/qa deployment. Each spec and viewport gets a fresh journal and
+// per-address mail and sign-in budgets; Account-change journeys can create
+// two Accounts without other viewports consuming their registration budget.
+// Every QA event is appended to the file
 // FLIP_QA_EVENTS names, so a spec reads delivered links from mail events.
 //
-// Sharing no deployment, the specs run concurrently. Each Playwright run
-// empties its output directory when it starts, so each spec gets its own.
+// Sharing no deployment, the journeys run concurrently. Each Playwright run
+// empties its output directory when it starts, so each project gets its own.
 func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -59,17 +60,19 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 
 	for _, spec := range specs {
 		name := strings.TrimSuffix(filepath.Base(spec), ".production.pw.ts")
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			baseURL, events, diagnostics := startQA(t, qaBin, root, flipBin)
-			artifacts := filepath.Join(root, "web", "test-results", "production", name)
-			browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--output", artifacts, filepath.Base(spec))
-			browser.Dir = filepath.Join(root, "web")
-			browser.Env = withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events)
-			if output, err := browser.CombinedOutput(); err != nil {
-				t.Fatalf("production %s browser journey: %v\n%s\nQA diagnostics:\n%s", name, err, output, diagnostics.String())
-			}
-		})
+		for _, project := range []string{"phone-390", "tablet-768", "desktop-1440"} {
+			t.Run(name+"/"+project, func(t *testing.T) {
+				t.Parallel()
+				baseURL, events, diagnostics := startQA(t, qaBin, root, flipBin)
+				artifacts := filepath.Join(root, "web", "test-results", "production", name, project)
+				browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--project", project, "--output", artifacts, filepath.Base(spec))
+				browser.Dir = filepath.Join(root, "web")
+				browser.Env = withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events)
+				if output, err := browser.CombinedOutput(); err != nil {
+					t.Fatalf("production %s/%s browser journey: %v\n%s\nQA diagnostics:\n%s", name, project, err, output, diagnostics.String())
+				}
+			})
+		}
 	}
 }
 

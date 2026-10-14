@@ -1,6 +1,7 @@
 import {
   QueryClient,
   infiniteQueryOptions,
+  keepPreviousData,
   queryOptions,
 } from '@tanstack/react-query'
 import type { z } from 'zod'
@@ -33,6 +34,9 @@ export type SessionSnapshot = {
 }
 export type Credentials = { email: string; password: string }
 export type HistorySnapshot = z.infer<typeof historySchema>
+type HistoryOrder = Pick<HistorySnapshot, 'sort' | 'direction'>
+const historyPath = ({ sort, direction }: HistoryOrder) =>
+  '/api/history?sort=' + sort + '&direction=' + direction
 export type Registration = {
   display_name: string
   email: string
@@ -346,40 +350,72 @@ export class Session {
       retry: retryRead,
     })
   }
-  historyOptions() {
+  // History stays cached until retirement so Back restores the loaded pages.
+  // A new order keeps the previous snapshot as placeholder data: its totals
+  // are the same selection, but the page must not present its rows as the
+  // new order's.
+  historyOptions({ sort, direction }: HistoryOrder) {
     const generation = this.state.generation
     return queryOptions({
-      queryKey: ['personal', generation, 'history', 'seven-day'],
+      queryKey: [
+        'personal',
+        generation,
+        'history',
+        'seven-day',
+        sort,
+        direction,
+      ],
       queryFn: ({ signal }) =>
         this.read(
-          '/api/history',
+          historyPath({ sort, direction }),
           historySchema,
           this.captureGeneration(generation),
           signal,
         ),
+      placeholderData: keepPreviousData,
       staleTime: 0,
+      gcTime: Infinity,
       retry: retryRead,
     })
   }
-  historyPagesOptions(snapshotId: string, firstCursor: string) {
+  historyPagesOptions(
+    snapshotId: string,
+    { sort, direction }: HistoryOrder,
+    firstCursor: string,
+  ) {
     const generation = this.state.generation
     return infiniteQueryOptions({
-      queryKey: ['personal', generation, 'history', 'pages', snapshotId],
+      queryKey: [
+        'personal',
+        generation,
+        'history',
+        'pages',
+        snapshotId,
+        sort,
+        direction,
+      ],
       initialPageParam: firstCursor,
       queryFn: ({ pageParam, signal }) =>
         this.read(
-          '/api/history?cursor=' + encodeURIComponent(pageParam),
+          historyPath({ sort, direction }) +
+            '&cursor=' +
+            encodeURIComponent(pageParam),
           historySchema,
           this.captureGeneration(generation),
           signal,
         ).then((page) => {
-          if (page.snapshot_id !== snapshotId)
+          if (
+            page.snapshot_id !== snapshotId ||
+            page.sort !== sort ||
+            page.direction !== direction
+          )
             throw new ApiError('invalid', 409, 'snapshot_invalidated')
           return page
         }),
       getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
       enabled: false,
       staleTime: 0,
+      gcTime: Infinity,
       retry: retryRead,
     })
   }

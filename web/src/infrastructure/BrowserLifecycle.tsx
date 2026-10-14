@@ -54,10 +54,15 @@ export function BrowserLifecycle({ session }: { session: Session }) {
         prepareDocumentNavigation('/login')
     })
     // A location within the same page keeps its reading position and focus.
-    // Only a different page starts at the top of its main landmark.
+    // Only a different page starts at the top of its main landmark, unless
+    // the page focused its own content on mount, as History does to return
+    // to the Flip under investigation.
     const unsubscribe = router.subscribe('onResolved', (event) => {
       if (!event.pathChanged) return
-      document.getElementById('main')?.focus({ preventScroll: true })
+      const main = document.getElementById('main')
+      const active = document.activeElement
+      if (main && active !== main && main.contains(active)) return
+      main?.focus({ preventScroll: true })
       if (!event.toLocation.hash) window.scrollTo(0, 0)
     })
     document.addEventListener('click', leaving, true)

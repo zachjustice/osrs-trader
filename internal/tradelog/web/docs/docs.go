@@ -1523,7 +1523,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No query or body except an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. Sort is completion descending with sell UUID as a stable tie break. The cursor is bound to the Portfolio, timezone, and applied bounds; changed evidence or a changed day returns 409 snapshot_invalidated and the client must start without a cursor. No range, item, outcome, or sort filters are active in this slice. Cache-Control: no-store.",
+                "description": "Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No body; the query accepts only sort with direction and an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor is bound to the Account's Portfolio, timezone, applied bounds, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence or a changed day returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. No range, item, or outcome filters are active in this slice. Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1533,8 +1533,30 @@ const docTemplate = `{
                 "summary": "Read one owned seven-day History snapshot",
                 "parameters": [
                     {
+                        "enum": [
+                            "completed_at",
+                            "item_name",
+                            "matched_qty",
+                            "profit"
+                        ],
                         "type": "string",
-                        "description": "Opaque cursor from next_cursor",
+                        "description": "Sort column; requires direction",
+                        "name": "sort",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "asc",
+                            "desc"
+                        ],
+                        "type": "string",
+                        "description": "Sort direction; requires sort",
+                        "name": "direction",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor, sent with the same sort and direction",
                         "name": "cursor",
                         "in": "query"
                     }
@@ -3254,7 +3276,11 @@ const docTemplate = `{
                     "$ref": "#/definitions/web.historyCompleteness"
                 },
                 "direction": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "asc",
+                        "desc"
+                    ]
                 },
                 "end_ms": {
                     "type": "integer"
@@ -3276,7 +3302,13 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "sort": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "completed_at",
+                        "item_name",
+                        "matched_qty",
+                        "profit"
+                    ]
                 },
                 "start_ms": {
                     "type": "integer"
