@@ -21,11 +21,7 @@ import {
 } from '../infrastructure/navigation'
 import { SignIn } from '../features/sign-in/SignIn'
 import { Home } from '../features/home/Home'
-import {
-  NotFound,
-  Reactivate,
-  Unavailable,
-} from '../features/access/Unavailable'
+import { NotFound, Reactivate } from '../features/access/Unavailable'
 import { Register } from '../features/access/Register'
 import { VerifyEmail } from '../features/access/Verification'
 import {
@@ -35,6 +31,7 @@ import {
 } from '../features/access/Recovery'
 import { Authorize } from '../features/authorization/Authorize'
 import { Account } from '../features/account/Account'
+import { History } from '../features/history/History'
 import { Shell } from './Shell'
 import { Recovery } from './RecoveryBoundary'
 import { useIdentity, useSession } from './runtime'
@@ -131,11 +128,9 @@ export function createAppRouter(
     getParentRoute: () => root,
     path: '/history',
     beforeLoad: guard,
-    component: () => (
-      <Unavailable title="History">
-        <p>Your completed Flip history will appear here in a later release.</p>
-      </Unavailable>
-    ),
+    component: function HistoryRoute() {
+      return <History session={useSession()} />
+    },
   })
   const account = createRoute({
     getParentRoute: () => root,

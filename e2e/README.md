@@ -40,6 +40,10 @@ compiled HTTPS deployments with Chromium. Every
 `web/tests/*.production.pw.ts` file joins the default e2e suite and receives
 its own disposable journal and mail capture, so the Account lifecycle checks
 can follow real emailed links without sharing send budgets with another file.
+The History journey authorizes a Plugin in its disposable deployment, uploads
+offers through the compiled API, and reads the resulting History through the
+real page at phone, tablet, and desktop widths. It also checks loading, empty,
+stale refresh, pagination, and cursor invalidation after another upload.
 
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run

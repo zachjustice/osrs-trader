@@ -72,7 +72,7 @@ const architecture = {
         (node.type === 'ExportAllDeclaration' ||
           node.specifiers?.some(
             (specifier) =>
-              !['AccountSession', 'Credentials'].includes(
+              !['AccountSession', 'Credentials', 'HistorySnapshot'].includes(
                 sourceName(specifier),
               ),
           ))
@@ -99,9 +99,12 @@ const architecture = {
               !['ImportSpecifier', 'ExportSpecifier'].includes(
                 specifier.type,
               ) ||
-              !['useQuery', 'useSuspenseQuery', 'useIsFetching'].includes(
-                sourceName(specifier),
-              ),
+              ![
+                'useQuery',
+                'useSuspenseQuery',
+                'useIsFetching',
+                'useInfiniteQuery',
+              ].includes(sourceName(specifier)),
           ))
       )
         report(

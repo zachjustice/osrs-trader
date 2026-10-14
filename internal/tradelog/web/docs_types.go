@@ -244,6 +244,37 @@ type MatchedLotDoc struct {
 	StandingMs        *int64 `json:"standing_ms" binding:"required" extensions:"x-nullable"`
 }
 
+// HistoryFlipDoc describes the exact grouped sell returned by History.
+type HistoryFlipDoc struct {
+	SellUUID       string          `json:"sell_uuid" binding:"required"`
+	ItemID         int             `json:"item_id" binding:"required"`
+	ItemName       string          `json:"item_name" binding:"required"`
+	CompletedAtMs  int64           `json:"completed_at_ms" binding:"required"`
+	MatchedQty     int64           `json:"matched_qty" binding:"required"`
+	SoldQty        int64           `json:"sold_qty" binding:"required"`
+	UnmatchedQty   int64           `json:"unmatched_qty" binding:"required"`
+	Profit         int64           `json:"profit" binding:"required"`
+	BuyCost        int64           `json:"buy_cost" binding:"required"`
+	Tax            int64           `json:"tax" binding:"required"`
+	SellRevenueNet int64           `json:"sell_revenue_net" binding:"required"`
+	Lots           []MatchedLotDoc `json:"lots" binding:"required"`
+}
+type HistoryResponseDoc struct {
+	StartMs        int64               `json:"start_ms" binding:"required"`
+	EndMs          int64               `json:"end_ms" binding:"required"`
+	Timezone       string              `json:"timezone" binding:"required"`
+	BucketInterval string              `json:"bucket_interval" binding:"required"`
+	Sort           string              `json:"sort" binding:"required"`
+	Direction      string              `json:"direction" binding:"required"`
+	GeneratedAtMs  int64               `json:"generated_at_ms" binding:"required"`
+	SnapshotID     string              `json:"snapshot_id" binding:"required"`
+	Summary        historySummary      `json:"summary" binding:"required"`
+	Completeness   historyCompleteness `json:"completeness" binding:"required"`
+	Buckets        []historyBucket     `json:"buckets" binding:"required"`
+	Flips          []HistoryFlipDoc    `json:"flips" binding:"required"`
+	NextCursor     *string             `json:"next_cursor" binding:"required" extensions:"x-nullable"`
+}
+
 // ItemSummaryDoc is api.md step 03's ItemSummary (Totals plus item_id,
 // item_name and lots), mirroring matching.ItemSummary with Lots pointed at
 // MatchedLotDoc so its nested shape is accurate too.

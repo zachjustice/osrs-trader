@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,115 @@ const (
 	historyEmailP  = "history-pending@example.com"
 	maxSafeInteger = int64(9007199254740991)
 )
+
+func TestWebHistorySnapshotSevenDays(t *testing.T) {
+	w := seedHistoryWorkdir(t)
+	proc := startHistoryWeb(t, w)
+	a := historyLogin(t, proc, historyEmailA)
+	b := historyLogin(t, proc, historyEmailB)
+	historyRefused(t, independentWebClient(t), proc.BaseURL, "/api/history?owner=other", http.StatusUnauthorized, "authentication_required")
+	historyRefused(t, historyLogin(t, proc, historyEmailP), proc.BaseURL, "/api/history?owner=other", http.StatusForbidden, "email_verification_required")
+	historyRefused(t, a, proc.BaseURL, "/api/history?owner=other", http.StatusUnprocessableEntity, "invalid_fields")
+	got := historyOK(t, a, proc.BaseURL, "/api/history")
+	if got["timezone"] != historyTZ || got["start_ms"] != float64(ny(2026, 3, 6, 0, 0, 0, 0)) || got["end_ms"] != float64(ny(2026, 3, 13, 0, 0, 0, 0)) {
+		t.Fatalf("applied seven-day window: %v", got)
+	}
+	summary := got["summary"].(map[string]any)
+	if summary["profit"] != float64(2322) || summary["flip_count"] != float64(3) {
+		t.Fatalf("A summary = %v", summary)
+	}
+	buckets := got["buckets"].([]any)
+	if len(buckets) != 8 || buckets[0].(map[string]any)["cumulative_profit"] != float64(0) || buckets[len(buckets)-1].(map[string]any)["cumulative_profit"] != summary["profit"] {
+		t.Fatalf("A buckets = %v", buckets)
+	}
+	rows := got["flips"].([]any)
+	if len(rows) != 3 || rows[0].(map[string]any)["sell_uuid"] != "law-sell" || rows[2].(map[string]any)["sell_uuid"] != "sell-1" {
+		t.Fatalf("A newest first = %v", rows)
+	}
+	bGot := historyOK(t, b, proc.BaseURL, "/api/history")
+	if bGot["summary"].(map[string]any)["profit"] != float64(976) {
+		t.Fatalf("B summary = %v", bGot["summary"])
+	}
+	if got["completeness"].(map[string]any)["status"] != "partial" || bGot["completeness"].(map[string]any)["status"] != "unknown" {
+		t.Fatalf("completeness A/B = %v / %v", got["completeness"], bGot["completeness"])
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`UPDATE user_preferences SET display_json = '{"theme":"dark","timezone":"UTC"}' WHERE user_id = ?`, historyUserB); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	utc := historyOK(t, b, proc.BaseURL, "/api/history")
+	if utc["timezone"] != "UTC" || utc["start_ms"] != float64(time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC).UnixMilli()) || utc["snapshot_id"] == bGot["snapshot_id"] {
+		t.Fatalf("Account-saved zone was not applied: %v", utc)
+	}
+}
+
+func TestWebHistorySnapshotPagesInvalidateAfterPortfolioChange(t *testing.T) {
+	w := seedHistoryWorkdir(t)
+	completed := ny(2026, 3, 11, 1, 0, 0, 0)
+	rows := []harness.GEOffer{{Owner: historyUserA, UUID: "page-buy", ItemID: 1, ItemName: "Fire rune", IsBuy: true, Price: 100, QtyFilled: 20, QtyTotal: 20, State: "BOUGHT", CompletedAtMs: &completed, ImportedAtMs: 1_700_000_100_000}}
+	for i := 0; i < 20; i++ {
+		at := ny(2026, 3, 12, 9, i, 0, 0)
+		price := int64(100 + 2*(i%3))
+		rows = append(rows, harness.GEOffer{Owner: historyUserA, UUID: "page-sell-" + strconv.Itoa(i), ItemID: 1, ItemName: "Fire rune", Price: price, QtyFilled: 1, QtyTotal: 1, State: "SOLD", CompletedAtMs: &at, ImportedAtMs: 1_700_000_100_000})
+	}
+	w.SeedOffers(t, rows)
+	proc := startHistoryWeb(t, w)
+	client := historyLogin(t, proc, historyEmailA)
+	first := historyOK(t, client, proc.BaseURL, "/api/history")
+	if len(first["flips"].([]any)) != 20 || first["summary"].(map[string]any)["flip_count"] != float64(23) {
+		t.Fatalf("first page = %v", first)
+	}
+	profits := map[float64]bool{}
+	for _, row := range first["flips"].([]any) {
+		profits[row.(map[string]any)["profit"].(float64)] = true
+	}
+	if !profits[-2] || !profits[0] || !profits[2] || first["summary"].(map[string]any)["profit"] != float64(2320) {
+		t.Fatalf("signed full-set profit = %v, page profits = %v", first["summary"], profits)
+	}
+	cursor, ok := first["next_cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatal("missing next cursor")
+	}
+	second := historyOK(t, client, proc.BaseURL, "/api/history?cursor="+url.QueryEscape(cursor))
+	if len(second["flips"].([]any)) != 3 || second["next_cursor"] != nil || second["snapshot_id"] != first["snapshot_id"] || second["summary"].(map[string]any)["profit"] != first["summary"].(map[string]any)["profit"] {
+		t.Fatalf("second page = %v", second)
+	}
+	newBuy, newSell := ny(2026, 3, 12, 10, 0, 0, 0), ny(2026, 3, 12, 11, 0, 0, 0)
+	w.SeedOffers(t, []harness.GEOffer{
+		{Owner: historyUserA, UUID: "uploaded-buy", ItemID: 2, ItemName: "Nature rune", IsBuy: true, Price: 10, QtyFilled: 1, QtyTotal: 1, State: "BOUGHT", CompletedAtMs: &newBuy, ImportedAtMs: 1_700_000_100_001},
+		{Owner: historyUserA, UUID: "uploaded-sell", ItemID: 2, ItemName: "Nature rune", Price: 20, QtyFilled: 1, QtyTotal: 1, State: "SOLD", CompletedAtMs: &newSell, ImportedAtMs: 1_700_000_100_001},
+	})
+	historyRefused(t, client, proc.BaseURL, "/api/history?cursor="+url.QueryEscape(cursor), http.StatusConflict, "snapshot_invalidated")
+	updated := historyOK(t, client, proc.BaseURL, "/api/history")
+	if updated["snapshot_id"] == first["snapshot_id"] || updated["summary"].(map[string]any)["flip_count"] != float64(24) {
+		t.Fatalf("refreshed snapshot = %v", updated)
+	}
+}
+
+func TestWebHistoryGroupsPartialSellWithEarlierExactCosts(t *testing.T) {
+	w := seedHistoryWorkdir(t)
+	buyOne, buyTwo, sold := ny(2026, 3, 4, 9, 0, 0, 0), ny(2026, 3, 5, 9, 0, 0, 0), ny(2026, 3, 12, 9, 0, 0, 0)
+	spentBuy, spentSell := int64(199), int64(1200)
+	w.SeedOffers(t, []harness.GEOffer{
+		{Owner: historyUserA, UUID: "split-buy-1", ItemID: 5, ItemName: "Vial", IsBuy: true, Price: 100, QtyFilled: 2, QtyTotal: 2, State: "BOUGHT", CompletedAtMs: &buyOne, Spent: &spentBuy, ImportedAtMs: 1_700_000_100_000},
+		{Owner: historyUserA, UUID: "split-buy-2", ItemID: 5, ItemName: "Vial", IsBuy: true, Price: 200, QtyFilled: 1, QtyTotal: 1, State: "BOUGHT", CompletedAtMs: &buyTwo, ImportedAtMs: 1_700_000_100_000},
+		{Owner: historyUserA, UUID: "split-sell", ItemID: 5, ItemName: "Vial", Price: 300, QtyFilled: 4, QtyTotal: 4, State: "SOLD", CompletedAtMs: &sold, Spent: &spentSell, ImportedAtMs: 1_700_000_100_000},
+	})
+	proc := startHistoryWeb(t, w)
+	client := historyLogin(t, proc, historyEmailA)
+	got := historyOK(t, client, proc.BaseURL, "/api/history")
+	if got["summary"].(map[string]any)["flip_count"] != float64(4) || got["summary"].(map[string]any)["profit"] != float64(2805) {
+		t.Fatalf("full set summary = %v", got["summary"])
+	}
+	flip := got["flips"].([]any)[0].(map[string]any)
+	if flip["sell_uuid"] != "split-sell" || flip["matched_qty"] != float64(3) || flip["sold_qty"] != float64(4) || flip["unmatched_qty"] != float64(1) || flip["buy_cost"] != float64(399) || flip["profit"] != float64(483) || len(flip["lots"].([]any)) != 2 {
+		t.Fatalf("grouped partial sell = %v", flip)
+	}
+	if got["completeness"].(map[string]any)["partial_flip_count"] != float64(1) {
+		t.Fatalf("partial evidence = %v", got["completeness"])
+	}
+}
 
 var historyZone = func() *time.Location {
 	loc, err := time.LoadLocation("America/New_York")
@@ -113,6 +223,11 @@ func seedHistoryWorkdir(t *testing.T) *harness.Workdir {
 	seedLoginFixture(t, w, historyUserB, historyEmailB, "active", true)
 	seedLoginFixture(t, w, historyUserC, historyEmailC, "active", true)
 	seedLoginFixture(t, w, historyPending, historyEmailP, "pending", false)
+	preferences := make([]harness.Preferences, 0, 4)
+	for _, owner := range []string{historyUserA, historyUserB, historyUserC, historyPending} {
+		preferences = append(preferences, harness.Preferences{UserID: owner, Version: 1, DefaultHorizonMinutes: 240, BlacklistIDsJSON: `[]`, DisplayJSON: `{"theme":"dark","timezone":"America/New_York"}`, NotificationsJSON: `{"fills":false,"sound":false}`, UpdatedAtMs: 1_700_000_000_000})
+	}
+	w.SeedPreferences(t, preferences)
 
 	const imported = 1_700_000_100_000
 	offer := func(owner, uuid string, item int, name string, buy bool, price, qty int64, completed, posted, spent *int64) harness.GEOffer {

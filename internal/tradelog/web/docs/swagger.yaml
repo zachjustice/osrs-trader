@@ -97,6 +97,96 @@ definitions:
     required:
     - devices
     type: object
+  web.HistoryFlipDoc:
+    properties:
+      buy_cost:
+        type: integer
+      completed_at_ms:
+        type: integer
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      lots:
+        items:
+          $ref: '#/definitions/web.MatchedLotDoc'
+        type: array
+      matched_qty:
+        type: integer
+      profit:
+        type: integer
+      sell_revenue_net:
+        type: integer
+      sell_uuid:
+        type: string
+      sold_qty:
+        type: integer
+      tax:
+        type: integer
+      unmatched_qty:
+        type: integer
+    required:
+    - buy_cost
+    - completed_at_ms
+    - item_id
+    - item_name
+    - lots
+    - matched_qty
+    - profit
+    - sell_revenue_net
+    - sell_uuid
+    - sold_qty
+    - tax
+    - unmatched_qty
+    type: object
+  web.HistoryResponseDoc:
+    properties:
+      bucket_interval:
+        type: string
+      buckets:
+        items:
+          $ref: '#/definitions/web.historyBucket'
+        type: array
+      completeness:
+        $ref: '#/definitions/web.historyCompleteness'
+      direction:
+        type: string
+      end_ms:
+        type: integer
+      flips:
+        items:
+          $ref: '#/definitions/web.HistoryFlipDoc'
+        type: array
+      generated_at_ms:
+        type: integer
+      next_cursor:
+        type: string
+        x-nullable: true
+      snapshot_id:
+        type: string
+      sort:
+        type: string
+      start_ms:
+        type: integer
+      summary:
+        $ref: '#/definitions/web.historySummary'
+      timezone:
+        type: string
+    required:
+    - bucket_interval
+    - buckets
+    - completeness
+    - direction
+    - end_ms
+    - flips
+    - generated_at_ms
+    - next_cursor
+    - snapshot_id
+    - sort
+    - start_ms
+    - summary
+    - timezone
+    type: object
   web.ItemSummaryDoc:
     properties:
       buy_cost:
@@ -881,6 +971,41 @@ definitions:
         type: string
       detail:
         type: string
+    type: object
+  web.historyBucket:
+    properties:
+      cumulative_profit:
+        type: integer
+      date:
+        type: string
+    type: object
+  web.historyCompleteness:
+    properties:
+      partial_flip_count:
+        type: integer
+      status:
+        type: string
+      unknown_time_count:
+        type: integer
+      unmatched_buy_count:
+        type: integer
+      unmatched_sell_count:
+        type: integer
+    type: object
+  web.historySummary:
+    properties:
+      buy_cost:
+        type: integer
+      flip_count:
+        type: integer
+      matched_qty:
+        type: integer
+      profit:
+        type: integer
+      sell_revenue_net:
+        type: integer
+      tax:
+        type: integer
     type: object
   web.loginRequest:
     properties:
@@ -2373,6 +2498,54 @@ paths:
       - BrowserSession: []
       - PluginBearer: []
       summary: List the caller's realized Flips
+      tags:
+      - flips
+  /api/history:
+    get:
+      description: 'Verified Browser. One response contains exact profit, grouped
+        completed sells, and cumulative local-calendar-day buckets from one owned
+        Portfolio read. No query or body except an opaque cursor. The Account''s saved
+        IANA timezone sets half-open [start_ms, end_ms) for today and the six prior
+        calendar dates. Sort is completion descending with sell UUID as a stable tie
+        break. The cursor is bound to the Portfolio, timezone, and applied bounds;
+        changed evidence or a changed day returns 409 snapshot_invalidated and the
+        client must start without a cursor. No range, item, outcome, or sort filters
+        are active in this slice. Cache-Control: no-store.'
+      parameters:
+      - description: Opaque cursor from next_cursor
+        in: query
+        name: cursor
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.HistoryResponseDoc'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Read one owned seven-day History snapshot
       tags:
       - flips
   /api/last-buy/{item_id}:

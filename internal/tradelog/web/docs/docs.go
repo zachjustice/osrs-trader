@@ -1516,6 +1516,69 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/history": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No query or body except an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. Sort is completion descending with sell UUID as a stable tie break. The cursor is bound to the Portfolio, timezone, and applied bounds; changed evidence or a changed day returns 409 snapshot_invalidated and the client must start without a cursor. No range, item, outcome, or sort filters are active in this slice. Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "flips"
+                ],
+                "summary": "Read one owned seven-day History snapshot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor",
+                        "name": "cursor",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.HistoryResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/last-buy/{item_id}": {
             "get": {
                 "security": [
@@ -3102,6 +3165,130 @@ const docTemplate = `{
                 }
             }
         },
+        "web.HistoryFlipDoc": {
+            "type": "object",
+            "required": [
+                "buy_cost",
+                "completed_at_ms",
+                "item_id",
+                "item_name",
+                "lots",
+                "matched_qty",
+                "profit",
+                "sell_revenue_net",
+                "sell_uuid",
+                "sold_qty",
+                "tax",
+                "unmatched_qty"
+            ],
+            "properties": {
+                "buy_cost": {
+                    "type": "integer"
+                },
+                "completed_at_ms": {
+                    "type": "integer"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_name": {
+                    "type": "string"
+                },
+                "lots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.MatchedLotDoc"
+                    }
+                },
+                "matched_qty": {
+                    "type": "integer"
+                },
+                "profit": {
+                    "type": "integer"
+                },
+                "sell_revenue_net": {
+                    "type": "integer"
+                },
+                "sell_uuid": {
+                    "type": "string"
+                },
+                "sold_qty": {
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
+                },
+                "unmatched_qty": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.HistoryResponseDoc": {
+            "type": "object",
+            "required": [
+                "bucket_interval",
+                "buckets",
+                "completeness",
+                "direction",
+                "end_ms",
+                "flips",
+                "generated_at_ms",
+                "next_cursor",
+                "snapshot_id",
+                "sort",
+                "start_ms",
+                "summary",
+                "timezone"
+            ],
+            "properties": {
+                "bucket_interval": {
+                    "type": "string"
+                },
+                "buckets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.historyBucket"
+                    }
+                },
+                "completeness": {
+                    "$ref": "#/definitions/web.historyCompleteness"
+                },
+                "direction": {
+                    "type": "string"
+                },
+                "end_ms": {
+                    "type": "integer"
+                },
+                "flips": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.HistoryFlipDoc"
+                    }
+                },
+                "generated_at_ms": {
+                    "type": "integer"
+                },
+                "next_cursor": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "snapshot_id": {
+                    "type": "string"
+                },
+                "sort": {
+                    "type": "string"
+                },
+                "start_ms": {
+                    "type": "integer"
+                },
+                "summary": {
+                    "$ref": "#/definitions/web.historySummary"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "web.ItemSummaryDoc": {
             "type": "object",
             "required": [
@@ -4197,6 +4384,60 @@ const docTemplate = `{
                 },
                 "detail": {
                     "type": "string"
+                }
+            }
+        },
+        "web.historyBucket": {
+            "type": "object",
+            "properties": {
+                "cumulative_profit": {
+                    "type": "integer"
+                },
+                "date": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.historyCompleteness": {
+            "type": "object",
+            "properties": {
+                "partial_flip_count": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "unknown_time_count": {
+                    "type": "integer"
+                },
+                "unmatched_buy_count": {
+                    "type": "integer"
+                },
+                "unmatched_sell_count": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.historySummary": {
+            "type": "object",
+            "properties": {
+                "buy_cost": {
+                    "type": "integer"
+                },
+                "flip_count": {
+                    "type": "integer"
+                },
+                "matched_qty": {
+                    "type": "integer"
+                },
+                "profit": {
+                    "type": "integer"
+                },
+                "sell_revenue_net": {
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
                 }
             }
         },

@@ -230,7 +230,7 @@ func TestCancelledSellWithFillParticipates(t *testing.T) {
 
 func TestOneBuySplitsAcrossTwoSells(t *testing.T) {
 	offers := []OfferRow{
-		offerRow("b1", true, 100, 10, "BOUGHT", 1000),
+		offerRow("b1", true, 100, 10, "BOUGHT", 1000, withSpent(1001)),
 		offerRow("s1", false, 150, 4, "SOLD", 2000),
 		offerRow("s2", false, 160, 6, "SOLD", 3000),
 	}
@@ -241,6 +241,16 @@ func TestOneBuySplitsAcrossTwoSells(t *testing.T) {
 	got := map[int64]bool{r.Lots[0].Qty: true, r.Lots[1].Qty: true}
 	if !got[4] || !got[6] {
 		t.Fatalf("lot qtys = %+v, want {4,6}", got)
+	}
+	var cost int64
+	for _, lot := range r.Lots {
+		if lot.BuyPrice != 100 {
+			t.Errorf("rounded display buy price = %d, want 100", lot.BuyPrice)
+		}
+		cost += lot.BuyCost()
+	}
+	if cost != 1001 {
+		t.Errorf("split exact buy cost = %d, want 1001", cost)
 	}
 	if len(r.UnmatchedBuys) != 0 || len(r.UnmatchedSells) != 0 {
 		t.Fatalf("expected fully matched, got buys=%+v sells=%+v", r.UnmatchedBuys, r.UnmatchedSells)
