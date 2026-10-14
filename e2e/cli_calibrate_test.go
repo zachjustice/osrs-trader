@@ -260,6 +260,7 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 // seeded offer must land in, and that the two legs' zero-bias crossings
 // differ -- calibrate-fill's whole reason for existing.
 func TestCalibrateFillJSONAccounting(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedCalibrateFixture(t, w)
@@ -383,6 +384,7 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 // exact zero-bias diagnostic for each leg, consistent within the report's
 // own %.3f rounding with the JSON result.
 func TestCalibrateFillTextOutput(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedCalibrateFixture(t, w)
@@ -431,6 +433,7 @@ func TestCalibrateFillTextOutput(t *testing.T) {
 }
 
 func TestCalibrateFillReconstructsRawObservationCohorts(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const (
@@ -556,6 +559,7 @@ func absF(v float64) float64 {
 // does not exist all fail with a distinct message, before calibration reads
 // any personal offer.
 func TestCalibrateFillRequiresAnExplicitAccount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		args []string
@@ -592,6 +596,7 @@ func TestCalibrateFillRequiresAnExplicitAccount(t *testing.T) {
 // legitimately share a uuid string; an analysis service that forgot the
 // user_id half of that key would silently blend them.
 func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
+	t.Parallel()
 	const otherAccount = "66666666-6666-4666-8666-666666666666"
 	base := calibrateBase
 	posted := base * 1000
@@ -651,6 +656,7 @@ func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 // no posted row, so it has no same-clock anchor and is counted unanchored.
 // The raw rows are unchanged afterwards.
 func TestCalibrateFillExcludesUnreliableEvidence(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const (

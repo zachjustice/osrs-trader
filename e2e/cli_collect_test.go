@@ -28,6 +28,7 @@ type statusJSON struct {
 // documented empty-DB shape (internal/store). No network: --status never
 // fetches.
 func TestCollectStatusEmptyDB(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	res := w.MustRun(t, "", 0, "collect", "--status", "--json")
@@ -53,6 +54,7 @@ func TestCollectStatusEmptyDB(t *testing.T) {
 // as the golden -- any change to DerivedCoverageSummary's arithmetic should
 // show up as a diff here.
 func TestCollectStatusSeededDB(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
@@ -99,6 +101,7 @@ func TestCollectStatusSeededDB(t *testing.T) {
 // has no gaps -> exit 0; a DB truncated to only the OLDEST portion of the
 // fixture has a gap right up to "now" -> exit 1.
 func TestCollectStatusStrict(t *testing.T) {
+	t.Parallel()
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
 
 	t.Run("no_gap_exit_0", func(t *testing.T) {
@@ -133,6 +136,7 @@ func TestCollectStatusStrict(t *testing.T) {
 // this by using a fresh (gap-full) empty DB and a live collect, which would
 // exit 1 if --strict were somehow wired to the non-status path.
 func TestCollectStrictWithoutStatus(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	res := w.Run(t, fw.BaseURL(), 1787273002, "collect", "--strict")
@@ -149,6 +153,7 @@ func TestCollectStrictWithoutStatus(t *testing.T) {
 // second run with the same FLIP_NOW must not duplicate rows (insert_window
 // upserts by (ts,item_id) PK).
 func TestCollectInsertsLatestWindow(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -182,6 +187,7 @@ func TestCollectInsertsLatestWindow(t *testing.T) {
 // DerivedMissingWindows scan cmd/flip/collect.go's `runCollect` runs before
 // fetching the latest window.
 func TestCollectBackfillsGaps(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -232,6 +238,7 @@ func TestCollectBackfillsGaps(t *testing.T) {
 // always fetches explicitly) since that's the simplest single-window path to
 // exercise.
 func TestCollectDegradedWindowNotInserted(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -259,6 +266,7 @@ func TestCollectDegradedWindowNotInserted(t *testing.T) {
 // ~4.5s of real wall-clock time (3 retries at 1.5s/3s) so it gets its own
 // test rather than sharing a fixture with the fast-path cases above.
 func TestCollectLatestFetchFails(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	fw := harness.NewFakeWiki(t, "testdata/wiki")

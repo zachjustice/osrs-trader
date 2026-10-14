@@ -49,6 +49,7 @@ func requestVerificationAt(t *testing.T, client *http.Client, baseURL, email str
 // submitted to POST /api/auth/email/verify and refused, and only the newest
 // link activates the Account.
 func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -176,6 +177,7 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 // refusals: none of those consumes the send budget, so they fit in the same
 // instance.
 func TestWebVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -260,6 +262,7 @@ func TestWebVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
 // starts and serves everything else, and nothing is issued that could never
 // be delivered.
 func TestWebVerificationIsUnavailableWithoutMailConfiguration(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -310,6 +313,7 @@ func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, st
 // the token travelled in a real message's link fragment, and that redemption
 // works with the same wiring the rest of the deployment has.
 func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -430,6 +434,7 @@ func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
 // so they share one instance -- but they do share the redemption budget, so
 // the table is kept inside its burst.
 func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -520,6 +525,7 @@ func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
 // server, where the limiter registry actually lives -- and shows it is not a
 // mail send budget, since no message was ever involved.
 func TestWebVerifyIsRateLimited(t *testing.T) {
+	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 

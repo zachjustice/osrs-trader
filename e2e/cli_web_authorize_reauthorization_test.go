@@ -110,6 +110,7 @@ var reauthEvidenceTables = []string{"ge_offers", "ge_offer_observations", "decis
 // Offer, Observation, Decision, and Override rows already on the books must
 // come out byte-identical.
 func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalidatesOldCredentials(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	const oldVerifier = "old-approved-code-verifier-0123456789-ABCDEFGHIJKLM"
@@ -381,6 +382,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 // would produce, and the foreign device's revocation must survive the
 // attempt untouched.
 func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevice(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	const deviceB = "3fa85f64-5717-4562-b3fc-2c963f66afb7"
 	const unknown = "3fa85f64-5717-4562-b3fc-2c963f66afb8"
@@ -467,6 +469,7 @@ func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevi
 // only the one family slot its own new session occupies -- which is why
 // closing device1's own session is what frees room for its replacement.
 func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

@@ -4,6 +4,7 @@ import {
   createRouter,
   redirect,
   useRouter,
+  useRouterState,
 } from '@tanstack/react-router'
 import type { RouterHistory } from '@tanstack/react-router'
 import type { Session } from '../infrastructure/session'
@@ -136,7 +137,16 @@ export function createAppRouter(
     path: '/account',
     beforeLoad: guard,
     component: function AccountRoute() {
-      return <Account session={useSession()} identity={useIdentity()} />
+      const hash = useRouterState({ select: (router) => router.location.hash })
+      const { loadDocument: navigateDocument } = account.useRouteContext()
+      return (
+        <Account
+          session={useSession()}
+          identity={useIdentity()}
+          hash={hash}
+          onSignedOut={() => navigateDocument('/login')}
+        />
+      )
     },
   })
   const authorize = createRoute({
@@ -208,8 +218,8 @@ export function createAppRouter(
       ['/account/profile', 'profile'],
       ['/account/email', 'email'],
       ['/account/password', 'password'],
-      ['/account/sessions', 'profile'],
-      ['/account/devices', 'profile'],
+      ['/account/sessions', 'sessions'],
+      ['/account/devices', 'devices'],
       ['/settings', 'trading-controls'],
     ] as const
   ).map(([path, hash]) =>
@@ -247,6 +257,12 @@ export function createAppRouter(
   })
 }
 export type AppRouter = ReturnType<typeof createAppRouter>
+// Failure reports name the matched route definition, never the location:
+// paths and search state can carry handles and History inputs.
+export function reportedRoute(router: AppRouter) {
+  const id = router.state.matches.at(-1)?.routeId
+  return id && id !== '__root__' ? id : 'unmatched'
+}
 declare module '@tanstack/react-router' {
   interface Register {
     router: AppRouter

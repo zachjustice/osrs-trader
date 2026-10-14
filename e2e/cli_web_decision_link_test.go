@@ -92,6 +92,7 @@ func wantDecisionLink(t *testing.T, f *decisionsFixture, user, id, offerUUID, de
 }
 
 func TestWebDecisionLinksToOfferUploadedByAnotherDevice(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	item := f.recA.Items[0]
 	tokenA := issuePluginBearerFrom(t, f.proc, f.a, pluginBearerRequest{email: recEmailA, scope: "offers:write decisions:write"})
@@ -121,6 +122,7 @@ func TestWebDecisionLinksToOfferUploadedByAnotherDevice(t *testing.T) {
 }
 
 func TestWebDecisionLinkRequiresAnAcceptedMatchWithinTheAccount(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	accepted, skipped := f.recA.Items[0], f.recA.Items[1]
 	tokenA := issuePluginBearerFrom(t, f.proc, f.a, pluginBearerRequest{email: recEmailA, scope: "offers:write decisions:write"})
@@ -148,6 +150,7 @@ func TestWebDecisionLinkRequiresAnAcceptedMatchWithinTheAccount(t *testing.T) {
 }
 
 func TestWebDecisionLinkSkipsAmbiguousDuplicateOffers(t *testing.T) {
+	t.Parallel()
 	f := newDecisionsFixture(t)
 	item := f.recA.Items[0]
 	tokenA := issuePluginBearerFrom(t, f.proc, f.a, pluginBearerRequest{email: recEmailA, scope: "offers:write decisions:write"})

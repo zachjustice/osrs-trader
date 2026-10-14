@@ -160,6 +160,7 @@ func deliver(t *testing.T, location string) {
 }
 
 func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc, smtp := startWebWithMail(t, w)

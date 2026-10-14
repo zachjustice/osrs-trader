@@ -59,6 +59,7 @@ var (
 )
 
 func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, viewsUser, viewsEmail, "active", true)

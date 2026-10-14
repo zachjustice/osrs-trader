@@ -20,6 +20,7 @@ import (
 )
 
 func TestWebReadsNoServerLocalFileAndHasNoImportRoute(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerUserA, ledgerEmailA, "active", true)

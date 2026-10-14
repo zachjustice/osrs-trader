@@ -120,6 +120,7 @@ func journalCount(t *testing.T, w *harness.Workdir, query string, args ...any) i
 // Connect, shut down, restart after the access credential expired, refresh
 // without the Browser, bind through /api/me, and read personal data.
 func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
@@ -196,6 +197,7 @@ func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {
 // TestWebPluginRefreshHonorsTheIdleAndAbsoluteDeadlines pins both deadlines at
 // their exact boundaries under a controlled clock.
 func TestWebPluginRefreshHonorsTheIdleAndAbsoluteDeadlines(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
@@ -250,6 +252,7 @@ func TestWebPluginRefreshHonorsTheIdleAndAbsoluteDeadlines(t *testing.T) {
 // TestWebPluginRefreshKeepsScopeAndSlots proves a refresh cannot select or
 // widen scope and never takes another session slot.
 func TestWebPluginRefreshKeepsScopeAndSlots(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	narrow := connectPlugin(t, proc, pluginBearerRequest{email: previewMailA, scope: "trades:read"})
@@ -302,6 +305,7 @@ func TestWebPluginRefreshKeepsScopeAndSlots(t *testing.T) {
 // TestWebPluginRefreshRacesAndRevocation covers concurrent refreshes of one
 // credential and refreshes after logout and device revocation.
 func TestWebPluginRefreshRacesAndRevocation(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

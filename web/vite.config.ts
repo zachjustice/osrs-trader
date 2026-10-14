@@ -40,6 +40,9 @@ export default defineConfig({
       },
     },
   ],
+  // Maps are uploaded to the error reporting provider; they are not
+  // referenced from the bundles and the Go server does not serve them.
+  build: { sourcemap: 'hidden' },
   server: {
     watch: { usePolling: true },
     proxy: { '/api': 'http://127.0.0.1:8000' },

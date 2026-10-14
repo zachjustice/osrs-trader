@@ -116,6 +116,7 @@ func e2eDeleteDevice(t *testing.T, client *http.Client, baseURL, id string) *htt
 // stops authenticating, including after restarting the compiled process
 // against the same journal.
 func TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
@@ -145,6 +146,7 @@ func TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF(t *testing.T) {
 // revoking a session (Plugin) or a device (Plugin's Linked device) through
 // the real routes takes effect on the credential's very next bearer request.
 func TestWebSessionsAndDevicesListMixedKindsAndSupportOwnerScopedRevocation(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	tokenA := issuePluginBearer(t, proc, previewMailA, "")

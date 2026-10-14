@@ -426,6 +426,7 @@ func flipsSummary(t *testing.T, label string, body map[string]any) []string {
 }
 
 func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
+	t.Parallel()
 	w := seedHistoryWorkdir(t)
 	proc := startHistoryWeb(t, w)
 	clientA := historyLogin(t, proc, historyEmailA)
@@ -587,6 +588,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 }
 
 func TestWebHistoryFilterContract(t *testing.T) {
+	t.Parallel()
 	w := seedHistoryWorkdir(t)
 	proc := startHistoryWeb(t, w)
 	clientA := historyLogin(t, proc, historyEmailA)
@@ -724,6 +726,7 @@ func TestWebHistoryFilterContract(t *testing.T) {
 }
 
 func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
+	t.Parallel()
 	w := seedHistoryWorkdir(t)
 	proc := startHistoryWeb(t, w)
 	routes := []string{"/api/flips", "/api/timeseries", "/api/top-items"}
@@ -830,6 +833,7 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 // Angeles midnights. The same instants asked in New York's zone give the
 // New York series, so the response follows tz and nothing else.
 func TestWebHistoryDaysFollowTheRequestedZone(t *testing.T) {
+	t.Parallel()
 	w := seedHistoryWorkdir(t)
 	proc := startHistoryWeb(t, w)
 	clientA := historyLogin(t, proc, historyEmailA)

@@ -138,6 +138,7 @@ func e2eCurrentSessionID(t *testing.T, client *http.Client, baseURL string) stri
 }
 
 func TestWebSessionAPIListsAndRevokesOnlyThePendingCallerSessions(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e1000000-0000-4000-8000-000000000001", "sessions-pending@example.com", "pending", false)
 	seedLoginFixture(t, w, "e1000000-0000-4000-8000-000000000002", "sessions-foreign@example.com", "active", true)
@@ -227,6 +228,7 @@ func TestWebSessionAPIListsAndRevokesOnlyThePendingCallerSessions(t *testing.T) 
 }
 
 func TestWebSessionAPIRevocationAndExpiryPersistAcrossRestart(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e1000000-0000-4000-8000-000000000003", "sessions-restart@example.com", "active", true)
 	proc := w.StartWeb(t, nil)
@@ -295,6 +297,7 @@ func TestWebSessionAPIRevocationAndExpiryPersistAcrossRestart(t *testing.T) {
 }
 
 func TestWebDeletingCurrentSessionExpiresCookieImmediately(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "e1000000-0000-4000-8000-000000000004", "sessions-current@example.com", "active", true)
 	proc := w.StartWeb(t, nil)

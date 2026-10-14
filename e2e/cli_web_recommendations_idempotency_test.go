@@ -17,6 +17,7 @@ import (
 )
 
 func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -121,6 +122,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 }
 
 func TestWebConcurrentRecommendationKeyCommitsOneAnswer(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -181,6 +183,7 @@ func TestWebConcurrentRecommendationKeyCommitsOneAnswer(t *testing.T) {
 }
 
 func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())

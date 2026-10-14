@@ -31,7 +31,7 @@ then:
 
 ```sh
 cd e2e
-go test ./... -count=1                              # full suite, no test cache
+go test -parallel 4 ./... -count=1                  # full suite, no test cache
 go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
 ```
 

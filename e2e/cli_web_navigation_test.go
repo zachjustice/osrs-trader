@@ -60,6 +60,7 @@ func e2eLoginWithClient(t *testing.T, proc *harness.WebProcess, client *http.Cli
 }
 
 func TestWebHelpDescribesProtectedSurface(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	result := w.Run(t, "", 0, "web", "--help")
 	if result.ExitCode != 0 {
@@ -73,6 +74,7 @@ func TestWebHelpDescribesProtectedSurface(t *testing.T) {
 }
 
 func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -158,6 +160,7 @@ func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
 }
 
 func TestWebPageNavigationReloadsAccountState(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	const userID = "38383838-3838-4838-8838-383838383838"
 	seedLoginFixture(t, w, userID, "navigation@example.com", "pending", false)
@@ -198,6 +201,7 @@ func TestWebPageNavigationReloadsAccountState(t *testing.T) {
 }
 
 func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "39393939-3939-4939-8939-393939393939", "swagger-pending@example.com", "pending", false)
 	seedLoginFixture(t, w, "40404040-4040-4040-8040-404040404040", "swagger-user@example.com", "active", true)
@@ -278,6 +282,7 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 }
 
 func TestWebPluginAuthorizationBrowserNavigationKeepsOnlyHandle(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const owner = "62626262-6262-4626-8626-626262626262"

@@ -155,6 +155,7 @@ func fixtureItems(t *testing.T, response map[string]any) []map[string]any {
 }
 
 func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -291,6 +292,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 // Plugin's Decision route needs decisions:write, which recommendations:read
 // alone does not give it.
 func TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
@@ -326,6 +328,7 @@ func TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads(t *testing.T) {
 // Decision without its id, no run_id for the recommendation id. Local mode,
 // the only server that ever served them, is gone (issue #205).
 func TestWebPluginRefusesTheLegacyShapes(t *testing.T) {
+	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())

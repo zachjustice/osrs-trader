@@ -109,6 +109,11 @@ type Config struct {
 	// NewServer falls back to "(unknown)", matching gitSHA()'s own fallback
 	// for a missing/unreadable git repo.
 	GitSHA string
+
+	// ErrorReports receives validated browser failure reports (ADR 0014).
+	// Nil means this deployment has no hosted reporting: reports are still
+	// validated, then discarded.
+	ErrorReports ErrorReports
 }
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
@@ -158,6 +163,10 @@ type Server struct {
 	// Recommendation; see Config.GitSHA for why it is resolved once at
 	// construction.
 	gitSHA string
+	// errorReports is Config.ErrorReports; pages is every registered page
+	// shell path, the route identifiers a browser failure report may name.
+	errorReports ErrorReports
+	pages        map[string]bool
 
 	mu sync.Mutex
 	// tickGen orders full market ticks; only the newest result is published.
@@ -219,18 +228,20 @@ func NewServer(cfg Config) *Server {
 		interval = MarketSnapshotIntervalSeconds * time.Second
 	}
 	s := &Server{
-		journalPath: journalPath,
-		webDist:     webDist,
-		cfg:         cfg.Cfg,
-		market:      cfg.Market,
-		interval:    interval,
-		logger:      logger,
-		taxRules:    matching.DefaultTaxRules,
-		gitSHA:      gitSHA,
-		security:    cfg.Security,
-		mail:        cfg.Mail,
-		csrf:        newCSRFMiddleware(cfg.Security.CSRFKey),
-		limits:      newLimiters(cfg.Security.CookieHashKey),
+		journalPath:  journalPath,
+		webDist:      webDist,
+		cfg:          cfg.Cfg,
+		market:       cfg.Market,
+		interval:     interval,
+		logger:       logger,
+		taxRules:     matching.DefaultTaxRules,
+		gitSHA:       gitSHA,
+		security:     cfg.Security,
+		mail:         cfg.Mail,
+		csrf:         newCSRFMiddleware(cfg.Security.CSRFKey),
+		limits:       newLimiters(cfg.Security.CookieHashKey),
+		errorReports: cfg.ErrorReports,
+		pages:        map[string]bool{},
 	}
 	var tiers []int
 	if cfg.Cfg != nil {
@@ -416,6 +427,11 @@ func (s *Server) routes() {
 	// the only credential, a cookie or Authorization header is refused, and it
 	// can end only the family that credential belongs to.
 	s.register("POST /api/auth/revoke", PolicyPublic, s.handleTokenRevoke)
+	// ADR 0014's relay to hosted error reporting (client_errors_api.go).
+	// Public and without CSRF so a failing page can still report; it refuses
+	// credentials, and its own per-address budget bounds what an anonymous
+	// caller can forward.
+	s.register("POST /api/client-errors", PolicyPublic, s.handleClientError)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the
@@ -460,6 +476,8 @@ func (s *Server) routes() {
 	// replace a password it suspects is compromised without first completing a
 	// mail round trip. The handler proves the current password itself.
 	s.register("PUT /api/me/password", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleChangePassword))
+	// A pending Account can evict sessions it does not control.
+	s.register("POST /api/me/sign-out-everywhere", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleSignOutEverywhere))
 	// Issue #78's forgotten-password recovery (password_reset_api.go), both
 	// PolicyPublic for the same reason the email-change confirmation is:
 	// nobody requesting or redeeming a reset link is signed in as anyone,
@@ -484,42 +502,41 @@ func (s *Server) routes() {
 	// data-free shell as a 404 (serveNotFoundShell, issue #184) so the client
 	// renders its not-found view; that reaches no handler and never answers
 	// an /api path.
-	s.register("GET /login", PolicyPublic, s.handlePageShell)
-	s.register("GET /register", PolicyPublic, s.handlePageShell)
-	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	s.registerPage("/login", PolicyPublic)
+	s.registerPage("/register", PolicyPublic)
+	s.registerPage("/verify-email", PolicyPublic)
 	// The path the email-change confirmation mail links to (issue #191). Its
 	// token rides in the fragment, which the page strips; the no-referrer
 	// policy in handlePageShell keeps it from any outbound request too.
-	s.register("GET /change-email/confirm", PolicyPublic, s.handlePageShell)
+	s.registerPage("/change-email/confirm", PolicyPublic)
 	// Issue #193's recovery pages. /reset-password is where the emailed link
 	// lands; /reactivate is static and nothing links to it.
-	s.register("GET /forgot-password", PolicyPublic, s.handlePageShell)
-	s.register("GET /reset-password", PolicyPublic, s.handlePageShell)
-	s.register("GET /reactivate", PolicyPublic, s.handlePageShell)
-	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
+	s.registerPage("/forgot-password", PolicyPublic)
+	s.registerPage("/reset-password", PolicyPublic)
+	s.registerPage("/reactivate", PolicyPublic)
+	s.registerPage("/authorize", PolicyBrowserPage)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
 	// Home is a public, data-free shell. Personal APIs remain verified-only.
-	s.register("GET /{$}", PolicyPublic, s.handlePageShell)
-	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
-	s.register("GET /account/identity", PolicyBrowserPage, s.handlePageShell)
-	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
-	s.register("GET /account/devices", PolicyBrowserPage, s.handlePageShell)
-	// Legacy Account URLs stay Browser-page routes so bookmarks reach the
-	// matching inline Account section. A pending Account may use all three,
-	// like the APIs behind them.
-	s.register("GET /account/profile", PolicyBrowserPage, s.handlePageShell)
-	s.register("GET /account/password", PolicyBrowserPage, s.handlePageShell)
-	s.register("GET /account/email", PolicyBrowserPage, s.handlePageShell)
+	s.registerPage("/", PolicyPublic)
+	s.registerPage("/account", PolicyBrowserPage)
+	s.registerPage("/account/identity", PolicyBrowserPage)
+	s.registerPage("/account/sessions", PolicyBrowserPage)
+	s.registerPage("/account/devices", PolicyBrowserPage)
+	// Legacy Account URLs reach the matching inline section. A pending
+	// Account may use all three, like the APIs behind them.
+	s.registerPage("/account/profile", PolicyBrowserPage)
+	s.registerPage("/account/password", PolicyBrowserPage)
+	s.registerPage("/account/email", PolicyBrowserPage)
 	// Issue #188's Offer ledger page admits a pending Account for the same
 	// reason the workspace does: the client renders its verification
 	// guidance, while GET /api/offers and the override write stay
 	// verified-only.
-	s.register("GET /history", PolicyBrowserPage, s.handlePageShell)
+	s.registerPage("/history", PolicyBrowserPage)
 	// The Personal preferences page (issue #190). Like the workspace, its
 	// shell admits a pending Account, which the client shows verification
 	// guidance; GET and PUT /api/preferences stay verified-only.
-	s.register("GET /settings", PolicyBrowserPage, s.handlePageShell)
+	s.registerPage("/settings", PolicyBrowserPage)
 
 	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each
@@ -584,6 +601,17 @@ func (s *Server) routes() {
 	s.register("GET /swagger/doc.json", PolicyAdmin, httpSwagger.WrapHandler)
 	s.register("GET /swagger/index.html", PolicyAdminPage, httpSwagger.WrapHandler)
 	s.register("GET /swagger/", PolicyAdminPage, httpSwagger.WrapHandler)
+}
+
+// registerPage registers one page shell and records its path as a route a
+// browser failure report may name. "/" is the exact-match home pattern.
+func (s *Server) registerPage(path string, policy RoutePolicy) {
+	pattern := "GET " + path
+	if path == "/" {
+		pattern = "GET /{$}"
+	}
+	s.pages[path] = true
+	s.register(pattern, policy, s.handlePageShell)
 }
 
 // handlePageShell serves one data-free Vite shell for every explicitly
@@ -690,6 +718,12 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("path")
 	clean := filepath.Clean(filepath.FromSlash(name))
 	if name == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		http.NotFound(w, r)
+		return
+	}
+	// Source maps are built for upload to the error reporting provider
+	// (ADR 0014), not for the public.
+	if strings.EqualFold(filepath.Ext(clean), ".map") {
 		http.NotFound(w, r)
 		return
 	}

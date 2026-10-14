@@ -163,6 +163,7 @@ func e2eSortedKeys(row map[string]any) []string {
 // exact wire shape, the exact values, and the fact that two simultaneously
 // signed-in browsers never see each other's rows.
 func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
+	t.Parallel()
 	w := seedLedgerWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -301,6 +302,7 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 // refusals: no session, a pending Account, unsupported query parameters,
 // and invalid path values -- all at the compiled-process boundary.
 func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
+	t.Parallel()
 	w := seedLedgerWorkdir(t)
 	seedLoginFixture(t, w, "f0000000-0000-4000-8000-0000000000c3", "ledger-pending@example.com", "pending", false)
 	proc := w.StartWeb(t, nil)
@@ -392,6 +394,7 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 // indistinguishable from a missing one, the body grammar, CSRF, and
 // durability across a process restart.
 func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
+	t.Parallel()
 	w := seedLedgerWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

@@ -19,6 +19,7 @@ func fixtureResponse(t *testing.T, raw string) pageResponse {
 }
 
 func TestWorkspaceRecommendationFixtureComparison(t *testing.T) {
+	t.Parallel()
 	// amd64 and arm64 produce adjacent float64 results for these market
 	// calculations. All other response members remain an exact contract.
 	want := fixtureResponse(t, `{"status":200,"body":{"items":[{"item_id":892,"qty":11000,"e_profit":26529.220629303683,"score":30434.67416572564}]}}`)
@@ -42,6 +43,7 @@ func TestWorkspaceRecommendationFixtureComparison(t *testing.T) {
 }
 
 func TestWorkspaceQuoteFixtureComparison(t *testing.T) {
+	t.Parallel()
 	// Quote derives the same market floats as a Recommendation. Only its
 	// e_profit and score may differ within four ULPs across architectures.
 	want := fixtureResponse(t, `{"status":200,"body":{"item_id":555,"qty":20,"e_profit":16.51335552916484,"score":34811.41334386745}}`)

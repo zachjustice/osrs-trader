@@ -156,7 +156,11 @@ type NewPluginAuthorization struct {
 type ApprovePluginAuthorization struct {
 	RequestID string
 	Principal auth.Principal
-	NowMs     int64
+	// BrowserSessionHash is the token hash of the Browser session deciding.
+	// Approve requires it to still be live, so an approval racing a
+	// sign-out-everywhere cannot issue a code afterwards.
+	BrowserSessionHash string
+	NowMs              int64
 }
 
 type ApprovedPluginAuthorization struct {
@@ -424,6 +428,9 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 		}
 		if eligible != 1 {
 			return ErrPluginAuthorizationClosed
+		}
+		if err := requireLiveBrowserSession(ctx, conn, req.Principal.UserID, req.BrowserSessionHash, req.NowMs); err != nil {
+			return err
 		}
 		if a.RequestedDeviceID != nil {
 			var deviceID string

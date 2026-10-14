@@ -13,8 +13,9 @@ package e2e
 // name; revoking another session leaves the rest; a repeated revocation is a
 // non-disclosing 404; revoking the Linked device ends its Plugin session but
 // keeps the device listed as revoked, and revoking it again is the same 404;
-// revoking the current Browser session ends it. No body carries a token,
-// digest or family internal.
+// revoking the current Browser session ends it; signing out everywhere
+// answers a failed write and then success. No body carries a token, digest
+// or family internal.
 //
 // Session and device ids and every timestamp differ on each run, so they are
 // recorded as fixed stand-ins (stabilizeAccountBody).
@@ -25,6 +26,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 const accountSessionsDeviceName = `Laptop <img src=x onerror=alert(1)>`
@@ -85,6 +88,7 @@ func stabilizeAccountBody(t *testing.T, body string, ids map[string]string) stri
 }
 
 func TestWebAccountSessionsAndDevicesPages(t *testing.T) {
+	t.Parallel()
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	live := newPageFixtures("account-sessions-responses.json", nil)
@@ -178,5 +182,27 @@ func TestWebAccountSessionsAndDevicesPages(t *testing.T) {
 	if resp, err := current.Get(proc.BaseURL + "/api/me"); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("GET /api/me after revoking the current session = %v, %v, want 401", resp, err)
 	}
+
+	// Signing out everywhere: a failed write the page must report as
+	// changing nothing, then the success that ends this browser too.
+	signingOut := independentWebClient(t)
+	if resp := e2eLoginClient(t, signingOut, proc.BaseURL, previewMailA, loginFixturePassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("third login = %d: %s", resp.StatusCode, readAndClose(t, resp))
+	} else {
+		readAndClose(t, resp)
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_sign_out BEFORE INSERT ON security_events
+		WHEN NEW.event_type = 'account.signed_out_everywhere'
+		BEGIN SELECT RAISE(FAIL, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	signOut := func() *http.Response { return e2eSignOutEverywhere(t, signingOut, proc.BaseURL, true) }
+	revoke("sign_out_everywhere_failed", signOut, http.StatusInternalServerError)
+	if _, err := db.Exec(`DROP TRIGGER fail_sign_out`); err != nil {
+		t.Fatal(err)
+	}
+	revoke("signed_out_everywhere", signOut, http.StatusNoContent)
 	live.require(t)
 }

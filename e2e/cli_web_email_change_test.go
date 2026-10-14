@@ -95,6 +95,7 @@ func tokenFromLink(t *testing.T, link string) string {
 // confirmation, a process restart, confirmation, the advisory to the former
 // address, and the new identity at the login boundary.
 func TestWebEmailChangeProvenByMailMovesTheIdentity(t *testing.T) {
+	t.Parallel()
 	w := seedEmailChangeWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -223,6 +224,7 @@ func TestWebEmailChangeProvenByMailMovesTheIdentity(t *testing.T) {
 // somebody else holds answers exactly like proposing a free one, and
 // mails nobody.
 func TestWebEmailChangeRevealsNothingAboutAnotherAccountsAddress(t *testing.T) {
+	t.Parallel()
 	w := seedEmailChangeWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -259,6 +261,7 @@ func TestWebEmailChangeRevealsNothingAboutAnotherAccountsAddress(t *testing.T) {
 }
 
 func TestWebEmailChangeRejectsBadRequestsAndTokens(t *testing.T) {
+	t.Parallel()
 	w := seedEmailChangeWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
@@ -313,6 +316,7 @@ func TestWebEmailChangeRejectsBadRequestsAndTokens(t *testing.T) {
 // hold a committed action for the same free address and confirm at the
 // same instant.
 func TestWebEmailChangeRaceForOneAddressHasOneWinner(t *testing.T) {
+	t.Parallel()
 	w := seedEmailChangeWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 	const contested = "change-contested@example.com"
@@ -415,6 +419,7 @@ func TestWebEmailChangeRaceForOneAddressHasOneWinner(t *testing.T) {
 // deployment with no FLIP_MAIL_* settings still starts and serves
 // everything else.
 func TestWebEmailChangeIsUnavailableWithoutMailConfiguration(t *testing.T) {
+	t.Parallel()
 	w := seedEmailChangeWorkdir(t)
 	proc := w.StartWeb(t, nil)
 

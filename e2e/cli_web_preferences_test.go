@@ -152,6 +152,7 @@ func assertPreferencesJSONTypes(t *testing.T, raw string) {
 }
 
 func TestWebPreferencesServesOnlyTheCallersCompleteRecord(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
@@ -175,6 +176,7 @@ func TestWebPreferencesServesOnlyTheCallersCompleteRecord(t *testing.T) {
 }
 
 func TestWebPreferencesRejectsCallersAndInputItDoesNotServe(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	verified := loggedInClient(t, proc, prefsEmailA)
@@ -208,6 +210,7 @@ func TestWebPreferencesRejectsCallersAndInputItDoesNotServe(t *testing.T) {
 }
 
 func TestWebPreferencesSurviveARestart(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	if resp, raw := getPreferences(t, loggedInClient(t, proc, prefsEmailA), proc.BaseURL, "", ""); resp.StatusCode != http.StatusOK {
@@ -229,6 +232,7 @@ func TestWebPreferencesSurviveARestart(t *testing.T) {
 // further request, the market cache is not rewritten, and no Recommendation
 // is recorded.
 func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
+	t.Parallel()
 	w := seedPreferencesWorkdir(t)
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartWeb(t, map[string]string{"FLIP_API_BASE": wiki.BaseURL()})
@@ -262,6 +266,7 @@ func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 // TestWebRefusesAConfigurationThatCannotSeedPreferences: a template no
 // preferences row could hold fails closed before a port is bound.
 func TestWebRefusesAConfigurationThatCannotSeedPreferences(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	margin := 1.5
 	w.WriteConfig(t, harness.Config{MinNetMargin: &margin})

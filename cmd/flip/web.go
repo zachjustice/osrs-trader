@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/errorreport"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
 	"github.com/zachjustice/osrs-trader/internal/preferences"
@@ -69,6 +71,7 @@ import (
 // mandatory per route: setting none of them starts normally and answers the
 // email-dependent routes 503 after saying so on stdout, while setting only
 // some of them fails closed here like any other malformed setting.
+// FLIP_ERROR_REPORTING_* (ADR 0014) is optional the same way.
 func newWebCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "web",
@@ -121,6 +124,13 @@ func runWeb(cmd *cobra.Command) error {
 		}
 	}
 
+	// Browser error reporting follows mail's rule: none of its variables
+	// means no hosted reporting, and a partial setting fails closed here.
+	reportCfg, reportConfigured, err := errorreport.LoadOptionalConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	// The resolved operator configuration supplies the trade-horizon tiers
 	// GET /api/preferences offers and the scheduler scores, and the Personal
 	// preferences template new Accounts copy. A configuration that cannot
@@ -134,8 +144,21 @@ func runWeb(cmd *cobra.Command) error {
 		return err
 	}
 
+	sha := gitSHA()
+	var reports tlweb.ErrorReports
+	if reportConfigured {
+		release := sha
+		if release == "(unknown)" {
+			release = ""
+		}
+		relay := errorreport.NewRelay(reportCfg, errorreport.Site{Origin: secCfg.Origin, Release: release}, log.Default())
+		defer relay.Close()
+		reports = relay
+	}
+
 	srv := tlweb.NewServer(tlweb.Config{
-		GitSHA:         gitSHA(),
+		GitSHA:         sha,
+		ErrorReports:   reports,
 		Security:       secCfg,
 		Mail:           mailService,
 		JournalPath:    journal.DefaultJournalPath,
@@ -167,6 +190,10 @@ func runWeb(cmd *cobra.Command) error {
 	if !mailConfigured {
 		fmt.Fprintln(cmd.OutOrStdout(),
 			"Mail delivery is not configured (FLIP_MAIL_*); Account email routes answer 503.")
+	}
+	if !reportConfigured {
+		fmt.Fprintln(cmd.OutOrStdout(),
+			"Browser error reporting is not configured (FLIP_ERROR_REPORTING_*); page failures are not reported.")
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Serving on %s\n", secCfg.Addr)
 	err = httpServer.ListenAndServeTLS(secCfg.TLSCertFile, secCfg.TLSKeyFile)

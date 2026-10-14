@@ -67,6 +67,7 @@ var isolationPages = []string{"/", "/history", "/settings", "/account", "/accoun
 	"/account/password", "/account/email", "/account/sessions", "/account/devices"}
 
 func TestWebAccountIsolation(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	def := 240
 	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})

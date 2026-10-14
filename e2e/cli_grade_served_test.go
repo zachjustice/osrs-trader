@@ -103,6 +103,7 @@ func seedServedJournal(t *testing.T, w *harness.Workdir, other string) {
 }
 
 func TestGradeServedRecommendations(t *testing.T) {
+	t.Parallel()
 	const other = "33333333-3333-4333-8333-333333333333"
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -207,6 +208,7 @@ func TestGradeServedRecommendations(t *testing.T) {
 // request-derived Recommendations, their copies and Decisions linked to the
 // Offer must not move a byte of its output.
 func TestCalibrateFillIgnoresServedPolls(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedCalibrateFixture(t, w)

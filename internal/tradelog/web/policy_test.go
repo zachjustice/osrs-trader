@@ -362,6 +362,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/auth/authorize/deny":         PolicyVerifiedBrowser,
 		"POST /api/auth/token":                  PolicyPublic,
 		"POST /api/auth/revoke":                 PolicyPublic,
+		"POST /api/client-errors":               PolicyPublic,
 		"POST /api/auth/register":               PolicyPublic,
 		"POST /api/auth/email/verification":     PolicyPublic,
 		"POST /api/auth/email/verify":           PolicyPublic,
@@ -371,6 +372,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/me/email":                    PolicyBrowser,
 		"POST /api/auth/email/change-confirm":   PolicyPublic,
 		"PUT /api/me/password":                  PolicyBrowser,
+		"POST /api/me/sign-out-everywhere":      PolicyBrowser,
 		"POST /api/auth/password/reset-request": PolicyPublic,
 		"POST /api/auth/password/reset":         PolicyPublic,
 		"GET /api/sessions":                     PolicyBrowser,
@@ -525,6 +527,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/some-id"},
+		{http.MethodPost, "/api/me/sign-out-everywhere"},
 		{http.MethodGet, "/swagger/doc.json"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

@@ -39,6 +39,7 @@ type explainJSON struct {
 // exercises that path in full; a mixed-case input would take the identical
 // code path and isn't asserted separately.
 func TestExplainByIDAndByNameAgree(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
@@ -70,6 +71,7 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 // supplies /latest data, but those prices are informational and do not add
 // another rejection check.
 func TestExplainCheckOrder(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
@@ -132,6 +134,7 @@ func TestExplainCheckOrder(t *testing.T) {
 // (Fire rune) is the same item TestExplainCheckOrder already pins, at the
 // same default config.
 func TestExplainThresholds(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
@@ -209,6 +212,7 @@ func checkNames(cs []explainCheck) []string {
 // parsing JSON must never have to distinguish "empty object" from "not
 // found" by content; only the exit code signals it).
 func TestExplainUnknownItemExitsOne(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
@@ -269,6 +273,7 @@ type explainBest struct {
 // orders (plans/done/2026_08_26-order-size-time.md). The assertion below that fill_h is at
 // least buy_wait_h is what keeps the two from being quietly swapped back.
 func TestExplainSlotHoursIsPerItem(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	// harness.SuiteTradeHorizonMinutes (480) = 4h buy / 4h sell -- a tier

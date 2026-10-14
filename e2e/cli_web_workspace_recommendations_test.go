@@ -87,6 +87,7 @@ func workspaceMapping(t *testing.T) json.RawMessage {
 }
 
 func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	def := 480
 	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})

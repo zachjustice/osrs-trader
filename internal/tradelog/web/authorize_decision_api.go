@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -114,7 +115,8 @@ func (s *Server) decideAuthorization(w http.ResponseWriter, r *http.Request, app
 	var callback, state, key, value string
 	if approve {
 		result, decisionErr := j.PluginAuthorizations().Approve(r.Context(), journal.ApprovePluginAuthorization{
-			RequestID: requestID, Principal: auth.Principal{UserID: principal.UserID}, NowMs: nowMS(),
+			RequestID: requestID, Principal: auth.Principal{UserID: principal.UserID},
+			BrowserSessionHash: sessionTokenHash(s.sessions.Token(r.Context())), NowMs: nowMS(),
 		})
 		err = decisionErr
 		callback, state, key, value = result.RedirectURI, result.State, "code", string(result.Code)
@@ -131,6 +133,10 @@ func (s *Server) decideAuthorization(w http.ResponseWriter, r *http.Request, app
 			writeErrorCode(w, http.StatusNotFound, "authorization_unavailable", authorizePreviewUnavailableDetail)
 		case errors.Is(err, journal.ErrSessionLimitReached):
 			writeErrorCode(w, http.StatusConflict, "session_limit_reached", "Too many active sessions. Revoke a session and try again.")
+		case errors.Is(err, journal.ErrSessionRevoked):
+			// The session was revoked after this request authenticated it.
+			s.sessions.WriteSessionCookie(r.Context(), w, "", time.Time{})
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
 		default:
 			// Deliberately do not log the wrapped SQL error: a future driver may
 			// include a submitted field or callback in its error text.

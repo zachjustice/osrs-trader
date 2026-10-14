@@ -10,9 +10,10 @@ import {
   recoveryFixtures,
   resendFixtures,
   preferencesFixtures,
+  accountSessionsFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
-import { preferencesSchema } from './schemas'
+import { preferencesSchema, sessionsSchema } from './schemas'
 import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
@@ -35,6 +36,107 @@ function server() {
 }
 
 describe('Account transport and lifetime', () => {
+  it('keeps personal results on a failed account-wide sign-out, then retires them after a CSRF-protected retry', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    window.localStorage.clear()
+    rememberAuthorization('opaque-sign-out')
+    const generation = session.getSnapshot().generation
+    session.queryClient.setQueryData(['personal', generation, 'history'], {
+      private: 'investigation',
+    })
+    let attempts = 0
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/me/sign-out-everywhere')
+        return Promise.resolve(
+          response(
+            getFixture(
+              accountSessionsFixtures,
+              ++attempts === 1
+                ? 'sign_out_everywhere_failed'
+                : 'signed_out_everywhere',
+            ),
+          ),
+        )
+      throw new Error('Unexpected request')
+    })
+
+    await expect(session.signOutEverywhere()).rejects.toMatchObject({
+      kind: 'server',
+    })
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'verified',
+      generation,
+    })
+    expect(
+      session.queryClient.getQueryData(['personal', generation, 'history']),
+    ).toEqual({ private: 'investigation' })
+    expect(pendingAuthorization()).toBe('/authorize?request_id=opaque-sign-out')
+
+    await session.signOutEverywhere()
+    expect(
+      fetcher.mock.calls.filter(
+        ([path]) => path === '/api/me/sign-out-everywhere',
+      ),
+    ).toHaveLength(2)
+    expect(
+      fetcher.mock.calls.find(
+        ([path]) => path === '/api/me/sign-out-everywhere',
+      )?.[1],
+    ).toMatchObject({
+      method: 'POST',
+      body: null,
+      headers: { 'X-CSRF-Token': 'fixture-csrf-token' },
+    })
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'anonymous',
+      user: null,
+    })
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+    expect(pendingAuthorization()).toBeNull()
+    window.localStorage.clear()
+  })
+
+  it('uses CSRF to revoke the current Browser session and retires its Account immediately', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    const generation = session.getSnapshot().generation
+    session.queryClient.setQueryData(
+      ['personal', generation, 'sessions'],
+      sessionsSchema.parse(
+        getFixture(accountSessionsFixtures, 'sessions').body,
+      ),
+    )
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/sessions/session-browser-current')
+        return Promise.resolve(
+          response(
+            getFixture(accountSessionsFixtures, 'current_session_revoked'),
+          ),
+        )
+      throw new Error('Unexpected request')
+    })
+
+    await session.revokeSession('session-browser-current', true)
+
+    const request = fetcher.mock.calls.find(
+      ([path]) => path === '/api/sessions/session-browser-current',
+    )?.[1]
+    expect(request?.method).toBe('DELETE')
+    expect(request?.headers).toMatchObject({
+      'X-CSRF-Token': 'fixture-csrf-token',
+    })
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'anonymous',
+      user: null,
+    })
+    expect(
+      session.queryClient.getQueryData(['personal', generation, 'sessions']),
+    ).toBeUndefined()
+  })
+
   it('rejects malformed success and error responses before exposing data', async () => {
     const { session, fetcher } = server()
     await session.resolveIdentity()

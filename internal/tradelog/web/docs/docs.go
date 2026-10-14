@@ -1152,6 +1152,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/client-errors": {
+            "post": {
+                "description": "Public relay from the web client to hosted error reporting. The body is closed: kind is render, uncaught or unhandled-rejection; route is a registered page path or \"unmatched\"; type is one of a fixed set of error names; frames are at most 30 positions in the application's own /assets/*.js bundles, innermost first. No message, URL, query, user, header, storage or console value is accepted, and any unlisted member is refused. The server adds its release and environment and forwards asynchronously; the answer never depends on the provider. A deployment without reporting validates and discards. Requests carrying a cookie or Authorization header, a query string, or a non-JSON body are refused. Budgeted per client address.",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client-errors"
+                ],
+                "summary": "Report a browser application failure",
+                "parameters": [
+                    {
+                        "description": "the failure",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.clientErrorReportDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "accepted for delivery, or discarded"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/decisions": {
             "post": {
                 "security": [
@@ -1876,6 +1934,64 @@ const docTemplate = `{
                     },
                     "415": {
                         "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/me/sign-out-everywhere": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body; the Account is the caller's. In one transaction ends every Browser session including this one, every Plugin session with its access and refresh credentials and interrupted-refresh recovery, every approved-but-unredeemed Plugin authorization code, and every unused emailed Account link (verification, password reset, email change). Linked devices, history and audit records are kept, so a Plugin reconnects through a new Browser approval. Success expires this browser's session cookie and every old credential is refused on its next request. A 500 has changed nothing and may be retried. A 401 means this Browser session had already ended.",
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Sign out every Browser and Plugin session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "no content"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -4186,6 +4302,50 @@ const docTemplate = `{
                 },
                 "new_password": {
                     "type": "string"
+                }
+            }
+        },
+        "web.clientErrorFrameDoc": {
+            "type": "object",
+            "properties": {
+                "column": {
+                    "type": "integer",
+                    "example": 2048
+                },
+                "file": {
+                    "type": "string",
+                    "example": "index-Bx1a.js"
+                },
+                "line": {
+                    "type": "integer",
+                    "example": 1
+                }
+            }
+        },
+        "web.clientErrorReportDoc": {
+            "type": "object",
+            "properties": {
+                "frames": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.clientErrorFrameDoc"
+                    }
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "render",
+                        "uncaught",
+                        "unhandled-rejection"
+                    ]
+                },
+                "route": {
+                    "type": "string",
+                    "example": "/login"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "TypeError"
                 }
             }
         },

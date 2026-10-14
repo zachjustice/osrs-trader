@@ -54,6 +54,7 @@ const settingsStale = `{"default_horizon_minutes":240,"members":true,"blacklist_
 	`"notifications":{"fills":true,"sound":false},"version":%s}`
 
 func TestWebSettingsPreferencesServeWhatThePageReliesOn(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	def := 240
 	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})

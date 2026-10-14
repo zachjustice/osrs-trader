@@ -43,6 +43,7 @@ func requireShellPolicy(t *testing.T, what string, resp *http.Response, shell, p
 }
 
 func TestWebAuthorizeShellIsTheOnlySameOriginPage(t *testing.T) {
+	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const owner = "23823823-8238-4238-8238-238238238238"

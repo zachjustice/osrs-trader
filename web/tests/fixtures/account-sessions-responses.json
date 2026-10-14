@@ -133,5 +133,16 @@
         }
       ]
     }
+  },
+  "sign_out_everywhere_failed": {
+    "status": 500,
+    "body": {
+      "code": "internal_error",
+      "detail": "could not sign out everywhere"
+    }
+  },
+  "signed_out_everywhere": {
+    "status": 204,
+    "body": null
   }
 }

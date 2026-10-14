@@ -59,6 +59,30 @@ func mustIssue(t *testing.T, actions *AccountActions, req NewAction) IssuedActio
 	return issued
 }
 
+func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "before@example.com", "Owner", "active", "user", 1)
+	const sessionHash = "email-change-session"
+	seedSession(t, j, "u1", sessionHash, 1_000, 10_000)
+	ctx := context.Background()
+	if err := j.Accounts().SignOutEverywhere(ctx, SignOut{
+		UserID: "u1", BrowserSessionHash: sessionHash, NowMs: 2_000,
+	}); err != nil {
+		t.Fatalf("SignOutEverywhere: %v", err)
+	}
+
+	issued, err := j.AccountActions().IssueForBrowser(ctx, NewAction{
+		UserID: "u1", Purpose: auth.ActionChangeEmail,
+		Target: verifyTarget(t, "after@example.com"), NowMs: 2_001,
+	}, sessionHash)
+	if !errors.Is(err, ErrSessionRevoked) || issued.Token != "" {
+		t.Fatalf("Issue after sign-out = (%v, %v), want ErrSessionRevoked and no token", issued, err)
+	}
+	if got := refreshRows(t, j, `SELECT count(*) FROM account_actions WHERE user_id = 'u1' AND purpose = 'change_email' AND consumed_at_ms IS NULL AND expires_at_ms > 2001`); got != 0 {
+		t.Errorf("live email-change actions after sign-out and refused issue = %d, want 0", got)
+	}
+}
+
 // -- schema -----------------------------------------------------------------
 
 func TestFreshSchemaAccountActionConstraints(t *testing.T) {
