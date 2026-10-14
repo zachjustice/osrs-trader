@@ -123,7 +123,6 @@ func TestWebHistoryDateRangesFollowTheAccountCalendar(t *testing.T) {
 		"range=custom&start_date=2026-02-29&end_date=2026-03-01",
 		"range=week",
 		"start_ms=0&end_ms=1",
-		"sort=profit&direction=asc",
 	} {
 		historyRefused(t, a, proc.BaseURL, "/api/history?"+bad, http.StatusUnprocessableEntity, "invalid_fields")
 	}

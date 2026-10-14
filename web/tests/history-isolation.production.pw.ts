@@ -3,8 +3,8 @@ import type { Page } from '@playwright/test'
 import { z } from 'zod'
 import { completedOffer, pluginUploads, registerVerified } from './qa'
 
-// Two Accounts on one deployment. Registration budgets are per address, so
-// the Account change runs once rather than at every viewport.
+// Two Accounts on one deployment. One Account change covers the isolation
+// contract, so it runs once rather than at every viewport.
 const password = 'history isolation journey password'
 const nav = (page: Page) =>
   page.getByRole('navigation', { name: 'Main navigation' })

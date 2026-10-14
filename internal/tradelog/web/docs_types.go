@@ -289,8 +289,8 @@ type HistoryResponseDoc struct {
 	EndMs          int64               `json:"end_ms" binding:"required"`
 	Timezone       string              `json:"timezone" binding:"required"`
 	BucketInterval string              `json:"bucket_interval" binding:"required" enums:"hour,calendar_day,calendar_week,calendar_month,calendar_year"`
-	Sort           string              `json:"sort" binding:"required"`
-	Direction      string              `json:"direction" binding:"required"`
+	Sort           string              `json:"sort" binding:"required" enums:"completed_at,item_name,matched_qty,profit"`
+	Direction      string              `json:"direction" binding:"required" enums:"asc,desc"`
 	GeneratedAtMs  int64               `json:"generated_at_ms" binding:"required"`
 	SnapshotID     string              `json:"snapshot_id" binding:"required"`
 	Filters        HistoryFiltersDoc   `json:"filters" binding:"required"`

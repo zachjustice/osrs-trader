@@ -42,7 +42,12 @@ export type HistoryFilters = {
   itemId: number | null
   query: string
 }
-function historyPath(filters: HistoryFilters, cursor?: string) {
+type HistoryOrder = Pick<HistorySnapshot, 'sort' | 'direction'>
+function historyPath(
+  filters: HistoryFilters,
+  { sort, direction }: HistoryOrder,
+  cursor?: string,
+) {
   const params = new URLSearchParams({ range: filters.range })
   if (filters.range === 'custom') {
     params.set('start_date', filters.startDate)
@@ -50,6 +55,8 @@ function historyPath(filters: HistoryFilters, cursor?: string) {
   }
   if (filters.itemId !== null) params.set('item_id', String(filters.itemId))
   if (filters.query.trim()) params.set('query', filters.query.trim())
+  params.set('sort', sort)
+  params.set('direction', direction)
   if (cursor) params.set('cursor', cursor)
   return '/api/history?' + params.toString()
 }
@@ -390,7 +397,15 @@ export class Session {
       retry: retryRead,
     })
   }
-  historyOptions(filters: HistoryFilters, enabled = true) {
+  // History stays cached until retirement so Back restores the loaded pages.
+  // A new order keeps the previous snapshot as placeholder data only when it
+  // answers the same selection: its totals still hold, but the page must not
+  // present its rows as the new order's.
+  historyOptions(
+    filters: HistoryFilters,
+    { sort, direction }: HistoryOrder,
+    enabled = true,
+  ) {
     const generation = this.state.generation
     return queryOptions({
       enabled,
@@ -399,10 +414,12 @@ export class Session {
         generation,
         'history',
         ...historySelectionKey(filters),
+        sort,
+        direction,
       ],
       queryFn: ({ signal }) =>
         this.read(
-          historyPath(filters),
+          historyPath(filters, { sort, direction }),
           historySchema,
           this.captureGeneration(generation),
           signal,
@@ -411,13 +428,17 @@ export class Session {
             throw new ApiError('malformed')
           return snapshot
         }),
+      placeholderData: (previous) =>
+        previous && answersSelection(filters, previous) ? previous : undefined,
       staleTime: 0,
+      gcTime: Infinity,
       retry: retryRead,
     })
   }
   historyPagesOptions(
     filters: HistoryFilters,
     snapshotId: string,
+    { sort, direction }: HistoryOrder,
     firstCursor: string,
   ) {
     const generation = this.state.generation
@@ -429,18 +450,22 @@ export class Session {
         ...historySelectionKey(filters),
         'pages',
         snapshotId,
+        sort,
+        direction,
       ],
       initialPageParam: firstCursor,
       queryFn: ({ pageParam, signal }) =>
         this.read(
-          historyPath(filters, pageParam),
+          historyPath(filters, { sort, direction }, pageParam),
           historySchema,
           this.captureGeneration(generation),
           signal,
         ).then((page) => {
           if (
             page.snapshot_id !== snapshotId ||
-            !answersSelection(filters, page)
+            !answersSelection(filters, page) ||
+            page.sort !== sort ||
+            page.direction !== direction
           )
             throw new ApiError('invalid', 409, 'snapshot_invalidated')
           return page
@@ -448,6 +473,7 @@ export class Session {
       getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
       enabled: false,
       staleTime: 0,
+      gcTime: Infinity,
       retry: retryRead,
     })
   }

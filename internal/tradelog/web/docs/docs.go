@@ -1523,7 +1523,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. Sort is completion descending with sell UUID as a stable tie break. A cursor keeps its first page's read instant and is bound to the Portfolio, timezone, and selection; changed evidence, timezone, or selection returns 409 snapshot_invalidated and the client must start without a cursor. Cache-Control: no-store.",
+                "description": "Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1570,8 +1570,30 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "enum": [
+                            "completed_at",
+                            "item_name",
+                            "matched_qty",
+                            "profit"
+                        ],
                         "type": "string",
-                        "description": "Opaque cursor from next_cursor, sent with the same selection",
+                        "description": "Sort column; requires direction",
+                        "name": "sort",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "asc",
+                            "desc"
+                        ],
+                        "type": "string",
+                        "description": "Sort direction; requires sort",
+                        "name": "direction",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor, sent with the same selection, sort, and direction",
                         "name": "cursor",
                         "in": "query"
                     }
@@ -3376,7 +3398,11 @@ const docTemplate = `{
                     "$ref": "#/definitions/web.historyCompleteness"
                 },
                 "direction": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "asc",
+                        "desc"
+                    ]
                 },
                 "end_ms": {
                     "type": "integer"
@@ -3407,7 +3433,13 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "sort": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "completed_at",
+                        "item_name",
+                        "matched_qty",
+                        "profit"
+                    ]
                 },
                 "start_ms": {
                     "type": "integer",

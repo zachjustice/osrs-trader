@@ -92,7 +92,8 @@ Timed UI uses the CSS animation as the clock. Home's opportunity rotation
 advances on the progress bar's `animationend`; each pause cause only pauses the
 animation, and reduced motion renders no clock because the global reduced-motion
 rule would otherwise end it instantly. Hash anchors rely on the browser's scroll:
-`BrowserLifecycle` resets scroll only when the path changes.
+`BrowserLifecycle` resets scroll and focuses the main landmark only when the
+path changes and the new page has not focused its own content on mount.
 
 Handle rejected promises explicitly. `void promise` is insufficient. An event
 handler must present a safe failure or intentionally handle cancellation.

@@ -1,6 +1,8 @@
 package web
 
 import (
+	"cmp"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -99,9 +101,33 @@ type historyResponse struct {
 // historyCursor carries the first page's read instant so later pages resolve
 // the same relative range instead of one that has moved since.
 type historyCursor struct {
-	Snapshot string `json:"s"`
-	Offset   int    `json:"o"`
-	ReadAtMs int64  `json:"t"`
+	Snapshot  string `json:"s"`
+	Sort      string `json:"k"`
+	Direction string `json:"d"`
+	Offset    int    `json:"o"`
+	ReadAtMs  int64  `json:"t"`
+}
+
+// historySorts allowlists each sortable column. Every order ends with newest
+// completion and then sell UUID, so equal keys never swap between pages.
+var historySorts = map[string]func(a, b historyFlip) int{
+	"completed_at": func(a, b historyFlip) int { return cmp.Compare(a.CompletedAtMs, b.CompletedAtMs) },
+	"item_name": func(a, b historyFlip) int {
+		return cmp.Compare(strings.ToLower(a.ItemName), strings.ToLower(b.ItemName))
+	},
+	"matched_qty": func(a, b historyFlip) int { return cmp.Compare(a.MatchedQty, b.MatchedQty) },
+	"profit":      func(a, b historyFlip) int { return cmp.Compare(a.Profit, b.Profit) },
+}
+
+func sortHistoryFlips(flips []historyFlip, sort, direction string) {
+	primary := historySorts[sort]
+	slices.SortFunc(flips, func(a, b historyFlip) int {
+		c := primary(a, b)
+		if direction == "desc" {
+			c = -c
+		}
+		return cmp.Or(c, cmp.Compare(b.CompletedAtMs, a.CompletedAtMs), cmp.Compare(a.SellUUID, b.SellUUID))
+	})
 }
 
 // firstInstantOfDate finds the actual boundary, including zones that advance
@@ -213,10 +239,25 @@ func historyEdges(rangeKey string, start *int64, end int64, first *int64, loc *t
 	return interval, append(edges, end)
 }
 
-func makeHistoryCursor(id string, offset int, readAtMs int64) *string {
-	b, _ := json.Marshal(historyCursor{Snapshot: id, Offset: offset, ReadAtMs: readAtMs})
-	s := base64.RawURLEncoding.EncodeToString(b)
-	return &s
+func (s *Server) makeHistoryCursor(id, sort, direction string, offset int, readAtMs int64) *string {
+	b, _ := json.Marshal(historyCursor{Snapshot: id, Sort: sort, Direction: direction, Offset: offset, ReadAtMs: readAtMs})
+	sig := s.historyCursorMAC(b)
+	token := base64.RawURLEncoding.EncodeToString(b) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return &token
+}
+
+func (s *Server) historyCursorMAC(payload []byte) []byte {
+	mac := hmac.New(sha256.New, s.security.CSRFKey)
+	mac.Write([]byte("history-cursor:v1:"))
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
+// historyRequest is the page order and optional cursor; the selection is
+// parsed alongside it.
+type historyRequest struct {
+	Sort, Direction string
+	Cursor          *historyCursor
 }
 
 var (
@@ -225,51 +266,63 @@ var (
 	historyRanges        = []string{"24h", "7d", "30d", "all", "custom"}
 )
 
-// parseHistoryRequest returns the selection, the optional cursor, and a
-// non-empty detail when the request breaks the grammar.
-func parseHistoryRequest(r *http.Request) (historySelection, historyCursor, string) {
+// parseHistoryRequest returns the selection, the order with its optional
+// cursor, and a non-empty detail when the request breaks the grammar. sort
+// and direction arrive together or not at all; the default is newest first.
+func (s *Server) parseHistoryRequest(r *http.Request) (historySelection, historyRequest, string) {
 	sel := historySelection{Range: "7d"}
-	var cursor historyCursor
+	request := historyRequest{Sort: "completed_at", Direction: "desc"}
 	if requestHasBody(r) {
-		return sel, cursor, "GET /api/history accepts no body."
+		return sel, request, "GET /api/history accepts no body."
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return sel, cursor, "The History query could not be parsed."
+		return sel, request, "The History query could not be parsed."
 	}
 	for name, values := range query {
-		if !slices.Contains([]string{"range", "start_date", "end_date", "item_id", "query", "cursor"}, name) {
-			return sel, cursor, "GET /api/history does not accept " + strconv.Quote(name) + "."
+		if !slices.Contains([]string{"range", "start_date", "end_date", "item_id", "query", "sort", "direction", "cursor"}, name) {
+			return sel, request, "GET /api/history does not accept " + strconv.Quote(name) + "."
 		}
 		if len(values) != 1 {
-			return sel, cursor, strconv.Quote(name) + " may appear once."
+			return sel, request, strconv.Quote(name) + " may appear once."
+		}
+	}
+	_, hasSort := query["sort"]
+	_, hasDirection := query["direction"]
+	if hasSort != hasDirection {
+		return sel, request, "sort and direction must be sent together."
+	}
+	if hasSort {
+		request.Sort, request.Direction = query.Get("sort"), query.Get("direction")
+		if historySorts[request.Sort] == nil || (request.Direction != "asc" && request.Direction != "desc") {
+			return sel, request, "sort must be completed_at, item_name, matched_qty, or profit, and direction asc or desc."
 		}
 	}
 	if values, ok := query["range"]; ok {
 		if !slices.Contains(historyRanges, values[0]) {
-			return sel, cursor, "range must be 24h, 7d, 30d, all, or custom."
+			return sel, request, "range must be 24h, 7d, 30d, all, or custom."
 		}
 		sel.Range = values[0]
 	}
 	_, hasStart := query["start_date"]
 	_, hasEnd := query["end_date"]
 	if sel.Range != "custom" && (hasStart || hasEnd) {
-		return sel, cursor, "start_date and end_date apply only to range=custom."
+		return sel, request, "start_date and end_date apply only to range=custom."
 	}
 	if sel.Range == "custom" {
 		if !hasStart || !hasEnd {
-			return sel, cursor, "A custom range needs start_date and end_date."
+			return sel, request, "A custom range needs start_date and end_date."
 		}
 		first, okFirst := parseHistoryDate(query.Get("start_date"))
 		last, okLast := parseHistoryDate(query.Get("end_date"))
 		if !okFirst || !okLast {
-			return sel, cursor, "Custom dates must be real YYYY-MM-DD dates from 1970 through 9999."
+			return sel, request, "Custom dates must be real YYYY-MM-DD dates from 1970 through 9999."
 		}
 		if last.Before(first) {
-			return sel, cursor, "The custom start date must not be after its end date."
+			return sel, request, "The custom start date must not be after its end date."
 		}
 		if int(last.Sub(first)/(24*time.Hour))+1 > historyMaxCustomDates {
-			return sel, cursor, "A custom range may include at most 366 dates; use All for longer reviews."
+			return sel, request, "A custom range may include at most 366 dates; use All for longer reviews."
 		}
 		startDate, endDate := query.Get("start_date"), query.Get("end_date")
 		sel.StartDate, sel.EndDate = &startDate, &endDate
@@ -277,7 +330,7 @@ func parseHistoryRequest(r *http.Request) (historySelection, historyCursor, stri
 	if values, ok := query["item_id"]; ok {
 		id, err := strconv.ParseInt(values[0], 10, 32)
 		if !historyItemIDPattern.MatchString(values[0]) || err != nil {
-			return sel, cursor, "item_id must be a positive Grand Exchange item ID."
+			return sel, request, "item_id must be a positive Grand Exchange item ID."
 		}
 		item := int(id)
 		sel.ItemID = &item
@@ -285,18 +338,41 @@ func parseHistoryRequest(r *http.Request) (historySelection, historyCursor, stri
 	if values, ok := query["query"]; ok {
 		text := strings.TrimSpace(values[0])
 		if !utf8.ValidString(text) || text == "" || utf8.RuneCountInString(text) > historyMaxQueryRunes {
-			return sel, cursor, "query must be 1 to 100 characters after trimming."
+			return sel, request, "query must be 1 to 100 characters after trimming."
 		}
 		sel.Query = &text
 	}
 	if values, ok := query["cursor"]; ok {
-		raw := values[0]
-		b, err := base64.RawURLEncoding.DecodeString(raw)
-		if len(raw) > 512 || err != nil || json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 || cursor.ReadAtMs <= 0 {
-			return sel, historyCursor{}, "cursor must be an unmodified next_cursor."
+		cursor, ok := s.parseHistoryCursor(values[0])
+		if !ok {
+			return sel, request, "cursor must be an unmodified next_cursor."
 		}
+		request.Cursor = &cursor
 	}
-	return sel, cursor, ""
+	return sel, request, ""
+}
+
+func (s *Server) parseHistoryCursor(raw string) (historyCursor, bool) {
+	var cursor historyCursor
+	if len(raw) > 512 {
+		return cursor, false
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 2 {
+		return cursor, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return cursor, false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(sig, s.historyCursorMAC(b)) {
+		return cursor, false
+	}
+	if json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 || cursor.ReadAtMs <= 0 {
+		return historyCursor{}, false
+	}
+	return cursor, true
 }
 
 func parseHistoryDate(raw string) (time.Time, bool) {
@@ -329,7 +405,7 @@ func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel histor
 }
 
 // @Summary      Read one owned History snapshot
-// @Description  Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. Sort is completion descending with sell UUID as a stable tie break. A cursor keeps its first page's read instant and is bound to the Portfolio, timezone, and selection; changed evidence, timezone, or selection returns 409 snapshot_invalidated and the client must start without a cursor. Cache-Control: no-store.
+// @Description  Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
@@ -338,7 +414,9 @@ func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel histor
 // @Param        end_date query string false "Inclusive last local date (YYYY-MM-DD), only and required with range=custom"
 // @Param        item_id query integer false "Exact Grand Exchange item ID"
 // @Param        query query string false "Case-insensitive partial item name, 1-100 characters after trimming"
-// @Param        cursor query string false "Opaque cursor from next_cursor, sent with the same selection"
+// @Param        sort query string false "Sort column; requires direction" Enums(completed_at, item_name, matched_qty, profit)
+// @Param        direction query string false "Sort direction; requires sort" Enums(asc, desc)
+// @Param        cursor query string false "Opaque cursor from next_cursor, sent with the same selection, sort, and direction"
 // @Success      200 {object} HistoryResponseDoc
 // @Failure      401 {object} errorBody
 // @Failure      403 {object} errorBody
@@ -351,9 +429,14 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sel, cursor, invalid := parseHistoryRequest(r)
+	sel, request, invalid := s.parseHistoryRequest(r)
 	if invalid != "" {
 		writeError(w, http.StatusUnprocessableEntity, invalid)
+		return
+	}
+	cursor := request.Cursor
+	if cursor != nil && (cursor.Sort != request.Sort || cursor.Direction != request.Direction) {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "cursor_mismatch", "This cursor belongs to another sort. Request the first page.")
 		return
 	}
 	evidence, err := j.HistoryEvidence(r.Context())
@@ -368,7 +451,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowMS()
-	if cursor.Snapshot != "" {
+	if cursor != nil {
 		if cursor.ReadAtMs > now {
 			writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 			return
@@ -377,7 +460,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	start, end := historyRange(sel, now, loc)
 	id := snapshotIdentity(string(j.UserID()), evidence, sel, start, end)
-	if cursor.Snapshot != "" && cursor.Snapshot != id {
+	if cursor != nil && cursor.Snapshot != id {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 		return
 	}
@@ -427,21 +510,15 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		return a.ItemID - b.ItemID
 	})
-	slices.SortFunc(flips, func(a, b historyFlip) int {
-		if a.CompletedAtMs != b.CompletedAtMs {
-			if a.CompletedAtMs > b.CompletedAtMs {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.SellUUID, b.SellUUID)
-	})
+	sortHistoryFlips(flips, request.Sort, request.Direction)
 	var first *int64
-	if len(flips) > 0 {
-		first = &flips[len(flips)-1].CompletedAtMs
+	for i := range flips {
+		if first == nil || flips[i].CompletedAtMs < *first {
+			first = &flips[i].CompletedAtMs
+		}
 	}
 	interval, edges := historyEdges(sel.Range, start, end, first, loc)
-	response := historyResponse{StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: "completed_at", Direction: "desc", GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
+	response := historyResponse{StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: request.Sort, Direction: request.Direction, GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
 	response.Summary.FlipCount = len(flips)
 	for i := 0; i+1 < len(edges); i++ {
 		response.Buckets = append(response.Buckets, historyBucket{StartMs: edges[i], EndMs: edges[i+1]})
@@ -486,14 +563,18 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if response.Completeness.UnknownTimeCount > 0 {
 		response.Completeness.Status = "unknown"
 	}
-	if cursor.Offset > len(flips) {
+	offset := 0
+	if cursor != nil {
+		offset = cursor.Offset
+	}
+	if offset > len(flips) {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History page is no longer available. Refresh from the first page.")
 		return
 	}
-	pageEnd := min(cursor.Offset+historyPageSize, len(flips))
-	response.Flips = flips[cursor.Offset:pageEnd]
+	pageEnd := min(offset+historyPageSize, len(flips))
+	response.Flips = flips[offset:pageEnd]
 	if pageEnd < len(flips) {
-		response.NextCursor = makeHistoryCursor(id, pageEnd, now)
+		response.NextCursor = s.makeHistoryCursor(id, request.Sort, request.Direction, pageEnd, now)
 	}
 	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, response)

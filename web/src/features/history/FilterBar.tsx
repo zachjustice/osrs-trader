@@ -6,7 +6,7 @@ import type {
 import { Button } from '../../ui/Button'
 import {
   customProblem,
-  dateTime,
+  fullDate,
   defaultFilters,
   localDate,
   rangeLabels,
@@ -223,7 +223,7 @@ export function FilterBar({
                 <>
                   {' · '}
                   <time dateTime={new Date(snapshot.start_ms).toISOString()}>
-                    {dateTime(snapshot.start_ms, snapshot.timezone)}
+                    {fullDate(snapshot.start_ms, snapshot.timezone)}
                   </time>{' '}
                   up to{' '}
                 </>
@@ -231,7 +231,7 @@ export function FilterBar({
                 ' · Every Flip up to '
               )}
               <time dateTime={new Date(snapshot.end_ms).toISOString()}>
-                {dateTime(snapshot.end_ms, snapshot.timezone)}
+                {fullDate(snapshot.end_ms, snapshot.timezone)}
               </time>{' '}
               · <span className="whitespace-nowrap">{snapshot.timezone}</span>
             </>

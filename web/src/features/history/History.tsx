@@ -8,51 +8,37 @@ import type {
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { FilterBar } from './FilterBar'
+import { Flips } from './Flips'
 import { ProfitChart } from './ProfitChart'
-import {
-  customProblem,
-  dateTime,
-  defaultFilters,
-  filtersActive,
-  signed,
-} from './format'
+import { customProblem, defaultFilters, filtersActive, signed } from './format'
+import { saveInvestigation, savedInvestigation } from './investigation'
+import type { Investigation } from './investigation'
 
-// The view is the Account generation's investigation: it survives Back and
-// navigation within this document and is discarded with the generation.
-type View = {
-  tab: 'overview' | 'flips'
-  selected: number | null
-  filters: HistoryFilters
-  search: string
-}
-const views = new WeakMap<AccountSession, { generation: number; view: View }>()
-function savedView(session: AccountSession): View {
-  const generation = session.getSnapshot().generation
-  const saved = views.get(session)
-  if (saved?.generation === generation) return saved.view
-  const view: View = {
-    tab: 'overview',
-    selected: null,
-    filters: defaultFilters,
-    search: '',
-  }
-  views.set(session, { generation, view })
-  return view
-}
+// Both codes mean the loaded pages no longer continue this read; the page
+// starts again from the first page.
+const restarts = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.code === 'snapshot_invalidated' || error.code === 'cursor_mismatch')
 
 export function History({ session }: { session: AccountSession }) {
-  const [view, setView] = useState(() => savedView(session))
+  const [view, setView] = useState(() => savedInvestigation(session))
+  const [restoring] = useState(() => view.tab === 'flips' && !!view.expanded)
+  const order = { sort: view.sort, direction: view.direction }
   const problem = customProblem(view.filters)
-  const query = useQuery(session.historyOptions(view.filters, !problem))
+  const query = useQuery(session.historyOptions(view.filters, order, !problem))
   const snapshot = problem ? undefined : query.data
+  // Placeholder data keeps the same selection's totals while a new order
+  // loads, but its rows belong to the previous order.
+  const sorting = query.isPlaceholderData
   const pageQuery = useInfiniteQuery(
     session.historyPagesOptions(
       view.filters,
       snapshot?.snapshot_id ?? '',
+      order,
       snapshot?.next_cursor ?? '',
     ),
   )
-  const matchingPages = pageQuery.data?.pages ?? []
+  const matchingPages = sorting ? [] : (pageQuery.data?.pages ?? [])
   const rows = snapshot
     ? [...snapshot.flips, ...matchingPages.flatMap((page) => page.flips)]
     : []
@@ -63,16 +49,13 @@ export function History({ session }: { session: AccountSession }) {
     ? new Date(query.dataUpdatedAt).toLocaleTimeString()
     : ''
   const active = filtersActive(view.filters)
-  const updateView = (change: Partial<View>) => {
+  const updateView = (change: Partial<Investigation>) => {
     const next = { ...view, ...change }
-    views.set(session, {
-      generation: session.getSnapshot().generation,
-      view: next,
-    })
+    saveInvestigation(session, next)
     setView(next)
   }
   const updateFilters = (filters: HistoryFilters, search = view.search) => {
-    updateView({ filters, search, selected: null })
+    updateView({ filters, search, selected: null, expanded: null })
   }
   const clearFilters = () => {
     updateFilters(defaultFilters, '')
@@ -81,16 +64,11 @@ export function History({ session }: { session: AccountSession }) {
     query.refetch().catch(() => {})
   }
   const loadMore = () => {
-    if (!cursor || !snapshot || pageQuery.isFetchingNextPage) return
+    if (!cursor || !snapshot || sorting || pageQuery.isFetchingNextPage) return
     pageQuery
       .fetchNextPage()
       .then((result) => {
-        if (
-          result.error instanceof ApiError &&
-          result.error.code === 'snapshot_invalidated'
-        ) {
-          refresh()
-        }
+        if (restarts(result.error)) refresh()
       })
       .catch(() => {
         // The query error is rendered beside Load more for Retry.
@@ -283,82 +261,31 @@ export function History({ session }: { session: AccountSession }) {
                 />
               </div>
             ) : (
-              <section className="history-card">
-                <div className="history-card-heading">
-                  <h2>{snapshot.summary.flip_count} completed Flips</h2>
-                  <span>
-                    Profit after tax {signed(snapshot.summary.profit)} gp
-                  </span>
-                </div>
-                <div
-                  className="history-table-wrap"
-                  role="region"
-                  aria-label="Completed Flips table scroll area"
-                  tabIndex={0}
-                >
-                  <table className="history-table">
-                    <caption className="sr-only">
-                      Completed Flips, newest completion first
-                    </caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Item</th>
-                        <th scope="col">Completed</th>
-                        <th scope="col">
-                          <span className="history-desktop-label">
-                            Quantity
-                          </span>
-                          <span className="history-mobile-label">Qty</span>
-                        </th>
-                        <th scope="col">Profit</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((flip) => (
-                        <tr key={flip.sell_uuid}>
-                          <th scope="row">{flip.item_name}</th>
-                          <td>
-                            <time
-                              dateTime={new Date(
-                                flip.completed_at_ms,
-                              ).toISOString()}
-                            >
-                              {dateTime(
-                                flip.completed_at_ms,
-                                snapshot.timezone,
-                              )}
-                            </time>
-                          </td>
-                          <td>{flip.matched_qty.toLocaleString()}</td>
-                          <td
-                            className={
-                              flip.profit < 0 ? 'text-danger' : 'text-teal'
-                            }
-                          >
-                            {signed(flip.profit)} gp
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {pageQuery.isFetchNextPageError &&
-                  !(
-                    pageQuery.error instanceof ApiError &&
-                    pageQuery.error.code === 'snapshot_invalidated'
-                  ) && (
-                    <Notice tone="error">{safeMessage(pageQuery.error)}</Notice>
-                  )}
-                {cursor && (
-                  <Button
-                    variant="secondary"
-                    pending={pageQuery.isFetchingNextPage}
-                    onClick={loadMore}
-                  >
-                    Load more Flips
-                  </Button>
-                )}
-              </section>
+              <Flips
+                snapshot={snapshot}
+                rows={rows}
+                sort={view.sort}
+                direction={view.direction}
+                sorting={sorting}
+                expanded={view.expanded}
+                restoring={restoring}
+                hasMore={cursor}
+                loadingMore={pageQuery.isFetchingNextPage}
+                loadError={
+                  pageQuery.isFetchNextPageError && !restarts(pageQuery.error)
+                    ? safeMessage(pageQuery.error)
+                    : null
+                }
+                onSort={(sort, direction) => {
+                  updateView({ sort, direction, expanded: null })
+                }}
+                onToggle={(sellUuid) => {
+                  updateView({
+                    expanded: view.expanded === sellUuid ? null : sellUuid,
+                  })
+                }}
+                onLoadMore={loadMore}
+              />
             )}
           </>
         )}
