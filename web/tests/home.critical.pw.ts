@@ -82,7 +82,10 @@ test('every opportunity plots latest prices that agree with its figures and insp
   expect(count).toBe(4)
   const histories = new Set<string>()
   for (let index = 0; index < count; index++) {
-    await choices.getByRole('button').nth(index).click()
+    // Hovering the chart inspects the hour under the cursor, and choosing an
+    // item or focusing the slider can scroll the chart under a cursor left on
+    // the picker, so this keyboard journey leaves no cursor on the page.
+    await choices.getByRole('button').nth(index).press('Enter')
     const buy = await figure(card, 'Buy at')
     const sell = await figure(card, 'Sell at')
     await expect(slider(page)).toHaveAttribute(
