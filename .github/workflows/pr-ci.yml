@@ -132,7 +132,8 @@ jobs:
       # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
       # SQLite driver and checks no unsafe code of ours. An explicit
       # `shell: bash` adds -o pipefail, so a failing test fails the step
-      # through tee.
+      # through tee. warm-ci-caches.yml compiles with these same flags so this
+      # step starts from a warm build cache.
       - name: Unit tests (race)
         id: race
         if: needs.changes.outputs.go_src == 'true'
