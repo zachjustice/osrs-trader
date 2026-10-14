@@ -1,30 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { job, run } from "./ci-run.fixtures.mjs";
 import { PHASES, ciVerdict, derivePhase } from "./derive-phase.mjs";
 import { ciFromRun } from "./gh-pr-state.mjs";
 import { ATTEMPT_CAP } from "./pr-automation.mjs";
 
 const HEAD = "abc123def456";
 
-// `gh run view --json` shapes, mapped through gh-pr-state.mjs's own ciFromRun,
-// so these tests decide from exactly what the driver would gather.
-function job(name, conclusion, status = "completed") {
-  return { name, status, conclusion: status === "completed" ? conclusion : "" };
-}
-
-function run(overrides = {}) {
-  return {
-    databaseId: 7,
-    status: "completed",
-    conclusion: "success",
-    attempt: 1,
-    event: "pull_request",
-    jobs: [job("changes", "success"), job("go", "success"), job("web", "skipped")],
-    ...overrides,
-  };
-}
-
+// Runs are mapped through gh-pr-state.mjs's own ciFromRun, so these tests
+// decide from exactly what the driver would gather.
 const greenRun = run();
 const redRun = run({ conclusion: "failure", jobs: [job("changes", "success"), job("go", "failure")] });
 const draftRun = run({
@@ -293,7 +278,7 @@ test("a run where only `changes` has finished green waits for CI", () => {
 });
 
 test("a re-run of a red run waits for its new attempt rather than chasing the old failure", () => {
-  const rerun = run({ status: "queued", conclusion: "", attempt: 2, jobs: [] });
+  const rerun = run({ status: "queued", conclusion: "", jobs: [] });
   assert.equal(derivePhase(observed({ state: ciFromRun(rerun) })).phase, PHASES.WAIT_CI);
 });
 
@@ -324,8 +309,8 @@ test("ciVerdict tells a missing verdict apart from one in progress", () => {
   assert.equal(ciVerdict(ciFromRun(greenRun)).status, "green");
 });
 
-// PRs opened before drafts were the loop are non-draft and carry runs from
-// every push. They go on exactly as before.
+// A non-draft PR whose head already has a run goes on from that run: it is
+// reviewed, merged or CI-fixed without being returned to draft first.
 test("an already-open non-draft PR flows on its existing run", () => {
   assert.equal(derivePhase(observed({ state: { reviewedShas: [] } })).phase, PHASES.REVIEW);
   assert.equal(derivePhase(observed()).phase, PHASES.MERGE);

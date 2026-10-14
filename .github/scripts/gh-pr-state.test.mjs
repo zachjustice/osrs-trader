@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { job, run } from "./ci-run.fixtures.mjs";
 import {
   ciFromRun,
   newestRun,
@@ -18,21 +19,6 @@ import { decideReview } from "./pr-automation.mjs";
 // the commit's check runs: when a draft is marked ready on the same commit,
 // the draft run's skipped checks are still there, and skipped reads as a pass.
 // ---------------------------------------------------------------------------
-function job(name, conclusion, status = "completed") {
-  return { name, status, conclusion: status === "completed" ? conclusion : "" };
-}
-
-function run(overrides = {}) {
-  return {
-    databaseId: 7,
-    status: "completed",
-    conclusion: "success",
-    attempt: 1,
-    event: "pull_request",
-    jobs: [job("changes", "success"), job("go", "success"), job("web", "skipped")],
-    ...overrides,
-  };
-}
 
 // What every consumer of checks reads: decideReview's merge gate is the one
 // that treats an empty list as green.
@@ -53,8 +39,8 @@ test("newestRun: picks the newest run by creation, whatever order the list is in
 // Re-running keeps a run's createdAt and bumps its attempt. Re-running the
 // draft run must not make it the verdict again over the ready run after it.
 test("newestRun: a re-run of an older run does not displace the run after it", () => {
-  const draftRerun = { databaseId: 10, createdAt: "2026-10-13T10:00:00Z", attempt: 3, status: "in_progress" };
-  const readyRun = { databaseId: 11, createdAt: "2026-10-13T10:05:00Z", attempt: 1, status: "completed" };
+  const draftRerun = { databaseId: 10, createdAt: "2026-10-13T10:00:00Z", status: "in_progress" };
+  const readyRun = { databaseId: 11, createdAt: "2026-10-13T10:05:00Z", status: "completed" };
   assert.equal(newestRun([draftRerun, readyRun]).databaseId, 11);
 });
 
@@ -112,8 +98,7 @@ test("ciFromRun: an unfinished job is pending, not its empty conclusion", () => 
 
 // gh run view reports the latest attempt's jobs, which may not exist yet.
 test("ciFromRun: a re-run attempt that has not started its jobs is pending, not green", () => {
-  const { checks, ciRun } = ciFromRun(run({ status: "queued", conclusion: "", attempt: 2, jobs: [] }));
-  assert.equal(ciRun.attempt, 2);
+  const { checks } = ciFromRun(run({ status: "queued", conclusion: "", jobs: [] }));
   assert.deepEqual(checks.map((check) => check.conclusion), [null]);
   assert.equal(mergesOn(checks), false);
 });

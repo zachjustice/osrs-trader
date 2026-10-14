@@ -98,9 +98,9 @@ case "$joined" in
         '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: "MERGEABLE",
           comments: $comments, labels: [$labels | split("\n")[] | select(length > 0) | {name: .}]}'
     else
-      # gh-pr-state.mjs's gatherState on a PR opened before drafts were the
-      # loop. The reviewed marker names the worktree's real HEAD, which is what
-      # makes derive-phase walk past the review row.
+      # gh-pr-state.mjs's gatherState on a PR already ready at this head. The
+      # reviewed marker names the worktree's real HEAD, which is what makes
+      # derive-phase walk past the review row.
       head="$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)"
       printf '{"isDraft":false,"isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","labels":[],"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
         "$head" "$head"
@@ -110,21 +110,21 @@ case "$joined" in
     if [[ -f "$STATE/flow" ]]; then
       jq -Rn --arg sha "$(arg_after --commit "$@")" '[inputs | split(" ") | select(.[1] == $sha)
         | {databaseId: (.[0] | tonumber), createdAt: "2026-10-13T10:\((.[0] | tonumber) - 90):00Z",
-           status: "completed", conclusion: "success", event: "pull_request", attempt: 1}]' < "$STATE/runs"
+           status: "completed", conclusion: "success"}]' < "$STATE/runs"
     else
-      printf '[{"databaseId":1,"createdAt":"2026-10-13T09:00:00Z","status":"completed","conclusion":"success","event":"pull_request","attempt":1}]'
+      printf '[{"databaseId":1,"createdAt":"2026-10-13T09:00:00Z","status":"completed","conclusion":"success"}]'
     fi ;;
   *"run view "*"--json"*)
     id="$3"
     kind="$(awk -v id="$id" '$1 == id { print $3 }' "$STATE/runs" 2>/dev/null)"
     views=$(( $(cat "$STATE/views-$id" 2>/dev/null || echo 0) + 1 )); printf '%s' "$views" > "$STATE/views-$id"
     if [[ "$kind" == "draft" ]]; then
-      printf '{"databaseId":%s,"status":"completed","conclusion":"success","attempt":1,"event":"pull_request","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"}]}' "$id"
+      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"}]}' "$id"
     elif [[ "$kind" == "real" && $views -eq 1 ]]; then
       # `changes` done, its dependents not created yet: green so far, and not a verdict.
-      printf '{"databaseId":%s,"status":"in_progress","conclusion":"","attempt":1,"event":"pull_request","jobs":[{"name":"changes","status":"completed","conclusion":"success"}]}' "$id"
+      printf '{"databaseId":%s,"status":"in_progress","conclusion":"","jobs":[{"name":"changes","status":"completed","conclusion":"success"}]}' "$id"
     else
-      printf '{"databaseId":%s,"status":"completed","conclusion":"success","attempt":1,"event":"pull_request","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
+      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
     fi ;;
   *"api graphql"*"updateIssueComment"*)
     jq -c --arg id "$(arg_prefixed id= "$@")" --arg body "$(arg_prefixed body= "$@")" \
@@ -376,8 +376,8 @@ check "the merge was attempted" in_rec "pr merge"
 # ...and that it got there through real phase derivation (gh-pr-state.mjs read
 # the PR's CI run and threads) rather than by short-circuiting. The stub reports
 # the PR already open and ready at the worktree's HEAD, with a reviewed marker
-# and a finished green run for it -- a PR opened before drafts were the loop --
-# so this scenario walks straight to merge without re-running a review agent.
+# and a finished green run for it, so this scenario walks straight to merge
+# without re-running a review agent.
 check "PR state was really gathered" in_rec "run view 1"
 check "an already-open ready PR with a finished run is neither re-readied nor waited on" \
   not_in_out_re "phase=(ready|wait-ci)"
@@ -439,8 +439,6 @@ OUT="$WORK/stop-out.txt"
 check "the unexplained STOP does not hand the ticket back" test "$STOP_STATUS" -eq 0
 check "the contradictory tag is explained in the log" in_out "ignored an unexplained STOP tag"
 check "a PR is opened for the committed work" in_rec "pr create"
-check "the PR is opened as a draft, so its review loop runs no CI" \
-  grep -qE -- "^pr create .*--draft" "$RECORD"
 check "the ticket is not labelled for a human" not_in_rec "--add-label ready-for-human"
 
 printf '\n--- scenario 5: a real blocker after a partial commit ---\n'

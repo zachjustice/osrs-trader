@@ -7,10 +7,8 @@
 // nothing about branch state, review markers, CI conclusions, the attempt cap or
 // the CI-fix budget branches anywhere else.
 //
-// Drafts are the review/fix loop. pr-ci.yml skips every job on a draft, so a PR
-// is opened as one, every push the loop makes lands on one, and only a head
-// that has come back from review clean is marked ready - which is what starts
-// its one CI run.
+// READY is the only phase that marks a PR ready (ticket-afk.sh's header says
+// why drafts are the review/fix loop).
 //
 // The merge verdict is delegated to decideReview rather than re-derived, so the
 // loop never merges something decideReview would have held.

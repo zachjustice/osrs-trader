@@ -852,9 +852,7 @@ run_push() {
   push_to_draft "$wt" "$num" "$pr" "could not push ticket/$num to catch the PR up with local commits"
 }
 
-# The only place the driver marks a PR ready, and so the only thing that starts
-# a CI run: derive-phase.mjs reaches READY only for a draft whose current head
-# was reviewed with nothing left for the fixer or a human.
+# The driver's only `gh pr ready`.
 run_ready() {
   local num="$1" pr="$2"
   banner "$num" "ready" "PR #$pr"

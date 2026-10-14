@@ -85,10 +85,9 @@ export function newestRun(runs = []) {
  * `changes` alone, and that alone would read green.
  *
  * @param {{databaseId: number, status: string, conclusion?: string,
- *   attempt?: number, event?: string,
  *   jobs?: {name: string, status: string, conclusion?: string}[]}|null} run
  * @returns {{checks: {name: string, conclusion: string|null}[],
- *   ciRun: {id: number, status: string, attempt: number, event: string, draft: boolean}|null}}
+ *   ciRun: {id: number, status: string, draft: boolean}|null}}
  */
 export function ciFromRun(run) {
   const noVerdict = [{ name: CI_WORKFLOW_NAME, conclusion: null }];
@@ -102,13 +101,7 @@ export function ciFromRun(run) {
   const draft =
     run.conclusion === "skipped" ||
     jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
-  const ciRun = {
-    id: run.databaseId,
-    status: run.status,
-    attempt: run.attempt ?? 1,
-    event: run.event,
-    draft,
-  };
+  const ciRun = { id: run.databaseId, status: run.status, draft };
   if (draft) return { checks: noVerdict, ciRun };
 
   // A completed run or job without a conclusion is malformed. It must never
@@ -157,7 +150,7 @@ function fetchCi(headSha, ownerRepo) {
     "--limit",
     "20",
     "--json",
-    "databaseId,status,conclusion,createdAt,event,attempt",
+    "databaseId,status,conclusion,createdAt",
   ]);
   const newest = newestRun(runs);
   if (!newest) return ciFromRun(null);
@@ -171,7 +164,7 @@ function fetchCi(headSha, ownerRepo) {
       "--repo",
       ownerRepo,
       "--json",
-      "databaseId,status,conclusion,attempt,event,jobs",
+      "databaseId,status,conclusion,jobs",
     ]),
   );
 }
@@ -333,8 +326,6 @@ export function gatherState(prNumber, { owner, repo }) {
     // A protected or foreign branch within the same repo is caught at
     // runtime when the fix round's push is rejected.
     canPush: true,
-    // The head `checks` was read for.
-    headSha: pr.headRefOid,
     // GitHub runs no pull_request workflow for a PR that conflicts with its
     // base, so a CONFLICTING PR has no verdict coming.
     mergeable: pr.mergeable,

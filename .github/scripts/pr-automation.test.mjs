@@ -87,8 +87,8 @@ test("decideReview: a fix round that clears its findings drops needs-fix while C
   assert.equal(decision.setDraft, null);
 });
 
-// apply-pr-decision.mjs no longer has a way to mark a PR ready, so this is the
-// whole of "nothing that executes decideReview starts a CI run".
+// apply-pr-decision.mjs can only return a PR to draft, so this is the whole of
+// "nothing that executes decideReview starts a CI run".
 test("decideReview: setDraft is only ever true or null", () => {
   const checkSets = [[], [{ conclusion: null }], [{ conclusion: "success" }], [{ conclusion: "failure" }]];
   const threadSets = [[], [thread()], [thread({ marker: "needs-human" })], [thread({ isResolved: true })]];

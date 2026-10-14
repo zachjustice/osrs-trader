@@ -1,15 +1,17 @@
 // Pure decision module for the PR review/fix automation (issue #59). Draft
 // status is its merge interlock: GitHub refuses to merge a draft PR, so a PR
 // mid-fix or awaiting judgment cannot merge whatever a comment or the diff
-// claims. This module only ever returns a PR to draft. Marking one ready is
-// what starts PR CI, so it belongs to derive-phase.mjs's ready phase alone,
-// which grants it only to a reviewed head with nothing outstanding.
-// decideReview, humanHold and selectAllFixes are
-// the only seam between GitHub state and the automation's behavior: no
-// branching on labels, draft status, CI conclusions, forks, or the attempt
-// cap belongs anywhere else. Callers gather PR state with `gh`, pass it in as
-// a plain object, and execute the returned actions; this module never calls
-// `gh` itself and never reads process state beyond argv/stdin in main().
+// claims. This module only ever returns a PR to draft: marking one ready starts
+// PR CI, and only derive-phase.mjs's READY phase does that.
+//
+// Decisions about GitHub state live in two pure modules: this one decides what
+// to do with a PR (decideReview, humanHold, selectAllFixes), and
+// derive-phase.mjs decides which ticket-afk.sh phase runs next, taking its
+// merge verdict from decideReview. No branching on labels, draft status, CI
+// conclusions, forks, or the attempt cap belongs anywhere else. Callers gather
+// PR state with `gh`, pass it in as a plain object, and execute the returned
+// actions; this module never calls `gh` itself and never reads process state
+// beyond argv/stdin in main().
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

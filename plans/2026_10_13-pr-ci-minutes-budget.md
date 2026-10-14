@@ -223,15 +223,15 @@ the scripts gather impurely and the decision modules stay pure.
      while the run isn't `completed`) **plus** a pending entry while the run is
      not `completed`. That keeps `ciStatus` and `checksStatus` unchanged and
      closes the "only `changes` is visible" window.
-   - Mark a run whose `changes` job is `skipped` as a draft run, and give it an
-     empty `checks`, so it has no verdict.
+   - Mark a run whose `changes` job is `skipped` as a draft run, and give it
+     one pending entry, never an empty `checks`: `checksStatus` reads `[]` as
+     green.
    - Keep the actionable error for a token that can't read Actions or checks.
 3. **`derive-phase.mjs`.** Add a `READY` phase: the PR is a draft, its head
    has been reviewed, and there are no fixes. It goes after the fixes branch and
    before CI is consulted. A non-draft PR whose newest run is a draft run, or
    that has no run yet, is `WAIT_CI`. Update the comment claiming `changes` is
-   unconditional. `MERGE` must still require a completed non-draft run (a
-   non-empty `checks`).
+   unconditional. `MERGE` must still require a completed non-draft run.
 4. **`ticket-afk.sh`.**
    - Add a `run_ready` phase (`gh_retry pr ready "$pr"`).
    - Rewrite `run_wait_ci` to poll the same gathered state and status rule as

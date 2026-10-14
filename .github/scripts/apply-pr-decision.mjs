@@ -77,10 +77,8 @@ export function applyLabelsAndDraft(prNumber, decision) {
     ghAddLabels(prNumber, decision.addLabels);
   }
 
-  // Only ever back to draft. Marking a PR ready starts PR CI, which is
-  // ticket-afk.sh's ready phase alone, so nothing that executes decideReview
-  // (finish-fix.mjs runs this right after a fix push, before any re-review)
-  // can start a run on an unreviewed head.
+  // Only ever back to draft: finish-fix.mjs runs this right after a fix push,
+  // before any re-review, and marking ready would start CI on that head.
   if (decision.setDraft === true) {
     gh(["pr", "ready", String(prNumber), "--undo"]);
   }
