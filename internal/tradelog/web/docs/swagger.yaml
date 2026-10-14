@@ -150,6 +150,9 @@ definitions:
       completeness:
         $ref: '#/definitions/web.historyCompleteness'
       direction:
+        enum:
+        - asc
+        - desc
         type: string
       end_ms:
         type: integer
@@ -165,6 +168,11 @@ definitions:
       snapshot_id:
         type: string
       sort:
+        enum:
+        - completed_at
+        - item_name
+        - matched_qty
+        - profit
         type: string
       start_ms:
         type: integer
@@ -2504,15 +2512,34 @@ paths:
     get:
       description: 'Verified Browser. One response contains exact profit, grouped
         completed sells, and cumulative local-calendar-day buckets from one owned
-        Portfolio read. No query or body except an opaque cursor. The Account''s saved
-        IANA timezone sets half-open [start_ms, end_ms) for today and the six prior
-        calendar dates. Sort is completion descending with sell UUID as a stable tie
-        break. The cursor is bound to the Portfolio, timezone, and applied bounds;
-        changed evidence or a changed day returns 409 snapshot_invalidated and the
-        client must start without a cursor. No range, item, outcome, or sort filters
-        are active in this slice. Cache-Control: no-store.'
+        Portfolio read. No body; the query accepts only sort with direction and an
+        opaque cursor. The Account''s saved IANA timezone sets half-open [start_ms,
+        end_ms) for today and the six prior calendar dates. The default order is completed_at
+        desc. Every order sorts the full selected set before paging, then breaks ties
+        by newest completion and sell UUID; sort never changes summary, buckets, or
+        snapshot_id. The cursor is bound to the Account''s Portfolio, timezone, applied
+        bounds, sort, and direction: changed evidence or a changed day returns 409
+        snapshot_invalidated, and a cursor sent with another sort or direction returns
+        422 cursor_mismatch; either way the client must start without a cursor. No
+        range, item, or outcome filters are active in this slice. Cache-Control: no-store.'
       parameters:
-      - description: Opaque cursor from next_cursor
+      - description: Sort column; requires direction
+        enum:
+        - completed_at
+        - item_name
+        - matched_qty
+        - profit
+        in: query
+        name: sort
+        type: string
+      - description: Sort direction; requires sort
+        enum:
+        - asc
+        - desc
+        in: query
+        name: direction
+        type: string
+      - description: Opaque cursor from next_cursor, sent with the same sort and direction
         in: query
         name: cursor
         type: string

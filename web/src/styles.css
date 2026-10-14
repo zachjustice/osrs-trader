@@ -199,10 +199,12 @@
   }
   .history-empty p,
   .history-evidence {
-    @apply text-muted;
+    @apply text-muted mb-5;
   }
+  /* Positioned so screen-reader-only labels in wide columns scroll with the
+     table instead of widening the page. */
   .history-table-wrap {
-    @apply w-full overflow-x-auto mb-5;
+    @apply relative w-full overflow-x-auto mb-5;
   }
   .history-table {
     @apply w-full min-w-160 text-left text-sm border-collapse;
@@ -212,15 +214,84 @@
     @apply border-b border-line py-4 pr-5;
   }
   .history-table thead th {
-    @apply text-muted font-normal;
+    @apply text-muted font-normal py-0;
   }
-  .history-table tbody td:last-child {
+  .history-table thead button {
+    @apply min-h-touch inline-flex items-center gap-1 text-left;
+  }
+  .history-table thead th[aria-sort] button {
+    @apply text-ink font-semibold;
+  }
+  .history-col-profit {
     @apply font-semibold tabular-nums whitespace-nowrap;
+  }
+  .history-col-expand {
+    @apply w-14 text-right;
+  }
+  .history-expand {
+    @apply size-touch inline-flex items-center justify-center rounded-control border border-control text-lg;
+  }
+  .history-table tr.is-open > * {
+    @apply border-b-0;
+  }
+  .history-item-name {
+    @apply block;
+  }
+  .history-item-meta {
+    @apply hidden;
+  }
+  .history-partial-label {
+    @apply block text-xs text-gold font-normal mt-1;
+  }
+  .history-detail-row > td {
+    @apply pt-0;
+  }
+  .history-detail {
+    @apply rounded-control bg-canvas p-4 flex flex-col gap-4 font-normal;
+  }
+  .history-partial-note {
+    @apply m-0 text-gold;
+  }
+  .history-detail dl {
+    @apply m-0 grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4;
+  }
+  .history-detail dt {
+    @apply text-muted text-xs;
+  }
+  .history-detail dd {
+    @apply m-0 tabular-nums;
+  }
+  .history-detail-profit dd {
+    @apply font-semibold;
+  }
+  .history-lots p {
+    @apply m-0 mb-2 text-muted text-xs;
+  }
+  .history-lots ul {
+    @apply m-0 p-0 list-none flex flex-col gap-2;
+  }
+  .history-lots li {
+    @apply flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-line pt-2 tabular-nums;
+  }
+  .history-mobile-sort {
+    @apply hidden;
+  }
+  .history-mobile-sort label {
+    @apply flex flex-col gap-1 text-xs text-muted flex-1;
+  }
+  .history-mobile-sort select {
+    @apply min-h-touch rounded-control border border-control bg-canvas text-ink text-sm px-2;
+  }
+  .history-list-bottom {
+    @apply flex flex-wrap items-center justify-between gap-3 text-sm text-muted;
   }
   .history-mobile-label {
     @apply hidden;
   }
   @media (max-width: 640px) {
+    .history-mobile-sort {
+      @apply flex gap-3 mt-4;
+    }
     .history-table {
       @apply min-w-0 table-fixed text-xs;
     }
@@ -229,20 +300,26 @@
       @apply py-3 pr-1.5 align-top;
       overflow-wrap: anywhere;
     }
-    .history-table th:first-child {
-      width: 23%;
+    /* Hidden cells keep their grid slots (display: none would shift later
+       cells left) and collapse to the colgroup's zero-width tracks. */
+    .history-table
+      :is(th, td):is(.history-col-completed_at, .history-col-matched_qty) {
+      @apply invisible overflow-hidden p-0 whitespace-nowrap;
+      font-size: 0;
+      line-height: 0;
     }
-    .history-table th:nth-child(2) {
-      width: 39%;
+    .history-table col:is(.history-col-completed_at, .history-col-matched_qty) {
+      width: 0;
     }
-    .history-table th:nth-child(3) {
-      width: 13%;
-    }
-    .history-table th:last-child {
-      width: 25%;
-    }
-    .history-table tbody td:last-child {
+    .history-col-profit {
+      width: 34%;
       @apply whitespace-normal;
+    }
+    .history-col-expand {
+      width: 3.25rem;
+    }
+    .history-item-meta {
+      @apply block text-muted font-normal mt-1;
     }
     .history-desktop-label {
       @apply hidden;

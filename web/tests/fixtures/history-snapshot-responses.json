@@ -1,0 +1,3850 @@
+{
+  "cursor_mismatch": {
+    "status": 422,
+    "body": {
+      "code": "cursor_mismatch",
+      "detail": "This cursor belongs to another sort. Request the first page."
+    }
+  },
+  "history": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "desc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 399,
+          "completed_at_ms": 1773320400000,
+          "item_id": 229,
+          "item_name": "Vial",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772632800000,
+              "buy_cost": 199,
+              "buy_posted_at_ms": null,
+              "buy_price": 100,
+              "buy_uuid": "c-vial-buy-1",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 389,
+              "qty": 2,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 588,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": null,
+              "tax": 12
+            },
+            {
+              "buy_completed_at_ms": 1772719200000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772715600000,
+              "buy_price": 200,
+              "buy_uuid": "c-vial-buy-2",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 94,
+              "qty": 1,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": 604800000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 483,
+          "sell_revenue_net": 882,
+          "sell_uuid": "c-vial-sell",
+          "sold_qty": 4,
+          "tax": 18,
+          "unmatched_qty": 1
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235200000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235200000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-20",
+              "standing_ms": 865200000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-20",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773235140000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773235140000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-19",
+              "standing_ms": 865140000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-19",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773235080000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773235080000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-18",
+              "standing_ms": 865080000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-18",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235020000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235020000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-17",
+              "standing_ms": 865020000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-17",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234960000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234960000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-16",
+              "standing_ms": 864960000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-16",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234900000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234900000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-15",
+              "standing_ms": 864900000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-15",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234840000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 84,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234840000,
+              "sell_price": 130,
+              "sell_revenue_net": 384,
+              "sell_uuid": "c-coal-sell-14",
+              "standing_ms": 864840000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 84,
+          "sell_revenue_net": 384,
+          "sell_uuid": "c-coal-sell-14",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234780000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 36,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234780000,
+              "sell_price": 120,
+              "sell_revenue_net": 236,
+              "sell_uuid": "c-coal-sell-13",
+              "standing_ms": 864780000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 36,
+          "sell_revenue_net": 236,
+          "sell_uuid": "c-coal-sell-13",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234720000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 8,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234720000,
+              "sell_price": 110,
+              "sell_revenue_net": 108,
+              "sell_uuid": "c-coal-sell-12",
+              "standing_ms": 864720000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 8,
+          "sell_revenue_net": 108,
+          "sell_uuid": "c-coal-sell-12",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234660000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -6,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234660000,
+              "sell_price": 100,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-coal-sell-11",
+              "standing_ms": 864660000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -6,
+          "sell_revenue_net": 294,
+          "sell_uuid": "c-coal-sell-11",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -22,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234600000,
+              "sell_price": 90,
+              "sell_revenue_net": 178,
+              "sell_uuid": "c-coal-sell-10",
+              "standing_ms": 864600000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -22,
+          "sell_revenue_net": 178,
+          "sell_uuid": "c-coal-sell-10",
+          "sold_qty": 2,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234540000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 28,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234540000,
+              "sell_price": 130,
+              "sell_revenue_net": 128,
+              "sell_uuid": "c-coal-sell-09",
+              "standing_ms": 864540000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 28,
+          "sell_revenue_net": 128,
+          "sell_uuid": "c-coal-sell-09",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234480000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 54,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234480000,
+              "sell_price": 120,
+              "sell_revenue_net": 354,
+              "sell_uuid": "c-coal-sell-08",
+              "standing_ms": 864480000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 54,
+          "sell_revenue_net": 354,
+          "sell_uuid": "c-coal-sell-08",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234420000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 16,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234420000,
+              "sell_price": 110,
+              "sell_revenue_net": 216,
+              "sell_uuid": "c-coal-sell-07",
+              "standing_ms": 864420000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 16,
+          "sell_revenue_net": 216,
+          "sell_uuid": "c-coal-sell-07",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234360000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -2,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234360000,
+              "sell_price": 100,
+              "sell_revenue_net": 98,
+              "sell_uuid": "c-coal-sell-06",
+              "standing_ms": 864360000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -2,
+          "sell_revenue_net": 98,
+          "sell_uuid": "c-coal-sell-06",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234300000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234300000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-05",
+              "standing_ms": 864300000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-05",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234240000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234240000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-04",
+              "standing_ms": 864240000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-04",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234180000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234180000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-03",
+              "standing_ms": 864180000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-03",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-01",
+              "standing_ms": 864060000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-01",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ",
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "completed_at",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_after_upload": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 1071,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "desc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773327600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 292,
+              "qty": 1,
+              "sell_completed_at_ms": 1773327600000,
+              "sell_price": 400,
+              "sell_revenue_net": 392,
+              "sell_uuid": "c-coal-late",
+              "standing_ms": 957600000,
+              "tax": 8
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 292,
+          "sell_revenue_net": 392,
+          "sell_uuid": "c-coal-late",
+          "sold_qty": 1,
+          "tax": 8,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 399,
+          "completed_at_ms": 1773320400000,
+          "item_id": 229,
+          "item_name": "Vial",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772632800000,
+              "buy_cost": 199,
+              "buy_posted_at_ms": null,
+              "buy_price": 100,
+              "buy_uuid": "c-vial-buy-1",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 389,
+              "qty": 2,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 588,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": null,
+              "tax": 12
+            },
+            {
+              "buy_completed_at_ms": 1772719200000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772715600000,
+              "buy_price": 200,
+              "buy_uuid": "c-vial-buy-2",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 94,
+              "qty": 1,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": 604800000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 483,
+          "sell_revenue_net": 882,
+          "sell_uuid": "c-vial-sell",
+          "sold_qty": 4,
+          "tax": 18,
+          "unmatched_qty": 1
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235200000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235200000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-20",
+              "standing_ms": 865200000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-20",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773235140000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773235140000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-19",
+              "standing_ms": 865140000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-19",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773235080000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773235080000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-18",
+              "standing_ms": 865080000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-18",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235020000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235020000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-17",
+              "standing_ms": 865020000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-17",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234960000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234960000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-16",
+              "standing_ms": 864960000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-16",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234900000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234900000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-15",
+              "standing_ms": 864900000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-15",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234840000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 84,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234840000,
+              "sell_price": 130,
+              "sell_revenue_net": 384,
+              "sell_uuid": "c-coal-sell-14",
+              "standing_ms": 864840000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 84,
+          "sell_revenue_net": 384,
+          "sell_uuid": "c-coal-sell-14",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234780000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 36,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234780000,
+              "sell_price": 120,
+              "sell_revenue_net": 236,
+              "sell_uuid": "c-coal-sell-13",
+              "standing_ms": 864780000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 36,
+          "sell_revenue_net": 236,
+          "sell_uuid": "c-coal-sell-13",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234720000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 8,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234720000,
+              "sell_price": 110,
+              "sell_revenue_net": 108,
+              "sell_uuid": "c-coal-sell-12",
+              "standing_ms": 864720000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 8,
+          "sell_revenue_net": 108,
+          "sell_uuid": "c-coal-sell-12",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234660000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -6,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234660000,
+              "sell_price": 100,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-coal-sell-11",
+              "standing_ms": 864660000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -6,
+          "sell_revenue_net": 294,
+          "sell_uuid": "c-coal-sell-11",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -22,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234600000,
+              "sell_price": 90,
+              "sell_revenue_net": 178,
+              "sell_uuid": "c-coal-sell-10",
+              "standing_ms": 864600000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -22,
+          "sell_revenue_net": 178,
+          "sell_uuid": "c-coal-sell-10",
+          "sold_qty": 2,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234540000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 28,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234540000,
+              "sell_price": 130,
+              "sell_revenue_net": 128,
+              "sell_uuid": "c-coal-sell-09",
+              "standing_ms": 864540000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 28,
+          "sell_revenue_net": 128,
+          "sell_uuid": "c-coal-sell-09",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234480000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 54,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234480000,
+              "sell_price": 120,
+              "sell_revenue_net": 354,
+              "sell_uuid": "c-coal-sell-08",
+              "standing_ms": 864480000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 54,
+          "sell_revenue_net": 354,
+          "sell_uuid": "c-coal-sell-08",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234420000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 16,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234420000,
+              "sell_price": 110,
+              "sell_revenue_net": 216,
+              "sell_uuid": "c-coal-sell-07",
+              "standing_ms": 864420000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 16,
+          "sell_revenue_net": 216,
+          "sell_uuid": "c-coal-sell-07",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234360000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -2,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234360000,
+              "sell_price": 100,
+              "sell_revenue_net": 98,
+              "sell_uuid": "c-coal-sell-06",
+              "standing_ms": 864360000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -2,
+          "sell_revenue_net": 98,
+          "sell_uuid": "c-coal-sell-06",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234300000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234300000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-05",
+              "standing_ms": 864300000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-05",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234240000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234240000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-04",
+              "standing_ms": 864240000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-04",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234180000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234180000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-03",
+              "standing_ms": 864180000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-03",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": "eyJzIjoiZDg4MzA5N2E1Mjk3YWEzODUzMmQ0NzdlZjY2NDMyYmVhMGIzYWNhZGRiNGU4ZjY4YWJmMzkxZmJjYjMzODZkYSIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ",
+      "snapshot_id": "d883097a5297aa38532d477ef66432bea0b3acaddb4e8f68abf391fbcb3386da",
+      "sort": "completed_at",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4699,
+        "flip_count": 23,
+        "matched_qty": 46,
+        "profit": 1071,
+        "sell_revenue_net": 5770,
+        "tax": 100
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_item_name_asc": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "asc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235200000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235200000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-20",
+              "standing_ms": 865200000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-20",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773235140000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773235140000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-19",
+              "standing_ms": 865140000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-19",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773235080000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773235080000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-18",
+              "standing_ms": 865080000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-18",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235020000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235020000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-17",
+              "standing_ms": 865020000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-17",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234960000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234960000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-16",
+              "standing_ms": 864960000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-16",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234900000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234900000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-15",
+              "standing_ms": 864900000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-15",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234840000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 84,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234840000,
+              "sell_price": 130,
+              "sell_revenue_net": 384,
+              "sell_uuid": "c-coal-sell-14",
+              "standing_ms": 864840000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 84,
+          "sell_revenue_net": 384,
+          "sell_uuid": "c-coal-sell-14",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234780000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 36,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234780000,
+              "sell_price": 120,
+              "sell_revenue_net": 236,
+              "sell_uuid": "c-coal-sell-13",
+              "standing_ms": 864780000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 36,
+          "sell_revenue_net": 236,
+          "sell_uuid": "c-coal-sell-13",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234720000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 8,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234720000,
+              "sell_price": 110,
+              "sell_revenue_net": 108,
+              "sell_uuid": "c-coal-sell-12",
+              "standing_ms": 864720000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 8,
+          "sell_revenue_net": 108,
+          "sell_uuid": "c-coal-sell-12",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234660000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -6,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234660000,
+              "sell_price": 100,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-coal-sell-11",
+              "standing_ms": 864660000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -6,
+          "sell_revenue_net": 294,
+          "sell_uuid": "c-coal-sell-11",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -22,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234600000,
+              "sell_price": 90,
+              "sell_revenue_net": 178,
+              "sell_uuid": "c-coal-sell-10",
+              "standing_ms": 864600000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -22,
+          "sell_revenue_net": 178,
+          "sell_uuid": "c-coal-sell-10",
+          "sold_qty": 2,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234540000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 28,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234540000,
+              "sell_price": 130,
+              "sell_revenue_net": 128,
+              "sell_uuid": "c-coal-sell-09",
+              "standing_ms": 864540000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 28,
+          "sell_revenue_net": 128,
+          "sell_uuid": "c-coal-sell-09",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234480000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 54,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234480000,
+              "sell_price": 120,
+              "sell_revenue_net": 354,
+              "sell_uuid": "c-coal-sell-08",
+              "standing_ms": 864480000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 54,
+          "sell_revenue_net": 354,
+          "sell_uuid": "c-coal-sell-08",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234420000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 16,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234420000,
+              "sell_price": 110,
+              "sell_revenue_net": 216,
+              "sell_uuid": "c-coal-sell-07",
+              "standing_ms": 864420000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 16,
+          "sell_revenue_net": 216,
+          "sell_uuid": "c-coal-sell-07",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234360000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -2,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234360000,
+              "sell_price": 100,
+              "sell_revenue_net": 98,
+              "sell_uuid": "c-coal-sell-06",
+              "standing_ms": 864360000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -2,
+          "sell_revenue_net": 98,
+          "sell_uuid": "c-coal-sell-06",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234300000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234300000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-05",
+              "standing_ms": 864300000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-05",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234240000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234240000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-04",
+              "standing_ms": 864240000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-04",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234180000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234180000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-03",
+              "standing_ms": 864180000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-03",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-01",
+              "standing_ms": 864060000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-01",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-02",
+              "standing_ms": 864060000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-02",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJpdGVtX25hbWUiLCJkIjoiYXNjIiwibyI6MjB9",
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "item_name",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_page_two": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "desc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-02",
+              "standing_ms": 864060000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-02",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234000000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234000000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-00",
+              "standing_ms": 864000000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-00",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": null,
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "completed_at",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_profit_asc": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "asc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235200000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235200000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-20",
+              "standing_ms": 865200000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-20",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234300000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234300000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-05",
+              "standing_ms": 864300000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-05",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -22,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234600000,
+              "sell_price": 90,
+              "sell_revenue_net": 178,
+              "sell_uuid": "c-coal-sell-10",
+              "standing_ms": 864600000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -22,
+          "sell_revenue_net": 178,
+          "sell_uuid": "c-coal-sell-10",
+          "sold_qty": 2,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234900000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234900000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-15",
+              "standing_ms": 864900000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-15",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234000000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234000000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-00",
+              "standing_ms": 864000000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-00",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234660000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -6,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234660000,
+              "sell_price": 100,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-coal-sell-11",
+              "standing_ms": 864660000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -6,
+          "sell_revenue_net": 294,
+          "sell_uuid": "c-coal-sell-11",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234960000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234960000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-16",
+              "standing_ms": 864960000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-16",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-01",
+              "standing_ms": 864060000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-01",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234360000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -2,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234360000,
+              "sell_price": 100,
+              "sell_revenue_net": 98,
+              "sell_uuid": "c-coal-sell-06",
+              "standing_ms": 864360000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -2,
+          "sell_revenue_net": 98,
+          "sell_uuid": "c-coal-sell-06",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234720000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 8,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234720000,
+              "sell_price": 110,
+              "sell_revenue_net": 108,
+              "sell_uuid": "c-coal-sell-12",
+              "standing_ms": 864720000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 8,
+          "sell_revenue_net": 108,
+          "sell_uuid": "c-coal-sell-12",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234420000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 16,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234420000,
+              "sell_price": 110,
+              "sell_revenue_net": 216,
+              "sell_uuid": "c-coal-sell-07",
+              "standing_ms": 864420000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 16,
+          "sell_revenue_net": 216,
+          "sell_uuid": "c-coal-sell-07",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773235080000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773235080000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-18",
+              "standing_ms": 865080000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-18",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234180000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234180000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-03",
+              "standing_ms": 864180000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-03",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235020000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235020000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-17",
+              "standing_ms": 865020000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-17",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-02",
+              "standing_ms": 864060000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-02",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234540000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 28,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234540000,
+              "sell_price": 130,
+              "sell_revenue_net": 128,
+              "sell_uuid": "c-coal-sell-09",
+              "standing_ms": 864540000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 28,
+          "sell_revenue_net": 128,
+          "sell_uuid": "c-coal-sell-09",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234780000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 36,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234780000,
+              "sell_price": 120,
+              "sell_revenue_net": 236,
+              "sell_uuid": "c-coal-sell-13",
+              "standing_ms": 864780000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 36,
+          "sell_revenue_net": 236,
+          "sell_uuid": "c-coal-sell-13",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234480000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 54,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234480000,
+              "sell_price": 120,
+              "sell_revenue_net": 354,
+              "sell_uuid": "c-coal-sell-08",
+              "standing_ms": 864480000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 54,
+          "sell_revenue_net": 354,
+          "sell_uuid": "c-coal-sell-08",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773235140000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773235140000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-19",
+              "standing_ms": 865140000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-19",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234240000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234240000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-04",
+              "standing_ms": 864240000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-04",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJwcm9maXQiLCJkIjoiYXNjIiwibyI6MjB9",
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "profit",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_profit_desc": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "desc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 399,
+          "completed_at_ms": 1773320400000,
+          "item_id": 229,
+          "item_name": "Vial",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772632800000,
+              "buy_cost": 199,
+              "buy_posted_at_ms": null,
+              "buy_price": 100,
+              "buy_uuid": "c-vial-buy-1",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 389,
+              "qty": 2,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 588,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": null,
+              "tax": 12
+            },
+            {
+              "buy_completed_at_ms": 1772719200000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772715600000,
+              "buy_price": 200,
+              "buy_uuid": "c-vial-buy-2",
+              "item_id": 229,
+              "item_name": "Vial",
+              "profit": 94,
+              "qty": 1,
+              "sell_completed_at_ms": 1773320400000,
+              "sell_price": 300,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-vial-sell",
+              "standing_ms": 604800000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 483,
+          "sell_revenue_net": 882,
+          "sell_uuid": "c-vial-sell",
+          "sold_qty": 4,
+          "tax": 18,
+          "unmatched_qty": 1
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234840000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 84,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234840000,
+              "sell_price": 130,
+              "sell_revenue_net": 384,
+              "sell_uuid": "c-coal-sell-14",
+              "standing_ms": 864840000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 84,
+          "sell_revenue_net": 384,
+          "sell_uuid": "c-coal-sell-14",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773235140000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773235140000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-19",
+              "standing_ms": 865140000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-19",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234240000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 56,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234240000,
+              "sell_price": 130,
+              "sell_revenue_net": 256,
+              "sell_uuid": "c-coal-sell-04",
+              "standing_ms": 864240000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 56,
+          "sell_revenue_net": 256,
+          "sell_uuid": "c-coal-sell-04",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234480000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 54,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234480000,
+              "sell_price": 120,
+              "sell_revenue_net": 354,
+              "sell_uuid": "c-coal-sell-08",
+              "standing_ms": 864480000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 54,
+          "sell_revenue_net": 354,
+          "sell_uuid": "c-coal-sell-08",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234780000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 36,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234780000,
+              "sell_price": 120,
+              "sell_revenue_net": 236,
+              "sell_uuid": "c-coal-sell-13",
+              "standing_ms": 864780000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 36,
+          "sell_revenue_net": 236,
+          "sell_uuid": "c-coal-sell-13",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234540000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 28,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234540000,
+              "sell_price": 130,
+              "sell_revenue_net": 128,
+              "sell_uuid": "c-coal-sell-09",
+              "standing_ms": 864540000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 28,
+          "sell_revenue_net": 128,
+          "sell_uuid": "c-coal-sell-09",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235020000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235020000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-17",
+              "standing_ms": 865020000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-17",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 24,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 110,
+              "sell_revenue_net": 324,
+              "sell_uuid": "c-coal-sell-02",
+              "standing_ms": 864060000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": 24,
+          "sell_revenue_net": 324,
+          "sell_uuid": "c-coal-sell-02",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773235080000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773235080000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-18",
+              "standing_ms": 865080000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-18",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234180000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 18,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234180000,
+              "sell_price": 120,
+              "sell_revenue_net": 118,
+              "sell_uuid": "c-coal-sell-03",
+              "standing_ms": 864180000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 18,
+          "sell_revenue_net": 118,
+          "sell_uuid": "c-coal-sell-03",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234420000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 16,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234420000,
+              "sell_price": 110,
+              "sell_revenue_net": 216,
+              "sell_uuid": "c-coal-sell-07",
+              "standing_ms": 864420000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": 16,
+          "sell_revenue_net": 216,
+          "sell_uuid": "c-coal-sell-07",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234720000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": 8,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234720000,
+              "sell_price": 110,
+              "sell_revenue_net": 108,
+              "sell_uuid": "c-coal-sell-12",
+              "standing_ms": 864720000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": 8,
+          "sell_revenue_net": 108,
+          "sell_uuid": "c-coal-sell-12",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234360000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -2,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234360000,
+              "sell_price": 100,
+              "sell_revenue_net": 98,
+              "sell_uuid": "c-coal-sell-06",
+              "standing_ms": 864360000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -2,
+          "sell_revenue_net": 98,
+          "sell_uuid": "c-coal-sell-06",
+          "sold_qty": 1,
+          "tax": 2,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234960000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234960000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-16",
+              "standing_ms": 864960000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-16",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234060000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -4,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234060000,
+              "sell_price": 100,
+              "sell_revenue_net": 196,
+              "sell_uuid": "c-coal-sell-01",
+              "standing_ms": 864060000,
+              "tax": 4
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -4,
+          "sell_revenue_net": 196,
+          "sell_uuid": "c-coal-sell-01",
+          "sold_qty": 2,
+          "tax": 4,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234660000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -6,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234660000,
+              "sell_price": 100,
+              "sell_revenue_net": 294,
+              "sell_uuid": "c-coal-sell-11",
+              "standing_ms": 864660000,
+              "tax": 6
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -6,
+          "sell_revenue_net": 294,
+          "sell_uuid": "c-coal-sell-11",
+          "sold_qty": 3,
+          "tax": 6,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234900000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234900000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-15",
+              "standing_ms": 864900000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-15",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 100,
+          "completed_at_ms": 1773234000000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 100,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -11,
+              "qty": 1,
+              "sell_completed_at_ms": 1773234000000,
+              "sell_price": 90,
+              "sell_revenue_net": 89,
+              "sell_uuid": "c-coal-sell-00",
+              "standing_ms": 864000000,
+              "tax": 1
+            }
+          ],
+          "matched_qty": 1,
+          "profit": -11,
+          "sell_revenue_net": 89,
+          "sell_uuid": "c-coal-sell-00",
+          "sold_qty": 1,
+          "tax": 1,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 200,
+          "completed_at_ms": 1773234600000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 200,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -22,
+              "qty": 2,
+              "sell_completed_at_ms": 1773234600000,
+              "sell_price": 90,
+              "sell_revenue_net": 178,
+              "sell_uuid": "c-coal-sell-10",
+              "standing_ms": 864600000,
+              "tax": 2
+            }
+          ],
+          "matched_qty": 2,
+          "profit": -22,
+          "sell_revenue_net": 178,
+          "sell_uuid": "c-coal-sell-10",
+          "sold_qty": 2,
+          "tax": 2,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJwcm9maXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ",
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "profit",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "history_profit_desc_page_two": {
+    "status": 200,
+    "body": {
+      "bucket_interval": "calendar_day",
+      "buckets": [
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-06"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-07"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-08"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-09"
+        },
+        {
+          "cumulative_profit": 0,
+          "date": "2026-03-10"
+        },
+        {
+          "cumulative_profit": 296,
+          "date": "2026-03-11"
+        },
+        {
+          "cumulative_profit": 779,
+          "date": "2026-03-12"
+        }
+      ],
+      "completeness": {
+        "partial_flip_count": 1,
+        "status": "partial",
+        "unknown_time_count": 0,
+        "unmatched_buy_count": 0,
+        "unmatched_sell_count": 1
+      },
+      "direction": "desc",
+      "end_ms": 1773374400000,
+      "flips": [
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773235200000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773235200000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-20",
+              "standing_ms": 865200000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-20",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        },
+        {
+          "buy_cost": 300,
+          "completed_at_ms": 1773234300000,
+          "item_id": 453,
+          "item_name": "Coal",
+          "lots": [
+            {
+              "buy_completed_at_ms": 1772373600000,
+              "buy_cost": 300,
+              "buy_posted_at_ms": 1772370000000,
+              "buy_price": 100,
+              "buy_uuid": "c-coal-buy",
+              "item_id": 453,
+              "item_name": "Coal",
+              "profit": -33,
+              "qty": 3,
+              "sell_completed_at_ms": 1773234300000,
+              "sell_price": 90,
+              "sell_revenue_net": 267,
+              "sell_uuid": "c-coal-sell-05",
+              "standing_ms": 864300000,
+              "tax": 3
+            }
+          ],
+          "matched_qty": 3,
+          "profit": -33,
+          "sell_revenue_net": 267,
+          "sell_uuid": "c-coal-sell-05",
+          "sold_qty": 3,
+          "tax": 3,
+          "unmatched_qty": 0
+        }
+      ],
+      "generated_at_ms": 1773331200000,
+      "next_cursor": null,
+      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "sort": "profit",
+      "start_ms": 1772773200000,
+      "summary": {
+        "buy_cost": 4599,
+        "flip_count": 22,
+        "matched_qty": 45,
+        "profit": 779,
+        "sell_revenue_net": 5378,
+        "tax": 92
+      },
+      "timezone": "America/New_York"
+    }
+  },
+  "snapshot_invalidated": {
+    "status": 409,
+    "body": {
+      "code": "snapshot_invalidated",
+      "detail": "History changed. Refresh from the first page."
+    }
+  }
+}

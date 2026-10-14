@@ -1,0 +1,59 @@
+import type {
+  AccountSession,
+  HistorySnapshot,
+} from '../../infrastructure/session'
+
+export type HistorySort = HistorySnapshot['sort']
+export type HistoryDirection = HistorySnapshot['direction']
+export type Investigation = {
+  tab: 'overview' | 'flips'
+  selected: number | null
+  sort: HistorySort
+  direction: HistoryDirection
+  expanded: string | null
+}
+const initial: Investigation = {
+  tab: 'overview',
+  selected: null,
+  sort: 'completed_at',
+  direction: 'desc',
+  expanded: null,
+}
+
+// One Account generation's History investigation survives navigation and
+// Back within this document. It lives only in memory: never in URLs,
+// history entries or storage.
+const investigations = new WeakMap<
+  AccountSession,
+  { generation: number; view: Investigation }
+>()
+const watched = new WeakSet<AccountSession>()
+
+export function savedInvestigation(session: AccountSession): Investigation {
+  const saved = investigations.get(session)
+  return saved?.generation === session.getSnapshot().generation
+    ? saved.view
+    : initial
+}
+
+export function saveInvestigation(
+  session: AccountSession,
+  view: Investigation,
+) {
+  if (!watched.has(session)) {
+    watched.add(session)
+    // Retirement publishes a new generation; the previous Account's
+    // investigation is discarded rather than merely ignored.
+    session.subscribe(() => {
+      if (
+        investigations.get(session)?.generation !==
+        session.getSnapshot().generation
+      )
+        investigations.delete(session)
+    })
+  }
+  investigations.set(session, {
+    generation: session.getSnapshot().generation,
+    view,
+  })
+}

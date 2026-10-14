@@ -1,0 +1,256 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { History } from './History'
+import { createSession } from '../../infrastructure/session'
+import type { Session } from '../../infrastructure/session'
+import {
+  getFixture,
+  historySnapshotFixtures,
+  response,
+  sessionFixtures,
+} from '../../../tests/fixtures'
+
+const base = '/api/history?sort='
+function cursorOf(name: string) {
+  return z
+    .object({ next_cursor: z.string() })
+    .parse(getFixture(historySnapshotFixtures, name).body).next_cursor
+}
+const pageTwo = (view: string, first: string) =>
+  base + view + '&cursor=' + encodeURIComponent(cursorOf(first))
+const routes: Record<string, string> = {
+  [base + 'completed_at&direction=desc']: 'history',
+  [pageTwo('completed_at&direction=desc', 'history')]: 'history_page_two',
+  [base + 'profit&direction=desc']: 'history_profit_desc',
+  [pageTwo('profit&direction=desc', 'history_profit_desc')]:
+    'history_profit_desc_page_two',
+  [base + 'profit&direction=asc']: 'history_profit_asc',
+  [base + 'item_name&direction=asc']: 'history_item_name_asc',
+}
+
+function setup(overrides: Record<string, string> = {}) {
+  const fixtures = { ...routes, ...overrides }
+  const fetcher = vi.fn<typeof fetch>((input) => {
+    const path = typeof input === 'string' ? input : ''
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    const name = fixtures[path]
+    if (!name) throw new Error('Unexpected request ' + path)
+    return Promise.resolve(response(getFixture(historySnapshotFixtures, name)))
+  })
+  const session = createSession({ fetcher })
+  return { session, fetcher, fixtures }
+}
+function show(session: Session) {
+  return render(
+    <QueryClientProvider client={session.queryClient}>
+      <History key={session.getSnapshot().generation} session={session} />
+    </QueryClientProvider>,
+  )
+}
+const table = () => screen.getByRole('table', { name: /Completed Flips/ })
+const bodyRows = () =>
+  within(table())
+    .getAllByRole('row')
+    .slice(1)
+    .filter((row) => within(row).queryByRole('rowheader'))
+function bodyRow(index: number) {
+  const row = bodyRows()[index]
+  if (!row) throw new Error('Missing Flip row ' + index)
+  return row
+}
+const pageReads = (fetcher: ReturnType<typeof setup>['fetcher']) =>
+  fetcher.mock.calls.filter(
+    ([path]) => typeof path === 'string' && path.includes('cursor='),
+  ).length
+async function openFlips(session: Session) {
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  const view = show(session)
+  await user.click(await screen.findByRole('tab', { name: 'Flips' }))
+  await screen.findByRole('columnheader', { name: /Completed/ })
+  return { user, view }
+}
+
+it('sorts the whole selection from headings and mobile controls without changing totals', async () => {
+  const { session, fetcher } = setup()
+  const { user } = await openFlips(session)
+  const heading = screen.getByRole('heading', { name: '22 completed Flips' })
+  expect(
+    screen
+      .getByRole('columnheader', { name: /Completed/ })
+      .getAttribute('aria-sort'),
+  ).toBe('descending')
+  expect(within(bodyRow(0)).getByRole('rowheader')?.textContent).toContain(
+    'Vial',
+  )
+
+  const profit = screen.getByRole('button', { name: /^Profit/ })
+  await user.click(profit)
+  expect(fetcher).toHaveBeenCalledWith(
+    base + 'profit&direction=desc',
+    expect.anything(),
+  )
+  await screen.findByText('Sorted by Profit, descending')
+  expect(
+    screen
+      .getByRole('columnheader', { name: /Profit/ })
+      .getAttribute('aria-sort'),
+  ).toBe('descending')
+  expect(
+    screen
+      .getByRole('columnheader', { name: /Completed/ })
+      .hasAttribute('aria-sort'),
+  ).toBe(false)
+  expect(document.activeElement).toBe(profit)
+  expect(heading?.textContent).toContain('22 completed Flips')
+  expect(bodyRows()[1]?.textContent).toContain('+84 gp')
+
+  await user.click(profit)
+  await screen.findByText('Sorted by Profit, ascending')
+  expect(bodyRows()[0]?.textContent).toContain('-33 gp')
+  expect(table().querySelector('caption')?.textContent).toMatch(
+    /sorted by Profit, ascending/,
+  )
+  expect(screen.getByText(/Profit after tax/).textContent).toContain('+779 gp')
+
+  await user.selectOptions(screen.getByLabelText('Sort by'), 'Item')
+  await screen.findByText('Sorted by Item, ascending')
+  expect(
+    within(screen.getByLabelText('Order')).getByRole('option', {
+      name: 'A to Z',
+      selected: true,
+    }),
+  ).toBeTruthy()
+  expect(fetcher).toHaveBeenCalledWith(
+    base + 'item_name&direction=asc',
+    expect.anything(),
+  )
+  await user.selectOptions(screen.getByLabelText('Sort by'), 'Profit')
+  await user.selectOptions(screen.getByLabelText('Order'), 'Lowest first')
+  await screen.findByText('Sorted by Profit, ascending')
+})
+
+it('expands one Flip at a time with exact partial and unknown-time evidence', async () => {
+  const { session } = setup()
+  const { user } = await openFlips(session)
+  const vial = screen.getByRole('button', { name: /^Details for Vial/ })
+  expect(vial.getAttribute('aria-expanded')).toBe('false')
+  await user.click(vial)
+  expect(vial.getAttribute('aria-expanded')).toBe('true')
+  const detail = document.getElementById(
+    vial.getAttribute('aria-controls') ?? '',
+  )
+  if (!detail) throw new Error('Expanded Flip has no details')
+  expect(detail?.textContent).toContain(
+    'Buy costs are known for 3 of 4 items sold. These figures cover only those 3 items.',
+  )
+  const terms = Object.fromEntries(
+    within(detail)
+      .getAllByRole('term')
+      .map((term) => [
+        term.textContent,
+        term.nextElementSibling?.textContent ?? '',
+      ]),
+  )
+  expect(terms).toEqual({
+    'Buy cost': '399 gp',
+    'Sale total': '900 gp',
+    'GE tax': '−18 gp',
+    'Received after tax': '882 gp',
+    'Buy price / item': '133 gp',
+    'Sell price / item': '300 gp',
+    'Time held': '7 days; unknown for 2 of 3 items',
+    'Profit after tax': '+483 gp',
+  })
+  const lots = within(detail).getByRole('list', { name: '2 Matched lots' })
+  expect(within(lots).getAllByRole('listitem')[0]?.textContent).toContain(
+    'Buy cost 199 gp · Profit +389 gp',
+  )
+  expect(within(detail).queryByRole('heading')).toBeNull()
+  expect(screen.queryByRole('combobox', { name: /outcome/i })).toBeNull()
+
+  const coal = within(bodyRow(1)).getByRole('button', {
+    name: /^Details for Coal/,
+  })
+  await user.click(coal)
+  expect(vial.getAttribute('aria-expanded')).toBe('false')
+  expect(coal.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.queryByText(/Buy costs are known/)).toBeNull()
+  expect(screen.getByText('Time held').nextElementSibling?.textContent).toBe(
+    '10 days',
+  )
+})
+
+it('restores tab, order, loaded pages and the expanded Flip after leaving History', async () => {
+  const { session, fetcher } = setup()
+  const { user, view } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByText('Showing 22 of 22')
+  const loaded = within(bodyRow(20)).getByRole('button')
+  expect(document.activeElement).toBe(loaded)
+  await user.click(loaded)
+  view.unmount()
+
+  const pages = pageReads(fetcher)
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Flips' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(
+    screen
+      .getByRole('columnheader', { name: /Profit/ })
+      .getAttribute('aria-sort'),
+  ).toBe('descending')
+  expect(bodyRows()).toHaveLength(22)
+  const restored = within(bodyRow(20)).getByRole('button')
+  expect(restored.getAttribute('aria-expanded')).toBe('true')
+  expect(document.activeElement).toBe(restored)
+  expect(pageReads(fetcher)).toBe(pages)
+})
+
+it('restarts from the first page when an upload invalidates the loaded pages', async () => {
+  const { session, fixtures } = setup()
+  const { user } = await openFlips(session)
+  fixtures[pageTwo('completed_at&direction=desc', 'history')] =
+    'snapshot_invalidated'
+  fixtures[base + 'completed_at&direction=desc'] = 'history_after_upload'
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByRole('heading', { name: '23 completed Flips' })
+  expect(bodyRows()).toHaveLength(20)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('discards the investigation and rows when the Account changes', async () => {
+  const { session } = setup()
+  const { user, view } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: /^Details for Vial/ }))
+  view.unmount()
+  act(() => session.retire())
+  expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+  await session.resolveIdentity()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+  await user.click(await screen.findByRole('tab', { name: 'Flips' }))
+  await screen.findByRole('columnheader', { name: /Completed/ })
+  expect(
+    screen
+      .getByRole('columnheader', { name: /Completed/ })
+      .getAttribute('aria-sort'),
+  ).toBe('descending')
+  expect(
+    screen
+      .getByRole('button', { name: /^Details for Vial/ })
+      .getAttribute('aria-expanded'),
+  ).toBe('false')
+})
