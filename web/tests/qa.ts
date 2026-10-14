@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { expect } from '@playwright/test'
+import type { APIRequestContext, Page } from '@playwright/test'
 import { z } from 'zod'
 
 // The e2e driver appends tools/qa's JSON events to FLIP_QA_EVENTS; a mail
@@ -81,4 +82,121 @@ export async function pluginRequest(deviceName: string) {
         })
       }),
   }
+}
+
+// Signed-in page approves the QA deployment's ready Plugin request, and the
+// returned function uploads Offers with that Plugin's bearer credential.
+export async function pluginUploads(page: Page, request: APIRequestContext) {
+  const ready = z
+    .object({
+      event: z.literal('ready'),
+      plugin: z.object({
+        authorization_url: z.string(),
+        client_id: z.string(),
+        redirect_uri: z.string(),
+        code_verifier: z.string(),
+      }),
+    })
+    .parse(
+      JSON.parse(
+        (await readFile(process.env.FLIP_QA_EVENTS ?? '', 'utf8')).split(
+          '\n',
+        )[0] ?? '',
+      ),
+    )
+  const authorization = await page.request.get(ready.plugin.authorization_url, {
+    headers: { Accept: 'application/json' },
+  })
+  expect(authorization.status()).toBe(200)
+  const { request_id } = z
+    .object({ request_id: z.string() })
+    .parse(await authorization.json())
+  const csrf = z
+    .object({ csrf_token: z.string() })
+    .parse(await (await page.request.get('/api/auth/csrf')).json())
+  const approved = await page.request.post('/api/auth/authorize/approve', {
+    data: { request_id },
+    headers: { 'X-CSRF-Token': csrf.csrf_token, Referer: page.url() },
+    maxRedirects: 0,
+  })
+  expect(approved.status()).toBe(303)
+  const code = new URL(approved.headers()['location'] ?? '').searchParams.get(
+    'code',
+  )
+  expect(code).toBeTruthy()
+  const exchanged = await request.post('/api/auth/token', {
+    form: {
+      grant_type: 'authorization_code',
+      client_id: ready.plugin.client_id,
+      code: code ?? '',
+      redirect_uri: ready.plugin.redirect_uri,
+      code_verifier: ready.plugin.code_verifier,
+    },
+  })
+  expect(exchanged.status()).toBe(200)
+  const { access_token } = z
+    .object({ access_token: z.string() })
+    .parse(await exchanged.json())
+  return async (offers: unknown[]) => {
+    const upload = await request.post('/api/offers', {
+      headers: { Authorization: `Bearer ${access_token}` },
+      data: { offers },
+    })
+    expect(upload.status(), await upload.text()).toBe(200)
+  }
+}
+
+// completedOffer is one fully filled Offer in the Plugin's upload shape.
+export function completedOffer(
+  uuid: string,
+  item: { id: number; name: string },
+  buy: boolean,
+  price: number,
+  qty: number,
+  completed: number,
+) {
+  return {
+    uuid,
+    origin: 'imported',
+    item_id: item.id,
+    item_name: item.name,
+    is_buy: buy,
+    price,
+    qty_filled: qty,
+    qty_total: qty,
+    slot: null,
+    state: buy ? 'BOUGHT' : 'SOLD',
+    completed_at_ms: completed,
+    posted_at_ms: completed - 60_000,
+  }
+}
+
+// registerVerified registers, signs in, and verifies an Account through
+// the real pages, ending on History.
+export async function registerVerified(
+  page: Page,
+  email: string,
+  password: string,
+) {
+  await page.goto('/register')
+  await page.getByLabel('Display name').fill('History Operator')
+  await page.getByLabel('Email address').fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Create Account' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Check your email' }),
+  ).toBeVisible()
+  await page.getByRole('link', { name: 'Go to sign in' }).click()
+  await page.getByLabel('Email address').fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Verify your email' }),
+  ).toBeVisible()
+  await page.goto(await mailedLink(email, 'Verify your email address'))
+  await page.getByRole('button', { name: 'Verify email' }).click()
+  await page.getByRole('link', { name: 'Continue to History' }).click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'History' }),
+  ).toBeVisible()
 }

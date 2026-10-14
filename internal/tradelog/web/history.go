@@ -7,15 +7,27 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
-const historyPageSize = 20
+const (
+	historyPageSize = 20
+	// historyMaxCustomDates keeps a custom range to one leap year of dates;
+	// longer reviews use All.
+	historyMaxCustomDates = 366
+	historyMaxQueryRunes  = 100
+	dayMs                 = int64(24 * time.Hour / time.Millisecond)
+)
 
 type historyFlip struct {
 	SellUUID       string                `json:"sell_uuid"`
@@ -32,8 +44,10 @@ type historyFlip struct {
 	Lots           []matching.MatchedLot `json:"lots"`
 }
 type historyBucket struct {
-	Date             string `json:"date"`
-	CumulativeProfit int64  `json:"cumulative_profit"`
+	StartMs          int64 `json:"start_ms"`
+	EndMs            int64 `json:"end_ms"`
+	Profit           int64 `json:"profit"`
+	CumulativeProfit int64 `json:"cumulative_profit"`
 }
 type historySummary struct {
 	Profit         int64 `json:"profit"`
@@ -50,8 +64,22 @@ type historyCompleteness struct {
 	UnknownTimeCount   int    `json:"unknown_time_count"`
 	PartialFlipCount   int    `json:"partial_flip_count"`
 }
+
+// historySelection is the caller's date and item choice. It is echoed so a
+// client can tell which selection a response answers.
+type historySelection struct {
+	Range     string  `json:"range"`
+	StartDate *string `json:"start_date"`
+	EndDate   *string `json:"end_date"`
+	ItemID    *int    `json:"item_id"`
+	Query     *string `json:"query"`
+}
+type historyItem struct {
+	ItemID   int    `json:"item_id"`
+	ItemName string `json:"item_name"`
+}
 type historyResponse struct {
-	StartMs        int64               `json:"start_ms"`
+	StartMs        *int64              `json:"start_ms"`
 	EndMs          int64               `json:"end_ms"`
 	Timezone       string              `json:"timezone"`
 	BucketInterval string              `json:"bucket_interval"`
@@ -59,15 +87,21 @@ type historyResponse struct {
 	Direction      string              `json:"direction"`
 	GeneratedAtMs  int64               `json:"generated_at_ms"`
 	SnapshotID     string              `json:"snapshot_id"`
+	Filters        historySelection    `json:"filters"`
 	Summary        historySummary      `json:"summary"`
 	Completeness   historyCompleteness `json:"completeness"`
+	Items          []historyItem       `json:"items"`
 	Buckets        []historyBucket     `json:"buckets"`
 	Flips          []historyFlip       `json:"flips"`
 	NextCursor     *string             `json:"next_cursor"`
 }
+
+// historyCursor carries the first page's read instant so later pages resolve
+// the same relative range instead of one that has moved since.
 type historyCursor struct {
 	Snapshot string `json:"s"`
 	Offset   int    `json:"o"`
+	ReadAtMs int64  `json:"t"`
 }
 
 // firstInstantOfDate finds the actual boundary, including zones that advance
@@ -89,67 +123,222 @@ func firstInstantOfDate(date time.Time, loc *time.Location) int64 {
 	return lo
 }
 
-func historyWindow(now int64, loc *time.Location) (int64, int64, []string) {
-	y, m, d := time.UnixMilli(now).In(loc).Date()
-	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	start := today.AddDate(0, 0, -6)
-	dates := make([]string, 7)
-	for i := range dates {
-		dates[i] = start.AddDate(0, 0, i).Format("2006-01-02")
-	}
-	return firstInstantOfDate(start, loc), firstInstantOfDate(today.AddDate(0, 0, 1), loc), dates
+// civilDate is the Account-local calendar date of ms, as UTC midnight so
+// date arithmetic never meets a daylight-saving transition.
+func civilDate(ms int64, loc *time.Location) time.Time {
+	y, m, d := time.UnixMilli(ms).In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-func makeHistoryCursor(id string, offset int) *string {
-	b, _ := json.Marshal(historyCursor{Snapshot: id, Offset: offset})
+// historyRange resolves a selection at one read instant. A nil start is All.
+func historyRange(sel historySelection, now int64, loc *time.Location) (*int64, int64) {
+	today := civilDate(now, loc)
+	calendar := func(first, last time.Time) (*int64, int64) {
+		start := firstInstantOfDate(first, loc)
+		return &start, firstInstantOfDate(last.AddDate(0, 0, 1), loc)
+	}
+	switch sel.Range {
+	case "24h":
+		start := now - dayMs
+		return &start, now
+	case "30d":
+		return calendar(today.AddDate(0, 0, -29), today)
+	case "custom":
+		first, _ := time.Parse(time.DateOnly, *sel.StartDate)
+		last, _ := time.Parse(time.DateOnly, *sel.EndDate)
+		return calendar(first, last)
+	case "all":
+		return nil, now
+	default:
+		return calendar(today.AddDate(0, 0, -6), today)
+	}
+}
+
+// historyEdges divides [start, end) into chart buckets. Calendar intervals
+// coarsen with the span so a long All-time chart stays near a hundred points
+// while every Flip still lands in exactly one bucket. Without a lower bound
+// the chart opens at the interval containing the first Flip.
+func historyEdges(rangeKey string, start *int64, end int64, first *int64, loc *time.Location) (string, []int64) {
+	if rangeKey == "24h" {
+		edges := []int64{*start}
+		for at := *start; ; {
+			local := time.UnixMilli(at).In(loc)
+			at += int64(time.Hour/time.Millisecond) - int64(local.Minute())*60_000 - int64(local.Second())*1000 - int64(local.Nanosecond()/1e6)
+			if at >= end {
+				break
+			}
+			edges = append(edges, at)
+		}
+		return "hour", append(edges, end)
+	}
+	from := start
+	if from == nil {
+		from = first
+	}
+	if from == nil || *from >= end {
+		return "calendar_day", nil
+	}
+	firstDate, lastDate := civilDate(*from, loc), civilDate(end-1, loc)
+	days := int(lastDate.Sub(firstDate)/(24*time.Hour)) + 1
+	interval, align, next := "calendar_day", func(d time.Time) time.Time { return d }, func(d time.Time) time.Time { return d.AddDate(0, 0, 1) }
+	switch {
+	case days > 3653:
+		interval = "calendar_year"
+		align = func(d time.Time) time.Time { return time.Date(d.Year(), 1, 1, 0, 0, 0, 0, time.UTC) }
+		next = func(d time.Time) time.Time { return d.AddDate(1, 0, 0) }
+	case days > 731:
+		interval = "calendar_month"
+		align = func(d time.Time) time.Time { return time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC) }
+		next = func(d time.Time) time.Time { return d.AddDate(0, 1, 0) }
+	case days > 92:
+		interval = "calendar_week"
+		align = func(d time.Time) time.Time { return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7)) }
+		next = func(d time.Time) time.Time { return d.AddDate(0, 0, 7) }
+	}
+	lo := *from
+	if start == nil {
+		lo = firstInstantOfDate(align(firstDate), loc)
+	}
+	edges := []int64{lo}
+	for d := next(align(firstDate)); ; d = next(d) {
+		at := firstInstantOfDate(d, loc)
+		if at >= end {
+			break
+		}
+		// A skipped civil date has no instants and gets no bucket.
+		if at > edges[len(edges)-1] {
+			edges = append(edges, at)
+		}
+	}
+	return interval, append(edges, end)
+}
+
+func makeHistoryCursor(id string, offset int, readAtMs int64) *string {
+	b, _ := json.Marshal(historyCursor{Snapshot: id, Offset: offset, ReadAtMs: readAtMs})
 	s := base64.RawURLEncoding.EncodeToString(b)
 	return &s
 }
 
-func parseSnapshotCursor(r *http.Request) (historyCursor, bool) {
+var (
+	historyDatePattern   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	historyItemIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	historyRanges        = []string{"24h", "7d", "30d", "all", "custom"}
+)
+
+// parseHistoryRequest returns the selection, the optional cursor, and a
+// non-empty detail when the request breaks the grammar.
+func parseHistoryRequest(r *http.Request) (historySelection, historyCursor, string) {
+	sel := historySelection{Range: "7d"}
 	var cursor historyCursor
 	if requestHasBody(r) {
-		return cursor, false
+		return sel, cursor, "GET /api/history accepts no body."
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) > 1 {
-		return cursor, false
+	if err != nil {
+		return sel, cursor, "The History query could not be parsed."
 	}
 	for name, values := range query {
-		if name != "cursor" || len(values) != 1 {
-			return cursor, false
+		if !slices.Contains([]string{"range", "start_date", "end_date", "item_id", "query", "cursor"}, name) {
+			return sel, cursor, "GET /api/history does not accept " + strconv.Quote(name) + "."
+		}
+		if len(values) != 1 {
+			return sel, cursor, strconv.Quote(name) + " may appear once."
 		}
 	}
-	values, ok := query["cursor"]
-	if !ok {
-		return cursor, true
+	if values, ok := query["range"]; ok {
+		if !slices.Contains(historyRanges, values[0]) {
+			return sel, cursor, "range must be 24h, 7d, 30d, all, or custom."
+		}
+		sel.Range = values[0]
 	}
-	if len(values[0]) > 512 {
-		return cursor, false
+	_, hasStart := query["start_date"]
+	_, hasEnd := query["end_date"]
+	if sel.Range != "custom" && (hasStart || hasEnd) {
+		return sel, cursor, "start_date and end_date apply only to range=custom."
 	}
-	b, err := base64.RawURLEncoding.DecodeString(values[0])
-	if err != nil || json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 {
-		return historyCursor{}, false
+	if sel.Range == "custom" {
+		if !hasStart || !hasEnd {
+			return sel, cursor, "A custom range needs start_date and end_date."
+		}
+		first, okFirst := parseHistoryDate(query.Get("start_date"))
+		last, okLast := parseHistoryDate(query.Get("end_date"))
+		if !okFirst || !okLast {
+			return sel, cursor, "Custom dates must be real YYYY-MM-DD dates from 1970 through 9999."
+		}
+		if last.Before(first) {
+			return sel, cursor, "The custom start date must not be after its end date."
+		}
+		if int(last.Sub(first)/(24*time.Hour))+1 > historyMaxCustomDates {
+			return sel, cursor, "A custom range may include at most 366 dates; use All for longer reviews."
+		}
+		startDate, endDate := query.Get("start_date"), query.Get("end_date")
+		sel.StartDate, sel.EndDate = &startDate, &endDate
 	}
-	return cursor, true
+	if values, ok := query["item_id"]; ok {
+		id, err := strconv.ParseInt(values[0], 10, 32)
+		if !historyItemIDPattern.MatchString(values[0]) || err != nil {
+			return sel, cursor, "item_id must be a positive Grand Exchange item ID."
+		}
+		item := int(id)
+		sel.ItemID = &item
+	}
+	if values, ok := query["query"]; ok {
+		text := strings.TrimSpace(values[0])
+		if !utf8.ValidString(text) || text == "" || utf8.RuneCountInString(text) > historyMaxQueryRunes {
+			return sel, cursor, "query must be 1 to 100 characters after trimming."
+		}
+		sel.Query = &text
+	}
+	if values, ok := query["cursor"]; ok {
+		raw := values[0]
+		b, err := base64.RawURLEncoding.DecodeString(raw)
+		if len(raw) > 512 || err != nil || json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 || cursor.ReadAtMs <= 0 {
+			return sel, historyCursor{}, "cursor must be an unmodified next_cursor."
+		}
+	}
+	return sel, cursor, ""
 }
 
-func snapshotIdentity(owner string, evidence journal.HistoryEvidence, start, end int64) string {
+func parseHistoryDate(raw string) (time.Time, bool) {
+	if !historyDatePattern.MatchString(raw) {
+		return time.Time{}, false
+	}
+	date, err := time.Parse(time.DateOnly, raw)
+	return date, err == nil && date.Year() >= 1970
+}
+
+// matches applies the item selection; query matching is case-insensitive
+// over the item name a Flip was recorded with.
+func (sel historySelection) matches(itemID int, name string) bool {
+	if sel.ItemID != nil && *sel.ItemID != itemID {
+		return false
+	}
+	return sel.Query == nil || strings.Contains(strings.ToLower(name), strings.ToLower(*sel.Query))
+}
+
+func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel historySelection, start *int64, end int64) string {
 	b, _ := json.Marshal(struct {
-		Owner      string
-		Evidence   journal.HistoryEvidence
-		Start, End int64
-	}{owner, evidence, start, end})
+		Owner     string
+		Evidence  journal.HistoryEvidence
+		Selection historySelection
+		Start     *int64
+		End       int64
+	}{owner, evidence, sel, start, end})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
 
-// @Summary      Read one owned seven-day History snapshot
-// @Description  Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No query or body except an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. Sort is completion descending with sell UUID as a stable tie break. The cursor is bound to the Portfolio, timezone, and applied bounds; changed evidence or a changed day returns 409 snapshot_invalidated and the client must start without a cursor. No range, item, outcome, or sort filters are active in this slice. Cache-Control: no-store.
+// @Summary      Read one owned History snapshot
+// @Description  Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. Sort is completion descending with sell UUID as a stable tie break. A cursor keeps its first page's read instant and is bound to the Portfolio, timezone, and selection; changed evidence, timezone, or selection returns 409 snapshot_invalidated and the client must start without a cursor. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
-// @Param        cursor query string false "Opaque cursor from next_cursor"
+// @Param        range query string false "Date range, default 7d" Enums(24h, 7d, 30d, all, custom)
+// @Param        start_date query string false "Inclusive first local date (YYYY-MM-DD), only and required with range=custom"
+// @Param        end_date query string false "Inclusive last local date (YYYY-MM-DD), only and required with range=custom"
+// @Param        item_id query integer false "Exact Grand Exchange item ID"
+// @Param        query query string false "Case-insensitive partial item name, 1-100 characters after trimming"
+// @Param        cursor query string false "Opaque cursor from next_cursor, sent with the same selection"
 // @Success      200 {object} HistoryResponseDoc
 // @Failure      401 {object} errorBody
 // @Failure      403 {object} errorBody
@@ -162,9 +351,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor, ok := parseSnapshotCursor(r)
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/history accepts only one opaque cursor and no body.")
+	sel, cursor, invalid := parseHistoryRequest(r)
+	if invalid != "" {
+		writeError(w, http.StatusUnprocessableEntity, invalid)
 		return
 	}
 	evidence, err := j.HistoryEvidence(r.Context())
@@ -179,8 +368,15 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowMS()
-	start, end, dates := historyWindow(now, loc)
-	id := snapshotIdentity(string(j.UserID()), evidence, start, end)
+	if cursor.Snapshot != "" {
+		if cursor.ReadAtMs > now {
+			writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
+			return
+		}
+		now = cursor.ReadAtMs
+	}
+	start, end := historyRange(sel, now, loc)
+	id := snapshotIdentity(string(j.UserID()), evidence, sel, start, end)
 	if cursor.Snapshot != "" && cursor.Snapshot != id {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 		return
@@ -194,9 +390,6 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	matched := matchHistoryOffers(evidence.Offers, evidence.Overrides, s.taxRules)
 	grouped := map[string]*historyFlip{}
 	for _, lot := range matched.Lots {
-		if !matching.InInterval(lot.SellCompletedAtMs, &start, &end) {
-			continue
-		}
 		flip := grouped[lot.SellUUID]
 		if flip == nil {
 			flip = &historyFlip{SellUUID: lot.SellUUID, ItemID: lot.ItemID, ItemName: lot.ItemName, CompletedAtMs: lot.SellCompletedAtMs, Lots: []matching.MatchedLot{}}
@@ -209,30 +402,50 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		flip.SellRevenueNet += lot.SellRevenueNet()
 		flip.Lots = append(flip.Lots, lot)
 	}
+	// Owned items come from every grouped Flip before any filter, named as
+	// most recently recorded.
+	latest := map[int]*historyFlip{}
 	flips := make([]historyFlip, 0, len(grouped))
 	for _, flip := range grouped {
+		if seen := latest[flip.ItemID]; seen == nil || flip.CompletedAtMs > seen.CompletedAtMs || flip.CompletedAtMs == seen.CompletedAtMs && flip.SellUUID < seen.SellUUID {
+			latest[flip.ItemID] = flip
+		}
+		if !matching.InInterval(flip.CompletedAtMs, start, &end) || !sel.matches(flip.ItemID, flip.ItemName) {
+			continue
+		}
 		flip.SoldQty = soldQty[flip.SellUUID]
 		flip.UnmatchedQty = max(0, flip.SoldQty-flip.MatchedQty)
 		flips = append(flips, *flip)
 	}
-	slices.SortFunc(flips, func(a, b historyFlip) int {
-		if a.CompletedAtMs > b.CompletedAtMs {
-			return -1
+	items := make([]historyItem, 0, len(latest))
+	for id, flip := range latest {
+		items = append(items, historyItem{ItemID: id, ItemName: flip.ItemName})
+	}
+	slices.SortFunc(items, func(a, b historyItem) int {
+		if c := strings.Compare(strings.ToLower(a.ItemName), strings.ToLower(b.ItemName)); c != 0 {
+			return c
 		}
-		if a.CompletedAtMs < b.CompletedAtMs {
-			return 1
-		}
-		if a.SellUUID < b.SellUUID {
-			return -1
-		}
-		if a.SellUUID > b.SellUUID {
-			return 1
-		}
-		return 0
+		return a.ItemID - b.ItemID
 	})
-	response := historyResponse{StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: "calendar_day", Sort: "completed_at", Direction: "desc", GeneratedAtMs: now, SnapshotID: id, Buckets: make([]historyBucket, 0, 8), Flips: []historyFlip{}}
+	slices.SortFunc(flips, func(a, b historyFlip) int {
+		if a.CompletedAtMs != b.CompletedAtMs {
+			if a.CompletedAtMs > b.CompletedAtMs {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.SellUUID, b.SellUUID)
+	})
+	var first *int64
+	if len(flips) > 0 {
+		first = &flips[len(flips)-1].CompletedAtMs
+	}
+	interval, edges := historyEdges(sel.Range, start, end, first, loc)
+	response := historyResponse{StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: "completed_at", Direction: "desc", GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
 	response.Summary.FlipCount = len(flips)
-	profitByDate := map[string]int64{}
+	for i := 0; i+1 < len(edges); i++ {
+		response.Buckets = append(response.Buckets, historyBucket{StartMs: edges[i], EndMs: edges[i+1]})
+	}
 	for _, flip := range flips {
 		if flip.UnmatchedQty > 0 {
 			response.Completeness.PartialFlipCount++
@@ -242,27 +455,29 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		response.Summary.BuyCost += flip.BuyCost
 		response.Summary.Tax += flip.Tax
 		response.Summary.SellRevenueNet += flip.SellRevenueNet
-		profitByDate[time.UnixMilli(flip.CompletedAtMs).In(loc).Format("2006-01-02")] += flip.Profit
+		bucket := sort.Search(len(response.Buckets), func(i int) bool { return response.Buckets[i].EndMs > flip.CompletedAtMs })
+		response.Buckets[bucket].Profit += flip.Profit
 	}
-	response.Buckets = append(response.Buckets, historyBucket{Date: dates[0], CumulativeProfit: 0})
 	var cumulative int64
-	for _, date := range dates {
-		cumulative += profitByDate[date]
-		response.Buckets = append(response.Buckets, historyBucket{Date: date, CumulativeProfit: cumulative})
+	for i := range response.Buckets {
+		cumulative += response.Buckets[i].Profit
+		response.Buckets[i].CumulativeProfit = cumulative
 	}
 	response.Completeness.Status = "complete"
-	for _, u := range matched.UnmatchedBuys {
-		if u.CompletedAtMs == nil {
-			response.Completeness.UnknownTimeCount++
-		} else if matching.InInterval(*u.CompletedAtMs, &start, &end) {
-			response.Completeness.UnmatchedBuyCount++
-		}
-	}
-	for _, u := range matched.UnmatchedSells {
-		if u.CompletedAtMs == nil {
-			response.Completeness.UnknownTimeCount++
-		} else if matching.InInterval(*u.CompletedAtMs, &start, &end) {
-			response.Completeness.UnmatchedSellCount++
+	for _, unmatched := range [][]matching.Unmatched{matched.UnmatchedBuys, matched.UnmatchedSells} {
+		for _, u := range unmatched {
+			if !sel.matches(u.ItemID, u.ItemName) {
+				continue
+			}
+			if u.CompletedAtMs == nil {
+				response.Completeness.UnknownTimeCount++
+			} else if matching.InInterval(*u.CompletedAtMs, start, &end) {
+				if u.IsBuy {
+					response.Completeness.UnmatchedBuyCount++
+				} else {
+					response.Completeness.UnmatchedSellCount++
+				}
+			}
 		}
 	}
 	if response.Completeness.UnmatchedBuyCount+response.Completeness.UnmatchedSellCount+response.Completeness.PartialFlipCount > 0 {
@@ -278,7 +493,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	pageEnd := min(cursor.Offset+historyPageSize, len(flips))
 	response.Flips = flips[cursor.Offset:pageEnd]
 	if pageEnd < len(flips) {
-		response.NextCursor = makeHistoryCursor(id, pageEnd)
+		response.NextCursor = makeHistoryCursor(id, pageEnd, now)
 	}
 	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, response)

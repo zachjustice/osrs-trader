@@ -259,18 +259,44 @@ type HistoryFlipDoc struct {
 	SellRevenueNet int64           `json:"sell_revenue_net" binding:"required"`
 	Lots           []MatchedLotDoc `json:"lots" binding:"required"`
 }
+// HistoryFiltersDoc echoes the selection a History response answers.
+type HistoryFiltersDoc struct {
+	Range     string  `json:"range" binding:"required" enums:"24h,7d,30d,all,custom"`
+	StartDate *string `json:"start_date" binding:"required" extensions:"x-nullable"`
+	EndDate   *string `json:"end_date" binding:"required" extensions:"x-nullable"`
+	ItemID    *int    `json:"item_id" binding:"required" extensions:"x-nullable"`
+	Query     *string `json:"query" binding:"required" extensions:"x-nullable"`
+}
+
+// HistoryItemDoc is one item from the caller's completed Flips.
+type HistoryItemDoc struct {
+	ItemID   int    `json:"item_id" binding:"required"`
+	ItemName string `json:"item_name" binding:"required"`
+}
+
+// HistoryBucketDoc is one half-open chart interval; cumulative_profit runs
+// from zero at the first bucket's start through this bucket's end.
+type HistoryBucketDoc struct {
+	StartMs          int64 `json:"start_ms" binding:"required"`
+	EndMs            int64 `json:"end_ms" binding:"required"`
+	Profit           int64 `json:"profit" binding:"required"`
+	CumulativeProfit int64 `json:"cumulative_profit" binding:"required"`
+}
+
 type HistoryResponseDoc struct {
-	StartMs        int64               `json:"start_ms" binding:"required"`
+	StartMs        *int64              `json:"start_ms" binding:"required" extensions:"x-nullable"`
 	EndMs          int64               `json:"end_ms" binding:"required"`
 	Timezone       string              `json:"timezone" binding:"required"`
-	BucketInterval string              `json:"bucket_interval" binding:"required"`
+	BucketInterval string              `json:"bucket_interval" binding:"required" enums:"hour,calendar_day,calendar_week,calendar_month,calendar_year"`
 	Sort           string              `json:"sort" binding:"required"`
 	Direction      string              `json:"direction" binding:"required"`
 	GeneratedAtMs  int64               `json:"generated_at_ms" binding:"required"`
 	SnapshotID     string              `json:"snapshot_id" binding:"required"`
+	Filters        HistoryFiltersDoc   `json:"filters" binding:"required"`
 	Summary        historySummary      `json:"summary" binding:"required"`
 	Completeness   historyCompleteness `json:"completeness" binding:"required"`
-	Buckets        []historyBucket     `json:"buckets" binding:"required"`
+	Items          []HistoryItemDoc    `json:"items" binding:"required"`
+	Buckets        []HistoryBucketDoc  `json:"buckets" binding:"required"`
 	Flips          []HistoryFlipDoc    `json:"flips" binding:"required"`
 	NextCursor     *string             `json:"next_cursor" binding:"required" extensions:"x-nullable"`
 }

@@ -12,17 +12,19 @@ func TestHistoryWindowFollowsSavedZoneAcrossSkippedMidnight(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2011, 12, 31, 12, 0, 0, 0, loc).UnixMilli()
-	start, end, dates := historyWindow(now, loc)
-	if dates[5] != "2011-12-30" || dates[6] != "2011-12-31" {
-		t.Fatalf("dates = %v", dates)
+	start, end := historyRange(historySelection{Range: "7d"}, now, loc)
+	if got := time.UnixMilli(*start).In(loc).Format(time.RFC3339); got != "2011-12-25T00:00:00-10:00" {
+		t.Fatalf("start = %s", got)
 	}
 	if got := time.UnixMilli(end).In(loc).Format(time.RFC3339); got != "2012-01-01T00:00:00+14:00" {
 		t.Fatalf("end = %s", got)
 	}
-	if start >= end {
-		t.Fatalf("invalid window %d..%d", start, end)
+	// Samoa skipped 2011-12-30, so seven calendar dates hold six buckets.
+	interval, edges := historyEdges("7d", start, end, nil, loc)
+	if interval != "calendar_day" || len(edges) != 7 {
+		t.Fatalf("%s edges = %v", interval, edges)
 	}
-	if skipped := firstInstantOfDate(time.Date(2011, 12, 30, 0, 0, 0, 0, time.UTC), loc); skipped != firstInstantOfDate(time.Date(2011, 12, 31, 0, 0, 0, 0, time.UTC), loc) {
-		t.Fatalf("skipped date has a nonempty interval")
+	if got := time.UnixMilli(edges[5]).In(loc).Format(time.DateOnly); got != "2011-12-31" {
+		t.Fatalf("last bucket opens %s", got)
 	}
 }

@@ -1,8 +1,7 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
-import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
-import { mailedLink } from './qa'
+import { completedOffer, pluginUploads, registerVerified } from './qa'
 
 const password = 'history browser journey password'
 
@@ -12,119 +11,32 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
 }, testInfo) => {
   test.setTimeout(120_000)
   const email = `history-${testInfo.project.name}@example.com`
-  await page.goto('/register')
-  await page.getByLabel('Display name').fill('History Operator')
-  await page.getByLabel('Email address').fill(email)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Create Account' }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Check your email' }),
-  ).toBeVisible()
-  await page.getByRole('link', { name: 'Go to sign in' }).click()
-  await page.getByLabel('Email address').fill(email)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Verify your email' }),
-  ).toBeVisible()
-  await page.goto(await mailedLink(email, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to History' }).click()
-  await expect(
-    page.getByRole('heading', { level: 1, name: 'History' }),
-  ).toBeVisible()
+  await registerVerified(page, email, password)
   await expect(page.getByText('Your first Flip starts here')).toBeVisible()
   await expect(page.getByText(/RuneLite Plugin/)).toBeVisible()
 
   const now = Date.now()
-  const ready = z
-    .object({
-      event: z.literal('ready'),
-      plugin: z.object({
-        authorization_url: z.string(),
-        client_id: z.string(),
-        redirect_uri: z.string(),
-        code_verifier: z.string(),
-      }),
-    })
-    .parse(
-      JSON.parse(
-        (await readFile(process.env.FLIP_QA_EVENTS ?? '', 'utf8')).split(
-          '\n',
-        )[0] ?? '',
-      ),
-    )
-  const authorization = await page.request.get(ready.plugin.authorization_url, {
-    headers: { Accept: 'application/json' },
-  })
-  expect(authorization.status()).toBe(200)
-  const { request_id } = z
-    .object({ request_id: z.string() })
-    .parse(await authorization.json())
-  const csrf = z
-    .object({ csrf_token: z.string() })
-    .parse(await (await page.request.get('/api/auth/csrf')).json())
-  const approved = await page.request.post('/api/auth/authorize/approve', {
-    data: { request_id },
-    headers: { 'X-CSRF-Token': csrf.csrf_token, Referer: page.url() },
-    maxRedirects: 0,
-  })
-  expect(approved.status()).toBe(303)
-  const code = new URL(approved.headers()['location'] ?? '').searchParams.get(
-    'code',
-  )
-  expect(code).toBeTruthy()
-  const exchanged = await request.post('/api/auth/token', {
-    form: {
-      grant_type: 'authorization_code',
-      client_id: ready.plugin.client_id,
-      code: code ?? '',
-      redirect_uri: ready.plugin.redirect_uri,
-      code_verifier: ready.plugin.code_verifier,
-    },
-  })
-  expect(exchanged.status()).toBe(200)
-  const { access_token } = z
-    .object({ access_token: z.string() })
-    .parse(await exchanged.json())
+  const upload = await pluginUploads(page, request)
+  const fire = { id: 1, name: 'Fire rune' }
   const parent = (
     uuid: string,
     buy: boolean,
     price: number,
     qty: number,
     completed: number,
-  ) => ({
-    uuid,
-    origin: 'imported',
-    item_id: 1,
-    item_name: 'Fire rune',
-    is_buy: buy,
-    price,
-    qty_filled: qty,
-    qty_total: qty,
-    slot: null,
-    state: buy ? 'BOUGHT' : 'SOLD',
-    completed_at_ms: completed,
-    posted_at_ms: completed - 60_000,
-  })
-  const upload = await request.post('/api/offers', {
-    headers: { Authorization: `Bearer ${access_token}` },
-    data: {
-      offers: [
-        parent('history-buy', true, 10, 22, now - 8 * 86400000),
-        ...Array.from({ length: 22 }, (_, i) =>
-          parent(
-            'history-sell-' + i,
-            false,
-            i === 0 ? 20 : i === 1 ? 5 : 10,
-            1,
-            now - i * 60_000,
-          ),
-        ),
-      ],
-    },
-  })
-  expect(upload.status(), await upload.text()).toBe(200)
+  ) => completedOffer(uuid, fire, buy, price, qty, completed)
+  await upload([
+    parent('history-buy', true, 10, 22, now - 8 * 86400000),
+    ...Array.from({ length: 22 }, (_, i) =>
+      parent(
+        'history-sell-' + i,
+        false,
+        i === 0 ? 20 : i === 1 ? 5 : 10,
+        1,
+        now - i * 60_000,
+      ),
+    ),
+  ])
   const api = await page.request.get('/api/history')
   expect(api.status()).toBe(200)
   const snapshot = z
@@ -221,16 +133,10 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     })
   await page.getByRole('button', { name: 'Load more Flips' }).click()
   await expect(rows).toHaveCount(23)
-  const changed = await request.post('/api/offers', {
-    headers: { Authorization: `Bearer ${access_token}` },
-    data: {
-      offers: [
-        parent('history-extra-buy', true, 10, 1, now - 120_000),
-        parent('history-extra-sell', false, 13, 1, now - 1),
-      ],
-    },
-  })
-  expect(changed.status(), await changed.text()).toBe(200)
+  await upload([
+    parent('history-extra-buy', true, 10, 1, now - 120_000),
+    parent('history-extra-sell', false, 13, 1, now - 1),
+  ])
   const invalidated = await page.request.get(
     '/api/history?cursor=' + encodeURIComponent(snapshot.next_cursor ?? ''),
   )
@@ -241,16 +147,10 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
   await page.getByRole('button', { name: 'Refresh' }).click()
   await expect(page.getByText('23 completed Flips')).toBeVisible()
   await expect(rows).toHaveCount(21)
-  const changedAgain = await request.post('/api/offers', {
-    headers: { Authorization: `Bearer ${access_token}` },
-    data: {
-      offers: [
-        parent('history-invalidation-buy', true, 10, 1, now - 120_000),
-        parent('history-invalidation-sell', false, 14, 1, now - 2),
-      ],
-    },
-  })
-  expect(changedAgain.status(), await changedAgain.text()).toBe(200)
+  await upload([
+    parent('history-invalidation-buy', true, 10, 1, now - 120_000),
+    parent('history-invalidation-sell', false, 14, 1, now - 2),
+  ])
   await page.getByRole('button', { name: 'Load more Flips' }).click()
   await expect(page.getByText('24 completed Flips')).toBeVisible()
   await expect(rows).toHaveCount(21)

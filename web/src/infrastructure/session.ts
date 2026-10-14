@@ -18,7 +18,7 @@ import {
   linkedDevicesSchema,
   sessionsSchema,
 } from './schemas'
-import type { Preferences, User } from './schemas'
+import type { Preferences, User, historyRanges } from './schemas'
 import {
   clearAuthorizationRequests,
   forgetAuthorization,
@@ -33,6 +33,50 @@ export type SessionSnapshot = {
 }
 export type Credentials = { email: string; password: string }
 export type HistorySnapshot = z.infer<typeof historySchema>
+// One date and item selection; custom dates are inclusive Account-local
+// YYYY-MM-DD values the server resolves in the Account's saved zone.
+export type HistoryFilters = {
+  range: (typeof historyRanges)[number]
+  startDate: string
+  endDate: string
+  itemId: number | null
+  query: string
+}
+function historyPath(filters: HistoryFilters, cursor?: string) {
+  const params = new URLSearchParams({ range: filters.range })
+  if (filters.range === 'custom') {
+    params.set('start_date', filters.startDate)
+    params.set('end_date', filters.endDate)
+  }
+  if (filters.itemId !== null) params.set('item_id', String(filters.itemId))
+  if (filters.query.trim()) params.set('query', filters.query.trim())
+  if (cursor) params.set('cursor', cursor)
+  return '/api/history?' + params.toString()
+}
+function historySelectionKey(filters: HistoryFilters) {
+  const custom = filters.range === 'custom'
+  return [
+    filters.range,
+    custom ? filters.startDate : null,
+    custom ? filters.endDate : null,
+    filters.itemId,
+    filters.query.trim() || null,
+  ] as const
+}
+// A response names the selection it answers; one for any other selection
+// is never shown as if it matched.
+function answersSelection(filters: HistoryFilters, snapshot: HistorySnapshot) {
+  const [range, startDate, endDate, itemId, query] =
+    historySelectionKey(filters)
+  const echoed = snapshot.filters
+  return (
+    echoed.range === range &&
+    echoed.start_date === startDate &&
+    echoed.end_date === endDate &&
+    echoed.item_id === itemId &&
+    echoed.query === query
+  )
+}
 export type Registration = {
   display_name: string
   email: string
@@ -346,34 +390,58 @@ export class Session {
       retry: retryRead,
     })
   }
-  historyOptions() {
+  historyOptions(filters: HistoryFilters, enabled = true) {
     const generation = this.state.generation
     return queryOptions({
-      queryKey: ['personal', generation, 'history', 'seven-day'],
+      enabled,
+      queryKey: [
+        'personal',
+        generation,
+        'history',
+        ...historySelectionKey(filters),
+      ],
       queryFn: ({ signal }) =>
         this.read(
-          '/api/history',
+          historyPath(filters),
           historySchema,
           this.captureGeneration(generation),
           signal,
-        ),
+        ).then((snapshot) => {
+          if (!answersSelection(filters, snapshot))
+            throw new ApiError('malformed')
+          return snapshot
+        }),
       staleTime: 0,
       retry: retryRead,
     })
   }
-  historyPagesOptions(snapshotId: string, firstCursor: string) {
+  historyPagesOptions(
+    filters: HistoryFilters,
+    snapshotId: string,
+    firstCursor: string,
+  ) {
     const generation = this.state.generation
     return infiniteQueryOptions({
-      queryKey: ['personal', generation, 'history', 'pages', snapshotId],
+      queryKey: [
+        'personal',
+        generation,
+        'history',
+        ...historySelectionKey(filters),
+        'pages',
+        snapshotId,
+      ],
       initialPageParam: firstCursor,
       queryFn: ({ pageParam, signal }) =>
         this.read(
-          '/api/history?cursor=' + encodeURIComponent(pageParam),
+          historyPath(filters, pageParam),
           historySchema,
           this.captureGeneration(generation),
           signal,
         ).then((page) => {
-          if (page.snapshot_id !== snapshotId)
+          if (
+            page.snapshot_id !== snapshotId ||
+            !answersSelection(filters, page)
+          )
             throw new ApiError('invalid', 409, 'snapshot_invalidated')
           return page
         }),
@@ -479,6 +547,10 @@ export class Session {
       ['personal', lease.generation, 'preferences'],
       updated,
     )
+    // History resolved in the previous zone answers a different calendar.
+    this.queryClient.removeQueries({
+      queryKey: ['personal', lease.generation, 'history'],
+    })
     return updated
   }
   read<T>(

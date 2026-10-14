@@ -44,6 +44,11 @@ The History journey authorizes a Plugin in its disposable deployment, uploads
 offers through the compiled API, and reads the resulting History through the
 real page at phone, tablet, and desktop widths. It also checks loading, empty,
 stale refresh, pagination, and cursor invalidation after another upload.
+The History filter journey runs the browser in a different timezone from the
+Account's saved zone and checks date presets, custom dates, owned item search,
+Back restoration, and late or failed reads for a changed selection. The History
+isolation journey changes Account once, on the desktop project only, because
+the deployment's registration budget cannot cover two Accounts per viewport.
 
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run

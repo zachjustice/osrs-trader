@@ -1523,18 +1523,55 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No query or body except an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. Sort is completion descending with sell UUID as a stable tie break. The cursor is bound to the Portfolio, timezone, and applied bounds; changed evidence or a changed day returns 409 snapshot_invalidated and the client must start without a cursor. No range, item, outcome, or sort filters are active in this slice. Cache-Control: no-store.",
+                "description": "Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. Sort is completion descending with sell UUID as a stable tie break. A cursor keeps its first page's read instant and is bound to the Portfolio, timezone, and selection; changed evidence, timezone, or selection returns 409 snapshot_invalidated and the client must start without a cursor. Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "flips"
                 ],
-                "summary": "Read one owned seven-day History snapshot",
+                "summary": "Read one owned History snapshot",
                 "parameters": [
                     {
+                        "enum": [
+                            "24h",
+                            "7d",
+                            "30d",
+                            "all",
+                            "custom"
+                        ],
                         "type": "string",
-                        "description": "Opaque cursor from next_cursor",
+                        "description": "Date range, default 7d",
+                        "name": "range",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Inclusive first local date (YYYY-MM-DD), only and required with range=custom",
+                        "name": "start_date",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Inclusive last local date (YYYY-MM-DD), only and required with range=custom",
+                        "name": "end_date",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Exact Grand Exchange item ID",
+                        "name": "item_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Case-insensitive partial item name, 1-100 characters after trimming",
+                        "name": "query",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor, sent with the same selection",
                         "name": "cursor",
                         "in": "query"
                     }
@@ -3165,6 +3202,67 @@ const docTemplate = `{
                 }
             }
         },
+        "web.HistoryBucketDoc": {
+            "type": "object",
+            "required": [
+                "cumulative_profit",
+                "end_ms",
+                "profit",
+                "start_ms"
+            ],
+            "properties": {
+                "cumulative_profit": {
+                    "type": "integer"
+                },
+                "end_ms": {
+                    "type": "integer"
+                },
+                "profit": {
+                    "type": "integer"
+                },
+                "start_ms": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.HistoryFiltersDoc": {
+            "type": "object",
+            "required": [
+                "end_date",
+                "item_id",
+                "query",
+                "range",
+                "start_date"
+            ],
+            "properties": {
+                "end_date": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "item_id": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "query": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "range": {
+                    "type": "string",
+                    "enum": [
+                        "24h",
+                        "7d",
+                        "30d",
+                        "all",
+                        "custom"
+                    ]
+                },
+                "start_date": {
+                    "type": "string",
+                    "x-nullable": true
+                }
+            }
+        },
         "web.HistoryFlipDoc": {
             "type": "object",
             "required": [
@@ -3223,6 +3321,21 @@ const docTemplate = `{
                 }
             }
         },
+        "web.HistoryItemDoc": {
+            "type": "object",
+            "required": [
+                "item_id",
+                "item_name"
+            ],
+            "properties": {
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_name": {
+                    "type": "string"
+                }
+            }
+        },
         "web.HistoryResponseDoc": {
             "type": "object",
             "required": [
@@ -3231,8 +3344,10 @@ const docTemplate = `{
                 "completeness",
                 "direction",
                 "end_ms",
+                "filters",
                 "flips",
                 "generated_at_ms",
+                "items",
                 "next_cursor",
                 "snapshot_id",
                 "sort",
@@ -3242,12 +3357,19 @@ const docTemplate = `{
             ],
             "properties": {
                 "bucket_interval": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "hour",
+                        "calendar_day",
+                        "calendar_week",
+                        "calendar_month",
+                        "calendar_year"
+                    ]
                 },
                 "buckets": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/web.historyBucket"
+                        "$ref": "#/definitions/web.HistoryBucketDoc"
                     }
                 },
                 "completeness": {
@@ -3259,6 +3381,9 @@ const docTemplate = `{
                 "end_ms": {
                     "type": "integer"
                 },
+                "filters": {
+                    "$ref": "#/definitions/web.HistoryFiltersDoc"
+                },
                 "flips": {
                     "type": "array",
                     "items": {
@@ -3267,6 +3392,12 @@ const docTemplate = `{
                 },
                 "generated_at_ms": {
                     "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.HistoryItemDoc"
+                    }
                 },
                 "next_cursor": {
                     "type": "string",
@@ -3279,7 +3410,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "start_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 },
                 "summary": {
                     "$ref": "#/definitions/web.historySummary"
@@ -4383,17 +4515,6 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "detail": {
-                    "type": "string"
-                }
-            }
-        },
-        "web.historyBucket": {
-            "type": "object",
-            "properties": {
-                "cumulative_profit": {
-                    "type": "integer"
-                },
-                "date": {
                     "type": "string"
                 }
             }
