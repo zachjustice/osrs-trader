@@ -2,6 +2,8 @@ package web
 
 import (
 	"cmp"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -233,6 +235,36 @@ func TestHistoryCursorBindsAccountSnapshotAndSort(t *testing.T) {
 		t.Fatal("profit-sorted first page has no cursor")
 	}
 	cursor := "cursor=" + url.QueryEscape(*first.NextCursor)
+	parts := strings.Split(*first.NextCursor, ".")
+	if len(parts) != 2 {
+		t.Fatalf("cursor has %d components, want payload and signature", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued historyCursor
+	if err := json.Unmarshal(payload, &issued); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*historyCursor){
+		"sort":      func(c *historyCursor) { c.Sort = "item_name" },
+		"direction": func(c *historyCursor) { c.Direction = "asc" },
+		"snapshot":  func(c *historyCursor) { c.Snapshot = strings.Repeat("0", len(c.Snapshot)) },
+		"offset":    func(c *historyCursor) { c.Offset += historyPageSize },
+	} {
+		altered := issued
+		change(&altered)
+		b, err := json.Marshal(altered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := base64.RawURLEncoding.EncodeToString(b) + "." + parts[1]
+		status, _, failure := readSortedHistory(t, s, testOwnerID, "sort=profit&direction=desc&cursor="+url.QueryEscape(token))
+		if status != http.StatusUnprocessableEntity || failure.Code != "invalid_fields" {
+			t.Errorf("altered %s cursor = %d %+v, want 422 invalid_fields", name, status, failure)
+		}
+	}
 	for _, view := range []string{"", "sort=profit&direction=asc&", "sort=item_name&direction=desc&"} {
 		status, _, failure := readSortedHistory(t, s, testOwnerID, view+cursor)
 		if status != http.StatusUnprocessableEntity || failure.Code != "cursor_mismatch" {

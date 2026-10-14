@@ -14,10 +14,13 @@ package e2e
 // without a known buy cost.
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -111,6 +114,25 @@ func TestWebHistorySortAndDetail(t *testing.T) {
 	}
 
 	fixtures.record(t, "cursor_mismatch", http.StatusUnprocessableEntity, readRefusal(t, client, proc.BaseURL, "/api/history?sort=profit&direction=asc&cursor="+url.QueryEscape(profitDesc["next_cursor"].(string)), http.StatusUnprocessableEntity, "cursor_mismatch"))
+	parts := strings.Split(profitDesc["next_cursor"].(string), ".")
+	if len(parts) != 2 {
+		t.Fatalf("cursor has %d components, want payload and signature", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var altered map[string]any
+	if err := json.Unmarshal(payload, &altered); err != nil {
+		t.Fatal(err)
+	}
+	altered["o"] = float64(40)
+	payload, err = json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := base64.RawURLEncoding.EncodeToString(payload) + "." + parts[1]
+	historyRefused(t, client, proc.BaseURL, "/api/history?sort=profit&direction=desc&cursor="+url.QueryEscape(tampered), http.StatusUnprocessableEntity, "invalid_fields")
 	late := ny(2026, 3, 12, 11, 0, 0, 0)
 	w.SeedOffers(t, []harness.GEOffer{{Owner: historyUserC, UUID: "c-coal-late", ItemID: 453, ItemName: "Coal", Price: 400, QtyFilled: 1, QtyTotal: 1, State: "SOLD", CompletedAtMs: &late, ImportedAtMs: 1_700_000_100_001}})
 	fixtures.record(t, "snapshot_invalidated", http.StatusConflict, readRefusal(t, client, proc.BaseURL, "/api/history?cursor="+url.QueryEscape(newest["next_cursor"].(string)), http.StatusConflict, "snapshot_invalidated"))

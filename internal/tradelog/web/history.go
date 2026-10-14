@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -126,10 +127,18 @@ func historyWindow(now int64, loc *time.Location) (int64, int64, []string) {
 	return firstInstantOfDate(start, loc), firstInstantOfDate(today.AddDate(0, 0, 1), loc), dates
 }
 
-func makeHistoryCursor(id, sort, direction string, offset int) *string {
+func (s *Server) makeHistoryCursor(id, sort, direction string, offset int) *string {
 	b, _ := json.Marshal(historyCursor{Snapshot: id, Sort: sort, Direction: direction, Offset: offset})
-	s := base64.RawURLEncoding.EncodeToString(b)
-	return &s
+	sig := s.historyCursorMAC(b)
+	token := base64.RawURLEncoding.EncodeToString(b) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return &token
+}
+
+func (s *Server) historyCursorMAC(payload []byte) []byte {
+	mac := hmac.New(sha256.New, s.security.CSRFKey)
+	mac.Write([]byte("history-cursor:v1:"))
+	mac.Write(payload)
+	return mac.Sum(nil)
 }
 
 type historyRequest struct {
@@ -139,7 +148,7 @@ type historyRequest struct {
 
 // parseHistoryRequest reads the order and an optional cursor. sort and
 // direction arrive together or not at all; the default is newest first.
-func parseHistoryRequest(r *http.Request) (historyRequest, bool) {
+func (s *Server) parseHistoryRequest(r *http.Request) (historyRequest, bool) {
 	request := historyRequest{Sort: "completed_at", Direction: "desc"}
 	if requestHasBody(r) {
 		return request, false
@@ -171,9 +180,20 @@ func parseHistoryRequest(r *http.Request) (historyRequest, bool) {
 	if len(values[0]) > 512 {
 		return request, false
 	}
+	parts := strings.Split(values[0], ".")
+	if len(parts) != 2 {
+		return request, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return request, false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(sig, s.historyCursorMAC(b)) {
+		return request, false
+	}
 	var cursor historyCursor
-	b, err := base64.RawURLEncoding.DecodeString(values[0])
-	if err != nil || json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 {
+	if json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 {
 		return request, false
 	}
 	request.Cursor = &cursor
@@ -191,7 +211,7 @@ func snapshotIdentity(owner string, evidence journal.HistoryEvidence, start, end
 }
 
 // @Summary      Read one owned seven-day History snapshot
-// @Description  Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No body; the query accepts only sort with direction and an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The cursor is bound to the Account's Portfolio, timezone, applied bounds, sort, and direction: changed evidence or a changed day returns 409 snapshot_invalidated, and a cursor sent with another sort or direction returns 422 cursor_mismatch; either way the client must start without a cursor. No range, item, or outcome filters are active in this slice. Cache-Control: no-store.
+// @Description  Verified Browser. One response contains exact profit, grouped completed sells, and cumulative local-calendar-day buckets from one owned Portfolio read. No body; the query accepts only sort with direction and an opaque cursor. The Account's saved IANA timezone sets half-open [start_ms, end_ms) for today and the six prior calendar dates. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor is bound to the Account's Portfolio, timezone, applied bounds, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence or a changed day returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. No range, item, or outcome filters are active in this slice. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
@@ -210,7 +230,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	request, ok := parseHistoryRequest(r)
+	request, ok := s.parseHistoryRequest(r)
 	if !ok {
 		writeError(w, http.StatusUnprocessableEntity, "GET /api/history accepts only sort with direction and one opaque cursor, and no body.")
 		return
@@ -320,7 +340,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	pageEnd := min(offset+historyPageSize, len(flips))
 	response.Flips = flips[offset:pageEnd]
 	if pageEnd < len(flips) {
-		response.NextCursor = makeHistoryCursor(id, request.Sort, request.Direction, pageEnd)
+		response.NextCursor = s.makeHistoryCursor(id, request.Sort, request.Direction, pageEnd)
 	}
 	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, response)

@@ -359,7 +359,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     ['Received after tax', '882 gp'],
     ['Buy price / item', '≈133.33 gp'],
     ['Sell price / item', '300 gp'],
-    ['Time held', '2 days; unknown for 2 of 3 items'],
+    ['Time held', '1 day 23 hours to 2 days 23 hours'],
     ['Profit after tax', '+482 gp'],
   ] as const)
     await expect(

@@ -88,6 +88,7 @@ export const historySchema = z.object({
           sell_revenue_net: z.number().int().safe(),
           profit: z.number().int().safe(),
           buy_completed_at_ms: z.number().int().safe().nullable(),
+          sell_completed_at_ms: z.number().int().safe(),
           buy_posted_at_ms: z.number().int().safe().nullable(),
           standing_ms: z.number().int().safe().nullable(),
         }),

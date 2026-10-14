@@ -6,12 +6,14 @@ import { z } from 'zod'
 import { History } from './History'
 import { createSession } from '../../infrastructure/session'
 import type { Session } from '../../infrastructure/session'
+import { historySchema } from '../../infrastructure/schemas'
 import {
   getFixture,
   historySnapshotFixtures,
   response,
   sessionFixtures,
 } from '../../../tests/fixtures'
+import type { Fixture } from '../../../tests/fixtures'
 
 const base = '/api/history?sort='
 function cursorOf(name: string) {
@@ -31,7 +33,11 @@ const routes: Record<string, string> = {
   [base + 'item_name&direction=asc']: 'history_item_name_asc',
 }
 
-function setup(overrides: Record<string, string> = {}) {
+function setup(
+  overrides: Record<string, string> = {},
+  changeFixture: (name: string, fixture: Fixture) => Fixture = (_, fixture) =>
+    fixture,
+) {
   const fixtures = { ...routes, ...overrides }
   const fetcher = vi.fn<typeof fetch>((input) => {
     const path = typeof input === 'string' ? input : ''
@@ -39,7 +45,9 @@ function setup(overrides: Record<string, string> = {}) {
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     const name = fixtures[path]
     if (!name) throw new Error('Unexpected request ' + path)
-    return Promise.resolve(response(getFixture(historySnapshotFixtures, name)))
+    return Promise.resolve(
+      response(changeFixture(name, getFixture(historySnapshotFixtures, name))),
+    )
   })
   const session = createSession({ fetcher })
   return { session, fetcher, fixtures }
@@ -163,7 +171,7 @@ it('expands one Flip at a time with exact partial and unknown-time evidence', as
     'Received after tax': '882 gp',
     'Buy price / item': '133 gp',
     'Sell price / item': '300 gp',
-    'Time held': '7 days; unknown for 2 of 3 items',
+    'Time held': '6 days 23 hours to 7 days 23 hours',
     'Profit after tax': '+483 gp',
   })
   const lots = within(detail).getByRole('list', { name: '2 Matched lots' })
@@ -181,7 +189,26 @@ it('expands one Flip at a time with exact partial and unknown-time evidence', as
   expect(coal.getAttribute('aria-expanded')).toBe('true')
   expect(screen.queryByText(/Buy costs are known/)).toBeNull()
   expect(screen.getByText('Time held').nextElementSibling?.textContent).toBe(
-    '10 days',
+    '9 days 23 hours',
+  )
+})
+
+it('reports unknown holding time for missing or reversed buy completion', async () => {
+  const { session } = setup({}, (name, fixture) => {
+    if (name !== 'history') return fixture
+    const snapshot = historySchema.parse(fixture.body)
+    const vial = snapshot.flips[0]
+    const first = vial?.lots[0]
+    const second = vial?.lots[1]
+    if (!vial || !first || !second) throw new Error('Expected Vial lots')
+    first.buy_completed_at_ms = null
+    second.buy_completed_at_ms = vial.completed_at_ms + 1
+    return { ...fixture, body: snapshot }
+  })
+  const { user } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Details for Vial/ }))
+  expect(screen.getByText('Time held').nextElementSibling?.textContent).toBe(
+    'Unknown — holding time unavailable',
   )
 })
 

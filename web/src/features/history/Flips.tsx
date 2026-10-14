@@ -33,12 +33,18 @@ const items = (quantity: number) =>
   `${amount(quantity)} ${quantity === 1 ? 'item' : 'items'}`
 
 function held(lots: Lot[], matched: number) {
-  const known = lots.flatMap((lot) =>
-    lot.standing_ms === null ? [] : [lot.standing_ms],
-  )
-  if (!known.length) return 'Unknown — buy time unavailable'
+  const holdingMs = (lot: Lot) =>
+    lot.buy_completed_at_ms === null ||
+    lot.sell_completed_at_ms < lot.buy_completed_at_ms
+      ? null
+      : lot.sell_completed_at_ms - lot.buy_completed_at_ms
+  const known = lots.flatMap((lot) => {
+    const ms = holdingMs(lot)
+    return ms === null ? [] : [ms]
+  })
+  if (!known.length) return 'Unknown — holding time unavailable'
   const unknown = lots.reduce(
-    (sum, lot) => sum + (lot.standing_ms === null ? lot.qty : 0),
+    (sum, lot) => sum + (holdingMs(lot) === null ? lot.qty : 0),
     0,
   )
   const low = Math.min(...known)
