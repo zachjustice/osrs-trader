@@ -1,6 +1,10 @@
 import { useId } from 'react'
+import type { PointerEvent } from 'react'
 import type { HistorySnapshot } from '../../infrastructure/session'
 import { bucketLabel, intervalName, signed } from './format'
+
+const plotLeft = 46
+const plotRight = 774
 
 export function ProfitChart({
   snapshot,
@@ -27,7 +31,8 @@ export function ProfitChart({
   const low = Math.min(0, ...values)
   const high = Math.max(1, ...values)
   const spread = Math.max(1, high - low)
-  const x = (i: number) => 46 + i * (728 / Math.max(1, points.length - 1))
+  const x = (i: number) =>
+    plotLeft + i * ((plotRight - plotLeft) / Math.max(1, points.length - 1))
   const y = (v: number) => 248 - ((v - low) / spread) * 206
   const path = points
     .map((p, i) => `${i ? 'L' : 'M'} ${x(i)} ${y(p.cumulative)}`)
@@ -39,13 +44,24 @@ export function ProfitChart({
         ...(snapshot.bucket_interval === 'hour' ? { timeStyle: 'short' } : {}),
       }).format(snapshot.buckets[0].start_ms)
     : ''
-  const selectPointer = (clientX: number, left: number, width: number) => {
+  const selectPointer = (event: PointerEvent<SVGSVGElement>) => {
+    const svg = event.currentTarget
+    const rectangle = svg.getBoundingClientRect()
+    if (!rectangle.width) return
+    const viewBox = svg.viewBox.baseVal
+    const pointerX =
+      viewBox.x +
+      ((event.clientX - rectangle.left) / rectangle.width) * viewBox.width
+    const horizontal = Math.max(plotLeft, Math.min(plotRight, pointerX))
     onSelect(
       Math.max(
         0,
         Math.min(
           points.length - 1,
-          Math.round(((clientX - left) / width) * (points.length - 1)),
+          Math.round(
+            ((horizontal - plotLeft) / (plotRight - plotLeft)) *
+              (points.length - 1),
+          ),
         ),
       ),
     )
@@ -104,17 +120,26 @@ export function ProfitChart({
           )
         }}
         onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId)
-          const rect = event.currentTarget.getBoundingClientRect()
-          selectPointer(event.clientX, rect.left, rect.width)
+          if (event.pointerType === 'touch')
+            event.currentTarget.setPointerCapture(event.pointerId)
+          selectPointer(event)
         }}
         onPointerMove={(event) => {
-          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-          const rect = event.currentTarget.getBoundingClientRect()
-          selectPointer(event.clientX, rect.left, rect.width)
+          if (
+            event.pointerType === 'touch' &&
+            !event.currentTarget.hasPointerCapture(event.pointerId)
+          )
+            return
+          selectPointer(event)
         }}
       >
-        <line x1="46" x2="774" y1={y(0)} y2={y(0)} stroke="var(--color-line)" />
+        <line
+          x1={plotLeft}
+          x2={plotRight}
+          y1={y(0)}
+          y2={y(0)}
+          stroke="var(--color-line)"
+        />
         <path
           d={path}
           fill="none"
@@ -136,11 +161,11 @@ export function ProfitChart({
           r="6"
           fill="var(--color-gold)"
         />
-        <text x="46" y="280" fill="var(--color-muted)" fontSize="14">
+        <text x={plotLeft} y="280" fill="var(--color-muted)" fontSize="14">
           {opened}
         </text>
         <text
-          x="774"
+          x={plotRight}
           y="280"
           textAnchor="end"
           fill="var(--color-muted)"

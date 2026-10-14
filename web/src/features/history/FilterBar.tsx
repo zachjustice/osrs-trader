@@ -38,6 +38,10 @@ export function FilterBar({
   const id = useId()
   const problem = customProblem(filters)
   const term = search.trim()
+  const searchProblem =
+    Array.from(term).length > 100
+      ? 'Enter 100 or fewer characters for an item name.'
+      : undefined
   const matches = term
     ? (snapshot?.items ?? []).filter((item) =>
         item.item_name.toLowerCase().includes(term.toLowerCase()),
@@ -113,6 +117,7 @@ export function FilterBar({
           className="history-search"
           onSubmit={(event) => {
             event.preventDefault()
+            if (searchProblem) return
             onFilters({ ...filters, itemId: null, query: term }, '')
           }}
         >
@@ -124,7 +129,12 @@ export function FilterBar({
               value={search}
               autoComplete="off"
               placeholder="Item name"
-              aria-describedby={id + '-search-help'}
+              aria-invalid={!!searchProblem}
+              aria-describedby={
+                id +
+                '-search-help' +
+                (searchProblem ? ' ' + id + '-search-error' : '')
+              }
               onChange={(event) => {
                 onSearch(event.target.value)
               }}
@@ -145,6 +155,11 @@ export function FilterBar({
                 ? `${matches.length} of your items ${matches.length === 1 ? 'matches' : 'match'}. Choose one, or search for every name containing “${term}”.`
                 : `None of your Flip items contain “${term}”.`}
         </p>
+        {searchProblem && (
+          <p id={id + '-search-error'} className="field-error">
+            {searchProblem}
+          </p>
+        )}
         {matches.length > 0 && (
           <ul aria-label="Matching items">
             {matches.slice(0, suggestionLimit).map((item) => (

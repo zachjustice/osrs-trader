@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { z } from 'zod'
 import { completedOffer, pluginUploads, registerVerified } from './qa'
+import { chartPoint } from './chart-point'
 
 // The browser runs in Honolulu while the Account saves Kolkata, so every
 // calendar boundary on the page must be Kolkata's: local midnight there is
@@ -141,6 +142,18 @@ test('History filters dates in the Account calendar and searches only owned item
   await expect(
     page.getByRole('table', { name: /exact values by week/ }),
   ).toContainText('+202 gp')
+  await slider.scrollIntoViewIfNeeded()
+  const maximum = Number(await slider.getAttribute('aria-valuemax'))
+  const points: Array<[number, number]> = [
+    [46, 0],
+    [410, Math.round(maximum / 2)],
+    [774, maximum],
+  ]
+  for (const [x, expected] of points) {
+    const point = await chartPoint(page, '.history-chart', x, 140)
+    await page.mouse.move(point.x, point.y)
+    await expect(slider).toHaveAttribute('aria-valuenow', String(expected))
+  }
 
   // Partial, case-insensitive names over owned items; a typed search is
   // applied on submit and a suggestion selects by item identity.

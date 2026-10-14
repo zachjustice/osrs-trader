@@ -259,6 +259,7 @@ type HistoryFlipDoc struct {
 	SellRevenueNet int64           `json:"sell_revenue_net" binding:"required"`
 	Lots           []MatchedLotDoc `json:"lots" binding:"required"`
 }
+
 // HistoryFiltersDoc echoes the selection a History response answers.
 type HistoryFiltersDoc struct {
 	Range     string  `json:"range" binding:"required" enums:"24h,7d,30d,all,custom"`

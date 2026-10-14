@@ -13,3 +13,28 @@ export async function plottedPoint(page: Page, x: number, y: number) {
     { x, y },
   )
 }
+
+export async function chartPoint(
+  page: Page,
+  selector: string,
+  x: number,
+  y: number,
+) {
+  return page.locator(selector).evaluate(
+    (svg, point) => {
+      if (!(svg instanceof SVGSVGElement))
+        throw new Error('chart is not an SVG element')
+      const rectangle = svg.getBoundingClientRect()
+      const viewBox = svg.viewBox.baseVal
+      return {
+        x:
+          rectangle.left +
+          ((point.x - viewBox.x) / viewBox.width) * rectangle.width,
+        y:
+          rectangle.top +
+          ((point.y - viewBox.y) / viewBox.height) * rectangle.height,
+      }
+    },
+    { x, y },
+  )
+}
