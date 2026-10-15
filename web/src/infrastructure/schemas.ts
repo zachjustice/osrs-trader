@@ -39,15 +39,29 @@ export const preferencesSchema = z.object({
   available_horizons: z.array(z.number().int()),
 })
 export type Preferences = z.infer<typeof preferencesSchema>
+export const historyRanges = ['24h', '7d', '30d', 'all', 'custom'] as const
 export const historySchema = z.object({
-  start_ms: z.number().int().safe(),
+  start_ms: z.number().int().safe().nullable(),
   end_ms: z.number().int().safe(),
   timezone: z.string().min(1),
-  bucket_interval: z.literal('calendar_day'),
+  bucket_interval: z.enum([
+    'hour',
+    'calendar_day',
+    'calendar_week',
+    'calendar_month',
+    'calendar_year',
+  ]),
   sort: z.enum(['completed_at', 'item_name', 'matched_qty', 'profit']),
   direction: z.enum(['asc', 'desc']),
   generated_at_ms: z.number().int().safe(),
   snapshot_id: z.string().min(1),
+  filters: z.object({
+    range: z.enum(historyRanges),
+    start_date: z.string().nullable(),
+    end_date: z.string().nullable(),
+    item_id: z.number().int().positive().nullable(),
+    query: z.string().nullable(),
+  }),
   summary: z.object({
     profit: z.number().int().safe(),
     flip_count: z.number().int(),
@@ -63,8 +77,16 @@ export const historySchema = z.object({
     unknown_time_count: z.number().int(),
     partial_flip_count: z.number().int(),
   }),
+  items: z.array(
+    z.object({ item_id: z.number().int().positive(), item_name: z.string() }),
+  ),
   buckets: z.array(
-    z.object({ date: z.string(), cumulative_profit: z.number().int().safe() }),
+    z.object({
+      start_ms: z.number().int().safe(),
+      end_ms: z.number().int().safe(),
+      profit: z.number().int().safe(),
+      cumulative_profit: z.number().int().safe(),
+    }),
   ),
   flips: z.array(
     z.object({

@@ -149,7 +149,81 @@
     @apply text-ink border-gold;
   }
   .history-range {
-    @apply text-muted text-sm my-5;
+    @apply text-muted text-sm m-0;
+  }
+  .history-filters {
+    @apply grid gap-3 mt-6 mb-5;
+  }
+  .history-filter-row {
+    @apply flex flex-wrap items-end justify-between gap-3;
+  }
+  .history-ranges {
+    @apply flex flex-wrap rounded-control border border-line p-1 gap-1 max-md:w-full;
+  }
+  .history-ranges button {
+    @apply min-h-touch px-3 rounded-control text-sm text-muted whitespace-nowrap flex-auto max-md:px-1;
+  }
+  .history-ranges button[aria-pressed='true'] {
+    @apply bg-gold text-on-accent font-semibold;
+  }
+  .history-search {
+    @apply grid gap-1 text-sm max-md:w-full min-w-0;
+  }
+  .history-search-field {
+    @apply flex gap-2;
+  }
+  .history-search input,
+  .history-custom-dates input {
+    @apply min-h-touch min-w-0 rounded-control border border-control bg-canvas px-3 text-ink;
+  }
+  .history-search input {
+    @apply flex-1 md:w-56;
+  }
+  .history-suggestions {
+    @apply text-sm text-muted;
+  }
+  .history-suggestions p {
+    @apply m-0;
+  }
+  .history-suggestions ul,
+  .history-active ul {
+    @apply flex flex-wrap gap-2 list-none p-0 m-0 mt-2;
+  }
+  .history-suggestions button {
+    @apply min-h-touch rounded-control border border-line px-3 text-ink;
+  }
+  .history-custom-dates {
+    @apply flex flex-wrap items-end gap-4 text-sm;
+  }
+  .history-custom-dates label {
+    @apply grid gap-1 max-sm:flex-1;
+  }
+  .history-custom-dates .field-error {
+    @apply w-full m-0;
+  }
+  .history-applied {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+  .history-active {
+    @apply flex flex-wrap items-center gap-2 text-sm;
+  }
+  .history-active > span {
+    @apply text-muted;
+  }
+  .history-active ul {
+    @apply mt-0;
+  }
+  .history-active li {
+    @apply flex items-center gap-1 rounded-control border border-line pl-3 text-ink;
+  }
+  .history-active li button {
+    @apply min-h-touch min-w-touch text-muted;
+  }
+  .history-clear {
+    @apply min-h-touch text-gold underline underline-offset-4;
+  }
+  .history-empty > div {
+    @apply mt-2;
   }
   .history-overview {
     @apply grid gap-5;

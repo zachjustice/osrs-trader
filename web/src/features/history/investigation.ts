@@ -1,7 +1,9 @@
 import type {
   AccountSession,
+  HistoryFilters,
   HistorySnapshot,
 } from '../../infrastructure/session'
+import { defaultFilters } from './format'
 
 export type HistorySort = HistorySnapshot['sort']
 export type HistoryDirection = HistorySnapshot['direction']
@@ -11,6 +13,8 @@ export type Investigation = {
   sort: HistorySort
   direction: HistoryDirection
   expanded: string | null
+  filters: HistoryFilters
+  search: string
 }
 const initial: Investigation = {
   tab: 'overview',
@@ -18,6 +22,8 @@ const initial: Investigation = {
   sort: 'completed_at',
   direction: 'desc',
   expanded: null,
+  filters: defaultFilters,
+  search: '',
 }
 
 // One Account generation's History investigation survives navigation and

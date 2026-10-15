@@ -66,7 +66,7 @@ func TestWebHistorySnapshotSevenDays(t *testing.T) {
 		t.Fatalf("A summary = %v", summary)
 	}
 	buckets := got["buckets"].([]any)
-	if len(buckets) != 8 || buckets[0].(map[string]any)["cumulative_profit"] != float64(0) || buckets[len(buckets)-1].(map[string]any)["cumulative_profit"] != summary["profit"] {
+	if len(buckets) != 7 || got["bucket_interval"] != "calendar_day" || buckets[len(buckets)-1].(map[string]any)["cumulative_profit"] != summary["profit"] {
 		t.Fatalf("A buckets = %v", buckets)
 	}
 	rows := got["flips"].([]any)

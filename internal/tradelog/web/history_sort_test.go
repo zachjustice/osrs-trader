@@ -217,7 +217,7 @@ func TestHistorySortGrammarFollowsAuthentication(t *testing.T) {
 	for _, query := range []string{
 		"sort=profit", "direction=asc", "sort=Profit&direction=asc", "sort=profit&direction=up",
 		"sort=profit&sort=profit&direction=asc", "sort=sell_uuid&direction=asc", "sort=&direction=",
-		"sort=profit&direction=asc&owner=x", "start_ms=1&end_ms=2", "item_id=1", "query=rune",
+		"sort=profit&direction=asc&owner=x", "start_ms=1&end_ms=2",
 	} {
 		status, _, failure := readSortedHistory(t, s, testOwnerID, query)
 		if status != http.StatusUnprocessableEntity || failure.Code != "invalid_fields" {

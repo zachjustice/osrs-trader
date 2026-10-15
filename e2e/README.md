@@ -46,6 +46,11 @@ real page at phone, tablet, and desktop widths. It checks loading, empty and
 stale refresh states, full-set sorting with accessible desktop and phone
 controls, pagination and upload invalidation, exact partial Flip details,
 Back restoration, and clearing after sign-out and Account change.
+The History filter journey runs the browser in a different timezone from the
+Account's saved zone and checks date presets, custom dates, owned item search,
+Back restoration, and late or failed reads for a changed selection. The History
+isolation journey changes Account once, on the desktop project only, since one
+Account change covers that contract.
 
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run

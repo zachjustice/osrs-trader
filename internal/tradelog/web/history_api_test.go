@@ -606,6 +606,11 @@ func TestHistoryDocsMirrorTheServedShapes(t *testing.T) {
 		{"Timeseries", matching.Timeseries{}, TimeseriesDoc{}},
 		{"TopItem", matching.TopItem{}, TopItemDoc{}},
 		{"TopItems", topItemsResponse{}, TopItemsDoc{}},
+		{"History", historyResponse{}, HistoryResponseDoc{}},
+		{"HistoryFilters", historySelection{}, HistoryFiltersDoc{}},
+		{"HistoryItem", historyItem{}, HistoryItemDoc{}},
+		{"HistoryBucket", historyBucket{}, HistoryBucketDoc{}},
+		{"HistoryFlip", historyFlip{}, HistoryFlipDoc{}},
 	} {
 		if served, documented := jsonTags(pair.served), jsonTags(pair.document); !slices.Equal(served, documented) {
 			t.Errorf("%s doc fields = %v, served %v", pair.name, documented, served)

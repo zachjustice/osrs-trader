@@ -72,9 +72,12 @@ const architecture = {
         (node.type === 'ExportAllDeclaration' ||
           node.specifiers?.some(
             (specifier) =>
-              !['AccountSession', 'Credentials', 'HistorySnapshot'].includes(
-                sourceName(specifier),
-              ),
+              ![
+                'AccountSession',
+                'Credentials',
+                'HistoryFilters',
+                'HistorySnapshot',
+              ].includes(sourceName(specifier)),
           ))
       )
         report(

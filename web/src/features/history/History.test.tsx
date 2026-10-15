@@ -15,7 +15,7 @@ import {
 } from '../../../tests/fixtures'
 import type { Fixture } from '../../../tests/fixtures'
 
-const base = '/api/history?sort='
+const base = '/api/history?range=7d&sort='
 function cursorOf(name: string) {
   return z
     .object({ next_cursor: z.string() })

@@ -13,35 +13,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -53,6 +63,13 @@
       },
       "direction": "desc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 399,
@@ -713,8 +730,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
-      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ.0cOw49QTuxjoBptW2_3Lmm4xpfgs27IFtFiNIqFf_8g",
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
+      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.h6BeGTdB_2oqIx0Jt5ZxNUvBtEg5jA4k_5DhqhxiNRI",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -735,35 +762,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 1071,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 775,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -775,6 +812,13 @@
       },
       "direction": "desc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 100,
@@ -1435,8 +1479,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
-      "next_cursor": "eyJzIjoiZDg4MzA5N2E1Mjk3YWEzODUzMmQ0NzdlZjY2NDMyYmVhMGIzYWNhZGRiNGU4ZjY4YWJmMzkxZmJjYjMzODZkYSIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ.UWjpqDcue_btNHHu9EdYLZyzV1tRLzVabEXbKqi-00k",
-      "snapshot_id": "d883097a5297aa38532d477ef66432bea0b3acaddb4e8f68abf391fbcb3386da",
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
+      "next_cursor": "eyJzIjoiNWJiMGQ4ZGY4OGQ0OGZmN2RjNjE2ZjJmZDRjMGY4MmFmNmRhZTBmOGEyYTUyZmYyMTViNmRhMzcxZWI0MTM0OCIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.14N6ePHPMilUUnh-fycINLLtUMdXkIk1uzm1oWWDmhs",
+      "snapshot_id": "5bb0d8df88d48ff7dc616f2fd4c0f82af6dae0f8a2a52ff215b6da371eb41348",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -1457,35 +1511,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -1497,6 +1561,13 @@
       },
       "direction": "asc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 300,
@@ -2140,8 +2211,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
-      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJpdGVtX25hbWUiLCJkIjoiYXNjIiwibyI6MjB9.rXETH1MI-e-8xXkSc3F6hg2Pc9_8RLZZrQJm4GNaJNc",
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
+      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJpdGVtX25hbWUiLCJkIjoiYXNjIiwibyI6MjAsInQiOjE3NzMzMzEyMDAwMDB9.L8WV5UxyAu6RUw3yHFXYB0kbsXrPqU2-0dP7dENnpd8",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "item_name",
       "start_ms": 1772773200000,
       "summary": {
@@ -2162,35 +2243,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -2202,6 +2293,13 @@
       },
       "direction": "desc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 300,
@@ -2269,8 +2367,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
       "next_cursor": null,
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -2291,35 +2399,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -2331,6 +2449,13 @@
       },
       "direction": "asc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 300,
@@ -2974,8 +3099,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
-      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJwcm9maXQiLCJkIjoiYXNjIiwibyI6MjB9.UlC_zPqM7mgtRGrli1E9lJLxNfDnH8tfzyMn3_MzI50",
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
+      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJwcm9maXQiLCJkIjoiYXNjIiwibyI6MjAsInQiOjE3NzMzMzEyMDAwMDB9.DPi9ufRlzfogljA5nFjOnzQr3ZS-JT2Xj4k1mbbZrEY",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {
@@ -2996,35 +3131,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -3036,6 +3181,13 @@
       },
       "direction": "desc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 399,
@@ -3696,8 +3848,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
-      "next_cursor": "eyJzIjoiNzRhZTBmZTM5MDlkNWZjNTYzYzU3ZDZkNjU3MmRlYWY2ZmM1NWY1ZTdhNDlmNGQ4ZDg5NGVkNDNlMjZmOGViNyIsImsiOiJwcm9maXQiLCJkIjoiZGVzYyIsIm8iOjIwfQ.sRas6DvAeRXLX99ZMSZHiGl5WCMnUW_EFoU27z2_5_Y",
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
+      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJwcm9maXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.IfciUY7dZ9WqJ97p9rgGNPOBsf0CNvGzufaebeIALjg",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {
@@ -3718,35 +3880,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772859600000,
+          "profit": 0,
+          "start_ms": 1772773200000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-06"
+          "end_ms": 1772946000000,
+          "profit": 0,
+          "start_ms": 1772859600000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-07"
+          "end_ms": 1773028800000,
+          "profit": 0,
+          "start_ms": 1772946000000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-08"
+          "end_ms": 1773115200000,
+          "profit": 0,
+          "start_ms": 1773028800000
         },
         {
           "cumulative_profit": 0,
-          "date": "2026-03-09"
-        },
-        {
-          "cumulative_profit": 0,
-          "date": "2026-03-10"
+          "end_ms": 1773201600000,
+          "profit": 0,
+          "start_ms": 1773115200000
         },
         {
           "cumulative_profit": 296,
-          "date": "2026-03-11"
+          "end_ms": 1773288000000,
+          "profit": 296,
+          "start_ms": 1773201600000
         },
         {
           "cumulative_profit": 779,
-          "date": "2026-03-12"
+          "end_ms": 1773374400000,
+          "profit": 483,
+          "start_ms": 1773288000000
         }
       ],
       "completeness": {
@@ -3758,6 +3930,13 @@
       },
       "direction": "desc",
       "end_ms": 1773374400000,
+      "filters": {
+        "end_date": null,
+        "item_id": null,
+        "query": null,
+        "range": "7d",
+        "start_date": null
+      },
       "flips": [
         {
           "buy_cost": 300,
@@ -3825,8 +4004,18 @@
         }
       ],
       "generated_at_ms": 1773331200000,
+      "items": [
+        {
+          "item_id": 453,
+          "item_name": "Coal"
+        },
+        {
+          "item_id": 229,
+          "item_name": "Vial"
+        }
+      ],
       "next_cursor": null,
-      "snapshot_id": "74ae0fe3909d5fc563c57d6d6572deaf6fc55f5e7a49f4d8d894ed43e26f8eb7",
+      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {
