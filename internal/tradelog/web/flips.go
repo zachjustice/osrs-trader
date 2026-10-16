@@ -149,12 +149,12 @@ func parseHistoryQuery(r *http.Request, route string, params historyParams) (his
 // not_flip and force_flip reach matching.MatchOffers identically for all
 // three reads, so the log, the graph and the ranking always agree under an
 // operator's overrides.
-func (s *Server) matchOwnedHistory(j *journal.UserJournal) (matching.MatchResult, error) {
-	rows, err := j.Portfolio().Offers().AllOffers()
+func (s *Server) matchOwnedHistory(pf *journal.Portfolio) (matching.MatchResult, error) {
+	rows, err := pf.Offers().AllOffers()
 	if err != nil {
 		return matching.MatchResult{}, err
 	}
-	overrideMap, err := j.Portfolio().Overrides().AllOverrides()
+	overrideMap, err := pf.Overrides().AllOverrides()
 	if err != nil {
 		return matching.MatchResult{}, err
 	}
@@ -192,7 +192,7 @@ func matchHistoryOffers(rows []journal.Offer, overrideMap map[string]string, tax
 // the request itself on any failure.
 func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (historyQuery, matching.MatchResult, bool) {
 	const failure = "could not read trade history"
-	j, ok := s.ownedJournal(w, r, failure)
+	_, pf, ok := s.ownedPortfolio(w, r, failure)
 	if !ok {
 		return historyQuery{}, matching.MatchResult{}, false
 	}
@@ -201,7 +201,7 @@ func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route stri
 		writeError(w, http.StatusUnprocessableEntity, detail)
 		return historyQuery{}, matching.MatchResult{}, false
 	}
-	result, err := s.matchOwnedHistory(j)
+	result, err := s.matchOwnedHistory(pf)
 	if err != nil {
 		s.logger.Printf("flip web: read trade history: %v", err)
 		writeError(w, http.StatusInternalServerError, failure)

@@ -107,7 +107,7 @@ type quoteResponse struct {
 // @Router       /api/quote/{item_id} [get]
 func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	j, ok := s.ownedJournal(w, r, "could not quote the item")
+	j, pf, ok := s.ownedPortfolio(w, r, "could not quote the item")
 	if !ok {
 		return
 	}
@@ -181,7 +181,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	offers := j.Portfolio().Offers()
+	offers := pf.Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
 		s.logger.Printf("flip web: read Portfolio Offers for quote: %v", err)

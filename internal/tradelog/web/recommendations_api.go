@@ -150,7 +150,7 @@ type recommendationItem struct {
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	requestedAtMs := nowMS()
-	j, ok := s.ownedJournal(w, r, "could not create recommendations")
+	j, pf, ok := s.ownedPortfolio(w, r, "could not create recommendations")
 	if !ok {
 		return
 	}
@@ -208,7 +208,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	// has committed this key. No snapshot or allowance is consulted for a
 	// replay, including one committed while this process waited on the lock.
 	var reject func()
-	served, err := j.Portfolio().ServeRecommendation(r.Context(), key, hash, func() (journal.ServedRecommendationDraft, error) {
+	served, err := pf.ServeRecommendation(r.Context(), key, hash, func() (journal.ServedRecommendationDraft, error) {
 		if s.recommendationAbsent != nil {
 			s.recommendationAbsent() // test seam for a first request holding the journal lock
 		}
@@ -240,7 +240,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			reject = func() { writeRetryAfter(w, result.RetryAfter) }
 			return journal.ServedRecommendationDraft{}, errRecommendationLimited
 		}
-		offers := j.Portfolio().Offers()
+		offers := pf.Offers()
 		all, err := offers.AllOffers()
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)

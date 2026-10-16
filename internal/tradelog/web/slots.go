@@ -41,14 +41,14 @@ type slotsResponse struct {
 // @Failure      500  {object}  errorBody
 // @Router       /api/slots [get]
 func (s *Server) handleGetSlots(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not read slots")
+	_, pf, ok := s.ownedPortfolio(w, r, "could not read slots")
 	if !ok {
 		return
 	}
 	if rejectQueryAndBody(w, r, "GET /api/slots") {
 		return
 	}
-	occupants, err := j.Portfolio().Offers().SlotOccupants()
+	occupants, err := pf.Offers().SlotOccupants()
 	if err != nil {
 		s.logger.Printf("flip web: read slot occupancy: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read slots")

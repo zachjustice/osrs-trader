@@ -66,7 +66,7 @@ type decisionResponse struct {
 // @Router       /api/decisions [post]
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	j, ok := s.ownedJournal(w, r, "could not record decision")
+	j, pf, ok := s.ownedPortfolio(w, r, "could not record decision")
 	if !ok {
 		return
 	}
@@ -101,7 +101,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		d.DeviceID = &deviceID
 	}
 
-	recorded, err := j.Portfolio().RecordDecision(r.Context(), d)
+	recorded, err := pf.RecordDecision(r.Context(), d)
 	var valueErr *journal.DecisionValueError
 	switch {
 	case errors.Is(err, journal.ErrSuggestionNotFound):

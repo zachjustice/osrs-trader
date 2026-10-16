@@ -42,7 +42,7 @@
 // method takes an owner or Portfolio identifier, and the Account repository has
 // no Portfolio query, so how a Portfolio is derived from its owner is decided in
 // that one constructor rather than at every consumer: personal HTTP handlers
-// (journalForPrincipal), the flip CLI (resolveOwner) and the separate binaries
+// (ownedPortfolio), the flip CLI (resolveOwner) and the separate binaries
 // and analyses (OpenForUser) all reach it the same way.
 //
 // Both repositories hand out typed, Account-bound repositories and nothing else:
