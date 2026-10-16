@@ -13,8 +13,9 @@ import (
 
 // backfill runs backfillDecisionOffer in its own write transaction, as an
 // upload's linkAcceptedDecisions does.
-func backfill(t *testing.T, u *UserJournal, itemID int64, offerUUID string) (bool, error) {
+func backfill(t *testing.T, acct *UserJournal, itemID int64, offerUUID string) (bool, error) {
 	t.Helper()
+	u := acct.Portfolio()
 	updated := false
 	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
 		var err error
@@ -47,14 +48,14 @@ func TestInsertDecisionAndAllDecisions(t *testing.T) {
 	accept.DecidedAtMs = 1_700_000_000_500
 	accept.Buy, accept.Sell, accept.Qty, accept.NetUnit = 200, 210, 5, 9.5
 
-	if err := u.InsertDecision(skip); err != nil {
+	if err := u.Portfolio().InsertDecision(skip); err != nil {
 		t.Fatalf("InsertDecision skip: %v", err)
 	}
-	if err := u.InsertDecision(accept); err != nil {
+	if err := u.Portfolio().InsertDecision(accept); err != nil {
 		t.Fatalf("InsertDecision accept: %v", err)
 	}
 
-	got, err := u.AllDecisions()
+	got, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -87,11 +88,11 @@ func TestDecisionsWithoutAClientIdentityGetOneMinted(t *testing.T) {
 	first := mkDecision(runID, 554, "skip")
 	second := mkDecision(runID, 561, "skip")
 	for _, d := range []Decision{first, second} {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatalf("InsertDecision: %v", err)
 		}
 	}
-	got, err := u.AllDecisions()
+	got, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -131,19 +132,19 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 		{"bob", bob, bobDecision},
 		{"alice repeat", alice, aliceDecision},
 	} {
-		if err := step.u.InsertDecision(step.d); err != nil {
+		if err := step.u.Portfolio().InsertDecision(step.d); err != nil {
 			t.Fatalf("%s InsertDecision: %v", step.name, err)
 		}
 	}
 
-	aliceRows, err := alice.AllDecisions()
+	aliceRows, err := alice.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("alice AllDecisions: %v", err)
 	}
 	if len(aliceRows) != 1 {
 		t.Errorf("alice sees %d decisions, want only her own, with the repeat deduplicated", len(aliceRows))
 	}
-	bobRows, err := bob.AllDecisions()
+	bobRows, err := bob.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("bob AllDecisions: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestInsertDecisionSerializesDuplicateDecisionIDs(t *testing.T) {
 			defer wg.Done()
 			d := mkDecision(runID, 554, "accept")
 			d.DecisionID = &id
-			errs <- u.InsertDecision(d)
+			errs <- u.Portfolio().InsertDecision(d)
 		}()
 	}
 	wg.Wait()
@@ -178,7 +179,7 @@ func TestInsertDecisionSerializesDuplicateDecisionIDs(t *testing.T) {
 			t.Fatalf("concurrent InsertDecision: %v", err)
 		}
 	}
-	decisions, err := u.AllDecisions()
+	decisions, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -206,7 +207,7 @@ func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
 			id := tc.id
 			d := mkDecision(runID, 554, "skip")
 			d.DecisionID = &id
-			if err := u.InsertDecision(d); err == nil {
+			if err := u.Portfolio().InsertDecision(d); err == nil {
 				t.Fatal("accepted invalid decision ID")
 			}
 		})
@@ -220,12 +221,12 @@ func TestInsertDecisionRefusesAnUnknownRecommendation(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
-	err := u.InsertDecision(mkDecision(999999, 554, "skip"))
+	err := u.Portfolio().InsertDecision(mkDecision(999999, 554, "skip"))
 	if !errors.Is(err, ErrRecommendationNotFound) {
 		t.Fatalf("expected ErrRecommendationNotFound for an unknown Recommendation, got: %v", err)
 	}
 
-	decisions, allErr := u.AllDecisions()
+	decisions, allErr := u.Portfolio().AllDecisions()
 	if allErr != nil {
 		t.Fatalf("AllDecisions: %v", allErr)
 	}
@@ -243,7 +244,7 @@ func TestInsertDecisionRefusesAnotherAccountsRun(t *testing.T) {
 	bob := newTestAccount(t, j, "bob")
 	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000))
 
-	if err := bob.InsertDecision(mkDecision(aliceRun, 554, "accept")); !errors.Is(err, ErrRecommendationNotFound) {
+	if err := bob.Portfolio().InsertDecision(mkDecision(aliceRun, 554, "accept")); !errors.Is(err, ErrRecommendationNotFound) {
 		t.Fatalf("expected ErrRecommendationNotFound for another account's run, got: %v", err)
 	}
 }
@@ -275,7 +276,7 @@ func TestBackfillDecisionOffer(t *testing.T) {
 	newestAccept.DecidedAtMs = 1_700_000_000_500
 
 	for _, d := range []Decision{otherItemAccept, alreadyFilled, skipRow, olderAccept, newestAccept} {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatalf("InsertDecision %+v: %v", d, err)
 		}
 	}
@@ -293,7 +294,7 @@ func TestBackfillDecisionOffer(t *testing.T) {
 		t.Fatal("expected backfillDecisionOffer to report a row updated")
 	}
 
-	got, err := u.AllDecisions()
+	got, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -341,7 +342,7 @@ func TestBackfillDecisionOffer(t *testing.T) {
 	if !updated2 {
 		t.Fatal("expected the second backfill call to match olderAccept")
 	}
-	got2, err := u.AllDecisions()
+	got2, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -380,10 +381,10 @@ func TestBackfillDecisionOfferStaysWithinOneAccount(t *testing.T) {
 	seedOffer(t, j, "alice", "shared-uuid")
 	seedOffer(t, j, "bob", "shared-uuid")
 
-	if err := alice.InsertDecision(mkDecision(aliceRun, 554, "accept")); err != nil {
+	if err := alice.Portfolio().InsertDecision(mkDecision(aliceRun, 554, "accept")); err != nil {
 		t.Fatalf("alice InsertDecision: %v", err)
 	}
-	if err := bob.InsertDecision(mkDecision(bobRun, 554, "accept")); err != nil {
+	if err := bob.Portfolio().InsertDecision(mkDecision(bobRun, 554, "accept")); err != nil {
 		t.Fatalf("bob InsertDecision: %v", err)
 	}
 
@@ -391,7 +392,7 @@ func TestBackfillDecisionOfferStaysWithinOneAccount(t *testing.T) {
 		t.Fatalf("alice backfill = %v, %v; want a row updated", updated, err)
 	}
 
-	bobRows, err := bob.AllDecisions()
+	bobRows, err := bob.Portfolio().AllDecisions()
 	if err != nil {
 		t.Fatalf("bob AllDecisions: %v", err)
 	}

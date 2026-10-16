@@ -266,7 +266,7 @@ func main() {
 		}
 	}
 
-	sugs, err := owner.LoadSuggestions(nil, nil)
+	sugs, err := owner.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		fail("%v", err)
 	}

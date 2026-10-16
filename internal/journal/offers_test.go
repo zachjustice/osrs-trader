@@ -13,12 +13,12 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 
-	aliceOffers := alice.Offers()
-	if aliceOffers == alice.Offers() {
+	aliceOffers := alice.Portfolio().Offers()
+	if aliceOffers == alice.Portfolio().Offers() {
 		t.Fatal("Offers returned the same repository twice; each call must return a fresh value")
 	}
-	aliceOverrides := alice.Overrides()
-	if aliceOverrides == alice.Overrides() {
+	aliceOverrides := alice.Portfolio().Overrides()
+	if aliceOverrides == alice.Portfolio().Overrides() {
 		t.Fatal("Overrides returned the same repository twice; each call must return a fresh value")
 	}
 
@@ -33,7 +33,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	}
 	bobsVersion := shared.OfferRecord
 	bobsVersion.Price = 250
-	if _, err := bob.Offers().UpsertOffers([]OfferRecord{bobsVersion}, 2); err != nil {
+	if _, err := bob.Portfolio().Offers().UpsertOffers([]OfferRecord{bobsVersion}, 2); err != nil {
 		t.Fatalf("bob UpsertOffers: %v", err)
 	}
 
@@ -41,7 +41,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alice AllOffers: %v", err)
 	}
-	bobRows, err := bob.Offers().AllOffers()
+	bobRows, err := bob.Portfolio().Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("bob AllOffers: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	if err := aliceOverrides.SetOverride("shared-offer", &notFlip, 3); err != nil {
 		t.Fatalf("alice SetOverride: %v", err)
 	}
-	bobOverrides, err := bob.Overrides().AllOverrides()
+	bobOverrides, err := bob.Portfolio().Overrides().AllOverrides()
 	if err != nil {
 		t.Fatalf("bob AllOverrides: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 func TestOffersQueriesAgainstSQLite(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Offers()
+	repository := u.Portfolio().Offers()
 
 	completedOld, completedNew, postedOpen := int64(1_000), int64(2_000), int64(3_000)
 	records := []OfferRecord{
@@ -142,16 +142,16 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 		Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
 	}
 	for _, u := range []*UserJournal{alice, bob} {
-		if _, err := u.Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
+		if _, err := u.Portfolio().Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
 			t.Fatalf("UpsertOffers: %v", err)
 		}
 	}
 
-	if err := alice.Offers().MarkNotified("slot-0", 2_000); err != nil {
+	if err := alice.Portfolio().Offers().MarkNotified("slot-0", 2_000); err != nil {
 		t.Fatalf("alice MarkNotified: %v", err)
 	}
 
-	bobState, err := bob.Offers().AlreadyNotified([]string{"slot-0"})
+	bobState, err := bob.Portfolio().Offers().AlreadyNotified([]string{"slot-0"})
 	if err != nil {
 		t.Fatalf("bob AlreadyNotified: %v", err)
 	}
@@ -161,11 +161,11 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 
 	// And bob can record his own, on the same uuid, without colliding with
 	// hers -- the flip side of the same boundary.
-	if err := bob.Offers().MarkNotified("slot-0", 3_000); err != nil {
+	if err := bob.Portfolio().Offers().MarkNotified("slot-0", 3_000); err != nil {
 		t.Fatalf("bob MarkNotified on a uuid alice already notified: %v", err)
 	}
 	for name, u := range map[string]*UserJournal{"alice": alice, "bob": bob} {
-		state, err := u.Offers().AlreadyNotified([]string{"slot-0"})
+		state, err := u.Portfolio().Offers().AlreadyNotified([]string{"slot-0"})
 		if err != nil {
 			t.Fatalf("%s AlreadyNotified: %v", name, err)
 		}
@@ -248,7 +248,7 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			j := newTestJournal(t)
 			u := newTestAccount(t, j, "operator")
-			repository := u.Offers()
+			repository := u.Portfolio().Offers()
 
 			if _, err := repository.UpsertOffers([]OfferRecord{tc.stored}, 1000); err != nil {
 				t.Fatalf("seed upsert: %v", err)
@@ -286,7 +286,7 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Offers()
+	repository := u.Portfolio().Offers()
 
 	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
 		qty_filled, qty_total, state, posted_at_ms, imported_at_ms, origin, departed, pairing)
@@ -330,7 +330,7 @@ func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Offers()
+	repository := u.Portfolio().Offers()
 
 	const itemID = 561
 	sides := []struct {
@@ -474,7 +474,7 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 func TestReadersTolerateDepartedObservations(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Offers()
+	repository := u.Portfolio().Offers()
 	seedOffer(t, j, "operator", "offer-a")
 
 	// seq 1 departs with no cumulative fields; seq 3 departs carrying a

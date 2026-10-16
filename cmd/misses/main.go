@@ -182,7 +182,7 @@ func main() {
 	}
 	rows.Close()
 
-	sugs, err := owner.LoadSuggestions(nil, nil)
+	sugs, err := owner.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

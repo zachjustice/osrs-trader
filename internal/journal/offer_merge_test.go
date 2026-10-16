@@ -45,7 +45,7 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 
 func (f *mergeFixture) merge(t *testing.T, w ParentWriter, ps ...ParentRecord) ParentMergeResult {
 	t.Helper()
-	res, err := f.u.Offers().MergeParents(context.Background(), w, ps, 2_000)
+	res, err := f.u.Portfolio().Offers().MergeParents(context.Background(), w, ps, 2_000)
 	if err != nil {
 		t.Fatalf("MergeParents: %v", err)
 	}
@@ -58,7 +58,7 @@ func (f *mergeFixture) row(t *testing.T, uuid string) (Offer, string) {
 	if err := f.j.db.QueryRow(`SELECT COALESCE(device_id, '') FROM ge_offers WHERE user_id='alice' AND uuid=?`, uuid).Scan(&device); err != nil {
 		t.Fatalf("read device_id: %v", err)
 	}
-	all, err := f.u.Offers().AllOffers()
+	all, err := f.u.Portfolio().Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestMergeParentsIdentityIsFixed(t *testing.T) {
 		p := parent("o1", "BUYING", 90)
 		p.Slot = i64(2)
 		mutate(&p)
-		res, err := f.u.Offers().MergeParents(context.Background(), f.b, []ParentRecord{p}, 3_000)
+		res, err := f.u.Portfolio().Offers().MergeParents(context.Background(), f.b, []ParentRecord{p}, 3_000)
 		if err != nil || !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
 			t.Fatalf("%s: res=%+v err=%v", name, res, err)
 		}
@@ -279,14 +279,14 @@ func TestMergeParentsRechecksWriterInsideTransaction(t *testing.T) {
 		if name == "session" {
 			stmt = `UPDATE plugin_sessions SET revoked_at_ms = 5 WHERE session_id = '` + g.a.SessionID + `'`
 		}
-		_, err := g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 100)
+		_, err := g.u.Portfolio().Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 100)
 		if err != nil {
 			t.Fatalf("%s: live writer refused: %v", name, err)
 		}
 		if _, err := g.j.db.Exec(stmt); err != nil {
 			t.Fatalf("%s: revoke: %v", name, err)
 		}
-		_, err = g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o2", "BUYING", 1)}, 200)
+		_, err = g.u.Portfolio().Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o2", "BUYING", 1)}, 200)
 		if !errors.Is(err, ErrParentWriterRevoked) {
 			t.Fatalf("%s: err = %v, want ErrParentWriterRevoked", name, err)
 		}
@@ -299,7 +299,7 @@ func TestMergeParentsRechecksWriterInsideTransaction(t *testing.T) {
 
 	// Expiry is part of the recheck too.
 	g := newMergeFixture(t)
-	if _, err := g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
+	if _, err := g.u.Portfolio().Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
 		t.Fatalf("expired session err = %v", err)
 	}
 }
@@ -309,11 +309,11 @@ func TestMergeParentsIsScopedToTheWritersAccount(t *testing.T) {
 	bob := newTestAccount(t, f.j, "bob")
 	markVerifiedActive(t, f.j, "bob")
 	// Alice's session cannot write through Bob's repository.
-	if _, err := bob.Offers().MergeParents(context.Background(), f.a, []ParentRecord{parent("o1", "BUYING", 1)}, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
+	if _, err := bob.Portfolio().Offers().MergeParents(context.Background(), f.a, []ParentRecord{parent("o1", "BUYING", 1)}, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
 		t.Fatalf("cross-Account writer err = %v", err)
 	}
 	f.merge(t, f.a, parent("o1", "BUYING", 1))
-	rows, _ := bob.Offers().AllOffers()
+	rows, _ := bob.Portfolio().Offers().AllOffers()
 	if len(rows) != 0 {
 		t.Fatalf("bob sees %+v", rows)
 	}
@@ -336,7 +336,7 @@ func TestMergeImportedWritesDevicelessImportedOffersIdempotently(t *testing.T) {
 		parent("posted", "BUYING", 5).OfferRecord, // behind: changes nothing
 	}
 	for run := 0; run < 2; run++ {
-		res, err := f.u.Offers().MergeImported(context.Background(), recs, 9_000)
+		res, err := f.u.Portfolio().Offers().MergeImported(context.Background(), recs, 9_000)
 		if err != nil || res.Accepted != 2 || res.Unresolved != 0 {
 			t.Fatalf("run %d: MergeImported = %+v, %v; want 2 accepted", run, res, err)
 		}
@@ -352,7 +352,7 @@ func TestMergeImportedWritesDevicelessImportedOffersIdempotently(t *testing.T) {
 	}
 
 	// An imported advance keeps the device that last wrote the Offer.
-	if _, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{parent("posted", "BOUGHT", 100).OfferRecord}, 9_500); err != nil {
+	if _, err := f.u.Portfolio().Offers().MergeImported(context.Background(), []OfferRecord{parent("posted", "BOUGHT", 100).OfferRecord}, 9_500); err != nil {
 		t.Fatal(err)
 	}
 	posted, device = f.row(t, "posted")
@@ -371,7 +371,7 @@ func TestMergeImportedPairsWithAnAdoptedOffer(t *testing.T) {
 
 	rec := slotted("history-uuid", "posted", "BUYING", 30, 3).OfferRecord
 	for run := 0; run < 2; run++ {
-		res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{rec}, 9_000)
+		res, err := f.u.Portfolio().Offers().MergeImported(context.Background(), []OfferRecord{rec}, 9_000)
 		if err != nil || res.Accepted != 1 || res.Unresolved != 0 {
 			t.Fatalf("run %d: MergeImported = %+v, %v; want 1 accepted", run, res, err)
 		}
@@ -399,7 +399,7 @@ func TestMergeImportedRefusesMalformedRecords(t *testing.T) {
 	wrongSide.IsBuy = false
 	good := parent("good", "BOUGHT", 100).OfferRecord
 
-	res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{stateless, good, wrongSide}, 9_000)
+	res, err := f.u.Portfolio().Offers().MergeImported(context.Background(), []OfferRecord{stateless, good, wrongSide}, 9_000)
 	if err != nil {
 		t.Fatal(err)
 	}

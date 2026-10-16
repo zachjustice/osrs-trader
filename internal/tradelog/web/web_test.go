@@ -121,7 +121,7 @@ func openJournalFile(t *testing.T, journalPath string) *sql.DB {
 // the database's to choose now, so a test cannot pick one in advance.
 func seedRun(t *testing.T, s *Server) int64 {
 	t.Helper()
-	runID, err := ownerOf(t, s.journalPath).RecordRecommendation(journal.RecommendationRecord{
+	runID, err := ownerOf(t, s.journalPath).Portfolio().RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: 1_000_000, Source: journal.SourceRecommendation,
 		GitSHA: "sha", Semantics: 6, Config: map[string]any{},
 	}, nil)
@@ -173,7 +173,7 @@ func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journa
 	if err != nil {
 		t.Fatalf("ForUser(%s): %v", owner, err)
 	}
-	if _, err := scoped.Offers().UpsertOffers(records, 1_000_000); err != nil {
+	if _, err := scoped.Portfolio().Offers().UpsertOffers(records, 1_000_000); err != nil {
 		t.Fatalf("seed offers for %s: %v", owner, err)
 	}
 }

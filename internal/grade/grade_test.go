@@ -470,7 +470,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 		{DecidedAtMs: 1000002, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 		{DecidedAtMs: 1000003, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 	} {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -545,7 +545,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 		{DecidedAtMs: 2_000_003, RecommendationID: currentRun, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
 	}
 	for _, d := range decisions {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -715,7 +715,7 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semantics int64,
 	cfg map[string]any, rows []journal.Suggestion) int64 {
 	t.Helper()
-	id, err := u.RecordRecommendation(journal.RecommendationRecord{
+	id, err := u.Portfolio().RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: createdAtSec * 1000, Source: journal.SourceCLI,
 		GitSHA: "sha", Semantics: semantics, Config: cfg,
 	}, rows)
@@ -872,7 +872,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 		{DecidedAtMs: 1_000_000, RecommendationID: shortRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 		{DecidedAtMs: 2_000_000, RecommendationID: longRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 	} {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -938,12 +938,12 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	// purpose: decision_id is unique per-Account (decisions_user_decision),
 	// not globally, so this is a legitimate coincidence a leak would blend.
 	skipID := "shared-skip"
-	if err := u.InsertDecision(journal.Decision{
+	if err := u.Portfolio().InsertDecision(journal.Decision{
 		DecidedAtMs: 1_000_000, RecommendationID: ourRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert our decision: %v", err)
 	}
-	if err := u2.InsertDecision(journal.Decision{
+	if err := u2.Portfolio().InsertDecision(journal.Decision{
 		DecidedAtMs: 1_000_000, RecommendationID: theirRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert their decision: %v", err)

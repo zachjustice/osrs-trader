@@ -58,7 +58,7 @@ func run(journalPath, userID, file string) error {
 	}
 	defer j.Close()
 
-	res, err := u.Offers().MergeImported(context.Background(), records, int64(clock.Now()*1000))
+	res, err := u.Portfolio().Offers().MergeImported(context.Background(), records, int64(clock.Now()*1000))
 	if err != nil {
 		return err
 	}

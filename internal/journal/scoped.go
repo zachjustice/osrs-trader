@@ -111,6 +111,24 @@ func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *
 // UserID is the Account every operation on this repository is scoped to.
 func (u *UserJournal) UserID() auth.UserID { return u.userID }
 
+// Portfolio is the repository for the trading record one Account owns:
+// Offers and Offer Observations, Holdings, Recommendations and Suggestions,
+// Decisions, overrides, notified fills and history evidence.
+//
+// It is obtainable only from an owned Account repository (UserJournal.Portfolio)
+// and no method takes an owner or Portfolio identifier, so the way a
+// Portfolio is derived from its Account is decided in that one constructor
+// rather than at every consumer.
+type Portfolio struct {
+	j      *Journal
+	userID auth.UserID
+}
+
+// Portfolio returns the Portfolio repository this Account owns.
+func (u *UserJournal) Portfolio() *Portfolio {
+	return &Portfolio{j: u.j, userID: u.userID}
+}
+
 // -- shared plumbing --------------------------------------------------------
 
 // execer is the subset of *sql.DB / *sql.Tx / *sql.Conn the scoped write
@@ -122,10 +140,10 @@ type execer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// withImmediateTx runs fn inside BEGIN IMMEDIATE over this Account's
+// withImmediateTx runs fn inside BEGIN IMMEDIATE over this Portfolio's
 // journal. It is the scoped spelling of withImmediateTx below, which every
 // repository in this package that needs the same transaction shares.
-func (u *UserJournal) withImmediateTx(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
+func (u *Portfolio) withImmediateTx(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
 	return withImmediateTx(ctx, u.j.db, fn)
 }
 

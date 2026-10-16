@@ -236,7 +236,7 @@ func (s *Server) takeUploadBudget(w http.ResponseWriter, userID, deviceID string
 // @Failure      500   {object}  errorBody
 // @Router       /api/offers [post]
 func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info pluginAuthInfo) {
-	j, ok := s.ownedJournal(w, r, "could not store offers")
+	j, pf, ok := s.ownedPortfolio(w, r, "could not store offers")
 	if !ok {
 		return
 	}
@@ -252,7 +252,7 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 		return
 	}
 
-	result, err := j.Offers().MergeParents(r.Context(),
+	result, err := pf.Offers().MergeParents(r.Context(),
 		journal.ParentWriter{SessionID: info.SessionID, DeviceID: info.DeviceID}, parents, nowMS())
 	if err != nil {
 		if errors.Is(err, journal.ErrParentWriterRevoked) {

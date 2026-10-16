@@ -66,7 +66,7 @@ func (f *holdingsFixture) observe(eventID, uuid string, seq, observedAt, filled 
 
 func (f *holdingsFixture) want(want map[int64]int64) {
 	f.t.Helper()
-	got, err := f.u.Offers().HoldingQuantities()
+	got, err := f.u.Portfolio().Offers().HoldingQuantities()
 	if err != nil {
 		f.t.Fatalf("HoldingQuantities: %v", err)
 	}

@@ -28,7 +28,7 @@ func TestRunsAndSuggestionsAreAccountScoped(t *testing.T) {
 	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"), mkSuggestion(561, "Nature rune"))
 
-	aliceRuns, err := alice.AllRecommendations()
+	aliceRuns, err := alice.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("alice AllRecommendations: %v", err)
 	}
@@ -36,20 +36,20 @@ func TestRunsAndSuggestionsAreAccountScoped(t *testing.T) {
 		t.Fatalf("alice sees %+v, want only her own run %d", aliceRuns, aliceRun)
 	}
 
-	if run, err := alice.GetRecommendation(bobRun); err != nil {
+	if run, err := alice.Portfolio().GetRecommendation(bobRun); err != nil {
 		t.Fatalf("alice GetRecommendation(bob's run): %v", err)
 	} else if run != nil {
 		t.Errorf("alice read bob's run: %+v", run)
 	}
 
-	aliceSugs, err := alice.LoadSuggestions(nil, nil)
+	aliceSugs, err := alice.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("alice LoadSuggestions: %v", err)
 	}
 	if len(aliceSugs) != 1 {
 		t.Errorf("alice sees %d suggestions, want 1", len(aliceSugs))
 	}
-	bobSugs, err := bob.LoadSuggestions(nil, nil)
+	bobSugs, err := bob.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("bob LoadSuggestions: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestRequestKeysAreIndependentAcrossAccounts(t *testing.T) {
 	mustRecordRecommendation(t, alice, rec)
 	mustRecordRecommendation(t, bob, rec)
 
-	if _, err := alice.RecordRecommendation(rec, nil); err == nil {
+	if _, err := alice.Portfolio().RecordRecommendation(rec, nil); err == nil {
 		t.Fatal("expected a repeated request key within one account to be refused")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
 		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
@@ -261,7 +261,7 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 			t.Errorf("%s kept %d rows after its owner was deleted", table, n)
 		}
 	}
-	bobRuns, err := bob.AllRecommendations()
+	bobRuns, err := bob.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("bob AllRecommendations: %v", err)
 	}

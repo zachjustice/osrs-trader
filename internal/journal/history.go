@@ -15,7 +15,7 @@ type HistoryEvidence struct {
 	Timezone  string
 }
 
-func (u *UserJournal) HistoryEvidence(ctx context.Context) (HistoryEvidence, error) {
+func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error) {
 	tx, err := u.j.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return HistoryEvidence{}, err

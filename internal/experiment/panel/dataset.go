@@ -236,7 +236,7 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 		return nil, err
 	}
 
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 		tickTS[recommendation.RecommendationID] = recommendation.CreatedAtMs / 1000
 	}
 
-	sugs, err := u.LoadSuggestions(nil, nil)
+	sugs, err := u.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		return nil, err
 	}

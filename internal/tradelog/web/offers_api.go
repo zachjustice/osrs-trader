@@ -90,7 +90,7 @@ type offerJSON struct {
 // @Failure      500  {object}  errorBody
 // @Router       /api/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not read offers")
+	_, pf, ok := s.ownedPortfolio(w, r, "could not read offers")
 	if !ok {
 		return
 	}
@@ -98,13 +98,13 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := j.Offers().AllOffers()
+	rows, err := pf.Offers().AllOffers()
 	if err != nil {
 		s.logger.Printf("flip web: list offers: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read offers")
 		return
 	}
-	overrideMap, err := j.Overrides().AllOverrides()
+	overrideMap, err := pf.Overrides().AllOverrides()
 	if err != nil {
 		s.logger.Printf("flip web: list overrides: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read offers")
@@ -152,7 +152,7 @@ type lastBuyResponse struct {
 // @Failure      500      {object}  errorBody
 // @Router       /api/last-buy/{item_id} [get]
 func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not read the last buy price")
+	_, pf, ok := s.ownedPortfolio(w, r, "could not read the last buy price")
 	if !ok {
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	price, err := j.Offers().LastBuyPrice(itemID)
+	price, err := pf.Offers().LastBuyPrice(itemID)
 	if err != nil {
 		s.logger.Printf("flip web: last buy price: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the last buy price")
@@ -248,7 +248,7 @@ const maxOverrideBodyBytes = 4 << 10
 // @Failure      500   {object}  errorBody
 // @Router       /api/overrides/{uuid} [put]
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
-	j, ok := s.ownedJournal(w, r, "could not update the override")
+	j, pf, ok := s.ownedPortfolio(w, r, "could not update the override")
 	if !ok {
 		return
 	}
@@ -273,7 +273,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	uuid := r.PathValue("uuid")
 	// The ownership gate, ahead of every byte of the body: see this file's
 	// doc comment on why the order is part of the contract.
-	owned, err := j.Offers().OfferExists(uuid)
+	owned, err := pf.Offers().OfferExists(uuid)
 	if err != nil {
 		s.logger.Printf("flip web: resolve offer for override: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not update the override")
@@ -291,7 +291,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := j.Overrides().SetOverride(uuid, override, nowMS()); err != nil {
+	if err := pf.Overrides().SetOverride(uuid, override, nowMS()); err != nil {
 		s.logger.Printf("flip web: set override: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not update the override")
 		return
@@ -383,6 +383,20 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 		return nil, false
 	}
 	return j, true
+}
+
+// ownedPortfolio is the single place HTTP derives a Portfolio from the
+// caller: it resolves the owned Account via ownedJournal and returns it
+// together with that Account's Portfolio. Handlers keep the Account for
+// UserID(), rate-limit keys and Preferences(), and read trading records only
+// through the Portfolio, so how a Portfolio is built from the request changes
+// here and nowhere else.
+func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, *journal.Portfolio, bool) {
+	j, ok := s.ownedJournal(w, r, failureDetail)
+	if !ok {
+		return nil, nil, false
+	}
+	return j, j.Portfolio(), true
 }
 
 // isValidOverrideValue reports whether v is one of the override values the
