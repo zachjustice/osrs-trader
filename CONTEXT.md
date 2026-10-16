@@ -9,7 +9,7 @@ plugin interaction language, but not an operator's portfolio or identity.
 ### Trading model & scoring
 
 **Slot**:
-One Grand Exchange trade space. The operator holds a small, fixed number of
+One Grand Exchange trade space. A Character holds a small, fixed number of
 slots — the scarce resource the tool optimizes for, since gold is not the
 bottleneck.
 _Avoid_: GE slot, trade slot, position
@@ -86,25 +86,22 @@ constraints and preferences. It may be empty.
 _Avoid_: global shortlist
 
 **Personal context**:
-What personal Recommendations and Quotes apply beyond the market: the game's
-spendable gold, free Slots and Active Offers as the Plugin reads them now, plus
-Holdings and the buy-limit estimate derived from the Portfolio. Both paths use
-the same one.
+What personal Recommendations and Quotes apply beyond the market: the
+Character's membership, current world restrictions, spendable gold, free Slots
+and Active Offers, plus Holdings and the buy-limit estimate from its Portfolio.
+Both paths use the same one.
 _Avoid_: portfolio state, live state
 
 **Capacity reason**:
 A stable name for one personal constraint that reduces a Quote's quantity
 below its proposal: a Holding, an Active Offer, Slots, gold or the buy-limit
-estimate. It says why this Account cannot take the whole Quote, not whether the
+estimate. It says why this Character cannot take the whole Quote, not whether the
 Quote is good; that is a rejection.
 _Avoid_: rejection, filter
 
 **Recommendation**:
-A **Recommendation** is one saved result shown to one Account. Its items are
-Suggestions. The journal stores it in the `recommendations` table, identified by
-an opaque `recommendation_id`. Shortlists journaled by the CLI live in the same
-table, distinguished by `source = cli`. The word "run" describes scheduler
-activity, not this record.
+One saved result shown to an Account for one Character. Its items are
+Suggestions.
 _Avoid_: run
 
 **Suggestion**:
@@ -114,7 +111,7 @@ _Avoid_: recommendation, offer
 
 **Exposure**:
 One independent test of the strategy against the market: for a
-Recommendation served on request, one Account's Suggestion of one item, at
+Recommendation served on request, one Character's Suggestion of one item, at
 one Horizon and semantics, from one Market Snapshot. Repeated polls of that
 snapshot save the same Suggestion again as polling copies; calibration counts
 the Exposure once, from the earliest request. Decisions are never collapsed
@@ -158,8 +155,8 @@ card, offline notice, trade card (or message card), and Stats card.
 _Avoid_: Plugin Panel
 
 **Connection card**:
-The Sidebar's top card: which Account and
-Linked device this RuneLite feeds, and the one control that moves its Plugin
+The Sidebar's top card: which Account, Linked device and Character this
+RuneLite feeds, and the one control that moves its Plugin
 session on (Connect, Cancel, Reconnect, a device choice, or Check again).
 With no server address set it says so and offers nothing to press.
 _Avoid_: login panel, account card

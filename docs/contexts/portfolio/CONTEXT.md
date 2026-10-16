@@ -14,12 +14,13 @@ _Avoid_: trade log, offer log
 
 **Offer Tracker**:
 The plugin component that observes Offers and records append-only Offer
-Observations, once a connected session names the Account, Linked device and
-character they belong to.
+Observations for an identified Character under an authorized Account and
+Linked device.
 
 **Portfolio**:
-One account's trading record for one RuneScape character and its single active
-game session.
+The persistent trading record for one Character across Game sessions and
+Linked devices.
+An Account owns a separate Portfolio for each of its Characters.
 _Avoid_: account, wallet
 
 **Offer**:
@@ -63,7 +64,7 @@ open Offers from active Offers, never from Slot occupancy, which can lag.
 _Avoid_: open offer, standing offer, slot occupancy
 
 **Holding**:
-The unsold part of a tracked purchase, derived from this account's shared
+The unsold part of a tracked purchase, derived from this Portfolio's shared
 Offer evidence: buys add units, later sales consume them. Collection,
 banking, logout and absence from one device's files do not end it.
 _Avoid_: inventory, position, held set
@@ -92,7 +93,7 @@ _Avoid_: position, order
 
 **Last buy price**:
 The most recent price the operator was observed to pay for one unit of an
-item.
+item in this Character's Portfolio.
 _Avoid_: suggested buy price, market buy price
 
 ## Operator feedback

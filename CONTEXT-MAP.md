@@ -7,7 +7,7 @@
 - [Portfolio and trade record](./docs/contexts/portfolio/CONTEXT.md): records
   offers, their evidence, occupancy, realized flips, and operator decisions.
 - [Accounts and access](./docs/contexts/accounts/CONTEXT.md): identifies the
-  account that owns a portfolio and authorizes its browser and plugin access.
+  Account and its Characters, and governs browser, plugin and paid access.
 
 ## Relationships
 
@@ -15,5 +15,6 @@
   Portfolio receives the resulting Suggestions and records Decisions.
 - **Portfolio → Market intelligence**: portfolio evidence can calibrate market
   estimates, but never changes another portfolio's recommendations.
-- **Accounts and access → Portfolio**: an Account owns exactly one Portfolio;
-  its linked devices supply the evidence for its current trading state.
+- **Accounts and access → Portfolio**: an Account owns Characters, each with
+  its own Portfolio; linked devices supply evidence for each Character's
+  current trading state.

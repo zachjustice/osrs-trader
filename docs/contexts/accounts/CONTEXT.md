@@ -1,18 +1,98 @@
 # Accounts and access
 
-This context identifies the person who owns a Portfolio and governs access to
-that person's trading record. It does not define market strategy or trade facts.
+This context identifies the person who owns Characters and their Portfolios,
+and governs access to their trading records and paid features. It does not
+define market strategy or trade facts.
 
 ## Identity and authorization
 
 **Account**:
-The service identity that owns one Portfolio, its preferences, and its personal
-trading record.
-_Avoid_: portfolio, character
+The website identity through which a person manages their Characters, trading
+records, and Subscription.
+_Avoid_: OSRS account, character, portfolio
+
+**Character**:
+An individual OSRS identity with its own Portfolio, unchanged by a display-name
+change.
+An Account's plan determines how many Characters it can use with the app.
+_Avoid_: website account, linked device
+
+**Character link**:
+The lasting association between an Account and a Character, established by
+the first automatic connection or a confirmed additional connection.
+_Avoid_: device connection, subscription
+
+**Character slot**:
+One unit of app capacity assignable to one Character, included by the Free
+tier or purchased through a Subscription.
+_Avoid_: slot, Grand Exchange slot, linked device
+
+**Additional character pack**:
+Two Character slots added to a Subscription beyond its included first slot.
+_Avoid_: additional subscription, linked device
+
+**Character assignment**:
+The allocation of a Character slot to a linked Character for use of the app.
+It persists across Game sessions; ending it preserves the Character link and
+Portfolio.
+_Avoid_: character link, device connection
+
+**Inactive Character**:
+A linked Character without an assignment, whose history remains accessible
+while new recommendations and live tracking are unavailable.
+_Avoid_: deleted character, disconnected device
+
+**Reassignment cooldown**:
+The wait after a purchased Character slot is reassigned before it may be
+reassigned again. Initial assignment and reconnection of the same Character
+do not start this wait.
+_Avoid_: billing period, session expiry
+
+**Subscription**:
+An Account's recurring purchase of one Character slot and any Additional
+character packs under one shared monthly or annual billing schedule.
+_Avoid_: OSRS membership, character link
+
+**Primary character**:
+The Character selected to retain free access when an Account's paid access
+ends.
+_Avoid_: currently logged-in character
+
+**Free tier**:
+App access for one Character with a Recommendation allowance and full access
+to trading history.
+_Avoid_: trial, F2P
+
+**Recommendation allowance**:
+The number of Suggestions an Account on the Free tier may use to place buy
+Offers during one Usage window. Skips do not consume it.
+_Avoid_: request limit, viewing limit
+
+**Usage window**:
+An Account's fixed 24-hour allowance period, starting with its first
+recommendation request after the previous window has expired.
+_Avoid_: calendar day, sliding window
+
+**Paid access**:
+Unlimited recommendations for a Character assigned to a purchased Character
+slot.
+_Avoid_: OSRS membership, trial
+
+**OSRS membership**:
+A Character's access to members-only OSRS content, independent of its Account's
+app Subscription.
+_Avoid_: Paid access, Free tier
+
+**Game session**:
+One Character's logged-in presence in OSRS, limited to one device at a time.
+An Account may have none, one, or several of its Characters in Game sessions
+at once, independently of their Character assignments.
+_Avoid_: Plugin session, Browser session, Character assignment
 
 **Linked device**:
-A registered RuneLite installation authorized to act for an Account. It is not
-the Account and it may be revoked without deleting its historical provenance.
+A registered RuneLite installation authorized to act for an Account across
+one or several concurrent Characters.
+It may be revoked without deleting its historical provenance.
 _Avoid_: account, client
 
 **Browser session**:
@@ -39,7 +119,8 @@ _Avoid_: revocation, expiry
 
 **Personal preferences**:
 The Account's saved choices for how market results are filtered or displayed.
-They are distinct from global market strategy and from live session inputs.
+They are distinct from global market strategy, a Character's OSRS membership
+and live game inputs.
 _Avoid_: strategy configuration, live budget
 
 **Deletion receipt**:
