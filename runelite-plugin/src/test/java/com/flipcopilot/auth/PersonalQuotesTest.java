@@ -523,6 +523,16 @@ public class PersonalQuotesTest
 	}
 
 	@Test
+	public void aQuoteThatCannotBeAskedFailsAtOnceInsteadOfLoadingForever() throws Exception
+	{
+		assertNull(quotes.get(0, HORIZON, live(GOLD, SLOTS)));
+		h.settle();
+
+		assertEquals(0, h.server.requests(path(0)).size());
+		assertTrue("a view must not wait on a call that never went out", quotes.failed(0, HORIZON));
+	}
+
+	@Test
 	public void a401RenewsAndTheNextQuoteUsesTheSuccessor() throws Exception
 	{
 		h.server.script(path(555), reply(555, 401));

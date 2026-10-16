@@ -225,9 +225,10 @@ public final class PersonalQuotes
 		}
 		catch (IllegalArgumentException e)
 		{
-			// Gold or Slots outside what the server accepts: nothing to ask.
+			// Outside what the server accepts: nothing to ask, so it fails now
+			// rather than leaving a view waiting on a call that never went out.
 			inFlight.remove(key);
-			notBefore.put(key, saturatingAdd(now, TTL_MS));
+			holdBack(key, saturatingAdd(now, TTL_MS));
 			log.warn("personal quote not sent: {}", e.getMessage());
 		}
 	}

@@ -2085,10 +2085,12 @@ public class FlipCopilotPlugin extends Plugin
 	 * already -- shared by both the "Set up offer" and "Offer status" screen
 	 * paths in onGameTick above. No-ops if itemId is already what's being
 	 * tracked (screen re-opened for the same item, or GameTick just
-	 * repeating).
+	 * repeating). An id below 1 is an empty slot or a Set up offer screen
+	 * with no item chosen yet: nothing to view, and no Quote can be asked for it.
 	 */
-	private void trackViewingItem(int itemId)
+	private void trackViewingItem(int screenItemId)
 	{
+		int itemId = screenItemId < 1 ? NO_ITEM : screenItemId;
 		if (itemId == viewingItemId)
 		{
 			return;
@@ -2097,7 +2099,7 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		SwingUtilities.invokeLater(this::renderCurrentCandidate);
-		if (findCandidateByItemId(itemId) == null)
+		if (itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
 			// Not one of the current shortlist candidates -- fetch an
 			// on-demand quote so the sidebar/prompt suggestion can still
