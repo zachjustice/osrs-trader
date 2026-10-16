@@ -839,7 +839,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: %w", err)
 	}
-	offers := u.Offers()
+	offers := u.Portfolio().Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)

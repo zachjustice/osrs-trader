@@ -439,7 +439,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusUnprocessableEntity, "cursor_mismatch", "This cursor belongs to another sort. Request the first page.")
 		return
 	}
-	evidence, err := j.HistoryEvidence(r.Context())
+	evidence, err := j.Portfolio().HistoryEvidence(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: History evidence: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read History")

@@ -31,7 +31,7 @@ func mkRun(createdAtMs int64) RecommendationRecord {
 
 func mustRecordRecommendation(t *testing.T, u *UserJournal, rec RecommendationRecord, rows ...Suggestion) int64 {
 	t.Helper()
-	runID, err := u.RecordRecommendation(rec, rows)
+	runID, err := u.Portfolio().RecordRecommendation(rec, rows)
 	if err != nil {
 		t.Fatalf("RecordRecommendation: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestRecordRecommendationAllocatesDistinctIdentitiesAtOneMillisecond(t *test
 		if id <= 0 || id > MaxSafeInteger {
 			t.Errorf("allocated run id %d is outside the JSON safe-integer range", id)
 		}
-		run, err := u.GetRecommendation(id)
+		run, err := u.Portfolio().GetRecommendation(id)
 		if err != nil {
 			t.Fatalf("GetRecommendation(%d): %v", id, err)
 		}
@@ -92,7 +92,7 @@ func TestRecordRecommendationAllocatesDistinctIdentitiesAtOneMillisecond(t *test
 		}
 	}
 
-	rows, err := u.LoadSuggestions(nil, nil)
+	rows, err := u.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRunIdentityIsNotTime(t *testing.T) {
 	oldest := mustRecordRecommendation(t, u, mkRun(1_000), mkSuggestion(2, "B"))
 	middle := mustRecordRecommendation(t, u, mkRun(2_000), mkSuggestion(3, "C"))
 
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("AllRecommendations: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestRunIdentityIsNotTime(t *testing.T) {
 
 	since := int64(1_500)
 	until := int64(2_500)
-	rows, err := u.LoadSuggestions(&since, &until)
+	rows, err := u.Portfolio().LoadSuggestions(&since, &until)
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestAllRecommendationsBreaksTiesByIdentity(t *testing.T) {
 	second := mustRecordRecommendation(t, u, mkRun(5_000))
 	third := mustRecordRecommendation(t, u, mkRun(4_000))
 
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("AllRecommendations: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 	}
 	runID := mustRecordRecommendation(t, u, rec)
 
-	run, err := u.GetRecommendation(runID)
+	run, err := u.Portfolio().GetRecommendation(runID)
 	if err != nil {
 		t.Fatalf("GetRecommendation: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
 		Config:             map[string]any{},
 	}, mkSuggestion(561, "Nature rune"))
 
-	run, err := u.GetRecommendation(runID)
+	run, err := u.Portfolio().GetRecommendation(runID)
 	if err != nil {
 		t.Fatalf("GetRecommendation: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestSuggestionNullableFieldsRoundTrip(t *testing.T) {
 	}
 	mustRecordRecommendation(t, u, mkRun(1_000), sug)
 
-	got, err := u.LoadSuggestions(nil, nil)
+	got, err := u.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestSuggestionNullableFieldsRoundTrip(t *testing.T) {
 func TestGetRunMissing(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	run, err := u.GetRecommendation(999)
+	run, err := u.Portfolio().GetRecommendation(999)
 	if err != nil {
 		t.Fatalf("GetRecommendation: %v", err)
 	}
@@ -300,10 +300,10 @@ func TestRecordRecommendationRejectsInvalidRunFacts(t *testing.T) {
 	}
 	for name, rec := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := u.RecordRecommendation(rec, nil); err == nil {
+			if _, err := u.Portfolio().RecordRecommendation(rec, nil); err == nil {
 				t.Fatal("expected RecordRecommendation to refuse the record")
 			}
-			recommendations, err := u.AllRecommendations()
+			recommendations, err := u.Portfolio().AllRecommendations()
 			if err != nil {
 				t.Fatalf("AllRecommendations: %v", err)
 			}
@@ -323,7 +323,7 @@ func TestRecordRecommendationRejectsAnUnknownOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	if _, err := u.RecordRecommendation(mkRun(1_000), []Suggestion{mkSuggestion(1, "A")}); err == nil {
+	if _, err := u.Portfolio().RecordRecommendation(mkRun(1_000), []Suggestion{mkSuggestion(1, "A")}); err == nil {
 		t.Fatal("expected a run for an unknown account to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key error, got: %v", err)
@@ -339,7 +339,7 @@ func TestRecordRecommendationIsAtomic(t *testing.T) {
 		u := newTestAccount(t, j, "u1")
 		bad := mkRun(2_000)
 		bad.Config = map[string]any{"bad": make(chan int)}
-		if _, err := u.RecordRecommendation(bad, []Suggestion{mkSuggestion(1, "X")}); err == nil {
+		if _, err := u.Portfolio().RecordRecommendation(bad, []Suggestion{mkSuggestion(1, "X")}); err == nil {
 			t.Fatal("expected RecordRecommendation to fail on an unmarshalable config")
 		}
 		assertNoRunsOrSuggestions(t, j, u)
@@ -351,7 +351,7 @@ func TestRecordRecommendationIsAtomic(t *testing.T) {
 		good := mkSuggestion(1, "Good")
 		bad := mkSuggestion(2, "Bad")
 		bad.PBuy = 1.5 // outside the probability CHECK
-		if _, err := u.RecordRecommendation(mkRun(2_000), []Suggestion{good, bad}); err == nil {
+		if _, err := u.Portfolio().RecordRecommendation(mkRun(2_000), []Suggestion{good, bad}); err == nil {
 			t.Fatal("expected RecordRecommendation to fail on an out-of-range probability")
 		}
 		assertNoRunsOrSuggestions(t, j, u)
@@ -360,7 +360,7 @@ func TestRecordRecommendationIsAtomic(t *testing.T) {
 
 func assertNoRunsOrSuggestions(t *testing.T, j *Journal, u *UserJournal) {
 	t.Helper()
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("AllRecommendations: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestConcurrentRecordRecommendationThroughSeparateRepositories(t *testing.T)
 				return
 			}
 			start.Wait()
-			ids[i], errs[i] = u.RecordRecommendation(mkRun(pinned), []Suggestion{
+			ids[i], errs[i] = u.Portfolio().RecordRecommendation(mkRun(pinned), []Suggestion{
 				mkSuggestion(1, "A"), mkSuggestion(2, "B"),
 			})
 		}()
@@ -442,7 +442,7 @@ func TestConcurrentRecordRecommendationThroughSeparateRepositories(t *testing.T)
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		t.Fatalf("AllRecommendations: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *tes
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
-	served, err := u.RecordServedRecommendation(context.Background(), mkServed(5_000),
+	served, err := u.Portfolio().RecordServedRecommendation(context.Background(), mkServed(5_000),
 		[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
 	if err != nil {
 		t.Fatalf("RecordServedRecommendation: %v", err)
@@ -499,7 +499,7 @@ func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *tes
 	if want := `{"recommendation_id":` + strconv.FormatInt(id, 10) + `}`; string(body) != want {
 		t.Errorf("returned response = %s, want %s", body, want)
 	}
-	got, err := u.GetRecommendation(id)
+	got, err := u.Portfolio().GetRecommendation(id)
 	if err != nil || got == nil {
 		t.Fatalf("GetRecommendation(%d) = %v, %v", id, got, err)
 	}
@@ -510,7 +510,7 @@ func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *tes
 		*got.ScoreGeneratedAtMs != 4_999 || got.PreferencesVersion == nil || *got.PreferencesVersion != 3 {
 		t.Errorf("stored recommendation = %+v", got)
 	}
-	rows, err := u.LoadSuggestions(nil, nil)
+	rows, err := u.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
@@ -522,18 +522,18 @@ func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *tes
 func TestRecordServedRecommendationSavesAnEmptyResultAndSplitsAMillisecond(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	first, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), nil, renderID)
+	first, err := u.Portfolio().RecordServedRecommendation(context.Background(), mkServed(7_000), nil, renderID)
 	if err != nil {
 		t.Fatalf("empty recommendation: %v", err)
 	}
-	second, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), []Suggestion{}, renderID)
+	second, err := u.Portfolio().RecordServedRecommendation(context.Background(), mkServed(7_000), []Suggestion{}, renderID)
 	if err != nil {
 		t.Fatalf("second empty recommendation: %v", err)
 	}
 	if first.RecommendationID == second.RecommendationID {
 		t.Fatalf("two recommendations in one millisecond share identity %d", first.RecommendationID)
 	}
-	all, err := u.AllRecommendations()
+	all, err := u.Portfolio().AllRecommendations()
 	if err != nil || len(all) != 2 {
 		t.Fatalf("AllRecommendations = %d rows, %v; want both empty recommendations saved", len(all), err)
 	}
@@ -583,7 +583,7 @@ func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
 				tc.rec(&rec)
 			}
 			rows := []Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}
-			if served, err := u.RecordServedRecommendation(context.Background(), rec, rows, render); err == nil {
+			if served, err := u.Portfolio().RecordServedRecommendation(context.Background(), rec, rows, render); err == nil {
 				t.Fatalf("write succeeded with %s, want the injected failure", served.Response)
 			}
 			if err := j.Close(); err != nil {
@@ -605,13 +605,13 @@ func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
 			if rec.RequestKey == nil || tc.trigger == "" && tc.render == nil {
 				return
 			}
-			if prior, err := ru.ServedRecommendationForKey(context.Background(), *rec.RequestKey); err != nil || prior != nil {
+			if prior, err := ru.Portfolio().ServedRecommendationForKey(context.Background(), *rec.RequestKey); err != nil || prior != nil {
 				t.Fatalf("key after the failure = %+v, %v; want unused", prior, err)
 			}
 			if _, err := reopened.db.Exec(`DROP TRIGGER IF EXISTS fail`); err != nil {
 				t.Fatal(err)
 			}
-			retry, err := ru.RecordServedRecommendation(context.Background(), rec, rows, renderID)
+			retry, err := ru.Portfolio().RecordServedRecommendation(context.Background(), rec, rows, renderID)
 			if err != nil || retry.Replayed {
 				t.Fatalf("retry after the failure = %+v, %v; want a first commit", retry, err)
 			}
@@ -624,7 +624,7 @@ func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
 // with its hash, its response and wantRows Suggestions.
 func assertServedWhole(t *testing.T, j *Journal, u *UserJournal, key string, served ServedRecommendation, wantRows int) {
 	t.Helper()
-	got, err := u.ServedRecommendationForKey(context.Background(), key)
+	got, err := u.Portfolio().ServedRecommendationForKey(context.Background(), key)
 	if err != nil || got == nil {
 		t.Fatalf("ServedRecommendationForKey(%s) = %v, %v", key, got, err)
 	}
@@ -653,7 +653,7 @@ func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.
 	u := newTestAccount(t, j, "u1")
 	ctx := context.Background()
 	rows := []Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}
-	first, err := u.RecordServedRecommendation(ctx, mkServedKeyed(5_000, "k1", "h1"), rows, renderID)
+	first, err := u.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(5_000, "k1", "h1"), rows, renderID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.
 	// A later retry carries a new request time and different rows; neither
 	// is written and render is never called.
 	rendered := false
-	again, err := u.RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h1"), rows[:1],
+	again, err := u.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h1"), rows[:1],
 		func(int64) ([]byte, error) { rendered = true; return []byte(`{}`), nil })
 	if err != nil {
 		t.Fatal(err)
@@ -672,10 +672,10 @@ func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.
 	}
 
 	// The same key with another hash is a conflict and writes nothing.
-	if _, err := u.RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h2"), rows, renderID); !errors.Is(err, ErrRequestKeyConflict) {
+	if _, err := u.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h2"), rows, renderID); !errors.Is(err, ErrRequestKeyConflict) {
 		t.Errorf("changed hash = %v, want ErrRequestKeyConflict", err)
 	}
-	if all, err := u.AllRecommendations(); err != nil || len(all) != 1 {
+	if all, err := u.Portfolio().AllRecommendations(); err != nil || len(all) != 1 {
 		t.Fatalf("Recommendations = %d, %v; want only the first", len(all), err)
 	}
 
@@ -692,7 +692,7 @@ func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := ru.RecordServedRecommendation(ctx, mkServedKeyed(20_000, "k1", "h1"), nil, renderID)
+	after, err := ru.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(20_000, "k1", "h1"), nil, renderID)
 	if err != nil || !after.Replayed || string(after.Response) != string(first.Response) {
 		t.Errorf("replay after reopening = %+v, %v; want %s", after, err, first.Response)
 	}
@@ -704,14 +704,14 @@ func TestServedRequestKeysAreScopedByAccount(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 	ctx := context.Background()
-	a, err := alice.RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "ha"), nil, renderID)
+	a, err := alice.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "ha"), nil, renderID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := bob.ServedRecommendationForKey(ctx, "shared"); err != nil || got != nil {
+	if got, err := bob.Portfolio().ServedRecommendationForKey(ctx, "shared"); err != nil || got != nil {
 		t.Fatalf("Bob reads Alice's key as %+v, %v; want unused", got, err)
 	}
-	b, err := bob.RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "hb"), nil, renderID)
+	b, err := bob.Portfolio().RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "hb"), nil, renderID)
 	if err != nil || b.Replayed || b.RecommendationID == a.RecommendationID {
 		t.Fatalf("Bob's first use of Alice's key = %+v, %v; want his own commit", b, err)
 	}
@@ -759,7 +759,7 @@ func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
 				hash = "different"
 			}
 			start.Wait()
-			results[i], errs[i] = u.RecordServedRecommendation(context.Background(), mkServedKeyed(int64(1_000+i), "k", hash),
+			results[i], errs[i] = u.Portfolio().RecordServedRecommendation(context.Background(), mkServedKeyed(int64(1_000+i), "k", hash),
 				[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
 		}()
 	}
@@ -775,7 +775,7 @@ func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := ru.AllRecommendations()
+	all, err := ru.Portfolio().AllRecommendations()
 	if err != nil || len(all) != 1 {
 		t.Fatalf("Recommendations = %d, %v; want exactly one commit", len(all), err)
 	}

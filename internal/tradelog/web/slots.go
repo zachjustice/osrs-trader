@@ -48,7 +48,7 @@ func (s *Server) handleGetSlots(w http.ResponseWriter, r *http.Request) {
 	if rejectQueryAndBody(w, r, "GET /api/slots") {
 		return
 	}
-	occupants, err := j.Offers().SlotOccupants()
+	occupants, err := j.Portfolio().Offers().SlotOccupants()
 	if err != nil {
 		s.logger.Printf("flip web: read slot occupancy: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read slots")

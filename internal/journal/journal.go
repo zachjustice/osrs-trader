@@ -32,10 +32,24 @@
 // so every uniqueness constraint and every conflict target is scoped by
 // user_id as well.
 //
-// UserJournal hands out typed, Account-bound repositories and nothing else: it
-// has no method that returns a connection pool, so the handle you get by NAMING
-// an Account cannot be turned into SQL of the caller's own. Offer, observation,
-// notified-fill, and override SQL lives here behind Offers and Overrides, and
+// # Account repository and Portfolio repository
+//
+// UserJournal is the Account repository: identity edits, Linked devices and
+// Personal preferences for one Account. The trading record that Account owns
+// (Offers and Offer Observations, Holdings, Recommendations and Suggestions,
+// Decisions, overrides, notified fills and history evidence) is a separate
+// Portfolio repository, obtainable only as UserJournal.Portfolio. No Portfolio
+// method takes an owner or Portfolio identifier, and the Account repository has
+// no Portfolio query, so how a Portfolio is derived from its owner is decided in
+// that one constructor rather than at every consumer: personal HTTP handlers
+// (journalForPrincipal), the flip CLI (resolveOwner) and the separate binaries
+// and analyses (OpenForUser) all reach it the same way.
+//
+// Both repositories hand out typed, Account-bound repositories and nothing else:
+// neither has a method that returns a connection pool, so the handle you get by
+// NAMING an Account cannot be turned into SQL of the caller's own. Offer,
+// observation, notified-fill, and override SQL lives here behind Offers and
+// Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
 // these repositories. Five deliberately unscoped repositories are the

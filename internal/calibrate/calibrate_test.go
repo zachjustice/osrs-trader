@@ -449,7 +449,7 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMs := base * 1000
 	completedMs := postedMs + 10*60*1000
-	offers := owner.Offers()
+	offers := owner.Portfolio().Offers()
 	if _, err := offers.UpsertOffers([]journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
@@ -503,7 +503,7 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 	}
-	if _, err := owner.Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
+	if _, err := owner.Portfolio().Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
 		t.Fatalf("seed observed discarded parents: %v", err)
 	}
 	if err := j.Close(); err != nil {
@@ -572,7 +572,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 
 	postedMs := int64(1_700_001_600_000)
 	completedMs := postedMs + 10*60*1000
-	if _, err := owner.Offers().UpsertOffers([]journal.OfferRecord{{
+	if _, err := owner.Portfolio().Offers().UpsertOffers([]journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
@@ -582,7 +582,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	// The SAME uuid, for a DIFFERENT Account, with a wildly different
 	// qty_filled: if this leaked into our cohort it would change both N and
 	// the discard/cohort counts below.
-	if _, err := other.Offers().UpsertOffers([]journal.OfferRecord{{
+	if _, err := other.Portfolio().Offers().UpsertOffers([]journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
 		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,

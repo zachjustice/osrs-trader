@@ -150,11 +150,11 @@ func parseHistoryQuery(r *http.Request, route string, params historyParams) (his
 // three reads, so the log, the graph and the ranking always agree under an
 // operator's overrides.
 func (s *Server) matchOwnedHistory(j *journal.UserJournal) (matching.MatchResult, error) {
-	rows, err := j.Offers().AllOffers()
+	rows, err := j.Portfolio().Offers().AllOffers()
 	if err != nil {
 		return matching.MatchResult{}, err
 	}
-	overrideMap, err := j.Overrides().AllOverrides()
+	overrideMap, err := j.Portfolio().Overrides().AllOverrides()
 	if err != nil {
 		return matching.MatchResult{}, err
 	}

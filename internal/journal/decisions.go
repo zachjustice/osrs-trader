@@ -55,7 +55,7 @@ type Decision struct {
 // ErrRecommendationNotFound. A client-supplied decision id this Account
 // already holds writes nothing. A nil DecisionID gets a minted UUID (see
 // Decision).
-func (u *UserJournal) InsertDecision(d Decision) error {
+func (u *Portfolio) InsertDecision(d Decision) error {
 	ctx := context.Background()
 	if d.DecisionID != nil {
 		b := []byte(*d.DecisionID)
@@ -100,7 +100,7 @@ func (u *UserJournal) InsertDecision(d Decision) error {
 	})
 }
 
-func (u *UserJournal) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
+func (u *Portfolio) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
 	_, err := exec.ExecContext(ctx,
 		`INSERT INTO decisions (user_id, device_id, decided_at_ms, recommendation_id, item_id, action,
 		                        buy, sell, qty, net_unit, offer_uuid, decision_id)
@@ -123,7 +123,7 @@ var decisionColumns = []string{
 
 // AllDecisions loads this Account's decisions, ordered by decided_at_ms
 // ascending then row_id ascending (allocation order within one millisecond).
-func (u *UserJournal) AllDecisions() ([]Decision, error) {
+func (u *Portfolio) AllDecisions() ([]Decision, error) {
 	rows, err := u.j.db.Query(
 		"SELECT "+joinColumns(decisionColumns)+` FROM decisions WHERE user_id = ?
 		 ORDER BY decided_at_ms ASC, row_id ASC`,
@@ -308,7 +308,7 @@ func (e *DecisionValueError) Error() string {
 //     nothing and returns recorded=false; with any other payload it is
 //     ErrDecisionIDConflict.
 //  4. Otherwise the row is inserted and recorded=true.
-func (u *UserJournal) RecordDecision(ctx context.Context, d Decision) (bool, error) {
+func (u *Portfolio) RecordDecision(ctx context.Context, d Decision) (bool, error) {
 	if d.DecisionID == nil {
 		return false, fmt.Errorf("journal: decision_id is required")
 	}

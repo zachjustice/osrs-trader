@@ -98,13 +98,13 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := j.Offers().AllOffers()
+	rows, err := j.Portfolio().Offers().AllOffers()
 	if err != nil {
 		s.logger.Printf("flip web: list offers: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read offers")
 		return
 	}
-	overrideMap, err := j.Overrides().AllOverrides()
+	overrideMap, err := j.Portfolio().Overrides().AllOverrides()
 	if err != nil {
 		s.logger.Printf("flip web: list overrides: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read offers")
@@ -168,7 +168,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	price, err := j.Offers().LastBuyPrice(itemID)
+	price, err := j.Portfolio().Offers().LastBuyPrice(itemID)
 	if err != nil {
 		s.logger.Printf("flip web: last buy price: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the last buy price")
@@ -273,7 +273,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	uuid := r.PathValue("uuid")
 	// The ownership gate, ahead of every byte of the body: see this file's
 	// doc comment on why the order is part of the contract.
-	owned, err := j.Offers().OfferExists(uuid)
+	owned, err := j.Portfolio().Offers().OfferExists(uuid)
 	if err != nil {
 		s.logger.Printf("flip web: resolve offer for override: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not update the override")
@@ -291,7 +291,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := j.Overrides().SetOverride(uuid, override, nowMS()); err != nil {
+	if err := j.Portfolio().Overrides().SetOverride(uuid, override, nowMS()); err != nil {
 		s.logger.Printf("flip web: set override: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not update the override")
 		return

@@ -208,7 +208,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	// has committed this key. No snapshot or allowance is consulted for a
 	// replay, including one committed while this process waited on the lock.
 	var reject func()
-	served, err := j.ServeRecommendation(r.Context(), key, hash, func() (journal.ServedRecommendationDraft, error) {
+	served, err := j.Portfolio().ServeRecommendation(r.Context(), key, hash, func() (journal.ServedRecommendationDraft, error) {
 		if s.recommendationAbsent != nil {
 			s.recommendationAbsent() // test seam for a first request holding the journal lock
 		}
@@ -240,7 +240,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			reject = func() { writeRetryAfter(w, result.RetryAfter) }
 			return journal.ServedRecommendationDraft{}, errRecommendationLimited
 		}
-		offers := j.Offers()
+		offers := j.Portfolio().Offers()
 		all, err := offers.AllOffers()
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)

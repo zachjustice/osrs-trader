@@ -282,7 +282,7 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	aliceOverrides, err := scoped.Overrides().AllOverrides()
+	aliceOverrides, err := scoped.Portfolio().Overrides().AllOverrides()
 	if err != nil {
 		t.Fatalf("AllOverrides: %v", err)
 	}

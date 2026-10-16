@@ -52,7 +52,7 @@ func recordWith(t *testing.T, u *journal.UserJournal, rec journal.Recommendation
 		sw := horizonH
 		rows[i].HorizonHours, rows[i].SellWindowHours = horizonH, &sw
 	}
-	id, err := u.RecordRecommendation(rec, rows)
+	id, err := u.Portfolio().RecordRecommendation(rec, rows)
 	if err != nil {
 		t.Fatalf("RecordRecommendation: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestDecisionsOnSharedSnapshotPollsAllCount(t *testing.T) {
 		{DecidedAtMs: at + 22_000, RecommendationID: poll2, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, Qty: 10, NetUnit: 8, DecisionID: id("skip-1")},
 		{DecidedAtMs: at + 2_000, RecommendationID: imported, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, Qty: 10, NetUnit: 8, DecisionID: id("accept-old")},
 	} {
-		if err := u.InsertDecision(d); err != nil {
+		if err := u.Portfolio().InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -181,7 +181,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	offers := j.Offers()
+	offers := j.Portfolio().Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
 		s.logger.Printf("flip web: read Portfolio Offers for quote: %v", err)

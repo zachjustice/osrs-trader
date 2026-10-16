@@ -49,7 +49,7 @@ func seedOverrideFor(t *testing.T, s *Server, owner auth.UserID, uuid, override 
 	if err != nil {
 		t.Fatalf("ForUser(%s): %v", owner, err)
 	}
-	if err := scoped.Overrides().SetOverride(uuid, &override, 1_000_000); err != nil {
+	if err := scoped.Portfolio().Overrides().SetOverride(uuid, &override, 1_000_000); err != nil {
 		t.Fatalf("seed override %s=%s for %s: %v", uuid, override, owner, err)
 	}
 }

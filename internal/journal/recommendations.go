@@ -329,7 +329,7 @@ var recommendationColumns = []string{
 // out) instead of one failing on an upgrade deadlock. A failure while
 // writing the suggestions rolls the recommendation back too: an invocation never
 // leaves a recommendation row with a partial shortlist under it.
-func (u *UserJournal) RecordRecommendation(rec RecommendationRecord, rows []Suggestion) (int64, error) {
+func (u *Portfolio) RecordRecommendation(rec RecommendationRecord, rows []Suggestion) (int64, error) {
 	cfgJSON, err := validRecommendationRecord(rec)
 	if err != nil {
 		return 0, err
@@ -387,7 +387,7 @@ type ServedRecommendationDraft struct {
 // ServeRecommendation serializes the key check, creation work and commit
 // across every process sharing this journal. Build is never called for a
 // committed key; if it fails, the transaction rolls back without a row.
-func (u *UserJournal) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
+func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
 	build func() (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	if requestKey == "" || requestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
@@ -478,7 +478,7 @@ func (u *UserJournal) ServeRecommendation(ctx context.Context, requestKey, reque
 // stored together.
 //
 // rec.ResponseJSON must be nil.
-func (u *UserJournal) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,
+func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,
 	render func(recommendationID int64) ([]byte, error)) (ServedRecommendation, error) {
 	if rec.ResponseJSON != nil {
 		return ServedRecommendation{}, ErrResponseJSONReserved
@@ -500,7 +500,7 @@ func (u *UserJournal) RecordServedRecommendation(ctx context.Context, rec Recomm
 // cheap read a retry is answered from; RecordServedRecommendation repeats it
 // inside its own transaction, so a caller never has to trust it for
 // correctness.
-func (u *UserJournal) ServedRecommendationForKey(ctx context.Context, requestKey string) (*ServedRecommendation, error) {
+func (u *Portfolio) ServedRecommendationForKey(ctx context.Context, requestKey string) (*ServedRecommendation, error) {
 	conn, err := u.j.db.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("journal: connection: %w", err)
@@ -512,7 +512,7 @@ func (u *UserJournal) ServedRecommendationForKey(ctx context.Context, requestKey
 // servedForKey reads this Account's Recommendation for requestKey on conn.
 // A keyed row is only ever committed with its hash and response, so one
 // without them is an integrity error rather than a miss.
-func (u *UserJournal) servedForKey(ctx context.Context, conn *sql.Conn, requestKey string) (*ServedRecommendation, error) {
+func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey string) (*ServedRecommendation, error) {
 	var id int64
 	var hash, response sql.NullString
 	err := conn.QueryRowContext(ctx,
@@ -550,7 +550,7 @@ func validRecommendationRecord(rec RecommendationRecord) (string, error) {
 
 // insertRecommendation writes rec's row on conn's open transaction and
 // returns the identity the database allocated for it.
-func (u *UserJournal) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
+func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
 	res, err := conn.ExecContext(ctx,
 		`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
 		                   git_sha, semantics, config_json, request_key, request_hash,
@@ -576,7 +576,7 @@ func (u *UserJournal) insertRecommendation(ctx context.Context, conn *sql.Conn, 
 	return recommendationID, nil
 }
 
-func (u *UserJournal) insertSuggestions(ctx context.Context, conn *sql.Conn, recommendationID int64, rows []Suggestion) error {
+func (u *Portfolio) insertSuggestions(ctx context.Context, conn *sql.Conn, recommendationID int64, rows []Suggestion) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -607,7 +607,7 @@ func (u *UserJournal) insertSuggestions(ctx context.Context, conn *sql.Conn, rec
 // Account has no such recommendation. Another Account's recommendation with that id reads exactly
 // like a missing one -- the predicate carries the owner, so there is no
 // query here that could see it.
-func (u *UserJournal) GetRecommendation(recommendationID int64) (*Recommendation, error) {
+func (u *Portfolio) GetRecommendation(recommendationID int64) (*Recommendation, error) {
 	row := u.j.db.QueryRow(
 		"SELECT "+joinColumns(recommendationColumns)+" FROM recommendations WHERE user_id = ? AND recommendation_id = ?",
 		string(u.userID), recommendationID,
@@ -626,7 +626,7 @@ func (u *UserJournal) GetRecommendation(recommendationID int64) (*Recommendation
 // ascending, recommendation_id ascending as the tie break. The tie break is what makes
 // the order total -- two recommendations CAN share a millisecond, which is exactly the
 // case the old timestamp-as-identity schema could not represent at all.
-func (u *UserJournal) AllRecommendations() ([]Recommendation, error) {
+func (u *Portfolio) AllRecommendations() ([]Recommendation, error) {
 	rows, err := u.j.db.Query(
 		"SELECT "+joinColumns(recommendationColumns)+` FROM recommendations WHERE user_id = ?
 		 ORDER BY created_at_ms ASC, recommendation_id ASC`,
@@ -672,7 +672,7 @@ func scanRecommendation(scan func(...any) error) (Recommendation, error) {
 // The bounds are event time, not identity: filtering by recommendation id would be
 // filtering by allocation order, which under a shared journal is neither
 // this Account's ordering nor any clock's.
-func (u *UserJournal) LoadSuggestions(sinceMs, untilMs *int64) ([]Suggestion, error) {
+func (u *Portfolio) LoadSuggestions(sinceMs, untilMs *int64) ([]Suggestion, error) {
 	query := `SELECT s.recommendation_id, ` + prefixColumns("s.", suggestionColumns) + `
 		FROM suggestions s
 		JOIN recommendations r ON r.user_id = s.user_id AND r.recommendation_id = s.recommendation_id

@@ -426,7 +426,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := u.LoadSuggestions(sinceMs, nil)
+	rows, err := u.Portfolio().LoadSuggestions(sinceMs, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -541,7 +541,7 @@ type recommendationTimes struct {
 
 // recommendationTimesByID indexes one Account's Recommendations by id.
 func recommendationTimesByID(u *journal.UserJournal) (map[int64]recommendationTimes, error) {
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +729,7 @@ func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []Grade
 		return nil, err
 	}
 
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -799,11 +799,11 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 		return nil, err
 	}
 
-	decisions, err := u.AllDecisions()
+	decisions, err := u.Portfolio().AllDecisions()
 	if err != nil {
 		return nil, err
 	}
-	recommendations, err := u.AllRecommendations()
+	recommendations, err := u.Portfolio().AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -811,7 +811,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 	for _, recommendation := range recommendations {
 		recommendationByID[recommendation.RecommendationID] = recommendation
 	}
-	suggestions, err := u.LoadSuggestions(nil, nil)
+	suggestions, err := u.Portfolio().LoadSuggestions(nil, nil)
 	if err != nil {
 		return nil, err
 	}

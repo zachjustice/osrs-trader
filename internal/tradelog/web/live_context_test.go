@@ -122,7 +122,7 @@ func TestRecommendationSavesEffectivePersonalContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := owner.GetRecommendation(got.RecommendationID)
+	saved, err := owner.Portfolio().GetRecommendation(got.RecommendationID)
 	if err != nil || saved == nil {
 		t.Fatalf("saved recommendation: %v %v", saved, err)
 	}

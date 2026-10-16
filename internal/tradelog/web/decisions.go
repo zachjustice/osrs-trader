@@ -101,7 +101,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		d.DeviceID = &deviceID
 	}
 
-	recorded, err := j.RecordDecision(r.Context(), d)
+	recorded, err := j.Portfolio().RecordDecision(r.Context(), d)
 	var valueErr *journal.DecisionValueError
 	switch {
 	case errors.Is(err, journal.ErrSuggestionNotFound):

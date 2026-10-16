@@ -28,7 +28,7 @@ type Overrides struct {
 
 // Overrides returns a fresh repository over this Account's flip_overrides
 // rows.
-func (u *UserJournal) Overrides() *Overrides {
+func (u *Portfolio) Overrides() *Overrides {
 	return &Overrides{db: u.j.db, owner: string(u.userID)}
 }
 

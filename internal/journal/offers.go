@@ -115,7 +115,7 @@ type Offers struct {
 }
 
 // Offers returns a fresh repository over this Account's offer tables.
-func (u *UserJournal) Offers() *Offers {
+func (u *Portfolio) Offers() *Offers {
 	return &Offers{db: u.j.db, owner: string(u.userID)}
 }
 

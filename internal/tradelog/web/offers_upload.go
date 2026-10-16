@@ -252,7 +252,7 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 		return
 	}
 
-	result, err := j.Offers().MergeParents(r.Context(),
+	result, err := j.Portfolio().Offers().MergeParents(r.Context(),
 		journal.ParentWriter{SessionID: info.SessionID, DeviceID: info.DeviceID}, parents, nowMS())
 	if err != nil {
 		if errors.Is(err, journal.ErrParentWriterRevoked) {

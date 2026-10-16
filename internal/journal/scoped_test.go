@@ -137,6 +137,35 @@ func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
 	assertExposesNoRawPool(t, reflect.TypeOf((*UserJournal)(nil)))
 }
 
+// TestPortfolioIsReachedOnlyThroughAnOwnedAccount pins the Account/Portfolio
+// split: Portfolio operations take no owner or Portfolio identifier, and the
+// Account repository carries none of the Portfolio's queries.
+func TestPortfolioIsReachedOnlyThroughAnOwnedAccount(t *testing.T) {
+	assertExposesNoRawPool(t, reflect.TypeOf((*Portfolio)(nil)))
+
+	ownerTypes := map[reflect.Type]bool{
+		reflect.TypeOf(auth.UserID("")): true,
+		reflect.TypeOf(""):              false, // strings are ordinary arguments; only UserID is an owner
+	}
+	p := reflect.TypeOf((*Portfolio)(nil))
+	for i := 0; i < p.NumMethod(); i++ {
+		m := p.Method(i)
+		for in := 1; in < m.Type.NumIn(); in++ {
+			if ownerTypes[m.Type.In(in)] {
+				t.Errorf("Portfolio.%s takes an owner argument; the Portfolio is bound by its Account", m.Name)
+			}
+		}
+	}
+
+	account := reflect.TypeOf((*UserJournal)(nil))
+	for _, name := range []string{"Offers", "Overrides", "RecordDecision", "HistoryEvidence",
+		"ServeRecommendation", "RecordRecommendation", "LoadSuggestions", "AllRecommendations", "AllDecisions"} {
+		if _, ok := account.MethodByName(name); ok {
+			t.Errorf("UserJournal.%s is a Portfolio operation and must be reached through Portfolio()", name)
+		}
+	}
+}
+
 // TestJournalExposesNoRawPool extends the same guard to the UNSCOPED handle,
 // which is what makes "every query against journal.db lives in this package"
 // mechanical rather than conventional.

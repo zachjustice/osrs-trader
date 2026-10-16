@@ -29,10 +29,10 @@ func TestRecordDecisionStoresSubmittedValuesAndProvenance(t *testing.T) {
 	d.Qty = 4 // a smaller order than the Suggestion's 10 is compatible.
 	dev := "dev-1"
 	d.DeviceID = &dev
-	if recorded, err := u.RecordDecision(context.Background(), d); err != nil || !recorded {
+	if recorded, err := u.Portfolio().RecordDecision(context.Background(), d); err != nil || !recorded {
 		t.Fatalf("first RecordDecision = %v, %v; want recorded", recorded, err)
 	}
-	got, err := u.AllDecisions()
+	got, err := u.Portfolio().AllDecisions()
 	if err != nil || len(got) != 1 {
 		t.Fatalf("AllDecisions = %+v, %v; want one row", got, err)
 	}
@@ -53,12 +53,12 @@ func TestRecordDecisionIsIdempotentPerAccount(t *testing.T) {
 	ctx := context.Background()
 
 	d := decisionFor(aliceRun, 554, "same-id", "skip")
-	if recorded, err := alice.RecordDecision(ctx, d); err != nil || !recorded {
+	if recorded, err := alice.Portfolio().RecordDecision(ctx, d); err != nil || !recorded {
 		t.Fatalf("first = %v, %v; want recorded", recorded, err)
 	}
 	retry := d
 	retry.DecidedAtMs += 5_000 // provenance never makes a retry a different payload.
-	if recorded, err := alice.RecordDecision(ctx, retry); err != nil || recorded {
+	if recorded, err := alice.Portfolio().RecordDecision(ctx, retry); err != nil || recorded {
 		t.Fatalf("identical retry = %v, %v; want recorded=false", recorded, err)
 	}
 	for name, change := range map[string]func(*Decision){
@@ -67,21 +67,21 @@ func TestRecordDecisionIsIdempotentPerAccount(t *testing.T) {
 	} {
 		changed := d
 		change(&changed)
-		if _, err := alice.RecordDecision(ctx, changed); !errors.Is(err, ErrDecisionIDConflict) {
+		if _, err := alice.Portfolio().RecordDecision(ctx, changed); !errors.Is(err, ErrDecisionIDConflict) {
 			t.Errorf("reuse with changed %s = %v, want ErrDecisionIDConflict", name, err)
 		}
 	}
 	other := mustRecordRecommendation(t, alice, mkRun(2_000), mkSuggestion(554, "Fire rune"))
 	changedRun := decisionFor(other, 554, "same-id", "skip")
-	if _, err := alice.RecordDecision(ctx, changedRun); !errors.Is(err, ErrDecisionIDConflict) {
+	if _, err := alice.Portfolio().RecordDecision(ctx, changedRun); !errors.Is(err, ErrDecisionIDConflict) {
 		t.Errorf("reuse for another Recommendation = %v, want ErrDecisionIDConflict", err)
 	}
-	if rows, _ := alice.AllDecisions(); len(rows) != 1 {
+	if rows, _ := alice.Portfolio().AllDecisions(); len(rows) != 1 {
 		t.Errorf("alice holds %d decisions, want exactly the first", len(rows))
 	}
 
 	// The same id is Bob's own.
-	if recorded, err := bob.RecordDecision(ctx, decisionFor(bobRun, 554, "same-id", "accept")); err != nil || !recorded {
+	if recorded, err := bob.Portfolio().RecordDecision(ctx, decisionFor(bobRun, 554, "same-id", "accept")); err != nil || !recorded {
 		t.Fatalf("bob with alice's id = %v, %v; want his own first record", recorded, err)
 	}
 }
@@ -102,12 +102,12 @@ func TestRecordDecisionRefusesWhatWasNotSuggestedToThisAccount(t *testing.T) {
 		"unknown Recommendation":           {alice, decisionFor(999_999, 554, "b", "accept"), ErrSuggestionNotFound},
 		"item never suggested":             {alice, decisionFor(aliceRun, 561, "c", "accept"), ErrSuggestionNotFound},
 	} {
-		if _, err := tc.u.RecordDecision(ctx, tc.d); !errors.Is(err, tc.want) {
+		if _, err := tc.u.Portfolio().RecordDecision(ctx, tc.d); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
 		}
 	}
 	for _, u := range []*UserJournal{alice, bob} {
-		if rows, _ := u.AllDecisions(); len(rows) != 0 {
+		if rows, _ := u.Portfolio().AllDecisions(); len(rows) != 0 {
 			t.Errorf("%s holds %+v after refused decisions", u.UserID(), rows)
 		}
 	}
@@ -134,7 +134,7 @@ func TestRecordDecisionCompatibilityRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := decisionFor(runID, 554, "id-"+tc.name, "accept")
 			tc.change(&d)
-			_, err := u.RecordDecision(context.Background(), d)
+			_, err := u.Portfolio().RecordDecision(context.Background(), d)
 			var vErr *DecisionValueError
 			switch {
 			case tc.field == "" && err != nil:
@@ -161,11 +161,11 @@ func TestRecordDecisionRejectsMalformedDecisions(t *testing.T) {
 	neg := good
 	neg.Qty = -1
 	for name, d := range map[string]Decision{"no id": noID, "bad action": badAction, "NaN": nan, "negative": neg} {
-		if _, err := u.RecordDecision(context.Background(), d); err == nil {
+		if _, err := u.Portfolio().RecordDecision(context.Background(), d); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
-	if rows, _ := u.AllDecisions(); len(rows) != 0 {
+	if rows, _ := u.Portfolio().AllDecisions(); len(rows) != 0 {
 		t.Errorf("stored %+v from malformed decisions", rows)
 	}
 }
@@ -193,7 +193,7 @@ func TestRecordDecisionFailedWriteLeavesTheIDUnclaimed(t *testing.T) {
 				t.Fatalf("inject failure: %v", err)
 			}
 			d := decisionFor(runID, 554, "claimed?", "accept")
-			if recorded, err := u.RecordDecision(context.Background(), d); err == nil || recorded || !strings.Contains(err.Error(), tc.wantErr) {
+			if recorded, err := u.Portfolio().RecordDecision(context.Background(), d); err == nil || recorded || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("RecordDecision = %v, %v; want the injected failure at %q", recorded, err, tc.wantErr)
 			}
 			if err := j.Close(); err != nil {
@@ -209,7 +209,7 @@ func TestRecordDecisionFailedWriteLeavesTheIDUnclaimed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rows, _ := ru.AllDecisions(); len(rows) != 0 {
+			if rows, _ := ru.Portfolio().AllDecisions(); len(rows) != 0 {
 				t.Fatalf("a failed write left %+v", rows)
 			}
 			for _, stmt := range []string{`DROP TRIGGER fail`, `DROP TABLE IF EXISTS commit_guard`, `DROP TABLE IF EXISTS guard_parent`} {
@@ -217,7 +217,7 @@ func TestRecordDecisionFailedWriteLeavesTheIDUnclaimed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if recorded, err := ru.RecordDecision(context.Background(), d); err != nil || !recorded {
+			if recorded, err := ru.Portfolio().RecordDecision(context.Background(), d); err != nil || !recorded {
 				t.Fatalf("retry after the failure = %v, %v; want the id unclaimed and recorded", recorded, err)
 			}
 		})

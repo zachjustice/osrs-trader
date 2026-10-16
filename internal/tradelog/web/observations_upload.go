@@ -269,7 +269,7 @@ func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	result, err := j.Offers().MergeObservationBatch(r.Context(),
+	result, err := j.Portfolio().Offers().MergeObservationBatch(r.Context(),
 		journal.ParentWriter{SessionID: info.SessionID, DeviceID: info.DeviceID}, parents, records, nowMS())
 	if err != nil {
 		if errors.Is(err, journal.ErrParentWriterRevoked) {
