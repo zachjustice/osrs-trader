@@ -5,15 +5,15 @@ import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.PersonalQuote;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
+import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
@@ -44,7 +44,10 @@ import org.slf4j.LoggerFactory;
  * A request the bucket, the back-off or an earlier failure holds back is not
  * queued: {@link #get} answers with the last good Quote in the same context and the next
  * {@link #get} asks again once it may. A recurring view therefore refreshes at
- * most once per {@link #TTL_MS}.
+ * most once per {@link #TTL_MS}. A view that has nothing good to show must not
+ * wait on a Quote that is not coming: a request the bucket or a 429 holds back
+ * keeps one {@link Listener#onChanged} scheduled for when it may go out, and
+ * every other hold has a {@link #failure} to show.
  *
  * <b>Last good.</b> While a Quote loads, is refused or has failed, {@link
  * #get} keeps answering with the last good Quote for that item and horizon
@@ -53,7 +56,9 @@ import org.slf4j.LoggerFactory;
  * A null result means no good Quote is known for the current context.
  *
  * <b>Isolation.</b> {@link #reset} drops the cache and every reply in flight
- * (a tier change, or the Sidebar dropping its showing session). A change of
+ * (a tier change, or the Sidebar dropping its showing session), and calls
+ * {@link Listener#onChanged} once when it dropped one, since that reply never
+ * will. A change of
  * bound Account, Linked device, origin or effective personal context seen by
  * {@link #get} does the same.
  * The shared Retry-After and token bucket belong to the origin and Account,
@@ -71,9 +76,11 @@ import org.slf4j.LoggerFactory;
  * other 5xx and a network failure keep the last good Quote in the same context, ask again after
  * {@link #FAILURE_COOLDOWN_MS}, and call {@link Listener#onUnavailable} so the
  * Sidebar shows the Offline notice. Any other refusal (an unknown item) is not
- * asked again until the cache entry would have expired.
+ * asked again until the cache entry would have expired. A request outside what
+ * {@link FlipApiClient#fetchQuote} accepts fails at once, before it takes a
+ * token, so it cannot starve the Quotes that can go out.
  *
- * <b>Threads.</b> {@link #get}, {@link #failed} and {@link #reset} are safe from
+ * <b>Threads.</b> {@link #get}, {@link #failure} and {@link #reset} are safe from
  * any thread (the highlighters read on the client thread, the Sidebar on the
  * EDT); all state is under one lock, and no call out runs while a reply
  * waits for it. {@link Listener} calls run on the {@code ui} executor, after
@@ -96,6 +103,17 @@ public final class PersonalQuotes
 	public static final long FAILURE_COOLDOWN_MS = 15_000;
 	private static final long DEFAULT_RETRY_AFTER_SECONDS = 60;
 
+	/** Why no Quote can be shown for an item and horizon. */
+	public enum Failure
+	{
+		/** Never sent: the item, gold or free Slots are outside what the server accepts. */
+		NOT_ASKABLE,
+		/** The server refused it, such as an item it does not list. */
+		REFUSED,
+		/** A 503, other 5xx or network failure. */
+		UNREACHABLE
+	}
+
 	/** Receives results on {@code ui}. */
 	public interface Listener
 	{
@@ -113,6 +131,7 @@ public final class PersonalQuotes
 	private final PluginSession session;
 	private final Executor ui;
 	private final Clock clock;
+	private final Scheduler scheduler;
 	private final Listener listener;
 
 	private final Object lock = new Object();
@@ -122,18 +141,23 @@ public final class PersonalQuotes
 	private final Map<Key, Entry> entries = new HashMap<>();
 	private final Map<Slot, ItemQuote> lastGood = new HashMap<>();
 	private final Map<Key, Long> notBefore = new HashMap<>();
-	private final Set<Slot> failed = new HashSet<>();
+	private final Map<Slot, Failure> failures = new HashMap<>();
 	private final Map<Key, Flight> inFlight = new HashMap<>();
 	private final Map<String, Quota> quotas = new HashMap<>();
 	private Quota quota;
 	private LiveContext liveContext;
+	private Scheduler.Cancellable wake;
+	private long wakeAtMs;
+	private long wakeSeq;
 
-	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Listener listener)
+	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
+		Listener listener)
 	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.clock = clock;
+		this.scheduler = scheduler;
 		this.listener = listener;
 	}
 
@@ -169,68 +193,88 @@ public final class PersonalQuotes
 				return hit.quote;
 			}
 			ItemQuote fallback = lastGood.get(slot);
-			if (inFlight.containsKey(key) || now < quota.suppressedUntilMs || now < notBefore.getOrDefault(key, 0L)
-				|| !takeToken(now))
+			if (!FlipApiClient.quoteAskable(itemId, horizonMinutes, context.gold(), context.freeSlots()))
+			{
+				// Checked before the bucket: a call that never goes out spends no allowance.
+				if (failures.put(slot, Failure.NOT_ASKABLE) != Failure.NOT_ASKABLE)
+				{
+					log.warn("personal quote not sent: item {}, horizon {}, gold {}, slots {} is outside what the server accepts",
+						itemId, horizonMinutes, context.gold(), context.freeSlots());
+				}
+				return fallback;
+			}
+			if (inFlight.containsKey(key) || now < notBefore.getOrDefault(key, 0L))
 			{
 				return fallback;
 			}
-			send(auth, key, now);
+			if (now < quota.suppressedUntilMs)
+			{
+				wakeAt(quota.suppressedUntilMs, now);
+				return fallback;
+			}
+			if (!takeToken(now))
+			{
+				wakeAt(saturatingAdd(now, (long) Math.ceil((1 - quota.tokens) * REFILL_MS)), now);
+				return fallback;
+			}
+			send(auth, key);
 			return fallback;
 		}
 	}
 
-	/** True when the last call for this item and horizon failed and no good Quote is known to show instead. */
-	public boolean failed(int itemId, int horizonMinutes)
+	/**
+	 * Why the last ask for this item and horizon failed, or null when it has
+	 * not failed or a good Quote is known to show instead.
+	 */
+	@Nullable
+	public Failure failure(int itemId, int horizonMinutes)
 	{
 		Slot slot = new Slot(itemId, horizonMinutes);
 		synchronized (lock)
 		{
-			return failed.contains(slot) && !lastGood.containsKey(slot);
+			return lastGood.containsKey(slot) ? null : failures.get(slot);
 		}
 	}
 
 	/** Drops every cached Quote and every reply in flight: a tier change, or the Sidebar's showing session ending. */
 	public void reset()
 	{
+		boolean dropped;
 		synchronized (lock)
 		{
+			dropped = !inFlight.isEmpty();
 			dropCache();
+		}
+		if (dropped)
+		{
+			// A dropped reply never calls back, and the view that was waiting
+			// for it may have nothing else coming to redraw it.
+			ui.execute(listener::onChanged);
 		}
 	}
 
 	// -- calls ----------------------------------------------------------------
 
-	private void send(SessionAuthorization auth, Key key, long now)
+	private void send(SessionAuthorization auth, Key key)
 	{
 		Flight flight = new Flight(epoch);
 		inFlight.put(key, flight);
-		try
-		{
-			LiveContext live = key.context;
-			api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
-				new FlipApiClient.PersonalQuoteCallback()
+		LiveContext live = key.context;
+		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
+			new FlipApiClient.PersonalQuoteCallback()
+			{
+				@Override
+				public void onSuccess(PersonalQuote quote)
 				{
-					@Override
-					public void onSuccess(PersonalQuote quote)
-					{
-						received(auth, key, flight, quote);
-					}
+					received(auth, key, flight, quote);
+				}
 
-					@Override
-					public void onFailure(IOException e)
-					{
-						refused(auth, key, flight, e);
-					}
-				});
-		}
-		catch (IllegalArgumentException e)
-		{
-			// Outside what the server accepts: nothing to ask, so it fails now
-			// rather than leaving a view waiting on a call that never went out.
-			inFlight.remove(key);
-			holdBack(key, saturatingAdd(now, TTL_MS));
-			log.warn("personal quote not sent: {}", e.getMessage());
-		}
+				@Override
+				public void onFailure(IOException e)
+				{
+					refused(auth, key, flight, e);
+				}
+			});
 	}
 
 	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote)
@@ -246,7 +290,7 @@ public final class PersonalQuotes
 			prune(now);
 			entries.put(key, new Entry(item, now));
 			lastGood.put(key.slot(), item);
-			failed.remove(key.slot());
+			failures.remove(key.slot());
 			notBefore.remove(key);
 		}
 		ui.execute(listener::onChanged);
@@ -275,7 +319,7 @@ public final class PersonalQuotes
 			if (transport == null)
 			{
 				unreachable = true;
-				holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
+				holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
 			}
 			else
 			{
@@ -288,7 +332,7 @@ public final class PersonalQuotes
 					case UNAVAILABLE:
 					case SERVER:
 						unreachable = true;
-						holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS));
+						holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
 						break;
 					case AUTHENTICATION:
 					case SCOPE:
@@ -296,7 +340,7 @@ public final class PersonalQuotes
 						break;
 					default:
 						log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
-						holdBack(key, saturatingAdd(now, TTL_MS));
+						holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
 						break;
 				}
 			}
@@ -319,10 +363,43 @@ public final class PersonalQuotes
 		return flight.epoch == epoch && session.isCurrent(auth);
 	}
 
-	private void holdBack(Key key, long untilMs)
+	/**
+	 * A view held back by the quota is neither failed nor waiting on a reply,
+	 * so nothing else would tell it to ask again: one redraw is kept pending
+	 * for the earliest moment any held request may go out.
+	 */
+	private void wakeAt(long atMs, long now)
+	{
+		if (wake != null && wakeAtMs <= atMs)
+		{
+			return;
+		}
+		if (wake != null)
+		{
+			wake.cancel();
+		}
+		long seq = ++wakeSeq;
+		wakeAtMs = atMs;
+		wake = scheduler.schedule(() -> woke(seq), Duration.ofMillis(atMs - now));
+	}
+
+	private void woke(long seq)
+	{
+		synchronized (lock)
+		{
+			if (seq != wakeSeq)
+			{
+				return;
+			}
+			wake = null;
+		}
+		ui.execute(listener::onChanged);
+	}
+
+	private void holdBack(Key key, long untilMs, Failure why)
 	{
 		notBefore.put(key, untilMs);
-		failed.add(key.slot());
+		failures.put(key.slot(), why);
 	}
 
 	private static long retryAfterMs(TransportException failure)
@@ -364,7 +441,7 @@ public final class PersonalQuotes
 		entries.clear();
 		lastGood.clear();
 		notBefore.clear();
-		failed.clear();
+		failures.clear();
 		inFlight.clear();
 	}
 

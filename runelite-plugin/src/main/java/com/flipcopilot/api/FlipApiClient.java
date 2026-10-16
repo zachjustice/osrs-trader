@@ -134,6 +134,13 @@ public class FlipApiClient
 			body -> parseRecommendationSet(request, body), callback::onSuccess, callback::onFailure);
 	}
 
+	/** Whether {@link #fetchQuote} would send these, so a caller can refuse one without a call. */
+	public static boolean quoteAskable(int itemId, int horizonMinutes, long gold, int slots)
+	{
+		return itemId >= 1 && horizonMinutes >= 1 && gold >= 0 && gold <= RecommendationRequest.MAX_GOLD
+			&& slots >= 0 && slots <= RecommendationRequest.MAX_SLOTS;
+	}
+
 	/**
 	 * GET /api/quote/{item_id}: one Account's Quote for one item. {@code horizon}
 	 * (a configured tier, in minutes), {@code gold}, {@code slots} and the
@@ -149,8 +156,7 @@ public class FlipApiClient
 	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, Collection<ActiveOffer> activeOffers,
 		PersonalQuoteCallback callback)
 	{
-		if (itemId < 1 || horizonMinutes < 1 || gold < 0 || gold > RecommendationRequest.MAX_GOLD
-			|| slots < 0 || slots > RecommendationRequest.MAX_SLOTS)
+		if (!quoteAskable(itemId, horizonMinutes, gold, slots))
 		{
 			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
 		}

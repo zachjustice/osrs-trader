@@ -368,6 +368,24 @@ public class FlipCopilotPluginTest
 		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
 	}
 
+	// -- detailsScreenItemId: the Offer status screen's item, through the
+	// 1-indexed selected-slot varbit. --
+
+	@Test
+	public void anOfferStatusScreenOnAnEmptySlotHasNoItemToView()
+	{
+		GrandExchangeOffer[] offers = {
+			offer(GrandExchangeOfferState.EMPTY, 0),
+			offer(GrandExchangeOfferState.BUYING, 1603),
+		};
+
+		assertEquals(1603, FlipCopilotPlugin.detailsScreenItemId(2, offers));
+		assertEquals("a Slot just collected names no item, so the Viewing item stays",
+			FlipCopilotPlugin.NO_ITEM, FlipCopilotPlugin.detailsScreenItemId(1, offers));
+		assertEquals("no Slot selected", FlipCopilotPlugin.NO_ITEM, FlipCopilotPlugin.detailsScreenItemId(0, offers));
+		assertEquals("offers not loaded", FlipCopilotPlugin.NO_ITEM, FlipCopilotPlugin.detailsScreenItemId(2, null));
+	}
+
 	// -- countFreeSlots: the `slots` count sent with every Recommendations
 	// request. A slot is occupied by ANY non-EMPTY offer, including finished
 	// or cancelled ones not yet collected. --

@@ -14,6 +14,7 @@ import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.api.RecommendationRequest;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
@@ -61,7 +62,7 @@ public class PersonalQuotesTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.clock,
+		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.clock, h.scheduler,
 			new PersonalQuotes.Listener()
 			{
 				@Override
@@ -312,6 +313,56 @@ public class PersonalQuotesTest
 	}
 
 	@Test
+	public void aQuoteTheBucketHoldsBackRedrawsOnceATokenIsBack() throws Exception
+	{
+		for (int i = 0; i < PersonalQuotes.BURST; i++)
+		{
+			script(555, 200);
+			quotes.get(555, HORIZON, live(GOLD + i, SLOTS));
+			untilChanged(i + 1);
+		}
+		int timers = h.scheduler.tasks.size();
+		script(556, 200);
+
+		for (int redraw = 0; redraw < 3; redraw++)
+		{
+			assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
+		}
+		h.settle();
+		assertEquals("the bucket is empty", 0, h.server.requests(path(556)).size());
+		assertEquals("one wake-up however often the view asks", timers + 1, h.scheduler.tasks.size());
+		assertEquals(Duration.ofMillis(PersonalQuotes.REFILL_MS), h.scheduler.delays.get(timers));
+
+		int before = changed.get();
+		h.clock.now += PersonalQuotes.REFILL_MS;
+		h.scheduler.fireLast();
+		untilChanged(before + 1);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(556), 1);
+	}
+
+	@Test
+	public void aQuoteA429HoldsBackRedrawsWhenRetryAfterEnds() throws Exception
+	{
+		h.server.script(path(555), reply(555, 429).header("Retry-After", "30"));
+		script(555, 200);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(555), 1);
+		untilChanged(1);
+		int timers = h.scheduler.tasks.size();
+
+		assertNull("the redraw the 429 asked for is still held", quotes.get(555, HORIZON, live(GOLD, SLOTS)));
+		assertNull("held back, not failed", quotes.failure(555, HORIZON));
+		assertEquals(Duration.ofSeconds(30), h.scheduler.delays.get(timers));
+
+		h.clock.now += 30_000;
+		h.scheduler.fireLast();
+		untilChanged(2);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+	}
+
+	@Test
 	public void a429SuppressesEveryItemForRetryAfter() throws Exception
 	{
 		h.server.script(path(555), reply(555, 429).header("Retry-After", "30"));
@@ -452,7 +503,7 @@ public class PersonalQuotesTest
 		awaitUi(() -> unavailable.get() == 1);
 
 		assertSame("the card keeps its last good numbers", good, quotes.get(555, HORIZON, live(GOLD, SLOTS)));
-		assertFalse("a good Quote is still shown", quotes.failed(555, HORIZON));
+		assertNull("a good Quote is still shown", quotes.failure(555, HORIZON));
 		h.settle();
 		assertEquals("not asked again at once", 2, h.server.requests(path(555)).size());
 
@@ -501,7 +552,7 @@ public class PersonalQuotesTest
 		h.untilRequested(path(555), 1);
 		awaitUi(() -> unavailable.get() == 1);
 
-		assertTrue(quotes.failed(555, HORIZON));
+		assertEquals(PersonalQuotes.Failure.UNREACHABLE, quotes.failure(555, HORIZON));
 		assertNull(quotes.get(555, HORIZON, live(GOLD, SLOTS)));
 	}
 
@@ -514,7 +565,7 @@ public class PersonalQuotesTest
 		h.untilRequested(path(999), 1);
 		untilChanged(1);
 		assertEquals("a 404 is not an outage", 0, unavailable.get());
-		assertTrue(quotes.failed(999, HORIZON));
+		assertEquals(PersonalQuotes.Failure.REFUSED, quotes.failure(999, HORIZON));
 
 		h.clock.now += PersonalQuotes.TTL_MS - 1;
 		quotes.get(999, HORIZON, live(GOLD, SLOTS));
@@ -529,7 +580,24 @@ public class PersonalQuotesTest
 		h.settle();
 
 		assertEquals(0, h.server.requests(path(0)).size());
-		assertTrue("a view must not wait on a call that never went out", quotes.failed(0, HORIZON));
+		assertEquals("a view must not wait on a call that never went out",
+			PersonalQuotes.Failure.NOT_ASKABLE, quotes.failure(0, HORIZON));
+	}
+
+	@Test
+	public void aQuoteThatCannotBeAskedSpendsNoToken() throws Exception
+	{
+		quotes.get(0, HORIZON, live(GOLD, SLOTS));
+		quotes.get(555, HORIZON, live(GOLD, RecommendationRequest.MAX_SLOTS + 1));
+		for (int item = 1; item <= PersonalQuotes.BURST; item++)
+		{
+			script(item, 200);
+			quotes.get(item, HORIZON, live(GOLD, SLOTS));
+		}
+		for (int item = 1; item <= PersonalQuotes.BURST; item++)
+		{
+			h.untilRequested(path(item), 1);
+		}
 	}
 
 	@Test
@@ -586,7 +654,11 @@ public class PersonalQuotesTest
 		hold.countDown();
 		pumpUntilQuiet();
 
-		assertEquals("the reply asked before the reset is dropped", 1, changed.get());
+		assertEquals("the reset redraws the view that was waiting; the reply asked before it is dropped",
+			2, changed.get());
+		quotes.reset();
+		pumpUntilQuiet();
+		assertEquals("a reset with nothing in flight leaves no view waiting", 2, changed.get());
 		script(555, 200);
 		script(556, 200);
 		assertNull("nothing carries over a reset", quotes.get(555, HORIZON, live(GOLD, SLOTS)));

@@ -423,6 +423,11 @@ hand-moved clock. Rules a change must keep:
   every reply in flight. A change of Account, Linked device or origin seen by
   `get` does the same and also forgets the back-off and the bucket. A reply
   applies only under the epoch and `PluginSession.isCurrent` it was sent under.
+- A view never waits on a Quote that is not coming. When `get` returns null
+  with nothing in flight, either `failure()` says why (a request outside the
+  server's bounds is refused before it spends a token) or one redraw is
+  scheduled for when the bucket or a 429 lets the request out. A `reset()`
+  that drops a reply in flight redraws once.
 - A Quote never reads the game client or touches a Grand Exchange prompt.
 
 **Offer Tracker.** See `CONTEXT.md`. It records only into a connected

@@ -146,7 +146,7 @@ public class FlipCopilotPlugin extends Plugin
 	private static final String BUY_OFFER_LABEL = "Buy offer";
 	private static final String SELL_OFFER_LABEL = "Sell offer";
 	private static final int VARP_CURRENT_GE_ITEM = 1151;
-	private static final int NO_ITEM = -1;
+	static final int NO_ITEM = -1;
 	private static final int GE_SLOT_COUNT = 8;
 
 	// The "Coins" item id, stable across the game's whole item namespace.
@@ -421,7 +421,7 @@ public class FlipCopilotPlugin extends Plugin
 	// makes those EDT writes visible there, mirroring viewingItemId's own
 	// comment but in the opposite write/read direction.
 	private volatile ItemQuote viewingItemQuote;
-	private volatile boolean viewingItemQuoteFailed;
+	private volatile PersonalQuotes.Failure viewingItemQuoteFailure;
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
@@ -503,6 +503,9 @@ public class FlipCopilotPlugin extends Plugin
 	// False until the inventory read lands after a login: an authenticated
 	// poll never sends a guess for gold (see fetchPersonalRecommendations).
 	private volatile boolean goldKnown;
+	// Client-thread-only: whether the last GameTick had a context to ask
+	// personal Quotes under (see currentLiveContext).
+	private boolean liveContextKnown;
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
@@ -925,7 +928,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void startPersonalQuotes()
 	{
 		personalQuotes = new PersonalQuotes(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Clock.systemUTC(), new PersonalQuotes.Listener()
+			Clock.systemUTC(), Scheduler.of(sessionExecutor), new PersonalQuotes.Listener()
 			{
 				@Override
 				public void onChanged()
@@ -1314,7 +1317,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
 		viewingItemQuote = null;
-		viewingItemQuoteFailed = false;
+		viewingItemQuoteFailure = null;
 		personalPinQuoteItem = NO_ITEM;
 		quoteCache.clear();
 		if (panel != null)
@@ -1374,6 +1377,7 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			// The next login's coins are not these coins.
 			goldKnown = false;
+			liveContextKnown = false;
 			resetClientGeState();
 			offerTracker.characterLogout();
 			SwingUtilities.invokeLater(this::clearCharacterNotice);
@@ -1984,6 +1988,21 @@ public class FlipCopilotPlugin extends Plugin
 		// once, after this tick's GE and coin reads are current.
 		refreshClientGeState();
 		flushAdviceRefresh();
+		boolean contextKnown = currentLiveContext() != null;
+		if (contextKnown && !liveContextKnown)
+		{
+			// A Viewing item opened before the first coin and GE reads, or
+			// before the character check, drew as loading without asking for
+			// its Quote; the Recommendations poll this also starts may fail
+			// and never redraw it.
+			SwingUtilities.invokeLater(() -> {
+				if (panel != null)
+				{
+					onPersonalQuoteChanged();
+				}
+			});
+		}
+		liveContextKnown = contextKnown;
 
 		if (repaintSearchSuggestionNextTick)
 		{
@@ -2014,7 +2033,7 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				viewingItemId = NO_ITEM;
 				viewingItemQuote = null;
-				viewingItemQuoteFailed = false;
+				viewingItemQuoteFailure = null;
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			}
 			return;
@@ -2061,7 +2080,10 @@ public class FlipCopilotPlugin extends Plugin
 	 * via the selected-slot varbit against that slot's own
 	 * GrandExchangeOffer -- NOT VARP_CURRENT_GE_ITEM (the "Set up offer"
 	 * screen path above uses that one), since the Offer status screen never
-	 * updates it. Returns NO_ITEM if the slot or its offer can't be read.
+	 * updates it. Returns NO_ITEM if the slot or its offer can't be read, or
+	 * the slot is empty: right after a collect the varbit can still name the
+	 * emptied slot, and skipping that read keeps the item on screen rather
+	 * than flickering to the recommendations view and back.
 	 *
 	 * VARBIT_GE_SELECTED_SLOT is 1-indexed (slots 1-8), while
 	 * getGrandExchangeOffers() is 0-indexed (live-verified: using the raw
@@ -2070,14 +2092,18 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private int resolveDetailsScreenItemId()
 	{
-		int slot = client.getVarbitValue(VARBIT_GE_SELECTED_SLOT) - 1;
-		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+		return detailsScreenItemId(client.getVarbitValue(VARBIT_GE_SELECTED_SLOT), client.getGrandExchangeOffers());
+	}
+
+	static int detailsScreenItemId(int selectedSlot, GrandExchangeOffer[] offers)
+	{
+		int slot = selectedSlot - 1;
 		if (offers == null || slot < 0 || slot >= offers.length)
 		{
 			return NO_ITEM;
 		}
 		GrandExchangeOffer offer = offers[slot];
-		return offer != null ? offer.getItemId() : NO_ITEM;
+		return offer != null && offer.getItemId() >= 1 ? offer.getItemId() : NO_ITEM;
 	}
 
 	/**
@@ -2085,8 +2111,8 @@ public class FlipCopilotPlugin extends Plugin
 	 * already -- shared by both the "Set up offer" and "Offer status" screen
 	 * paths in onGameTick above. No-ops if itemId is already what's being
 	 * tracked (screen re-opened for the same item, or GameTick just
-	 * repeating). An id below 1 is an empty slot or a Set up offer screen
-	 * with no item chosen yet: nothing to view, and no Quote can be asked for it.
+	 * repeating). An id below 1 is a Set up offer screen with no item chosen
+	 * yet: nothing to view, and no Quote can be asked for it.
 	 */
 	private void trackViewingItem(int screenItemId)
 	{
@@ -2097,7 +2123,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		viewingItemId = itemId;
 		viewingItemQuote = null;
-		viewingItemQuoteFailed = false;
+		viewingItemQuoteFailure = null;
 		SwingUtilities.invokeLater(this::renderCurrentCandidate);
 		if (itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
@@ -2280,11 +2306,11 @@ public class FlipCopilotPlugin extends Plugin
 		if (quote != null)
 		{
 			viewingItemQuote = quote;
-			viewingItemQuoteFailed = false;
+			viewingItemQuoteFailure = null;
 		}
-		else if (personalQuotes != null && personalQuotes.failed(itemId, horizon))
+		else if (personalQuotes != null)
 		{
-			viewingItemQuoteFailed = true;
+			viewingItemQuoteFailure = personalQuotes.failure(itemId, horizon);
 		}
 	}
 
@@ -2548,9 +2574,9 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				panel.showViewingQuote(viewingItemQuote);
 			}
-			else if (viewingItemQuoteFailed)
+			else if (viewingItemQuoteFailure != null)
 			{
-				panel.showViewingQuoteUnavailable(viewingItemId);
+				panel.showViewingQuoteUnavailable(viewingItemId, viewingItemQuoteFailure);
 			}
 			else
 			{
@@ -2662,10 +2688,11 @@ public class FlipCopilotPlugin extends Plugin
 		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
 		viewingItemQuote = null;
-		viewingItemQuoteFailed = false;
+		viewingItemQuoteFailure = null;
 		resetClientGeState();
 		currentGoldCount = 0;
 		goldKnown = false;
+		liveContextKnown = false;
 		lastGameState = null;
 		characterUnchecked = true;
 		unlinkedAccount = null;
