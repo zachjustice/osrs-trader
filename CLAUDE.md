@@ -63,7 +63,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
 An Old-School Runescape (OSRS) player can only sign into their account on one device at a time. Users
 can play on mobile or desktop but only the RuneLite desktop client supports plugins. Users must logout
 from one session before logging in again which usually takes at least 30 seconds given the screens
-the user must click through. The Grand Exchange gives free-to-player (f2p) users 4 slots for trading
+the user must click through. The Grand Exchange gives free-to-play (f2p) users 3 slots for trading
 and members 8 slots.
 
 ## Workflow
