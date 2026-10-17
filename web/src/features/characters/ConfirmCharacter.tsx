@@ -5,6 +5,8 @@ import { ApiError, safeMessage } from '../../infrastructure/api'
 import { ActionLink, Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
+import { connectionChoices, connectionEffect, slots } from './preview'
+import type { ConnectionChoice } from './preview'
 
 type Connection = NonNullable<
   Awaited<
@@ -45,10 +47,6 @@ function isSettled(code: string) {
   return code === 'connection_unavailable' || code === 'connection_conflict'
 }
 
-function slots(connection: Connection) {
-  return `${connection.slots_assigned} of ${connection.slot_capacity} Character ${connection.slot_capacity === 1 ? 'slot is' : 'slots are'} in use`
-}
-
 function Confirmation({
   session,
   handle,
@@ -63,6 +61,7 @@ function Confirmation({
   // Set when a confirmation finds the connection expired or already linked:
   // that answer outranks the earlier, still-cached preview.
   const [settledCode, setSettledCode] = useState('')
+  const [choice, setChoice] = useState<ConnectionChoice>('outcome')
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
   const formRef = useCallback((node: HTMLFormElement | null) => {
@@ -109,6 +108,10 @@ function Confirmation({
     )
 
   const connection = query.data
+  const choices = connectionChoices(connection)
+  // A refresh that no longer offers the replacement falls back to the outcome.
+  const chosen = choices.includes(choice) ? choice : 'outcome'
+  const holder = connection.free_slot_character
   if (connection.character) {
     const active = connection.outcome === 'assigned'
     return (
@@ -157,11 +160,7 @@ function Confirmation({
         </div>
         <div>
           <dt>What happens</dt>
-          <dd>
-            {connection.outcome === 'assigned'
-              ? 'It is linked and takes an open Character slot, so it can receive recommendations.'
-              : `It is linked and stays Inactive: ${slots(connection)}. Its trades are still recorded, and it can receive recommendations once it has a slot.`}
-          </dd>
+          <dd aria-live="polite">{connectionEffect(connection, chosen)}</dd>
         </div>
       </dl>
       <Notice>
@@ -179,24 +178,45 @@ function Confirmation({
           submitting.current = true
           setPending(true)
           setFailure('')
-          session.confirmCharacterConnection(handle, signal).then(
-            () => {
-              submitting.current = false
-            },
-            (error: unknown) => {
-              submitting.current = false
-              if (signal.aborted) return
-              setPending(false)
-              // A connection that expired or was linked meanwhile is shown as
-              // it now stands rather than as a failed button.
-              if (error instanceof ApiError && isSettled(error.code)) {
-                setSettledCode(error.code)
-                return
-              }
-              setAttempt((value) => value + 1)
-              setFailure(safeMessage(error))
-            },
-          )
+          session
+            .confirmCharacterConnection(
+              handle,
+              signal,
+              chosen === 'free_replace' && holder
+                ? { choice: 'free_replace', replaces: holder.character_id }
+                : undefined,
+            )
+            .then(
+              () => {
+                submitting.current = false
+              },
+              (error: unknown) => {
+                submitting.current = false
+                if (signal.aborted) return
+                setPending(false)
+                // A connection that expired or was linked meanwhile is shown as
+                // it now stands rather than as a failed button.
+                if (error instanceof ApiError && isSettled(error.code)) {
+                  setSettledCode(error.code)
+                  return
+                }
+                setAttempt((value) => value + 1)
+                // Another Character took the free slot since this preview:
+                // show who holds it now and let the choice be made again.
+                if (
+                  error instanceof ApiError &&
+                  error.code === 'free_slot_changed'
+                ) {
+                  setChoice('outcome')
+                  refetch()
+                  setFailure(
+                    'The free slot changed since you reviewed it. Review the replacement again.',
+                  )
+                  return
+                }
+                setFailure(safeMessage(error))
+              },
+            )
         }}
       >
         {failure && (
@@ -204,13 +224,41 @@ function Confirmation({
             {failure}
           </Notice>
         )}
+        {holder && choices.length > 1 && (
+          <fieldset className="choice-list" disabled={pending}>
+            <legend>Character slot</legend>
+            <label>
+              <input
+                type="radio"
+                name="capacity"
+                checked={chosen === 'outcome'}
+                onChange={() => setChoice('outcome')}
+              />{' '}
+              Link it as Inactive, and keep {holder.display_label} on the free
+              slot
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="capacity"
+                checked={chosen === 'free_replace'}
+                onChange={() => setChoice('free_replace')}
+              />{' '}
+              Replace {holder.display_label} on the free slot
+            </label>
+          </fieldset>
+        )}
         <div className="page-actions">
           <Button
             type="submit"
             pending={pending}
             disabled={query.isFetching || query.isError}
           >
-            {pending ? 'Confirming…' : 'Confirm Character'}
+            {pending
+              ? 'Confirming…'
+              : chosen === 'free_replace' && holder
+                ? `Confirm and replace ${holder.display_label}`
+                : 'Confirm Character'}
           </Button>
           <a href="/account#characters" className="text-action">
             Not now

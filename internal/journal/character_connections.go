@@ -80,6 +80,10 @@ type CharacterConnection struct {
 	Outcome ConnectionOutcome
 	// Character is the linked Character once confirmed, nil while pending.
 	Character *Character
+	// FreeSlotHolder is the Character a free replacement would make Inactive:
+	// set only while pending, when confirming would leave the Character
+	// Inactive and another Character holds the free slot.
+	FreeSlotHolder *Character
 	// SlotCapacity and SlotsAssigned are the Account's capacity now, as
 	// CharacterList reports it.
 	SlotCapacity  int
@@ -146,6 +150,10 @@ func (c *Characters) Connection(ctx context.Context, handle auth.ConnectionHandl
 //
 //   - an open slot the Character may take without a reassignment -- the free
 //     slot, or a purchased slot no Character has held -- is assigned to it;
+//   - otherwise, with AssignFreeReplacement, it takes the free slot from the
+//     Character holding it, which becomes Inactive -- provided that is still
+//     expectedHolder, the holder the caller previewed, and ErrFreeSlotChanged
+//     with nothing linked otherwise;
 //   - otherwise the Character stays linked and Inactive.
 //
 // Capacity is read inside the transaction, so of two confirmations racing for
@@ -153,7 +161,7 @@ func (c *Characters) Connection(ctx context.Context, handle auth.ConnectionHandl
 // answers its original outcome and writes nothing. A connection whose
 // identity is already linked some other way is a conflict, and an unknown,
 // foreign or expired one is unavailable. The Primary character never changes.
-func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.ConnectionHandle, nowMs int64) (CharacterConnection, error) {
+func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.ConnectionHandle, choice AssignmentChoice, expectedHolder string, nowMs int64) (CharacterConnection, error) {
 	var out CharacterConnection
 	err := withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
 		row, err := loadConnection(ctx, conn, c.userID, handle, nowMs)
@@ -161,7 +169,7 @@ func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.Connecti
 			return err
 		}
 		if !row.characterID.Valid {
-			if err := confirmConnection(ctx, conn, c.userID, handle, row, nowMs); err != nil {
+			if err := confirmConnection(ctx, conn, c.userID, handle, row, choice, expectedHolder, nowMs); err != nil {
 				return err
 			}
 		}
@@ -175,8 +183,11 @@ func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.Connecti
 }
 
 // confirmConnection links a pending connection's identity, assigns it an
-// eligible open slot when there is one, and records the outcome.
-func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, handle auth.ConnectionHandle, row connectionRow, nowMs int64) error {
+// eligible open slot when there is one or the free slot when the choice is a
+// free replacement, and records the outcome. An open slot that appeared since
+// the preview is taken without any replacement, so expectedHolder only guards
+// the replacement itself.
+func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, handle auth.ConnectionHandle, row connectionRow, choice AssignmentChoice, expectedHolder string, nowMs int64) error {
 	var linked bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM characters WHERE user_id = ? AND account_hash = ?)`,
 		string(userID), row.accountHash).Scan(&linked); err != nil {
@@ -208,17 +219,17 @@ func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, 
 		ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id LIMIT 1`, string(userID)).Scan(&slotID)
 	switch {
 	case err == nil:
-		assignmentID, err := uuid.NewRandom()
-		if err != nil {
-			return fmt.Errorf("journal: assignment id: %w", err)
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO character_assignments
-			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES (?, ?, ?, ?, ?)`,
-			assignmentID.String(), string(userID), slotID, characterID.String(), nowMs); err != nil {
-			return fmt.Errorf("journal: assign character: %w", err)
+		if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
+			return err
 		}
 		outcome = ConnectionAssigned
 	case errors.Is(err, sql.ErrNoRows):
+		if choice == AssignFreeReplacement {
+			if _, err := replaceOnFreeSlot(ctx, conn, userID, characterID.String(), expectedHolder, nowMs); err != nil {
+				return err
+			}
+			outcome = ConnectionAssigned
+		}
 	default:
 		return fmt.Errorf("journal: find an open character slot: %w", err)
 	}
@@ -304,9 +315,19 @@ func readConnection(ctx context.Context, q rowQueryer, userID auth.UserID, handl
 	if linked {
 		return CharacterConnection{}, ErrCharacterConnectionConflict
 	}
-	out.Outcome = ConnectionInactive
 	if open {
 		out.Outcome = ConnectionAssigned
+		return out, nil
+	}
+	out.Outcome = ConnectionInactive
+	holder, err := queryCharacters(ctx, q, ` AND c.character_id IN (SELECT a.character_id FROM character_assignments a
+		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
+		WHERE a.user_id = c.user_id AND s.kind = 'free' AND a.ended_at_ms IS NULL)`, string(userID))
+	if err != nil {
+		return CharacterConnection{}, err
+	}
+	if len(holder) == 1 {
+		out.FreeSlotHolder = &holder[0]
 	}
 	return out, nil
 }

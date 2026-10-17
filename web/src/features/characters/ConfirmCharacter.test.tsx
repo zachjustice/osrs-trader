@@ -165,3 +165,67 @@ it('asks a pending Account to verify before reading the connection', async () =>
   expect(calls(fetcher, read)).toHaveLength(0)
   expect(pendingPluginContext()).toBe(page)
 })
+
+it('offers an explicit free replacement without capacity, previews it, and sends that choice', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-inactive'],
+    [confirm]: ['confirmed-assigned'],
+  })
+  await open(page, fetcher)
+  const user = userEvent.setup()
+  const keep = await screen.findByRole('radio', {
+    name: 'Link it as Inactive, and keep Zezima on the free slot',
+  })
+  expect(keep).toHaveProperty('checked', true)
+  expect(screen.getByRole('main').textContent).toContain(
+    'stays Inactive: 1 of 1 Character slot is in use',
+  )
+
+  await user.click(
+    screen.getByRole('radio', { name: 'Replace Zezima on the free slot' }),
+  )
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain(
+    'Zezima becomes Inactive and keeps its link and trade history.',
+  )
+  expect(main.textContent).toContain('no cooldown')
+  expect(calls(fetcher, confirm)).toHaveLength(0)
+
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm and replace Zezima' }),
+  )
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  const [, init] = calls(fetcher, confirm)[0] ?? []
+  expect(init?.body).toBe(
+    '{"choice":"free_replace","replaces":"character-connected"}',
+  )
+})
+
+it('reads the connection again when the free slot changed before the replacement committed', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-inactive'],
+    [confirm]: ['free-slot-changed'],
+  })
+  await open(page, fetcher)
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('radio', {
+      name: 'Replace Zezima on the free slot',
+    }),
+  )
+  const reads = calls(fetcher, read).length
+
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm and replace Zezima' }),
+  )
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    'The free slot changed since you reviewed it.',
+  )
+  expect(calls(fetcher, read).length).toBeGreaterThan(reads)
+  expect(
+    screen.getByRole('radio', {
+      name: 'Link it as Inactive, and keep Zezima on the free slot',
+    }),
+  ).toHaveProperty('checked', true)
+  expect(calls(fetcher, confirm)).toHaveLength(1)
+})

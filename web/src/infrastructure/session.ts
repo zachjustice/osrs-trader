@@ -17,7 +17,9 @@ import {
   historySchema,
   linkedDevicesSchema,
   charactersSchema,
+  characterAssignmentSchema,
   characterConnectionSchema,
+  primaryCharacterSchema,
   sessionsSchema,
 } from './schemas'
 import type {
@@ -96,6 +98,9 @@ function answersSelection(filters: HistoryFilters, snapshot: HistorySnapshot) {
     echoed.item_id === itemId &&
     echoed.query === query
   )
+}
+function characterAssignmentPath(characterId: string) {
+  return '/api/characters/' + encodeURIComponent(characterId) + '/assignment'
 }
 function connectionPath(handle: string) {
   return '/api/character-connections/' + encodeURIComponent(handle)
@@ -591,9 +596,13 @@ export class Session {
       retry: retryRead,
     })
   }
+  // A free replacement is an explicit choice in the request, naming the
+  // previewed free-slot holder as a precondition; without it the Character
+  // takes an open slot or stays Inactive.
   async confirmCharacterConnection(
     handle: string,
     signal?: AbortSignal,
+    choice?: FreeReplacement,
   ): Promise<CharacterConnection> {
     const lease = this.capture()
     let confirmed: CharacterConnection
@@ -602,7 +611,12 @@ export class Session {
         connectionPath(handle) + '/confirm',
         characterConnectionSchema,
         lease,
-        { method: 'POST', personal: true, signal },
+        {
+          method: 'POST',
+          body: choice,
+          personal: true,
+          signal,
+        },
       )
     } catch (error) {
       if (isSettledConnection(error)) forgetPluginContext(handle)
@@ -618,6 +632,71 @@ export class Session {
       queryKey: ['personal', lease.generation, 'characters'],
     })
     return confirmed
+  }
+  async assignCharacter(
+    characterId: string,
+    choice: AssignmentChoice,
+    signal?: AbortSignal,
+  ) {
+    return this.changeCharacters(
+      characterAssignmentPath(characterId),
+      characterAssignmentSchema,
+      { method: 'PUT', body: choice },
+      signal,
+    )
+  }
+  async releaseCharacter(characterId: string, signal?: AbortSignal) {
+    return this.changeCharacters(
+      characterAssignmentPath(characterId),
+      characterAssignmentSchema,
+      { method: 'DELETE' },
+      signal,
+    )
+  }
+  // Only the Characters list changes: an open History view keeps the
+  // Character it shows.
+  async choosePrimaryCharacter(characterId: string, signal?: AbortSignal) {
+    return this.changeCharacters(
+      '/api/me/primary-character',
+      primaryCharacterSchema,
+      { method: 'PUT', body: { character_id: characterId } },
+      signal,
+    )
+  }
+  // Every Character change answers the request it was made for, then
+  // refreshes the Characters list for that Account generation. A refusal
+  // refreshes it too: the server answered from state another tab may have
+  // changed, and the next choice is offered from this list.
+  private async changeCharacters<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    request: { method: 'PUT' | 'DELETE'; body?: unknown },
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const lease = this.capture()
+    let changed: T
+    try {
+      changed = await this.http.request(path, schema, lease, {
+        ...request,
+        personal: true,
+        signal,
+      })
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status > 0 &&
+        this.isCurrent(lease)
+      )
+        await this.queryClient.invalidateQueries({
+          queryKey: ['personal', lease.generation, 'characters'],
+        })
+      throw error
+    }
+    this.http.assertCurrent(lease, signal)
+    await this.queryClient.invalidateQueries({
+      queryKey: ['personal', lease.generation, 'characters'],
+    })
+    return changed
   }
   async revokeSession(id: string, current: boolean, signal?: AbortSignal) {
     const lease = this.capture()
@@ -763,6 +842,11 @@ export class Session {
     return destination
   }
 }
+// A free replacement names the Character previewed on the free slot; the
+// server refuses it if another holds the slot by then.
+export type FreeReplacement = { choice: 'free_replace'; replaces: string }
+export type AssignmentChoice = { choice: 'assign' } | FreeReplacement
+
 export function createSession(options: { fetcher?: typeof fetch } = {}) {
   return new Session(options.fetcher ?? browserFetch())
 }
@@ -797,6 +881,9 @@ export type AccountSession = Pick<
   | 'charactersOptions'
   | 'characterConnectionOptions'
   | 'confirmCharacterConnection'
+  | 'assignCharacter'
+  | 'releaseCharacter'
+  | 'choosePrimaryCharacter'
   | 'revokeSession'
   | 'revokeDevice'
 >

@@ -64,6 +64,11 @@ A second signed-out browser opens another Character's page, registers a new
 Account and verifies its email; the context survives both and the page then
 refuses it to that Account.
 
+The Character actions journey confirms a second Character with the explicit
+free replacement, then replaces back, chooses the Primary character, releases a
+Character that RuneLite detects again without restoring it, and sees a stale
+assignment preview refused after another tab took the last slot.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

@@ -14,6 +14,7 @@
       },
       "display_label": "Unnamed character",
       "expires_at_ms": 1800001800000,
+      "free_slot_character": null,
       "membership": "unknown",
       "outcome": "assigned",
       "slot_capacity": 1,
@@ -36,6 +37,7 @@
       },
       "display_label": "Alt",
       "expires_at_ms": 1800001800000,
+      "free_slot_character": null,
       "membership": "f2p",
       "outcome": "inactive",
       "slot_capacity": 1,
@@ -50,12 +52,20 @@
       "detail": "This Character is already linked to your Account. Manage it under Characters in Account."
     }
   },
+  "free-slot-changed": {
+    "status": 409,
+    "body": {
+      "code": "free_slot_changed",
+      "detail": "The free slot changed since you reviewed it. Review the replacement again."
+    }
+  },
   "pending-assigned": {
     "status": 200,
     "body": {
       "character": null,
       "display_label": "Unnamed character",
       "expires_at_ms": 1800001800000,
+      "free_slot_character": null,
       "membership": "unknown",
       "outcome": "assigned",
       "slot_capacity": 1,
@@ -69,6 +79,10 @@
       "character": null,
       "display_label": "Alt",
       "expires_at_ms": 1800001800000,
+      "free_slot_character": {
+        "character_id": "character-connected",
+        "display_label": "Zezima"
+      },
       "membership": "f2p",
       "outcome": "inactive",
       "slot_capacity": 1,

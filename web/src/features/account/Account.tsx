@@ -1,12 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 import { z } from 'zod'
-import { safeMessage } from '../../infrastructure/api'
+import { ApiError, safeMessage } from '../../infrastructure/api'
 import type { AccountSession } from '../../infrastructure/session'
 import { Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
+import { characterActions } from './characterActions'
+import type { CharacterAction } from './characterActions'
 
 type Preferences = Awaited<ReturnType<AccountSession['updateDisplayTimezone']>>
 type AccountIdentity = ReturnType<AccountSession['getSnapshot']>
@@ -690,6 +692,18 @@ function characterStatus(character: AccountCharacter) {
   return 'Inactive, every Character slot is in use'
 }
 
+// Capacity is read again when a change commits, so the list on screen can
+// be out of date by the time a choice is sent.
+function characterFailure(error: unknown) {
+  if (error instanceof ApiError && error.code === 'no_capacity')
+    return 'Every Character slot is in use now. Release a Character or replace the one on the free slot first.'
+  if (error instanceof ApiError && error.code === 'free_slot_changed')
+    return 'The free slot changed since you reviewed it. Review the replacement again.'
+  if (error instanceof ApiError && error.code === 'not_found')
+    return 'This Character is no longer available. Reload the page to see your Characters.'
+  return safeMessage(error)
+}
+
 function Characters({
   session,
   timezone,
@@ -705,6 +719,58 @@ function Characters({
     ...session.charactersOptions(),
     enabled: verified,
   })
+  const [selected, setSelected] = useState<Revocation | null>(null)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const restoreFocus = useRef<string | null>(null)
+  function change(value: AccountCharacter, action: CharacterAction) {
+    const id = value.character_id
+    switch (action.kind) {
+      case 'release':
+        return session.releaseCharacter(id)
+      case 'primary':
+        return session.choosePrimaryCharacter(id)
+      case 'assign':
+        return session.assignCharacter(id, { choice: 'assign' })
+      case 'free_replace':
+        return session.assignCharacter(id, {
+          choice: 'free_replace',
+          replaces: action.replaces,
+        })
+    }
+  }
+  function choose(value: AccountCharacter, action: CharacterAction) {
+    restoreFocus.current = null
+    setFailure('')
+    setSuccess('')
+    setSelected({
+      id: `${value.character_id}:${action.kind}`,
+      target: action.question,
+      confirmation: `${action.label} confirmation`,
+      action: action.submit,
+      consequence: action.effect,
+      revoke: () =>
+        change(value, action).then(() => {
+          setSuccess(action.done)
+        }),
+    })
+  }
+  function confirm() {
+    if (!selected || pending) return
+    setPending(true)
+    setFailure('')
+    selected.revoke().then(
+      () => {
+        setPending(false)
+        setSelected(null)
+      },
+      (error: unknown) => {
+        setPending(false)
+        setFailure(characterFailure(error))
+      },
+    )
+  }
   const timezoneNote = timezone
     ? `Times shown in ${timezone}.`
     : 'Times shown in your browser timezone.'
@@ -749,6 +815,11 @@ function Characters({
                 {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.{' '}
                 {timezoneNote}
               </p>
+              {success ? (
+                <Notice tone="success" focusOnMount>
+                  {success}
+                </Notice>
+              ) : null}
               <ul className="access-list" aria-label="Characters">
                 {characters.data.characters.map((value) => (
                   <li key={value.character_id} className="access-item">
@@ -786,6 +857,43 @@ function Characters({
                         </time>
                       </p>
                     </div>
+                    {selected?.id.startsWith(value.character_id + ':') ? (
+                      <RevocationConfirmation
+                        value={selected}
+                        pending={pending}
+                        failure={failure}
+                        focusRef={focusConfirmation}
+                        onCancel={() => {
+                          restoreFocus.current = selected.id
+                          setSelected(null)
+                          setFailure('')
+                        }}
+                        onConfirm={confirm}
+                      />
+                    ) : (
+                      <div className="page-actions">
+                        {characterActions(
+                          characters.data.characters,
+                          value,
+                        ).map((action) => (
+                          <Button
+                            key={action.kind}
+                            ref={(node) => {
+                              const id = `${value.character_id}:${action.kind}`
+                              if (node && restoreFocus.current === id) {
+                                node.focus()
+                                restoreFocus.current = null
+                              }
+                            }}
+                            variant="secondary"
+                            disabled={pending}
+                            onClick={() => choose(value, action)}
+                          >
+                            {action.label}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

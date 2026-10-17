@@ -421,14 +421,8 @@ func linkFirstCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID,
 	if err != nil {
 		return "", err
 	}
-	assignmentID, err := uuid.NewRandom()
-	if err != nil {
-		return "", fmt.Errorf("journal: assignment id: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO character_assignments
-		(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES (?, ?, ?, ?, ?)`,
-		assignmentID.String(), string(userID), slotID, characterID.String(), nowMs); err != nil {
-		return "", fmt.Errorf("journal: assign character: %w", err)
+	if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
+		return "", err
 	}
 	return characterID.String(), nil
 }
