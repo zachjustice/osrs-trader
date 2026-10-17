@@ -1,6 +1,7 @@
 package grade
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"math"
@@ -470,7 +471,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 		{DecidedAtMs: 1000002, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 		{DecidedAtMs: 1000003, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 	} {
-		if err := u.Portfolio().InsertDecision(d); err != nil {
+		if err := mustTestPortfolio(t, u).InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -494,7 +495,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	}
 	// The decision is at t=1000, so the expected grid is 1200,1500 for buy
 	// and 1800,2100 for sell. The 1200 buy and 1500 sell touches are real.
-	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID))
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), testPortfolioOwner(auth.UserID(testOwnerID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 		{DecidedAtMs: 2_000_003, RecommendationID: currentRun, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
 	}
 	for _, d := range decisions {
-		if err := u.Portfolio().InsertDecision(d); err != nil {
+		if err := mustTestPortfolio(t, u).InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -570,7 +571,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 
 	// now=2000 and since=0.25h gives a cutoff of 1100s, excluding the
 	// 1000s decision while retaining all three current decisions.
-	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID), 0.25, 2000)
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), testPortfolioOwner(auth.UserID(testOwnerID)), 0.25, 2000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +666,7 @@ func copyFixture(t *testing.T, src string) string {
 // converted under, rather than hard-coding its id in two places: the fixture
 // is regenerated from time to time, and a stale constant here would fail as
 // "no suggestions" rather than as "wrong owner".
-func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) auth.UserID {
+func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) journal.PortfolioOwner {
 	t.Helper()
 	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
@@ -679,7 +680,11 @@ func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) auth.Use
 	if len(users) != 1 {
 		t.Fatalf("fixture journal has %d accounts, want exactly one", len(users))
 	}
-	return users[0].UserID
+	u, err := j.ForUser(users[0].UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustTestPortfolio(t, u).Owner()
 }
 
 // testOwnerID is the Account these journal-backed tests record under. Every
@@ -703,6 +708,7 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
+	seedGradeCharacter(t, path, auth.UserID(testOwnerID))
 	u, err := j.ForUser(auth.UserID(testOwnerID))
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
@@ -710,12 +716,35 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 	return j, u
 }
 
+func seedGradeCharacter(t *testing.T, path string, owner auth.UserID) {
+	t.Helper()
+	_, err := openJournalFile(t, path).Exec(`INSERT INTO characters
+		(character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+		VALUES (?, ?, 1, 'Fixture', 'unknown', 1)`, string(owner)+"-main", string(owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustTestPortfolio(t *testing.T, u *journal.UserJournal) *journal.Portfolio {
+	t.Helper()
+	pf, err := u.SelectCharacter(context.Background(), "--character", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pf
+}
+
+func testPortfolioOwner(owner auth.UserID) journal.PortfolioOwner {
+	return journal.PortfolioOwner{UserID: owner, CharacterID: string(owner) + "-main"}
+}
+
 // recordRun records one Recommendation at createdAtSec (unix SECONDS, the unit the
 // market series and these fixtures speak) and returns its allocated id.
 func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semantics int64,
 	cfg map[string]any, rows []journal.Suggestion) int64 {
 	t.Helper()
-	id, err := u.Portfolio().RecordRecommendation(journal.RecommendationRecord{
+	id, err := mustTestPortfolio(t, u).RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: createdAtSec * 1000, Source: journal.SourceCLI,
 		GitSHA: "sha", Semantics: semantics, Config: cfg,
 	}, rows)
@@ -728,9 +757,9 @@ func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semanti
 func seedOffer(t *testing.T, journalPath, uuid string) {
 	t.Helper()
 	if _, err := openJournalFile(t, journalPath).Exec(
-		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled,
+		`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled,
 		                        qty_total, state, imported_at_ms)
-		 VALUES (?, ?, 42, 'Test item', 1, 100, 0, 10, 'BUYING', 1)`, testOwnerID, uuid,
+		 VALUES (?, ?, ?, 42, 'Test item', 1, 100, 0, 10, 'BUYING', 1)`, testOwnerID, testOwnerID+"-main", uuid,
 	); err != nil {
 		t.Fatalf("seed offer %s: %v", uuid, err)
 	}
@@ -828,7 +857,7 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 	}
 
 	cfg := pathsConfig(jPath, "")
-	got, err := CalibrationByStratum(cfg, auth.UserID(testOwnerID), graded)
+	got, err := CalibrationByStratum(cfg, testPortfolioOwner(auth.UserID(testOwnerID)), graded)
 	if err != nil {
 		t.Fatalf("CalibrationByStratum: %v", err)
 	}
@@ -872,7 +901,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 		{DecidedAtMs: 1_000_000, RecommendationID: shortRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 		{DecidedAtMs: 2_000_000, RecommendationID: longRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 	} {
-		if err := u.Portfolio().InsertDecision(d); err != nil {
+		if err := mustTestPortfolio(t, u).InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -882,7 +911,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	}
 	defer st.Close()
 
-	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID))
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), testPortfolioOwner(auth.UserID(testOwnerID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,6 +949,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed other account: %v", err)
 	}
+	seedGradeCharacter(t, jPath, otherAccount)
 	u2, err := j.ForUser(otherAccount)
 	if err != nil {
 		t.Fatalf("ForUser(other): %v", err)
@@ -938,12 +968,12 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	// purpose: decision_id is unique per-Account (decisions_user_decision),
 	// not globally, so this is a legitimate coincidence a leak would blend.
 	skipID := "shared-skip"
-	if err := u.Portfolio().InsertDecision(journal.Decision{
+	if err := mustTestPortfolio(t, u).InsertDecision(journal.Decision{
 		DecidedAtMs: 1_000_000, RecommendationID: ourRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert our decision: %v", err)
 	}
-	if err := u2.Portfolio().InsertDecision(journal.Decision{
+	if err := mustTestPortfolio(t, u2).InsertDecision(journal.Decision{
 		DecidedAtMs: 1_000_000, RecommendationID: theirRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert their decision: %v", err)
@@ -972,7 +1002,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	}
 
 	cfgPaths := pathsConfig(jPath, dbPath)
-	graded, pending, err := GradeAll(cfgPaths, auth.UserID(testOwnerID), nil, 100000)
+	graded, pending, err := GradeAll(cfgPaths, testPortfolioOwner(auth.UserID(testOwnerID)), nil, 100000)
 	if err != nil {
 		t.Fatalf("GradeAll: %v", err)
 	}
@@ -983,7 +1013,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 		t.Errorf("graded row = %+v, want our own suggestion (name=ours qty=10)", graded[0].Sug)
 	}
 
-	byStratum, err := CalibrationByStratum(cfgPaths, auth.UserID(testOwnerID), graded)
+	byStratum, err := CalibrationByStratum(cfgPaths, testPortfolioOwner(auth.UserID(testOwnerID)), graded)
 	if err != nil {
 		t.Fatalf("CalibrationByStratum: %v", err)
 	}
@@ -992,7 +1022,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 		t.Errorf("calibration stratum %+v: N+NoData = %d, want 1 (never blended with the other Account's row)", key, summ.N+summ.NoData)
 	}
 
-	decisionByGroup, err := DecisionCalibration(cfgPaths, auth.UserID(testOwnerID))
+	decisionByGroup, err := DecisionCalibration(cfgPaths, testPortfolioOwner(auth.UserID(testOwnerID)))
 	if err != nil {
 		t.Fatalf("DecisionCalibration: %v", err)
 	}

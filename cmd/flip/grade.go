@@ -213,7 +213,7 @@ func sortedDecisionCalibration(groups map[grade.DecisionCalibrationKey]grade.Dec
 
 func newGradeCmd() *cobra.Command {
 	var configPath string
-	var userID string
+	var userID, characterID string
 	var sinceHours float64
 	var csvOut string
 	var jsonOutput bool
@@ -223,7 +223,7 @@ func newGradeCmd() *cobra.Command {
 		Short: "Score past journaled suggestions against collected 5m data",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
-	addUserFlag(cmd, &userID)
+	addPortfolioFlags(cmd, &userID, &characterID)
 	cmd.Flags().Float64Var(&sinceHours, "since-hours", 0, "Only grade Recommendations from the last N hours")
 	cmd.Flags().StringVar(&csvOut, "csv", "", "Also write per-suggestion grades to CSV")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
@@ -235,7 +235,7 @@ func newGradeCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		ownerID, err := resolveOwnerID(cfg, userID)
+		owner, err := resolvePortfolioOwner(cfg, userID, characterID)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -246,13 +246,13 @@ func newGradeCmd() *cobra.Command {
 			sinceHoursPtr = &sinceHours
 		}
 
-		graded, pending, err := grade.GradeAll(cfg, ownerID, sinceHoursPtr, clock.Now())
+		graded, pending, err := grade.GradeAll(cfg, owner, sinceHoursPtr, clock.Now())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 
-		decisionByGroup, err := grade.DecisionCalibration(cfg, ownerID, sinceHours, clock.Now())
+		decisionByGroup, err := grade.DecisionCalibration(cfg, owner, sinceHours, clock.Now())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -262,13 +262,13 @@ func newGradeCmd() *cobra.Command {
 			if jsonOutput {
 				printJSON(jsonGradeOut{Rows: []jsonGradedRow{}, Calibration: []jsonCalibration{}, DecisionCalibration: []jsonDecisionCalibration{}, Pending: 0})
 			} else {
-				fmt.Println("No journaled suggestions found for this Account.")
+				fmt.Println("No journaled suggestions found for this Character.")
 			}
 			return nil
 		}
 
 		if jsonOutput {
-			byStratum, err := grade.CalibrationByStratum(cfg, ownerID, graded)
+			byStratum, err := grade.CalibrationByStratum(cfg, owner, graded)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -309,7 +309,7 @@ func newGradeCmd() *cobra.Command {
 			}
 		}
 
-		byStratum, err := grade.CalibrationByStratum(cfg, ownerID, graded)
+		byStratum, err := grade.CalibrationByStratum(cfg, owner, graded)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

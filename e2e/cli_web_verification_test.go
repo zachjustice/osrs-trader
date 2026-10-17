@@ -405,8 +405,8 @@ func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
 	if sessionAfter != sessionBefore {
 		t.Errorf("the pending session's cookie changed: %q -> %q", sessionBefore, sessionAfter)
 	}
-	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusOK {
-		t.Errorf("the same session's GET /api/offers after verification = %d, want 200: %s", resp.StatusCode, body)
+	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("the same session's GET /api/offers before connecting a Character = %d, want 404: %s", resp.StatusCode, body)
 	}
 
 	// Anybody without one still signs in explicitly -- verification handed

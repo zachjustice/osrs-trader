@@ -225,10 +225,10 @@ func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID strin
 	if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
 		SET qty_filled = ?, spent = ?, slot = ?, state = ?,
 		    completed_at_ms = ?, posted_at_ms = ?, device_id = COALESCE(NULLIF(?, ''), device_id)
-		WHERE user_id = ? AND uuid = ?`,
+		WHERE user_id = ? AND character_id = ? AND uuid = ?`,
 		merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
 		merged.CompletedAtMs, merged.PostedAtMs, deviceID,
-		s.owner, merged.UUID); err != nil {
+		s.owner, s.character, merged.UUID); err != nil {
 		return fmt.Errorf("offers: merge parent uuid=%s: %w", merged.UUID, err)
 	}
 	return nil
@@ -255,7 +255,7 @@ func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid stri
 	err := conn.QueryRowContext(ctx, `SELECT uuid, item_id, item_name, is_buy, price, qty_filled,
 			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin, pairing, duplicate_of,
 			first_state, first_qty_filled
-		FROM ge_offers WHERE user_id = ? AND uuid = ?`, s.owner, uuid,
+		FROM ge_offers WHERE user_id = ? AND character_id = ? AND uuid = ?`, s.owner, s.character, uuid,
 	).Scan(&t.UUID, &t.ItemID, &t.ItemName, &isBuy, &t.Price, &t.QtyFilled, &t.QtyTotal,
 		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin, &t.Pairing, &t.DuplicateOf,
 		&firstState, &firstQty)
@@ -281,11 +281,11 @@ func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID stri
 		firstState, firstQty = &in.State, &in.QtyFilled
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offers
-		(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
+		(user_id, character_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
 		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing,
 		 first_state, first_qty_filled)
-		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', ?, ?)`,
-		s.owner, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', ?, ?)`,
+		s.owner, s.character, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
 		in.QtyFilled, in.QtyTotal, in.Slot, in.State, in.CompletedAtMs, in.PostedAtMs, nowMs,
 		in.Spent, in.Origin, firstState, firstQty); err != nil {
 		return fmt.Errorf("offers: insert parent uuid=%s: %w", in.UUID, err)

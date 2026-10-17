@@ -800,7 +800,7 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 			historyRefused(t, clientA, proc.BaseURL, historyPath(route, query), http.StatusUnprocessableEntity, "invalid_fields")
 		}
 		// A body on a read is refused too.
-		req, err := http.NewRequest(http.MethodGet, proc.BaseURL+historyPath(route, ""), strings.NewReader(`{"user_id":"`+historyUserB+`"}`))
+		req, err := http.NewRequest(http.MethodGet, proc.BaseURL+scopedPortfolioPath(t, clientA, http.MethodGet, historyPath(route, "")), strings.NewReader(`{"user_id":"`+historyUserB+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}

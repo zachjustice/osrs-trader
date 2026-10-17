@@ -226,6 +226,7 @@ func ensureDefaultOwner(t *testing.T, db *sql.DB) {
 	); err != nil {
 		t.Fatalf("seed default owner: %v", err)
 	}
+	SeedCharacterRows(t, db, DefaultOwnerID)
 }
 
 // SeedDefaultOwner creates DefaultOwnerID's account in the workdir's
@@ -539,9 +540,9 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO recommendations
-		(recommendation_id, user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json,
+		(recommendation_id, user_id, character_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json,
 		 request_key, request_hash, response_json, preferences_version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("prepare recommendations insert: %v", err)
 	}
@@ -560,8 +561,9 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 		}
 		owner := ownerOr(r.Owner)
 		SeedAccountRow(t, db, owner)
+		SeedCharacterRows(t, db, owner)
 		if _, err := stmt.Exec(
-			r.RecommendationID, owner, r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
+			r.RecommendationID, owner, CharacterOf(owner), r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
 			r.RequestKey, r.RequestHash, r.ResponseJSON, r.PreferencesVersion,
 		); err != nil {
 			t.Fatalf("insert Recommendation %+v: %v", r, err)
@@ -584,17 +586,18 @@ func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO suggestions
-		(user_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		(user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		 p_buy, p_sell, p_buy_lcb, p_sell_lcb, ess_buy, ess_sell, q,
 		 horizon_hours, sell_window_hours, expected_hold_h, expected_buy_wait_h)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare suggestions insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, s := range suggestions {
+		owner := ownerOr(s.Owner)
 		if _, err := stmt.Exec(
-			ownerOr(s.Owner), s.RecommendationID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty, s.NetUnit, s.EProfit,
+			owner, CharacterOf(owner), s.RecommendationID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty, s.NetUnit, s.EProfit,
 			s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB, s.EssBuy, s.EssSell, s.Q,
 			s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH, s.ExpectedBuyWaitH,
 		); err != nil {
@@ -628,15 +631,16 @@ func (w *Workdir) SeedDecisions(t *testing.T, decisions []Decision) {
 	defer db.Close()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO decisions
-		(user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare decisions insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, d := range decisions {
+		owner := ownerOr(d.Owner)
 		if _, err := stmt.Exec(
-			ownerOr(d.Owner), d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit,
+			owner, CharacterOf(owner), d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit,
 			d.OfferUUID, d.DecisionID,
 		); err != nil {
 			t.Fatalf("insert decision %+v: %v", d, err)
@@ -658,20 +662,23 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO ge_offers
-		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
+		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
 		 state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offers insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, o := range offers {
+		owner := ownerOr(o.Owner)
+		SeedAccountRow(t, db, owner)
+		SeedCharacterRows(t, db, owner)
 		isBuy := 0
 		if o.IsBuy {
 			isBuy = 1
 		}
 		if _, err := stmt.Exec(
-			ownerOr(o.Owner), o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
+			owner, CharacterOf(owner), o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
 			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAtMs, o.Spent,
 		); err != nil {
 			t.Fatalf("insert ge_offer %+v: %v", o, err)
@@ -687,9 +694,9 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 	defer db.Close()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO ge_offer_observations
-		(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind,
+		(user_id, character_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind,
 		 unresolved_reason, received_at_ms)
-		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?)`)
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offer_observations insert: %v", err)
 	}
@@ -702,7 +709,7 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 			}
 		}
 		if _, err := stmt.Exec(
-			DefaultOwnerID, observation.EventID, observation.DeviceID, observation.OfferUUID, observation.OfferSeq,
+			DefaultOwnerID, CharacterOf(DefaultOwnerID), observation.EventID, observation.DeviceID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
 			observation.State, observation.Kind, observation.UnresolvedReason, observation.ReceivedAtMs,
 		); err != nil {
@@ -723,8 +730,8 @@ func (w *Workdir) SeedOverrides(t *testing.T, overrides []FlipOverride) {
 func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 	t.Helper()
 	ensureDefaultOwner(t, db)
-	stmt, err := db.Prepare(`INSERT OR REPLACE INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-		VALUES (?, ?, ?, ?)`)
+	stmt, err := db.Prepare(`INSERT OR REPLACE INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare flip_overrides insert: %v", err)
 	}
@@ -733,7 +740,8 @@ func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 		if o.Override != "not_flip" && o.Override != "force_flip" {
 			t.Fatalf("invalid override value %q (must be not_flip or force_flip)", o.Override)
 		}
-		if _, err := stmt.Exec(ownerOr(o.Owner), o.UUID, o.Override, o.UpdatedAt); err != nil {
+		owner := ownerOr(o.Owner)
+		if _, err := stmt.Exec(owner, CharacterOf(owner), o.UUID, o.Override, o.UpdatedAt); err != nil {
 			t.Fatalf("insert flip_override %+v: %v", o, err)
 		}
 	}

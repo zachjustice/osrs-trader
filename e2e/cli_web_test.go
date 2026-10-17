@@ -225,10 +225,10 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/api/offers"},
-		{http.MethodGet, "/api/flips"},
-		{http.MethodGet, "/api/last-buy/1"},
-		{http.MethodGet, "/api/quote/561"},
+		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/offers")},
+		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/flips")},
+		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/last-buy/1")},
+		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/quote/561")},
 		// Removed outright by issue #28 -- absent, not merely denied, but
 		// unauthenticated either way answers the same 401 as any other
 		// unclassified path (see internal/tradelog/web/policy.go).

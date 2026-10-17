@@ -28,7 +28,6 @@ package e2e
 // asserts it stays text.
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -58,6 +57,7 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 	seedLoginFixture(t, w, ledgerUser, ledgerEmail, "active", true)
 	seedLoginFixture(t, w, ledgerOtherUser, ledgerOtherEmail, "active", true)
 	seedLoginFixture(t, w, ledgerEmptyUser, ledgerEmptyEmail, "active", true)
+	w.SeedCharacter(t, ledgerEmptyUser)
 	seedLoginFixture(t, w, ledgerPendingUser, ledgerPendingEmail, "pending", false)
 
 	const imported = int64(1_780_000_000_123)
@@ -96,6 +96,7 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 	const data = "application/json"
 	request := func(client *http.Client, method, path, accept, csrf string, body []byte) (int, http.Header, string) {
 		t.Helper()
+		path = scopedPortfolioPath(t, client, method, path)
 		return sessionShellRequest(t, client, method, proc.BaseURL+path, accept, csrf, body)
 	}
 	offers := func(client *http.Client) (int, string, []map[string]any) {
@@ -106,9 +107,7 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 		}
 		var rows []map[string]any
 		if status == http.StatusOK {
-			if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-				t.Fatalf("GET /api/offers: %v: %s", err, raw)
-			}
+			rows = e2eDecodeOffers(t, raw)
 		}
 		return status, raw, rows
 	}
@@ -203,7 +202,7 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 		t.Fatalf("a refused override changed the ledger:\n before %s\n after  %s", raw, after)
 	}
 	status, body = put(ledgerShared, csrf, `"force_flip"`)
-	if status != http.StatusOK || body != `{"uuid":"ledger-shared","override":"force_flip"}`+"\n" {
+	if status != http.StatusOK || body != `{"character_id":"`+harness.CharacterOf(ledgerUser)+`","uuid":"ledger-shared","override":"force_flip"}`+"\n" {
 		t.Fatalf("set override = %d %q", status, body)
 	}
 	live.record(t, "override_set", status, body)
@@ -214,7 +213,7 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 	live.record(t, "offers_after_set", status, setRaw)
 
 	status, body = put(ledgerShared, csrf, `null`)
-	if status != http.StatusOK || body != `{"uuid":"ledger-shared","override":null}`+"\n" {
+	if status != http.StatusOK || body != `{"character_id":"`+harness.CharacterOf(ledgerUser)+`","uuid":"ledger-shared","override":null}`+"\n" {
 		t.Fatalf("clear override = %d %q", status, body)
 	}
 	live.record(t, "override_cleared", status, body)
@@ -243,8 +242,8 @@ func TestWebLedgerPageServesWhatThePageReliesOn(t *testing.T) {
 	// -- an Account with no Offers: an empty Portfolio is a 200 [] -----------
 	empty := loggedInClient(t, proc, ledgerEmptyEmail)
 	status, emptyRaw, _ := offers(empty)
-	if status != http.StatusOK || strings.TrimSpace(emptyRaw) != "[]" {
-		t.Fatalf("empty Account's ledger = %d %q, want 200 []", status, emptyRaw)
+	if status != http.StatusOK || len(e2eDecodeOffers(t, emptyRaw)) != 0 {
+		t.Fatalf("empty Character's ledger = %d %q, want 200 with no Offers", status, emptyRaw)
 	}
 	live.record(t, "offers_empty", status, emptyRaw)
 

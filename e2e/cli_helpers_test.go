@@ -69,3 +69,35 @@ func ownCharacterPath(t *testing.T, caller any, suffix string) string {
 	}
 	return harness.CharacterPath(owner.(string), suffix)
 }
+
+// scopedPortfolioPath gives an existing HTTP journey its caller's Character
+// path. Unknown credentials still use a syntactically valid path so the
+// authorization test reaches policy before Character resolution. The one
+// client-update journey sends the old paths directly and bypasses this helper.
+func scopedPortfolioPath(t *testing.T, caller any, method, path string) string {
+	t.Helper()
+	pathname := path
+	if i := strings.IndexByte(pathname, '?'); i >= 0 {
+		pathname = pathname[:i]
+	}
+	if strings.HasPrefix(pathname, "/api/characters/") {
+		return path
+	}
+	plain := map[string]bool{
+		"GET /api/offers": true, "POST /api/offers": true,
+		"POST /api/offer-observations": true, "GET /api/slots": true,
+		"GET /api/flips": true, "GET /api/history": true,
+		"GET /api/timeseries": true, "GET /api/top-items": true,
+		"POST /api/decisions": true, "POST /api/recommendations": true,
+	}
+	if !plain[method+" "+pathname] &&
+		!(method == http.MethodGet && (strings.HasPrefix(pathname, "/api/last-buy/") || strings.HasPrefix(pathname, "/api/quote/"))) &&
+		!(method == http.MethodPut && strings.HasPrefix(pathname, "/api/overrides/")) {
+		return path
+	}
+	owner := harness.DefaultOwnerID
+	if known, ok := callerOwners.Load(caller); ok {
+		owner = known.(string)
+	}
+	return harness.CharacterPath(owner, strings.TrimPrefix(path, "/api"))
+}

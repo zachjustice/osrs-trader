@@ -207,6 +207,18 @@ type Character struct {
 	ReassignmentDeadlineMs *int64
 }
 
+// NeutralCharacterLabel stands in for a display name until one is observed.
+const NeutralCharacterLabel = "Unnamed character"
+
+// Label is the Character's display name, or NeutralCharacterLabel while none
+// has been observed.
+func (c Character) Label() string {
+	if c.DisplayName == "" {
+		return NeutralCharacterLabel
+	}
+	return c.DisplayName
+}
+
 // CharacterList is an Account's Characters with its Character capacity.
 // SlotCapacity counts every slot the Account can assign, including the free
 // slot before the first link creates it; SlotsAssigned counts those holding a

@@ -111,7 +111,7 @@ var reauthEvidenceTables = []string{"ge_offers", "ge_offer_observations", "decis
 // come out byte-identical.
 func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalidatesOldCredentials(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	const oldVerifier = "old-approved-code-verifier-0123456789-ABCDEFGHIJKLM"
 	const returningVerifier = "returning-device-verifier-0123456789-NOPQRSTUVWXYZ"
@@ -163,9 +163,9 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 		Owner: previewOwnerA, RecommendationID: 9701, CreatedAtMs: 1_700_000_000_000, Source: "cli", Semantics: 1, ConfigJSON: map[string]any{},
 	}})
 	if _, err := db.Exec(`INSERT INTO decisions
-		(user_id, device_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
-		VALUES (?, ?, 1700000001000, 9701, 561, 'accept', 100, 120, 5, 4.0, 'reauth-offer', 'reauth-decision-1')`,
-		previewOwnerA, deviceID); err != nil {
+		(user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		VALUES (?, ?, ?, 1700000001000, 9701, 561, 'accept', 100, 120, 5, 4.0, 'reauth-offer', 'reauth-decision-1')`,
+		previewOwnerA, harness.CharacterOf(previewOwnerA), deviceID); err != nil {
 		t.Fatalf("seed decision: %v", err)
 	}
 
@@ -383,7 +383,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 // attempt untouched.
 func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevice(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	const deviceB = "3fa85f64-5717-4562-b3fc-2c963f66afb7"
 	const unknown = "3fa85f64-5717-4562-b3fc-2c963f66afb8"
 	seedPreviewDevice(t, w, deviceB, previewOwnerB)
@@ -470,7 +470,7 @@ func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevi
 // closing device1's own session is what frees room for its replacement.
 func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
 	token1 := issuePluginBearer(t, proc, previewMailA, "")

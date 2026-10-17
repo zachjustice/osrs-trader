@@ -14,37 +14,23 @@
 // why market data gained no Account owner in this schema: ownership belongs
 // to facts somebody produced, not to a cache anyone may rebuild.
 //
-// # Every personal row has an explicit Account owner
+// # Account ownership and Character Portfolios
 //
-// journal.db is a SHARED journal, not one file per operator. Every personal
-// table carries a `user_id` column referencing users(user_id), every
-// relationship between two personal rows is a COMPOSITE foreign key
-// containing user_id at both ends, and the ordinary personal read and write
-// paths go through UserJournal (see ForUser), which carries one Account
-// identity and has no default, first-Account, or global fallback. The
-// composite keys are the part that survives a bug: even hand-written SQL
-// cannot attach one Account's suggestion to another Account's Recommendation, because
-// there is no recommendations(recommendation_id) key to point at any more — only recommendations(user_id,
-// recommendation_id).
-//
-// Two Accounts may legitimately reuse each other's client-chosen
-// identifiers — the same offer UUID, observation event id, or decision id —
-// so every uniqueness constraint and every conflict target is scoped by
-// user_id as well.
-//
-// # Account repository and Portfolio repository
+// journal.db is shared by Accounts. Account rows carry user_id, and each
+// Character's trading rows carry both user_id and character_id. Relationships
+// between Portfolio rows use composite foreign keys of Account plus Character,
+// so even hand-written SQL cannot attach one Character's Offer, Suggestion or
+// Decision to another Character's record. Client-chosen Offer UUIDs,
+// Observation event ids, Decision ids and Recommendation request keys may be
+// reused by different Characters of the same Account.
 //
 // UserJournal is the Account repository: identity edits, Linked devices,
-// Personal preferences and Characters (links, the Primary character, Character
-// slots and assignments; see characters.go) for one Account. The trading record that Account owns
-// (Offers and Offer Observations, Holdings, Recommendations and Suggestions,
-// Decisions, overrides, notified fills and history evidence) is a separate
-// Portfolio repository, obtainable only as UserJournal.Portfolio. No Portfolio
-// method takes an owner or Portfolio identifier, and the Account repository has
-// no Portfolio query, so how a Portfolio is derived from its owner is decided in
-// that one constructor rather than at every consumer: personal HTTP handlers
-// (ownedPortfolio), the flip CLI (resolveOwner) and the separate binaries
-// and analyses (OpenForUser) all reach it the same way.
+// Personal preferences and Characters. A CharacterPortfolio is resolved
+// through that Account repository only for a Character it owns. The returned
+// Portfolio scopes evidence before deriving Holdings, pairing, matching,
+// statistics or Exposures. Portfolio methods accept no owner or Character id.
+// Personal HTTP handlers resolve the path's Character through the Principal's
+// Account; CLI commands resolve --user and --character at the command edge.
 //
 // Both repositories hand out typed, Account-bound repositories and nothing else:
 // neither has a method that returns a connection pool, so the handle you get by
@@ -132,19 +118,10 @@
 //     decisions) row naming a Recommendation this database never gained, or naming a
 //     Recommendation owned by a DIFFERENT Account, must be rejected rather than
 //     silently accepted.
-//   - The deliberate secondary indexes are recommendations(user_id, created_at_ms,
-//     recommendation_id), for chronological traversal of one Account's recommendations now that
-//     ids are not time and two Accounts' recommendations interleave in id order;
-//     decisions(user_id, recommendation_id); ge_offers(user_id, item_id,
-//     completed_at_ms); ge_offer_observations(user_id, offer_uuid,
-//     observed_at_ms, offer_seq), for reconstructing one offer in
-//     client-observation order; and security_events(occurred_at_ms,
-//     event_id), for chronological security audit traversal; and two
-//     partial unique indexes on ge_offer_observations, (user_id, device_id,
-//     offer_uuid, offer_seq) where device_id is not null and (user_id,
-//     offer_uuid, offer_seq) where device_id is null. There is
-//     deliberately no recommendation-id-only index: no query looks up a Recommendation without
-//     knowing whose it is.
+//   - Portfolio indexes start with (user_id, character_id): chronological
+//     Recommendations, Decisions by Recommendation, Offers by item, and
+//     Observations by Offer and sequence. Partial Observation sequence keys
+//     also include Character. Security-event indexes remain Account-wide.
 //   - Opening creates the current schema for an empty journal and upgrades an
 //     older one in place (see "Schema versions and upgrades" below). A journal
 //     NEWER than the binary, and a non-empty one with no version at all, fail
@@ -192,7 +169,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 21
+const SchemaVersion = 22
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -296,6 +273,7 @@ CREATE TABLE IF NOT EXISTS recommendations (
     recommendation_id                INTEGER PRIMARY KEY AUTOINCREMENT
                           CHECK (recommendation_id > 0 AND recommendation_id <= 9007199254740991),
     user_id               TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id          TEXT NOT NULL,
     created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
     score_generated_at_ms INTEGER CHECK (score_generated_at_ms IS NULL OR score_generated_at_ms >= 0),
     source                TEXT NOT NULL CHECK (source IN ('import', 'cli', 'recommendation')),
@@ -306,17 +284,19 @@ CREATE TABLE IF NOT EXISTS recommendations (
     request_hash          TEXT,
     response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
     preferences_version   INTEGER,
-    UNIQUE (user_id, recommendation_id)
+    UNIQUE (user_id, character_id, recommendation_id),
+    FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id)
 );
 
-CREATE INDEX IF NOT EXISTS recommendations_user_time
-    ON recommendations (user_id, created_at_ms, recommendation_id);
+CREATE INDEX IF NOT EXISTS recommendations_character_time
+    ON recommendations (user_id, character_id, created_at_ms, recommendation_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS recommendations_user_request
-    ON recommendations (user_id, request_key) WHERE request_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS recommendations_character_request
+    ON recommendations (user_id, character_id, request_key) WHERE request_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS suggestions (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id  TEXT NOT NULL,
     recommendation_id        INTEGER NOT NULL,
     item_id       INTEGER NOT NULL,
     name          TEXT NOT NULL,
@@ -336,12 +316,14 @@ CREATE TABLE IF NOT EXISTS suggestions (
     sell_window_hours   REAL CHECK (sell_window_hours IS NULL OR sell_window_hours > 0),
     expected_hold_h     REAL CHECK (expected_hold_h IS NULL OR expected_hold_h >= 0),
     expected_buy_wait_h REAL CHECK (expected_buy_wait_h IS NULL OR expected_buy_wait_h >= 0),
-    PRIMARY KEY (user_id, recommendation_id, item_id),
-    FOREIGN KEY (user_id, recommendation_id) REFERENCES recommendations (user_id, recommendation_id) ON DELETE CASCADE
+    PRIMARY KEY (user_id, character_id, recommendation_id, item_id),
+    FOREIGN KEY (user_id, character_id, recommendation_id)
+        REFERENCES recommendations (user_id, character_id, recommendation_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ge_offers (
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id    TEXT NOT NULL,
     uuid            TEXT NOT NULL,
     device_id       TEXT,
     item_id         INTEGER NOT NULL,
@@ -362,19 +344,21 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     duplicate_of    TEXT,
     first_state     TEXT,
     first_qty_filled INTEGER CHECK (first_qty_filled IS NULL OR first_qty_filled >= 0),
-    PRIMARY KEY (user_id, uuid),
+    PRIMARY KEY (user_id, character_id, uuid),
+    FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
-    FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
+    FOREIGN KEY (user_id, character_id, duplicate_of) REFERENCES ge_offers (user_id, character_id, uuid),
     CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL)),
     CHECK ((origin = 'adopted') = (first_state IS NOT NULL AND first_qty_filled IS NOT NULL)),
     CHECK ((first_state IS NULL) = (first_qty_filled IS NULL))
 ) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS offers_user_item
-    ON ge_offers (user_id, item_id, completed_at_ms);
+CREATE INDEX IF NOT EXISTS offers_character_item
+    ON ge_offers (user_id, character_id, item_id, completed_at_ms);
 
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
     user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id      TEXT NOT NULL,
     event_id          TEXT NOT NULL,
     device_id         TEXT,
     offer_uuid        TEXT NOT NULL,
@@ -389,10 +373,10 @@ CREATE TABLE IF NOT EXISTS ge_offer_observations (
     submitted_parent  TEXT CHECK (submitted_parent IS NULL
                            OR (json_valid(submitted_parent) AND length(submitted_parent) <= 4096)),
     received_at_ms    INTEGER NOT NULL CHECK (received_at_ms >= 0),
-    PRIMARY KEY (user_id, event_id),
+    PRIMARY KEY (user_id, character_id, event_id),
     CHECK (kind = 'departed' OR qty_filled IS NOT NULL),
     CHECK (submitted_parent IS NULL OR unresolved_reason IS NOT NULL),
-    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, character_id, offer_uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE,
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 ) WITHOUT ROWID;
 
@@ -402,14 +386,14 @@ CREATE TABLE IF NOT EXISTS ge_offer_observations (
 -- pre-#119 global-per-offer uniqueness instead -- the two partial indexes
 -- below replace the single table-wide UNIQUE(user_id, offer_uuid, offer_seq)
 -- this table used to declare.
-CREATE UNIQUE INDEX IF NOT EXISTS observations_user_device_offer_seq
-    ON ge_offer_observations (user_id, device_id, offer_uuid, offer_seq) WHERE device_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS observations_character_device_offer_seq
+    ON ge_offer_observations (user_id, character_id, device_id, offer_uuid, offer_seq) WHERE device_id IS NOT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS observations_user_offer_seq_no_device
-    ON ge_offer_observations (user_id, offer_uuid, offer_seq) WHERE device_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS observations_character_offer_seq_no_device
+    ON ge_offer_observations (user_id, character_id, offer_uuid, offer_seq) WHERE device_id IS NULL;
 
-CREATE INDEX IF NOT EXISTS observations_user_offer_time
-    ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
+CREATE INDEX IF NOT EXISTS observations_character_offer_time
+    ON ge_offer_observations (user_id, character_id, offer_uuid, observed_at_ms, offer_seq);
 
 -- An Offer's merge-evidence facts only ever move one way, so the schema
 -- refuses the reverse rather than trusting every write path to remember:
@@ -460,6 +444,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT
                   CHECK (row_id > 0 AND row_id <= 9007199254740991),
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id  TEXT NOT NULL,
     device_id     TEXT,
     decided_at_ms INTEGER NOT NULL CHECK (decided_at_ms >= 0),
     recommendation_id        INTEGER NOT NULL,
@@ -471,32 +456,35 @@ CREATE TABLE IF NOT EXISTS decisions (
     net_unit      REAL NOT NULL,
     offer_uuid    TEXT,
     decision_id   TEXT NOT NULL CHECK (length(decision_id) BETWEEN 1 AND 128),
-    FOREIGN KEY (user_id, recommendation_id) REFERENCES recommendations (user_id, recommendation_id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid),
+    FOREIGN KEY (user_id, character_id, recommendation_id)
+        REFERENCES recommendations (user_id, character_id, recommendation_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, character_id, offer_uuid) REFERENCES ge_offers (user_id, character_id, uuid),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS decisions_user_decision
-    ON decisions (user_id, decision_id);
+CREATE UNIQUE INDEX IF NOT EXISTS decisions_character_decision
+    ON decisions (user_id, character_id, decision_id);
 
-CREATE INDEX IF NOT EXISTS decisions_user_recommendation
-    ON decisions (user_id, recommendation_id);
+CREATE INDEX IF NOT EXISTS decisions_character_recommendation
+    ON decisions (user_id, character_id, recommendation_id);
 
 CREATE TABLE IF NOT EXISTS flip_overrides (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id  TEXT NOT NULL,
     uuid          TEXT NOT NULL,
     override      TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
-    PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+    PRIMARY KEY (user_id, character_id, uuid),
+    FOREIGN KEY (user_id, character_id, uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS notified_fills (
     user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    character_id   TEXT NOT NULL,
     uuid           TEXT NOT NULL,
     notified_at_ms INTEGER NOT NULL CHECK (notified_at_ms >= 0),
-    PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+    PRIMARY KEY (user_id, character_id, uuid),
+    FOREIGN KEY (user_id, character_id, uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
 `
 
@@ -839,6 +827,9 @@ type Journal struct {
 	// (see WithPreferencesTemplate). Nothing changes it after Open.
 	prefTemplate     preferences.Preferences
 	templateExplicit bool
+	// legacyCharacter is the mapping the upgrade to version 22 attributes
+	// existing trading records to (see WithLegacyCharacterMapping).
+	legacyCharacter *LegacyCharacterMapping
 }
 
 // journalFileMode is the mode a journal.db this package CREATES is born
@@ -908,6 +899,9 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
 		return nil, err
 	}
+	if err := checkLegacyCharacterMapping(journalPath, stored, spec.version, o.legacyCharacter); err != nil {
+		return nil, err
+	}
 	// An older journal is backed up, and the backup checked, before anything
 	// is allowed to change it. The backup is a safety net, not an exact
 	// snapshot: a write by another process between here and the upgrade
@@ -932,6 +926,9 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
 			return nil, err
 		}
+		if err := checkLegacyCharacterMapping(journalPath, stored, spec.version, o.legacyCharacter); err != nil {
+			return nil, err
+		}
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -949,7 +946,8 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
 
-	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate, templateExplicit: o.templateExplicit}
+	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate, templateExplicit: o.templateExplicit,
+		legacyCharacter: o.legacyCharacter}
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
 		db.Close()
@@ -1096,7 +1094,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 			return 0, err
 		}
 		for _, step := range steps {
-			if err := step.run(ctx, conn, upgradeEnv{prefTemplate: j.prefTemplate.Clone()}); err != nil {
+			if err := step.run(ctx, conn, upgradeEnv{prefTemplate: j.prefTemplate.Clone(), legacyCharacter: j.legacyCharacter}); err != nil {
 				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
 			}
 		}

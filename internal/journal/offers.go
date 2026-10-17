@@ -101,22 +101,23 @@ type ObservationBatchResult struct {
 
 // -- repository plumbing ----------------------------------------------------
 
-// Offers owns one Account's ge_offers, its append-only
+// Offers owns one Character's ge_offers, its append-only
 // ge_offer_observations children, and the notified_fills sidecar used by the
 // not-yet-ported desktop-notification dedup in journal.db.
 //
-// owner is carried on the repository rather than passed per call for the same
-// reason UserJournal exists: a repository built for one Account cannot
-// address another's rows, so no query in this file can forget the predicate
-// that separates two Portfolios.
+// owner and character are carried on the repository rather than passed per
+// call for the same reason Portfolio exists: a repository built for one
+// Character cannot address another's rows, so no query in this file can
+// forget the predicate that separates two Portfolios.
 type Offers struct {
-	db    *sql.DB
-	owner string
+	db        *sql.DB
+	owner     string
+	character string
 }
 
-// Offers returns a fresh repository over this Account's offer tables.
+// Offers returns a fresh repository over this Character's offer tables.
 func (u *Portfolio) Offers() *Offers {
-	return &Offers{db: u.j.db, owner: string(u.userID)}
+	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID}
 }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
@@ -153,7 +154,7 @@ func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, e
 	return len(records), nil
 }
 
-// upsertOffersTx writes this Account's rows. device_id is left NULL: these
+// upsertOffersTx writes this Character's rows. device_id is left NULL: these
 // rows name no Linked device, and inventing provenance they do not have
 // would be worse than recording that it is unknown.
 //
@@ -183,12 +184,12 @@ func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, e
 // stored departed with an open state stays departed).
 func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
-		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
+		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
 		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
 		 origin, departed, pairing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 		        'imported', CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, 'none')
-		ON CONFLICT(user_id, uuid) DO UPDATE SET
+		ON CONFLICT(user_id, character_id, uuid) DO UPDATE SET
 		  item_id = excluded.item_id,
 		  item_name = excluded.item_name,
 		  is_buy = excluded.is_buy,
@@ -213,7 +214,7 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 
 	for _, o := range records {
 		if _, err := stmt.Exec(
-			s.owner, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
+			s.owner, s.character, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
 			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent, o.State,
 		); err != nil {
 			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
@@ -305,8 +306,8 @@ func (s *Offers) UpsertObservationBatch(
 
 		var existing int
 		err := tx.QueryRow(
-			`SELECT 1 FROM ge_offer_observations WHERE user_id=? AND event_id=?`,
-			s.owner, observation.EventID,
+			`SELECT 1 FROM ge_offer_observations WHERE user_id=? AND character_id=? AND event_id=?`,
+			s.owner, s.character, observation.EventID,
 		).Scan(&existing)
 		if err == nil {
 			dispositions[observation.EventID] = observationDisposition{acknowledged: true}
@@ -327,7 +328,7 @@ func (s *Offers) UpsertObservationBatch(
 	for offerUUID, pending := range groups {
 		var qtyTotal int64
 		if err := tx.QueryRow(
-			`SELECT qty_total FROM ge_offers WHERE user_id=? AND uuid=?`, s.owner, offerUUID,
+			`SELECT qty_total FROM ge_offers WHERE user_id=? AND character_id=? AND uuid=?`, s.owner, s.character, offerUUID,
 		).Scan(&qtyTotal); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				for _, observation := range pending {
@@ -340,7 +341,7 @@ func (s *Offers) UpsertObservationBatch(
 			return result, fmt.Errorf("offers: load parent offer_uuid=%s: %w", offerUUID, err)
 		}
 
-		history, err := observationHistoryTx(tx, s.owner, offerUUID)
+		history, err := s.observationHistoryTx(tx, offerUUID)
 		if err != nil {
 			return result, err
 		}
@@ -410,15 +411,15 @@ func (s *Offers) UpsertObservationBatch(
 	}
 
 	stmt, err := tx.Prepare(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return result, fmt.Errorf("offers: prepare observation insert: %w", err)
 	}
 	defer stmt.Close()
 	for _, observation := range valid {
 		if _, err := stmt.Exec(
-			s.owner, observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			s.owner, s.character, observation.EventID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
 			observation.State, observation.Kind, importedAtMs,
 		); err != nil {
@@ -474,13 +475,13 @@ func validateObservationShape(observation ObservationRecord) string {
 	return ""
 }
 
-func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoint, error) {
+func (s *Offers) observationHistoryTx(tx *sql.Tx, offerUUID string) ([]observationPoint, error) {
 	// A departed row may carry no cumulative fields; COALESCE only keeps the
 	// scan total, since a non-progress point's qtyFilled is never read.
 	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, COALESCE(qty_filled, 0), event_id,
 		unresolved_reason IS NULL AND kind <> 'departed'
-		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=?
-		ORDER BY offer_seq`, owner, offerUUID)
+		FROM ge_offer_observations WHERE user_id=? AND character_id=? AND offer_uuid=?
+		ORDER BY offer_seq`, s.owner, s.character, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: load observation history offer_uuid=%s: %w", offerUUID, err)
 	}
@@ -510,11 +511,11 @@ func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoi
 const countedObservationsSQL = `SELECT o.event_id, o.offer_uuid, o.offer_seq, o.observed_at_ms,
 		o.qty_filled, o.spent, o.state, o.kind, o.received_at_ms
 	FROM ge_offer_observations o
-	JOIN ge_offers p ON p.user_id = o.user_id AND p.uuid = o.offer_uuid
-	WHERE o.user_id = ? AND o.unresolved_reason IS NULL AND o.kind <> 'departed' AND p.pairing = 'none'`
+	JOIN ge_offers p ON p.user_id = o.user_id AND p.character_id = o.character_id AND p.uuid = o.offer_uuid
+	WHERE o.user_id = ? AND o.character_id = ? AND o.unresolved_reason IS NULL AND o.kind <> 'departed' AND p.pairing = 'none'`
 
 func (s *Offers) queryCountedObservations(where string, args ...any) ([]Observation, error) {
-	rows, err := s.db.Query(countedObservationsSQL+where, append([]any{s.owner}, args...)...)
+	rows, err := s.db.Query(countedObservationsSQL+where, append([]any{s.owner, s.character}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -595,8 +596,8 @@ const pairingNoneSQL = `AND pairing = 'none'`
 // observed first).
 func (s *Offers) AllOffers() ([]Offer, error) {
 	rows, err := s.db.Query(`SELECT `+offerColumns+`
-		FROM ge_offers WHERE user_id=? `+pairingNoneSQL+`
-		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner)
+		FROM ge_offers WHERE user_id=? AND character_id=? `+pairingNoneSQL+`
+		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner, s.character)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all_offers: %w", err)
 	}
@@ -626,8 +627,8 @@ const SlotCount = 8
 func (s *Offers) SlotOccupants() ([][]Offer, error) {
 	rows, err := s.db.Query(`SELECT `+offerColumns+`
 		FROM ge_offers
-		WHERE user_id=? AND slot BETWEEN 0 AND ? AND departed = 0 `+pairingNoneSQL+`
-		ORDER BY slot, imported_at_ms, uuid`, s.owner, SlotCount-1)
+		WHERE user_id=? AND character_id=? AND slot BETWEEN 0 AND ? AND departed = 0 `+pairingNoneSQL+`
+		ORDER BY slot, imported_at_ms, uuid`, s.owner, s.character, SlotCount-1)
 	if err != nil {
 		return nil, fmt.Errorf("offers: slot_occupants: %w", err)
 	}
@@ -654,7 +655,7 @@ func (s *Offers) SlotOccupants() ([][]Offer, error) {
 // realized-price/volume check.
 func (s *Offers) OpenOffers() ([]Offer, error) {
 	rows, err := s.db.Query(`SELECT `+offerColumns+`
-		FROM ge_offers WHERE user_id=? AND state IN ('BUYING', 'SELLING') `+pairingNoneSQL, s.owner)
+		FROM ge_offers WHERE user_id=? AND character_id=? AND state IN ('BUYING', 'SELLING') `+pairingNoneSQL, s.owner, s.character)
 	if err != nil {
 		return nil, fmt.Errorf("offers: open_offers: %w", err)
 	}
@@ -679,13 +680,13 @@ func (s *Offers) AlreadyNotified(uuids []string) (map[string]bool, error) {
 		return out, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(uuids)), ",")
-	args := make([]any, 0, len(uuids)+1)
-	args = append(args, s.owner)
+	args := make([]any, 0, len(uuids)+2)
+	args = append(args, s.owner, s.character)
 	for _, u := range uuids {
 		args = append(args, u)
 	}
 	rows, err := s.db.Query(
-		"SELECT uuid FROM notified_fills WHERE user_id=? AND uuid IN ("+placeholders+")", args...,
+		"SELECT uuid FROM notified_fills WHERE user_id=? AND character_id=? AND uuid IN ("+placeholders+")", args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("offers: already_notified: %w", err)
@@ -705,8 +706,8 @@ func (s *Offers) AlreadyNotified(uuids []string) (map[string]bool, error) {
 // uuid. A second call for the same uuid is a no-op.
 func (s *Offers) MarkNotified(uuid string, notifiedAtMs int64) error {
 	_, err := s.db.Exec(
-		"INSERT OR IGNORE INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (?, ?, ?)",
-		s.owner, uuid, notifiedAtMs,
+		"INSERT OR IGNORE INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES (?, ?, ?, ?)",
+		s.owner, s.character, uuid, notifiedAtMs,
 	)
 	if err != nil {
 		return fmt.Errorf("offers: mark_notified uuid=%s: %w", uuid, err)
@@ -727,10 +728,10 @@ func (s *Offers) MarkNotified(uuid string, notifiedAtMs int64) error {
 func (s *Offers) RecentBuyQtyByItem(sinceMs int64) (map[int64]int64, error) {
 	rows, err := s.db.Query(
 		`SELECT item_id, SUM(qty_filled) FROM ge_offers
-		 WHERE user_id = ? AND is_buy = 1 AND qty_filled > 0
+		 WHERE user_id = ? AND character_id = ? AND is_buy = 1 AND qty_filled > 0
 		   AND COALESCE(completed_at_ms, posted_at_ms, 0) >= ? `+pairingNoneSQL+`
 		 GROUP BY item_id`,
-		s.owner, sinceMs,
+		s.owner, s.character, sinceMs,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("offers: recent_buy_qty_by_item: %w", err)
@@ -750,10 +751,10 @@ func (s *Offers) RecentBuyQtyByItem(sinceMs int64) (map[int64]int64, error) {
 // OfferExists reports whether a ge_offers row with this uuid exists,
 // whatever its pairing. Unlike the derived reads it does not filter to
 // pairing='none': it answers "may an override name this UUID", and a paired
-// or ambiguous duplicate is still a real, retained row of this Account's.
+// or ambiguous duplicate is still a real, retained row of this Character's.
 func (s *Offers) OfferExists(uuid string) (bool, error) {
 	var one int
-	err := s.db.QueryRow("SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? LIMIT 1", s.owner, uuid).Scan(&one)
+	err := s.db.QueryRow("SELECT 1 FROM ge_offers WHERE user_id = ? AND character_id = ? AND uuid = ? LIMIT 1", s.owner, s.character, uuid).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -792,10 +793,10 @@ func (s *Offers) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	var price int64
 	err := s.db.QueryRow(
 		`SELECT price FROM ge_offers
-		 WHERE user_id = ? AND item_id = ? AND is_buy = ? `+pairingNoneSQL+`
+		 WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? `+pairingNoneSQL+`
 		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC
 		 LIMIT 1`,
-		s.owner, itemID, boolToInt(isBuy),
+		s.owner, s.character, itemID, boolToInt(isBuy),
 	).Scan(&price)
 	if err == sql.ErrNoRows {
 		return nil, nil

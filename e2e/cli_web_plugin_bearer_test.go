@@ -118,6 +118,7 @@ func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Cli
 	}
 	if owner, ok := callerOwners.Load(browser); ok {
 		callerOwners.Store(issued.AccessToken, owner)
+		callerOwners.Store(issued.RefreshToken, owner)
 	}
 	return issued
 }
@@ -153,7 +154,7 @@ func approvePluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Cli
 func pushOfferAsPlugin(t *testing.T, proc *harness.WebProcess, token, uuid string) (int, string) {
 	t.Helper()
 	payload := e2eParentUploadBody(e2eParent(uuid, "BOUGHT", 100))
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers", strings.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodPost, "/api/offers"), strings.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func pushOfferObservationsAsPlugin(t *testing.T, proc *harness.WebProcess, token
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offer-observations", strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodPost, "/api/offer-observations"), strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 		t.Fatalf("login = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	}
 	readAndClose(t, resp)
-	offersResp, err := client.Get(proc.BaseURL + "/api/offers")
+	offersResp, err := client.Get(proc.BaseURL + scopedPortfolioPath(t, client, http.MethodGet, "/api/offers"))
 	if err != nil {
 		t.Fatalf("GET /api/offers: %v", err)
 	}
@@ -217,11 +218,7 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 	if offersResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/offers = %d: %s", offersResp.StatusCode, body)
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(body), &rows); err != nil {
-		t.Fatalf("decode offers: %v; body=%s", err, body)
-	}
-	return rows
+	return e2eDecodeOffers(t, body)
 }
 
 // TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount is issue #93's
@@ -232,7 +229,7 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 // push.
 func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
 	tokenA := issuePluginBearer(t, proc, previewMailA, "")
@@ -308,7 +305,7 @@ func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 // auth_kind plugin, never the other Account's and never a Browser identity.
 func TestWebPluginBearerMeReportsTheIssuingAccountAndDevice(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	tokenA := issuePluginBearer(t, proc, previewMailA, "")
 	tokenB := issuePluginBearer(t, proc, previewMailB, "")
@@ -343,7 +340,7 @@ func TestWebPluginBearerMeReportsTheIssuingAccountAndDevice(t *testing.T) {
 // through the real compiled process rather than an injected Principal.
 func TestWebPluginBearerRefusesInsufficientScope(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	// Canonical subset preserving protocol order, deliberately omitting
 	// offers:write.
@@ -367,7 +364,7 @@ func TestWebPluginBearerRefusesInsufficientScope(t *testing.T) {
 // nothing about eligibility may be cached anywhere between two HTTP calls.
 func TestWebPluginBearerRevocationDeniesTheVeryNextRequest(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
 
@@ -397,7 +394,7 @@ func TestWebPluginBearerRevocationDeniesTheVeryNextRequest(t *testing.T) {
 // on the fixed-scope upload route.
 func TestWebPluginBearerRefusesMalformedAndMissingCredentials(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
 	for name, authorization := range map[string]string{
@@ -408,7 +405,7 @@ func TestWebPluginBearerRefusesMalformedAndMissingCredentials(t *testing.T) {
 		"bearer with unknown token": "Bearer " + strings.Repeat("A", 43),
 	} {
 		t.Run(name, func(t *testing.T) {
-			req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers", strings.NewReader(`[]`))
+			req, err := http.NewRequest(http.MethodPost, proc.BaseURL+harness.CharacterPath(previewOwnerA, "/offers"), strings.NewReader(`[]`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -434,7 +431,7 @@ func TestWebPluginBearerRefusesMalformedAndMissingCredentials(t *testing.T) {
 // before either credential is inspected.
 func TestWebPluginBearerCombinedWithCookieIsAmbiguous(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
 
@@ -445,7 +442,7 @@ func TestWebPluginBearerCombinedWithCookieIsAmbiguous(t *testing.T) {
 	}
 	readAndClose(t, loginResp)
 
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers", strings.NewReader(`[]`))
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+harness.CharacterPath(previewOwnerA, "/offers"), strings.NewReader(`[]`))
 	if err != nil {
 		t.Fatal(err)
 	}

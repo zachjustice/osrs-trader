@@ -26,7 +26,7 @@ type e2eSlots struct {
 
 func getSlotsAsPlugin(t *testing.T, proc *harness.WebProcess, token, query string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/slots"+query, nil)
+	req, err := http.NewRequest(http.MethodGet, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodGet, "/api/slots"+query), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func e2eOfferFacts(t *testing.T, journalPath, owner, uuid string) (departed int,
 // filled, departed, and counted exactly once.
 func TestWebCrashAndReturnFinalizesAnOfferAnotherDeviceSawDepart(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)
 	devices := linkDevices(t, proc, browser, previewMailA, 2)
@@ -183,7 +183,7 @@ func TestWebCrashAndReturnFinalizesAnOfferAnotherDeviceSawDepart(t *testing.T) {
 // appear. The route accepts nothing but a trades:read bearer with no query.
 func TestWebSlotsShowsMissingDepartureAndIsAccountScoped(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
 	browserB := signedInBrowser(t, proc, previewMailB)

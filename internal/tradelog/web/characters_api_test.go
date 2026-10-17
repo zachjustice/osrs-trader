@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // GET /api/characters over the same shared journal detection writes to.
@@ -59,7 +60,7 @@ func TestListCharactersReturnsTheCharacterDTOWithCapacityAndOccupancy(t *testing
 		first.Membership != "member" || first.MembershipObservedAtMs == nil || first.ReassignmentDeadlineMs != nil {
 		t.Errorf("Primary Character = %+v, want the active, Primary member on the free slot", first)
 	}
-	if second.CharacterID != altCharacterID || second.DisplayLabel != neutralCharacterLabel || second.IsPrimary ||
+	if second.CharacterID != altCharacterID || second.DisplayLabel != journal.NeutralCharacterLabel || second.IsPrimary ||
 		second.Access != "no_capacity" || second.SlotKind != nil || second.Membership != "unknown" ||
 		second.MembershipObservedAtMs != nil {
 		t.Errorf("second Character = %+v, want the unnamed, inactive Character without capacity", second)

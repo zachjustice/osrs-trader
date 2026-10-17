@@ -1,8 +1,10 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"hash/fnv"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,15 +65,61 @@ func newTestAccount(t *testing.T, j *Journal, userID string) *UserJournal {
 	return u
 }
 
+// mainCharacter is the Character these tests link for an Account unless
+// they name another one; raw SQL spells it as user_id || '-main'.
+func mainCharacter(userID string) string { return userID + "-main" }
+
+// seedCharacter links characterID to userID directly, as detection would
+// without its Primary or assignment, and is a no-op when it is linked
+// already. The account hash is derived from the id, so every seeded Character
+// of one Account has its own.
+func seedCharacter(t testing.TB, j *Journal, userID, characterID string) {
+	t.Helper()
+	h := fnv.New64a()
+	h.Write([]byte(characterID))
+	if _, err := j.db.Exec(
+		`INSERT OR IGNORE INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		 VALUES (?, ?, ?, 'unknown', 1)`,
+		characterID, userID, int64(h.Sum64()>>1),
+	); err != nil {
+		t.Fatalf("seed character %s/%s: %v", userID, characterID, err)
+	}
+}
+
+// characterPortfolio links characterID to u's Account when it is not yet and
+// returns its Portfolio.
+func characterPortfolio(t testing.TB, u *UserJournal, characterID string) *Portfolio {
+	t.Helper()
+	seedCharacter(t, u.j, string(u.userID), characterID)
+	pf, err := u.CharacterPortfolio(context.Background(), characterID)
+	if err != nil {
+		t.Fatalf("CharacterPortfolio(%s): %v", characterID, err)
+	}
+	return pf
+}
+
+// portfolioOf is the Portfolio of u's main Character.
+func portfolioOf(t testing.TB, u *UserJournal) *Portfolio {
+	t.Helper()
+	return characterPortfolio(t, u, mainCharacter(string(u.userID)))
+}
+
+// seedOffer writes one Offer into userID's main Character.
 func seedOffer(t *testing.T, j *Journal, userID, uuid string) {
 	t.Helper()
+	seedOfferFor(t, j, userID, mainCharacter(userID), uuid)
+}
+
+func seedOfferFor(t *testing.T, j *Journal, userID, characterID, uuid string) {
+	t.Helper()
+	seedCharacter(t, j, userID, characterID)
 	if _, err := j.db.Exec(
-		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+		`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 		                        qty_filled, qty_total, state, imported_at_ms)
-		 VALUES (?, ?, 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
-		userID, uuid,
+		 VALUES (?, ?, ?, 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
+		userID, characterID, uuid,
 	); err != nil {
-		t.Fatalf("seed offer %s/%s: %v", userID, uuid, err)
+		t.Fatalf("seed offer %s/%s/%s: %v", userID, characterID, uuid, err)
 	}
 }
 
@@ -155,7 +203,7 @@ func TestPortfolioIsReachedOnlyThroughAnOwnedAccount(t *testing.T) {
 	}
 
 	allowed := map[string]bool{
-		"UserID": true, "Portfolio": true, "CharacterPortfolio": true, "Preferences": true,
+		"UserID": true, "CharacterPortfolio": true, "SelectCharacter": true, "Preferences": true,
 		"PluginDevices": true, "UpdateDisplayName": true, "Characters": true,
 	}
 	account := reflect.TypeOf((*UserJournal)(nil))

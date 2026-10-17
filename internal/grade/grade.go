@@ -72,10 +72,10 @@
 package grade
 
 import (
+	"context"
 	"math"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -397,22 +397,22 @@ func readyTS(sug journal.Suggestion, recommendationCreatedAtMs int64) float64 {
 // this function itself stays pure so it is testable without the
 // environment.
 //
-// userID is required and has no default: market.db is shared and
-// rebuildable, but a suggestion and its grade are one Account's record, and
-// blending two Accounts' rows would corrupt exactly the calibration /tune
+// owner is required and has no default: market.db is shared and
+// rebuildable, but a suggestion and its grade are one Character's record, and
+// blending two Portfolios' rows would corrupt exactly the calibration /tune
 // reads. sinceHours bounds by the Recommendation's created_at_ms, not by its id.
 //
 // A suggestion is gradeable once readyTS(suggestion) <= now. Suggestions
 // whose market.db coverage over the searched span is below MinCoverage come
 // back with Status StatusNoData rather than being scored on holes, even if
 // GradeSuggestion found an apparent touch in the fragment that is there.
-func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now float64) ([]GradedSuggestion, []journal.Suggestion, error) {
+func GradeAll(cfg *config.Config, owner journal.PortfolioOwner, sinceHours *float64, now float64) ([]GradedSuggestion, []journal.Suggestion, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer j.Close()
-	u, err := j.ForUser(userID)
+	pf, err := j.PortfolioFor(context.Background(), owner)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -422,11 +422,11 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 		v := int64((now - *sinceHours*3600) * 1000)
 		sinceMs = &v
 	}
-	recommendationTimes, err := recommendationTimesByID(u)
+	recommendationTimes, err := recommendationTimesByID(pf)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := u.Portfolio().LoadSuggestions(sinceMs, nil)
+	rows, err := pf.LoadSuggestions(sinceMs, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -539,9 +539,9 @@ type recommendationTimes struct {
 	Semantics          int64
 }
 
-// recommendationTimesByID indexes one Account's Recommendations by id.
-func recommendationTimesByID(u *journal.UserJournal) (map[int64]recommendationTimes, error) {
-	recommendations, err := u.Portfolio().AllRecommendations()
+// recommendationTimesByID indexes one Portfolio's Recommendations by id.
+func recommendationTimesByID(pf *journal.Portfolio) (map[int64]recommendationTimes, error) {
+	recommendations, err := pf.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +710,7 @@ type CalibrationKey struct {
 
 // CalibrationByStratum groups graded suggestions by (recommendations.semantics,
 // trade-horizon tier) and returns one CalibrationSummarize per stratum.
-// semantics is read from this Account's Recommendations keyed by Recommendation id; the tier
+// semantics is read from this Portfolio's Recommendations keyed by Recommendation id; the tier
 // is derived from each suggestion's own stored horizon_hours, so a Recommendation
 // carrying several tiers (or a journal spanning a config change) still
 // strata cleanly. A graded suggestion whose Recommendation has no matching row
@@ -718,18 +718,18 @@ type CalibrationKey struct {
 // falling into a wrong bucket. A PollingCopy is one exposure already counted
 // (see the package doc comment): it is left out of its stratum's summary and
 // counted in PollingCopies instead.
-func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
+func CalibrationByStratum(cfg *config.Config, owner journal.PortfolioOwner, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
 	defer j.Close()
-	u, err := j.ForUser(userID)
+	pf, err := j.PortfolioFor(context.Background(), owner)
 	if err != nil {
 		return nil, err
 	}
 
-	recommendations, err := u.Portfolio().AllRecommendations()
+	recommendations, err := pf.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -772,7 +772,7 @@ type DecisionCalibrationKey struct {
 	Action      string
 }
 
-// DecisionCalibration evaluates one Account's independent operator
+// DecisionCalibration evaluates one Character's independent operator
 // decisions against raw five-minute touches. Decisions with incomplete
 // coverage are retained in NoData but excluded from both rate denominators.
 // Accepts are deduplicated by offer UUID, then decision ID; skips are
@@ -788,22 +788,22 @@ type DecisionCalibrationKey struct {
 // historical row whose p_buy_lcb or p_sell_lcb is NULL contributes its
 // realized touch but no prediction on that leg -- its point estimate is not
 // an LCB, and averaging the two would report a bound nobody predicted.
-func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
+func DecisionCalibration(cfg *config.Config, owner journal.PortfolioOwner, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
 	defer j.Close()
-	u, err := j.ForUser(userID)
+	pf, err := j.PortfolioFor(context.Background(), owner)
 	if err != nil {
 		return nil, err
 	}
 
-	decisions, err := u.Portfolio().AllDecisions()
+	decisions, err := pf.AllDecisions()
 	if err != nil {
 		return nil, err
 	}
-	recommendations, err := u.Portfolio().AllRecommendations()
+	recommendations, err := pf.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -811,7 +811,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 	for _, recommendation := range recommendations {
 		recommendationByID[recommendation.RecommendationID] = recommendation
 	}
-	suggestions, err := u.Portfolio().LoadSuggestions(nil, nil)
+	suggestions, err := pf.LoadSuggestions(nil, nil)
 	if err != nil {
 		return nil, err
 	}

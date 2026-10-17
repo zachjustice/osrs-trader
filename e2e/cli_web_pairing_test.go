@@ -72,7 +72,7 @@ func mustAcknowledgeAll(t *testing.T, proc *harness.WebProcess, token, body stri
 // Offer.
 func TestWebAdoptionPairsInEitherArrivalOrderWithinItsAccount(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
 	browserB := signedInBrowser(t, proc, previewMailB)
@@ -169,7 +169,7 @@ func TestWebAdoptionPairsInEitherArrivalOrderWithinItsAccount(t *testing.T) {
 // adoption alone occupies the slot.
 func TestWebPostedOfferItsPosterSawDepartNeverPairs(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
 	browserB := signedInBrowser(t, proc, previewMailB)
@@ -224,7 +224,7 @@ func TestWebPostedOfferItsPosterSawDepartNeverPairs(t *testing.T) {
 // neither the ledger nor the slot counts it.
 func TestWebAmbiguousAdoptionCandidatesStayUnresolved(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)
 	devices := linkDevices(t, proc, browser, previewMailA, 2)

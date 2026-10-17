@@ -15,7 +15,7 @@ import (
 
 // @title flip trade-log API
 // @version 1.0
-// @description JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. GET /api/me additionally accepts a Plugin bearer token (any scope); GET /api/last-buy/{item_id} and GET /api/flips accept one carrying scope trades:read; the Plugin offer-upload routes (POST /api/offers, POST /api/offer-observations) require one carrying scope offers:write. The operational Swagger UI/document require a verified active administrator Browser session. The derived history (GET /api/flips, GET /api/timeseries, GET /api/top-items) likewise requires a verified active Account and is FIFO-matched from that caller Portfolio alone, filtered by half-open [start_ms, end_ms) Unix-millisecond bounds.
+// @description JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. Portfolio routes live under /api/characters/{character_id}, resolve that Character inside the authenticated Account, and require the documented Browser policy or Plugin bearer scope. The old unscoped Portfolio routes answer 410 client_update_required. GET /api/me also accepts a Plugin bearer token with any scope. The operational Swagger UI/document require a verified active administrator Browser session. Derived history is FIFO-matched within the path's Character and filtered by half-open [start_ms, end_ms) Unix-millisecond bounds.
 // @BasePath /
 // @securityDefinitions.apikey BrowserSession
 // @in header
@@ -42,6 +42,7 @@ func main() {
 		newBacktestCmd(),
 		newWebCmd(),
 		newAccountsCmd(),
+		newJournalCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

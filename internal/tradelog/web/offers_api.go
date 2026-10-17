@@ -128,10 +128,6 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.refreshLedgerSession(r, w)
-	if pf.CharacterID() == "" {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
 	writeJSON(w, http.StatusOK, characterOffersResponse{CharacterID: pf.CharacterID(), Offers: out})
 }
 
@@ -415,9 +411,6 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 // Every handler calls it before reading its query, path records or body, so a
 // Character the Account does not own -- unknown, malformed or another
 // Account's -- gets one byte-identical 404 whatever else the request carried.
-// A pattern without {character_id} is an unscoped alias that serves installed
-// Plugins that predate Character detection; it gets the Account's Portfolio,
-// whose CharacterID is "", and its responses omit character_id.
 func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, *journal.Portfolio, bool) {
 	if resolved, ok := r.Context().Value(resolvedPortfolioContextKey{}).(resolvedPortfolio); ok {
 		return resolved.journal, resolved.portfolio, true
@@ -426,11 +419,7 @@ func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureD
 	if !ok {
 		return nil, nil, false
 	}
-	characterID := r.PathValue("character_id")
-	if characterID == "" {
-		return j, j.Portfolio(), true
-	}
-	pf, err := j.CharacterPortfolio(r.Context(), characterID)
+	pf, err := j.CharacterPortfolio(r.Context(), r.PathValue("character_id"))
 	if errors.Is(err, journal.ErrCharacterNotFound) {
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
 		return nil, nil, false

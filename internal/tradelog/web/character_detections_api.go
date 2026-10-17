@@ -31,9 +31,6 @@ const maxCharacterDetectionBodyBytes = 4 << 10
 // separate economies.
 const standardProfileType = "standard"
 
-// neutralCharacterLabel stands in for a display name until one is observed.
-const neutralCharacterLabel = "Unnamed character"
-
 // charactersWebsitePath is where an Account holder manages Characters on the
 // website. The Plugin joins it to the origin it is connected to, so the
 // server never hands a client an absolute URL to open.
@@ -213,15 +210,12 @@ func toCharacterDetectionResponse(result journal.CharacterDetectionResult) chara
 func toCharacterJSON(c journal.Character) *characterJSON {
 	out := &characterJSON{
 		CharacterID:            c.CharacterID,
-		DisplayLabel:           c.DisplayName,
+		DisplayLabel:           c.Label(),
 		IsPrimary:              c.Primary,
 		LinkedAtMs:             c.LinkedAtMs,
 		Membership:             string(c.Membership),
 		MembershipObservedAtMs: c.MembershipObservedAtMs,
 		Access:                 string(c.Access),
-	}
-	if out.DisplayLabel == "" {
-		out.DisplayLabel = neutralCharacterLabel
 	}
 	if c.SlotKind != "" {
 		kind := string(c.SlotKind)

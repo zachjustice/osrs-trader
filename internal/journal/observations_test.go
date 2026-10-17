@@ -5,7 +5,7 @@ import "testing"
 func TestObservationQueriesAgainstSQLite(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Portfolio().Offers()
+	repository := portfolioOf(t, u).Offers()
 	parents := []OfferRecord{
 		{UUID: "offer-a", ItemID: 561, ItemName: "Nature rune", IsBuy: true, QtyTotal: 100, State: "BUYING"},
 		{UUID: "offer-b", ItemID: 554, ItemName: "Fire rune", IsBuy: true, QtyTotal: 50, State: "BUYING"},

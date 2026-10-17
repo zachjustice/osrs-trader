@@ -7,13 +7,13 @@
 package calibrate
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/rand"
 	"sort"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
@@ -818,10 +818,11 @@ func horizonMillis(hours float64) (int64, error) {
 	return int64(math.Round(millis)), nil
 }
 
-// Run measures one Account's realized fill behaviour. userID is required:
-// fill calibration is built from that Account's own offers and observations,
-// and a population blended across two Portfolios describes neither.
-func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHours float64, endTS *int64) (Result, error) {
+// Run measures one Character's realized fill behaviour. owner is required:
+// fill calibration is built from that Character's own offers and
+// observations, and a population blended across two Portfolios describes
+// neither.
+func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sellHorizonHours float64, endTS *int64) (Result, error) {
 	buyHorizonMS, err := horizonMillis(buyHorizonHours)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: buy horizon %v %w", buyHorizonHours, err)
@@ -835,11 +836,11 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 		return Result{}, fmt.Errorf("calibrate: open journal at %s: %w", cfg.JournalPath, err)
 	}
 	defer j.Close()
-	u, err := j.ForUser(userID)
+	pf, err := j.PortfolioFor(context.Background(), owner)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: %w", err)
 	}
-	offers := u.Portfolio().Offers()
+	offers := pf.Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)

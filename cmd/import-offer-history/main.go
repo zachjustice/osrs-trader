@@ -6,12 +6,13 @@
 //
 // Usage:
 //
-//	go run ./cmd/import-offer-history -user <account-id> -file ~/.runelite/flipcopilot/trades.json
+//	go run ./cmd/import-offer-history -user <account-id> [-character <id>] -file ~/.runelite/flipcopilot/trades.json
 //
-// Both flags are required (get the id from `flip accounts list`); -journal
-// overrides the journal.db path. The file is parsed with the existing
-// legacy parser (flipcopilot.ParsePluginJSON) and written only through the
-// Account-scoped journal repository, as origin=imported Offers with no
+// -user and -file are required (get the id from `flip accounts list`);
+// -character names the Character to import into when the Account has
+// several, and -journal overrides the journal.db path. The file is parsed
+// with the existing legacy parser (flipcopilot.ParsePluginJSON) and written
+// only through the Character-scoped journal repository, as origin=imported Offers with no
 // device, via the same monotonic merge and adoption pairing live uploads
 // use (journal.Offers.MergeImported). A record only ever establishes or
 // advances an Offer, so running it twice, or over Offers the journal already
@@ -33,16 +34,17 @@ import (
 
 func main() {
 	userID := flag.String("user", "", "account id to import into (required; see `flip accounts list`)")
+	characterID := flag.String("character", "", "app identifier of the Character to import into (required when the Account has several)")
 	file := flag.String("file", "", "Offer History File to read (required)")
 	journalPath := flag.String("journal", journal.DefaultJournalPath, "journal.db path")
 	flag.Parse()
-	if err := run(*journalPath, *userID, *file); err != nil {
+	if err := run(*journalPath, *userID, *characterID, *file); err != nil {
 		fmt.Fprintln(os.Stderr, "import-offer-history:", err)
 		os.Exit(1)
 	}
 }
 
-func run(journalPath, userID, file string) error {
+func run(journalPath, userID, characterID, file string) error {
 	if file == "" {
 		return fmt.Errorf("-file is required")
 	}
@@ -52,13 +54,13 @@ func run(journalPath, userID, file string) error {
 	}
 	records := flipcopilot.ParsePluginJSON(raw)
 
-	j, u, err := journal.OpenForUser(journalPath, "-user", userID)
+	j, pf, err := journal.OpenPortfolio(journalPath, "-user", userID, "-character", characterID)
 	if err != nil {
 		return err
 	}
 	defer j.Close()
 
-	res, err := u.Portfolio().Offers().MergeImported(context.Background(), records, int64(clock.Now()*1000))
+	res, err := pf.Offers().MergeImported(context.Background(), records, int64(clock.Now()*1000))
 	if err != nil {
 		return err
 	}

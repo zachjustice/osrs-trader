@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -141,6 +142,41 @@ func seedCharacter(t *testing.T, journalPath string, owner auth.UserID) {
 	}
 }
 
+func alternateCharacterOf(owner auth.UserID) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("alternate:"+string(owner))).String()
+}
+
+func seedAlternateCharacter(t *testing.T, journalPath string, owner auth.UserID) string {
+	t.Helper()
+	seedCharacter(t, journalPath, owner)
+	id := alternateCharacterOf(owner)
+	if _, err := openJournalFile(t, journalPath).Exec(`INSERT OR IGNORE INTO characters
+		(character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+		VALUES (?, ?, 2, 'Alt', 'unknown', 2)`, id, string(owner)); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func seedOffersForCharacter(t *testing.T, s *Server, owner auth.UserID, character string, records ...journal.OfferRecord) {
+	t.Helper()
+	raw, err := s.rawJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := raw.ForUser(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := u.CharacterPortfolio(context.Background(), character)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pf.Offers().UpsertOffers(records, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // openJournalFile opens a test-owned connection to an already-created
 // journal file, for the seeding these tests do outside internal/journal's
 // repositories. internal/journal owns the pool the SERVER uses and hands out
@@ -160,12 +196,22 @@ func openJournalFile(t *testing.T, journalPath string) *sql.DB {
 	return db
 }
 
+// mustTestPortfolio resolves the single Character seeded by the fixture.
+func mustTestPortfolio(t *testing.T, u *journal.UserJournal) *journal.Portfolio {
+	t.Helper()
+	pf, err := u.SelectCharacter(context.Background(), "--character", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pf
+}
+
 // seedRun records one run for the test server's Account and returns the id
 // the database allocated. Decision requests name that id: run identity is
 // the database's to choose now, so a test cannot pick one in advance.
 func seedRun(t *testing.T, s *Server) int64 {
 	t.Helper()
-	runID, err := ownerOf(t, s.journalPath).Portfolio().RecordRecommendation(journal.RecommendationRecord{
+	runID, err := mustTestPortfolio(t, ownerOf(t, s.journalPath)).RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: 1_000_000, Source: journal.SourceRecommendation,
 		GitSHA: "sha", Semantics: 6, Config: map[string]any{},
 	}, nil)
@@ -217,7 +263,7 @@ func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journa
 	if err != nil {
 		t.Fatalf("ForUser(%s): %v", owner, err)
 	}
-	if _, err := scoped.Portfolio().Offers().UpsertOffers(records, 1_000_000); err != nil {
+	if _, err := mustTestPortfolio(t, scoped).Offers().UpsertOffers(records, 1_000_000); err != nil {
 		t.Fatalf("seed offers for %s: %v", owner, err)
 	}
 }

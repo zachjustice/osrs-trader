@@ -107,7 +107,7 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 	const data = "application/json"
 	request := func(client *http.Client, method, path, csrf string, body []byte) (int, string) {
 		t.Helper()
-		for _, prefix := range []string{"/api/flips", "/api/timeseries", "/api/top-items", "/api/overrides/"} {
+		for _, prefix := range []string{"/api/flips", "/api/timeseries", "/api/top-items", "/api/offers", "/api/overrides/"} {
 			if strings.HasPrefix(path, prefix) {
 				path = ownCharacterPath(t, client, strings.TrimPrefix(path, "/api"))
 				break
@@ -284,7 +284,7 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 	}
 	live.record(t, "me_other", status, body)
 	status, body = request(other, http.MethodGet, "/api/offers", "", nil)
-	if status != http.StatusOK || strings.TrimSpace(body) != "[]" {
+	if status != http.StatusOK || len(e2eDecodeOffers(t, body)) != 0 {
 		t.Fatalf("other GET /api/offers = %d %s, want []", status, body)
 	}
 	live.record(t, "offers_empty", status, body)

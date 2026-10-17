@@ -237,7 +237,7 @@ func TestUpgradeFromV14GivesEveryAccountOneDefaultRowAndIsIdempotent(t *testing.
 		if pass == 1 {
 			opts = WithPreferencesTemplate(template(5))
 		}
-		j, err := Open(path, opts)
+		j, err := openWith(path, specThrough(21), opts)
 		if err != nil {
 			t.Fatalf("open pass %d: %v", pass, err)
 		}

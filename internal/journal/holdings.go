@@ -30,9 +30,10 @@ func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
 	// Paired observations also advance the counted parent. Read their evidence
 	// under that parent's identity; unresolved observations never contribute.
 	rows, err := s.db.Query(`SELECT COALESCE(p.duplicate_of, p.uuid), o.observed_at_ms, o.qty_filled
- FROM ge_offer_observations o JOIN ge_offers p ON p.user_id=o.user_id AND p.uuid=o.offer_uuid
- WHERE o.user_id=? AND o.unresolved_reason IS NULL AND o.kind<>'departed'
- AND p.pairing IN ('none','paired') ORDER BY o.observed_at_ms, o.offer_seq, o.event_id`, s.owner)
+ FROM ge_offer_observations o
+ JOIN ge_offers p ON p.user_id=o.user_id AND p.character_id=o.character_id AND p.uuid=o.offer_uuid
+ WHERE o.user_id=? AND o.character_id=? AND o.unresolved_reason IS NULL AND o.kind<>'departed'
+ AND p.pairing IN ('none','paired') ORDER BY o.observed_at_ms, o.offer_seq, o.event_id`, s.owner, s.character)
 	if err != nil {
 		return nil, fmt.Errorf("offers: holding evidence: %w", err)
 	}

@@ -45,7 +45,7 @@ func (f *mergeFixture) rawOffer(t *testing.T, uuid string) Offer {
 
 func countedUUIDs(t *testing.T, f *mergeFixture) []string {
 	t.Helper()
-	all, err := f.u.Portfolio().Offers().AllOffers()
+	all, err := portfolioOf(t, f.u).Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func countedUUIDs(t *testing.T, f *mergeFixture) []string {
 
 func occupantsOf(t *testing.T, f *mergeFixture, slot int) []string {
 	t.Helper()
-	got, err := f.u.Portfolio().Offers().SlotOccupants()
+	got, err := portfolioOf(t, f.u).Offers().SlotOccupants()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestPairingAdoptionInEitherArrivalOrder(t *testing.T) {
 			if rows := f.observationRows(t, "alice"); len(rows) != 5 {
 				t.Fatalf("ledger = %+v, want both devices' evidence retained", rows)
 			}
-			counted, err := f.u.Portfolio().Offers().AllObservationsByOffer()
+			counted, err := portfolioOf(t, f.u).Offers().AllObservationsByOffer()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -343,7 +343,7 @@ func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
 		f := newMergeFixture(t)
 		done := parent("m", "BOUGHT", 100).OfferRecord
 		done.Slot = i64(4)
-		if _, err := f.u.Portfolio().Offers().UpsertOffers([]OfferRecord{done}, 1_000); err != nil {
+		if _, err := portfolioOf(t, f.u).Offers().UpsertOffers([]OfferRecord{done}, 1_000); err != nil {
 			t.Fatal(err)
 		}
 		if o := f.rawOffer(t, "m"); !o.Departed || o.Origin != "imported" {
@@ -433,7 +433,7 @@ func TestPairingKeepsTheEarliestTimestamps(t *testing.T) {
 			f.merge(t, f.b, adopted)
 			f.merge(t, f.a, posted)
 		}
-		all, err := f.u.Portfolio().Offers().AllOffers()
+		all, err := portfolioOf(t, f.u).Offers().AllOffers()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,7 +700,7 @@ func TestPairingIsOneToOneAndPermanent(t *testing.T) {
 func TestPairingAmbiguousCandidatesAreRetainedUnresolved(t *testing.T) {
 	f := newMergeFixture(t)
 	f.merge(t, f.b, slotted("d1", "adopted", "BUYING", 10, 6), slotted("d2", "adopted", "BUYING", 20, 6))
-	res, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), f.a,
+	res, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), f.a,
 		[]ParentRecord{slotted("p", "posted", "BUYING", 5, 6)},
 		[]ObservationRecord{
 			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
@@ -758,7 +758,7 @@ func TestPairingIsScopedToTheAccount(t *testing.T) {
 	markVerifiedActive(t, f.j, "bob")
 	bobSession := authenticatedSession(t, f.j, "bob", "bob-device")
 	bobWriter := ParentWriter{SessionID: bobSession.Session.ID, DeviceID: "bob-device"}
-	if _, err := bob.Portfolio().Offers().MergeParents(context.Background(), bobWriter,
+	if _, err := portfolioOf(t, bob).Offers().MergeParents(context.Background(), bobWriter,
 		[]ParentRecord{slotted("d", "adopted", "BUYING", 10, 7)}, 2_000); err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +783,7 @@ func TestPairingIsScopedToTheAccount(t *testing.T) {
 func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
 	f := newMergeFixture(t)
 	runID := mustRecordRecommendation(t, f.u, mkRun(1_000))
-	if err := f.u.Portfolio().InsertDecision(mkDecision(runID, 561, "accept")); err != nil {
+	if err := portfolioOf(t, f.u).InsertDecision(mkDecision(runID, 561, "accept")); err != nil {
 		t.Fatal(err)
 	}
 	f.merge(t, f.a, slotted("p", "posted", "BUYING", 0, 0))

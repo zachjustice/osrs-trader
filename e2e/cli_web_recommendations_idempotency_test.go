@@ -47,8 +47,8 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 	// The Portfolio is durable and changes while the first answer is saved.
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	if _, err := db.Exec(`INSERT INTO ge_offers
-		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms)
-		VALUES (?, ?, 555, 'Water rune', 1, 5, 10, 100, 'OPEN', ?)`, recUserA, newIdempotencyKey(t), recScoreMs); err != nil {
+		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms)
+		VALUES (?, ?, ?, 555, 'Water rune', 1, 5, 10, 100, 'OPEN', ?)`, recUserA, harness.CharacterOf(recUserA), newIdempotencyKey(t), recScoreMs); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()

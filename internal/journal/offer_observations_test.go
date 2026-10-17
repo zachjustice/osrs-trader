@@ -17,7 +17,7 @@ func obsRecord(eventID, uuid string, seq, observedAt, filled int64, state, kind 
 
 func (f *mergeFixture) batch(t *testing.T, w ParentWriter, parents []ParentRecord, observations ...ObservationRecord) []ObservationOutcome {
 	t.Helper()
-	res, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), w, parents, observations, 2_000)
+	res, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), w, parents, observations, 2_000)
 	if err != nil {
 		t.Fatalf("MergeObservationBatch: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestObservationBatchMixedOutcomesInInputOrder(t *testing.T) {
 		}
 	}
 
-	again, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), f.b,
+	again, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), f.b,
 		[]ParentRecord{parent("new", "BUYING", 0), wrongPrice}, nil, 2_000)
 	if err != nil || !reflect.DeepEqual(again.ParentReasons, []string{"", UnresolvedIdentityMismatch}) {
 		t.Fatalf("ParentReasons = %v (%v), want the contradicting Parent named", again.ParentReasons, err)
@@ -131,7 +131,7 @@ func TestObservationBatchMixedOutcomesInInputOrder(t *testing.T) {
 	if o, _ := f.row(t, "final"); o.State != "CANCELLED_BUY" || o.QtyFilled != 30 {
 		t.Errorf("contradicting terminal changed its Offer: %+v", o)
 	}
-	counted, err := f.u.Portfolio().Offers().AllObservationsByOffer()
+	counted, err := portfolioOf(t, f.u).Offers().AllObservationsByOffer()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +246,11 @@ func TestObservationBatchCumulativeObservationsAreNotAdditive(t *testing.T) {
 		t.Fatalf("qty_filled = %d, want 50 (cumulative, not additive)", o.QtyFilled)
 	}
 	f.batch(t, f.b, nil, obsRecord("b1", "o1", 1, 400, 50, "BOUGHT", "terminal"))
-	open, err := f.u.Portfolio().Offers().OpenOffers()
+	open, err := portfolioOf(t, f.u).Offers().OpenOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := f.u.Portfolio().Offers().AllOffers()
+	all, err := portfolioOf(t, f.u).Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,13 +315,13 @@ func TestObservationBatchIsolatesAccounts(t *testing.T) {
 		obsRecord("e0", "shared", 0, 100, 10, "BUYING", "fill_change"))
 	bobParent := parent("shared", "SELLING", 0)
 	bobParent.IsBuy = false
-	out, err := bob.Portfolio().Offers().MergeObservationBatch(context.Background(), bobWriter, []ParentRecord{bobParent},
+	out, err := portfolioOf(t, bob).Offers().MergeObservationBatch(context.Background(), bobWriter, []ParentRecord{bobParent},
 		[]ObservationRecord{obsRecord("e0", "shared", 0, 100, 0, "SELLING", "posted")}, 2_000)
 	if err != nil || out.Outcomes[0].Disposition != ObservationTrusted {
 		t.Fatalf("Bob's equal identifiers = %+v err=%v, want trusted", out, err)
 	}
 	// Bob cannot name Alice's Offer without a Parent of his own.
-	out, err = bob.Portfolio().Offers().MergeObservationBatch(context.Background(), bobWriter, nil,
+	out, err = portfolioOf(t, bob).Offers().MergeObservationBatch(context.Background(), bobWriter, nil,
 		[]ObservationRecord{obsRecord("e1", "only-alice", 0, 100, 0, "BUYING", "posted")}, 2_000)
 	f.batch(t, f.a, []ParentRecord{parent("only-alice", "BUYING", 0)})
 	if err != nil || out.Outcomes[0].Disposition != ObservationRejected {
@@ -334,7 +334,7 @@ func TestObservationBatchIsolatesAccounts(t *testing.T) {
 		t.Fatalf("Alice's Offer = %+v", o)
 	}
 	// Alice's session cannot write through Bob's repository.
-	if _, err := bob.Portfolio().Offers().MergeObservationBatch(context.Background(), f.a, nil, nil, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
+	if _, err := portfolioOf(t, bob).Offers().MergeObservationBatch(context.Background(), f.a, nil, nil, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
 		t.Fatalf("cross-Account writer err = %v", err)
 	}
 }
@@ -348,7 +348,7 @@ func TestObservationBatchRechecksWriterInsideTransaction(t *testing.T) {
 	if _, err := f.j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 5 WHERE device_id = 'device-a'`); err != nil {
 		t.Fatal(err)
 	}
-	out, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), f.a, []ParentRecord{parent("o2", "BUYING", 0)},
+	out, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), f.a, []ParentRecord{parent("o2", "BUYING", 0)},
 		[]ObservationRecord{obsRecord("after", "o1", 1, 200, 9, "BUYING", "fill_change")}, 2_000)
 	if !errors.Is(err, ErrParentWriterRevoked) || out.Outcomes != nil {
 		t.Fatalf("revoked writer = %+v, %v; want ErrParentWriterRevoked and no outcomes", out, err)
@@ -357,7 +357,7 @@ func TestObservationBatchRechecksWriterInsideTransaction(t *testing.T) {
 	if len(rows) != 1 || rows["before"].Filled != 5 {
 		t.Fatalf("ledger after revocation = %+v, want the earlier evidence only", rows)
 	}
-	if _, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), f.b, nil, nil, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
+	if _, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), f.b, nil, nil, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
 		t.Fatalf("expired session err = %v", err)
 	}
 }
@@ -382,7 +382,7 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 			w := ParentWriter{SessionID: s.Session.ID, DeviceID: "device-a"}
 			adopted := parent("d", "BUYING", 10)
 			adopted.Origin, adopted.Slot = "adopted", i64(0)
-			if _, err := u.Portfolio().Offers().MergeParents(context.Background(), w, []ParentRecord{adopted}, 1_000); err != nil {
+			if _, err := portfolioOf(t, u).Offers().MergeParents(context.Background(), w, []ParentRecord{adopted}, 1_000); err != nil {
 				t.Fatal(err)
 			}
 			posted := parent("o1", "BUYING", 0)
@@ -396,7 +396,7 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { observationStageHook = nil })
-			out, err := u.Portfolio().Offers().MergeObservationBatch(context.Background(), w,
+			out, err := portfolioOf(t, u).Offers().MergeObservationBatch(context.Background(), w,
 				[]ParentRecord{posted},
 				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 10, "BUYING", "fill_change")}, 2_000)
 			if !errors.Is(err, injected) || out.Outcomes != nil {
@@ -439,7 +439,7 @@ func TestObservationBatchConcurrentRetriesStoreOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repos := []*Offers{f.u.Portfolio().Offers(), otherAlice.Portfolio().Offers()}
+	repos := []*Offers{portfolioOf(t, f.u).Offers(), portfolioOf(t, otherAlice).Offers()}
 
 	parents := []ParentRecord{parent("o1", "BUYING", 0)}
 	observations := []ObservationRecord{
@@ -526,7 +526,7 @@ func TestDepartedObservationSetsDepartureAndNothingElse(t *testing.T) {
 			if row.Reason != "" || row.Filled != wantFilled || row.Device != "device-b" {
 				t.Errorf("stored row = %+v, want trusted, qty_filled %d, device-b", row, wantFilled)
 			}
-			if counted, err := f.u.Portfolio().Offers().AllObservationsByOffer(); err != nil || len(counted["o1"]) != 0 {
+			if counted, err := portfolioOf(t, f.u).Offers().AllObservationsByOffer(); err != nil || len(counted["o1"]) != 0 {
 				t.Errorf("a departure is not counted progress evidence: %+v (%v)", counted, err)
 			}
 
@@ -622,7 +622,7 @@ func TestSlotOccupantsListsUndepartedUnpairedOffers(t *testing.T) {
 	}
 	f.merge(t, f.b, at("third", "BUYING", 0, 5))
 
-	got, err := f.u.Portfolio().Offers().SlotOccupants()
+	got, err := portfolioOf(t, f.u).Offers().SlotOccupants()
 	if err != nil {
 		t.Fatal(err)
 	}
