@@ -48,7 +48,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
-const quoteQueryDetail = "GET /api/quote/{item_id} takes exactly one each of horizon, gold, slots and active_offers as query parameters, and no others."
+const quoteQueryDetail = "GET /api/quote/{item_id} takes exactly one each of horizon, gold, slots, membership, f2p_world and active_offers as query parameters, and no others."
 
 // quoteRequest is a validated request.
 type quoteRequest struct {

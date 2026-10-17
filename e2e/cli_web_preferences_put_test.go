@@ -233,7 +233,7 @@ func TestWebPreferencesPutValidationLeavesTheRecordUntouched(t *testing.T) {
 		{"unknown nested field", strings.Replace(valid, `"sound":true}`, `"sound":true,"x":1}`, 1), "application/json"},
 		{"missing nested field", strings.Replace(valid, `"fills":true,`, ``, 1), "application/json"},
 		{"missing field", strings.Replace(valid, `"blacklist_ids":[565,4151],`, ``, 1), "application/json"},
-		{"membership is not writable", strings.TrimSuffix(valid, "}")+`,"members":true}`, "application/json"},
+		{"membership is not writable", strings.TrimSuffix(valid, "}") + `,"members":true}`, "application/json"},
 		{"non-Boolean notification", strings.Replace(valid, `"fills":true`, `"fills":"yes"`, 1), "application/json"},
 		{"trailing JSON", valid + `{}`, "application/json"},
 		{"wrong content type", valid, "text/plain"},

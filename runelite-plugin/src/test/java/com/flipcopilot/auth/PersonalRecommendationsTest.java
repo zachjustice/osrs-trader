@@ -837,6 +837,9 @@ public class PersonalRecommendationsTest
 					default: return null;
 				}
 			}));
+		Method settle = FlipCopilotPlugin.class.getDeclaredMethod("settleMembershipSignal");
+		settle.setAccessible(true);
+		settle.invoke(plugin);
 		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
 		flush.setAccessible(true);
 		Runnable tick = () -> {

@@ -28,7 +28,7 @@ func printJSON(v any) {
 // passed and the file exists.
 const DefaultConfigPath = "config.yaml"
 
-// commonFlags is the --config/--gold/--slots/--members(/--no-members)
+// commonFlags is the --config/--gold/--slots/--members(/--no-members)/--f2p-world
 // options used by `flip explain`.
 type commonFlags struct {
 	configPath string
@@ -55,8 +55,8 @@ func addCommonConfigFlags(cmd *cobra.Command) *commonFlags {
 }
 
 func (cf *commonFlags) resolve(cmd *cobra.Command) (*config.Config, error) {
-	if !cmd.Flags().Changed("gold") || !cmd.Flags().Changed("slots") || cmd.Flags().Changed("members") == cmd.Flags().Changed("no-members") {
-		return nil, fmt.Errorf("live trading inputs require --gold, --slots and exactly one of --members or --no-members")
+	if !cmd.Flags().Changed("gold") || !cmd.Flags().Changed("slots") || !cmd.Flags().Changed("f2p-world") || cmd.Flags().Changed("members") == cmd.Flags().Changed("no-members") {
+		return nil, fmt.Errorf("live trading inputs require --gold, --slots, --f2p-world=true|false and exactly one of --members or --no-members")
 	}
 	var membersOverride *bool
 	if cmd.Flags().Changed("members") {

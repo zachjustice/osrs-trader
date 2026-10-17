@@ -42,6 +42,18 @@ type explainJSON struct {
 	Best     json.RawMessage `json:"best"`
 }
 
+func defaultExplainArgs(t *testing.T, w *harness.Workdir, item string) []string {
+	t.Helper()
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	harness.SeedAccountRow(t, db, harness.DefaultOwnerID)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w.SeedCharacter(t, harness.DefaultOwnerID)
+	return []string{"explain", item, "--user", harness.DefaultOwnerID,
+		"--gold", "50000000", "--slots", "8", "--members", "--f2p-world=false"}
+}
+
 func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -51,16 +63,16 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	missingUser := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--json", "--gold", "100000", "--slots", "3", "--no-members")
+	missingUser := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--json", "--gold", "100000", "--slots", "3", "--no-members", "--f2p-world=false")
 	if missingUser.ExitCode == 0 || !strings.Contains(missingUser.Stderr, "--user") {
 		t.Fatalf("missing Account = %+v", missingUser)
 	}
-	zero := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3", "--no-members")
+	zero := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3", "--no-members", "--f2p-world=false")
 	if zero.ExitCode == 0 || !strings.Contains(zero.Stderr, "Connect one through RuneLite") {
 		t.Fatalf("zero Characters = %+v", zero)
 	}
 	main := w.SeedCharacter(t, harness.DefaultOwnerID)
-	args := []string{"explain", "554", "--user", harness.DefaultOwnerID, "--json", "--gold", "100000", "--slots", "3", "--no-members"}
+	args := []string{"explain", "554", "--user", harness.DefaultOwnerID, "--json", "--gold", "100000", "--slots", "3", "--no-members", "--f2p-world=false"}
 	one := w.MustRun(t, fw.BaseURL(), marketFixtureNow, args...)
 	var out explainJSON
 	if err := json.Unmarshal([]byte(one.Stdout), &out); err != nil {
@@ -102,7 +114,8 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	if out.Context.UserID != harness.DefaultOwnerID || out.Context.CharacterID != alt {
 		t.Fatalf("selected context = %+v", out.Context)
 	}
-	prose := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--character", alt)
+	prose := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--character", alt,
+		"--gold", "100000", "--slots", "3", "--no-members", "--f2p-world=false")
 	if !strings.Contains(prose.Stdout, "Account: "+harness.DefaultOwnerID+"  Character: "+alt) {
 		t.Fatalf("prose context missing: %s", prose.Stdout)
 	}
@@ -112,9 +125,10 @@ func TestExplainRequiresExplicitLiveInputs(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	for _, args := range [][]string{
-		{"explain", "554", "--user", harness.DefaultOwnerID, "--slots", "3", "--no-members"},
-		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--no-members"},
-		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--slots", "3", "--no-members", "--f2p-world=false"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--no-members", "--f2p-world=false"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3", "--f2p-world=false"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3", "--no-members"},
 	} {
 		result := w.RunRaw(t, "", marketFixtureNow, args...)
 		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "live trading inputs require") {
@@ -139,8 +153,8 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	byID := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
-	byName := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "fire rune", "--json") // lowercase, case-insensitive
+	byID := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "554"), "--json")...)
+	byName := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "fire rune"), "--json")...) // lowercase, case-insensitive
 
 	if byID.Stdout != byName.Stdout {
 		t.Errorf("explain by id vs by lowercase name disagree:\nby id:   %s\nby name: %s", byID.Stdout, byName.Stdout)
@@ -171,7 +185,7 @@ func TestExplainCheckOrder(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "554"), "--json")...)
 	var ev explainJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
 		t.Fatalf("parse explain --json: %v\nstdout: %s", err, res.Stdout)
@@ -234,7 +248,7 @@ func TestExplainThresholds(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "554"), "--json")...)
 	var ev explainJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
 		t.Fatalf("parse explain --json: %v\nstdout: %s", err, res.Stdout)
@@ -312,7 +326,7 @@ func TestExplainUnknownItemExitsOne(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.Run(t, fw.BaseURL(), marketFixtureNow, "explain", "NoSuchItemAtAll12345", "--json")
+	res := w.Run(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "NoSuchItemAtAll12345"), "--json")...)
 	if res.ExitCode != 1 {
 		t.Errorf("expected exit 1 for an unknown item, got %d", res.ExitCode)
 	}
@@ -320,7 +334,7 @@ func TestExplainUnknownItemExitsOne(t *testing.T) {
 		t.Errorf("expected NO stdout at all for an unknown item in --json mode, got: %q", res.Stdout)
 	}
 
-	resProse := w.Run(t, fw.BaseURL(), marketFixtureNow, "explain", "NoSuchItemAtAll12345")
+	resProse := w.Run(t, fw.BaseURL(), marketFixtureNow, defaultExplainArgs(t, w, "NoSuchItemAtAll12345")...)
 	if resProse.ExitCode != 1 {
 		t.Errorf("expected exit 1 (prose mode) for an unknown item, got %d", resProse.ExitCode)
 	}
@@ -379,7 +393,7 @@ func TestExplainSlotHoursIsPerItem(t *testing.T) {
 
 	buyLegOf := func(t *testing.T, item string) (float64, explainBest) {
 		t.Helper()
-		res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", item, "--json")
+		res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, item), "--json")...)
 		var out struct {
 			Best *explainBest `json:"best"`
 		}

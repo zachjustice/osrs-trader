@@ -23,7 +23,7 @@ func TestConfigUnknownKey(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "not_a_real_key: 5\n")
-	res := w.Run(t, "", 0, "explain", "Nature rune")
+	res := w.Run(t, "", 0, "explain", "Nature rune", "--gold", "50000000", "--slots", "8", "--members", "--f2p-world=false")
 	if res.ExitCode == 0 {
 		t.Fatalf("expected nonzero exit for unknown config key, got 0\nstdout:%s\nstderr:%s", res.Stdout, res.Stderr)
 	}
@@ -57,7 +57,7 @@ func TestConfigRemovedKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
 			w.WriteRawConfig(t, tc.yaml)
-			res := w.Run(t, "", 0, "explain", "Nature rune")
+			res := w.Run(t, "", 0, "explain", "Nature rune", "--gold", "50000000", "--slots", "8", "--members", "--f2p-world=false")
 			if res.ExitCode == 0 {
 				t.Fatalf("expected nonzero exit for removed config key %q, got 0\nstdout:%s\nstderr:%s",
 					tc.wantText, res.Stdout, res.Stderr)
@@ -82,7 +82,8 @@ func TestConfigRemovedKey(t *testing.T) {
 func TestConfigMissingFile(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
-	res := w.Run(t, "", 0, "explain", "Nature rune", "--config", w.Path("does-not-exist.yaml"))
+	res := w.Run(t, "", 0, "explain", "Nature rune", "--config", w.Path("does-not-exist.yaml"),
+		"--gold", "50000000", "--slots", "8", "--members", "--f2p-world=false")
 	if res.ExitCode == 0 {
 		t.Fatalf("expected nonzero exit for a missing --config file, got 0\nstdout:%s\nstderr:%s", res.Stdout, res.Stderr)
 	}
@@ -95,7 +96,7 @@ func TestConfigEmptyFileDefaults(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteRawConfig(t, "   \n\n")
-	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "Nature rune", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "Nature rune"), "--json")...)
 	var got struct {
 		Item struct {
 			Name string `json:"name"`

@@ -119,6 +119,9 @@ public class FlipCopilotPlugin extends Plugin
 	// Ticks a login waits for the local player's name before it reports the
 	// Character without one.
 	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
+	// Ticks a zero membership varp must hold before it counts as F2P: login and
+	// hops expose a transient zero ahead of a member's paid value.
+	private static final int MEMBERSHIP_ZERO_WAIT_TICKS = 5;
 
 	// A recommendations response's numbers are marked stale once its
 	// score_generated_at_ms is older than this. Matches
@@ -311,6 +314,9 @@ public class FlipCopilotPlugin extends Plugin
 	private boolean characterDetectionPending;
 	private int characterDetectionTicks;
 	private String lastDetectedMembership;
+	private int membershipZeroTicks;
+	@Nullable
+	private volatile String settledMembership;
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -1146,7 +1152,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private LiveContext currentLiveContext()
 	{
-		if (!personalAllowed())
+		if (!personalAllowed() || settledMembership == null)
 		{
 			return null;
 		}
@@ -1433,6 +1439,13 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = judgedState(previous, current);
+		if (current != GameState.LOGGED_IN && previous == GameState.LOGGED_IN)
+		{
+			// A hop can expose a temporary zero before the paid varp arrives.
+			settledMembership = null;
+			membershipZeroTicks = 0;
+			resetClientGeState();
+		}
 		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN)
 		{
 			log.info("Game state {} -> LOGGED_IN", previous);
@@ -1704,7 +1717,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void detectCharacterIfPending()
 	{
-		String membership = membershipSignal(client.getGameState(), client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS));
+		String membership = settledMembership;
 		if (lastDetectedMembership != null && membership != null && !membership.equals(lastDetectedMembership))
 		{
 			characterDetectionPending = true;
@@ -1735,11 +1748,33 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
-	@Nullable
-	static String membershipSignal(GameState state, int membershipDays)
+	private void settleMembershipSignal()
 	{
-		if (state != GameState.LOGGED_IN || membershipDays < 0) { return null; }
-		return membershipDays > 0 ? CharacterDetectionRequest.MEMBER : CharacterDetectionRequest.F2P;
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			settledMembership = null;
+			membershipZeroTicks = 0;
+			return;
+		}
+		int days = client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS);
+		if (days < 0)
+		{
+			settledMembership = null;
+			membershipZeroTicks = 0;
+		}
+		else if (days > 0)
+		{
+			settledMembership = CharacterDetectionRequest.MEMBER;
+			membershipZeroTicks = 0;
+		}
+		else if (++membershipZeroTicks >= MEMBERSHIP_ZERO_WAIT_TICKS)
+		{
+			settledMembership = CharacterDetectionRequest.F2P;
+		}
+		else
+		{
+			settledMembership = null;
+		}
 	}
 
 	/**
@@ -2125,6 +2160,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		settleMembershipSignal();
 		detectCharacterIfPending();
 		if (!goldKnown)
 		{
@@ -2292,7 +2328,7 @@ public class FlipCopilotPlugin extends Plugin
 			Integer before = clientFreeSlots;
 			standingBuyItemIds = collectStandingBuyItemIds();
 			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
-			String membership = membershipSignal(client.getGameState(), client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS));
+			String membership = settledMembership;
 			EnumSet<WorldType> worlds = client.getWorldType();
 			boolean f2pWorld = worlds != null && !worlds.contains(WorldType.MEMBERS);
 			int usable = CharacterDetectionRequest.MEMBER.equals(membership) && !f2pWorld ? 8 : 3;

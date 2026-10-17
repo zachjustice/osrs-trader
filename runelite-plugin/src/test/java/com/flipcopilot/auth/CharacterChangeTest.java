@@ -186,6 +186,7 @@ public class CharacterChangeTest
 		call("startPersonalRecommendations");
 		call("startPersonalQuotes");
 		call("startPersonalPortfolio");
+		call("settleMembershipSignal");
 		flushEdt();
 	}
 
@@ -828,6 +829,7 @@ public class CharacterChangeTest
 		// The reads a login completes: the coins, then the Grand Exchange on the next tick.
 		set("goldKnown", true);
 		set("currentGoldCount", 1_000_000L);
+		call("settleMembershipSignal");
 		call("refreshClientGeState");
 		call("flushAdviceRefresh");
 		flushEdt();

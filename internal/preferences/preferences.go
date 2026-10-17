@@ -48,9 +48,9 @@ type Notifications struct {
 	Sound bool `json:"sound"`
 }
 
-// Preferences is the complete writable shape of one Account's record. It is
-// what PUT will accept and what GET returns alongside its server-owned
-// metadata.
+// Preferences is one Account's writable settings. Membership comes from the
+// live Character and world when advice is requested, not this stored record.
+// GET returns this shape alongside server-owned metadata.
 type Preferences struct {
 	DefaultHorizonMinutes int           `json:"default_horizon_minutes"`
 	Members               bool          `json:"-"`

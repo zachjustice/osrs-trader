@@ -67,10 +67,11 @@ its class first; the class decides who may change it and what it may affect.
 - **Personal preference** (`preferences.Preferences`): one Account's settings.
   It **only filters**. It never changes a measurement, a Quote or a size, which
   is what lets one shared Snapshot serve every Account.
-- **Live Portfolio input**: the Account's gold, free Slots, active Offers,
-  recent buys and holdings at the moment a Recommendation is built.
+- **Live Portfolio input**: the Character's membership, current world restriction,
+  spendable gold, free Slots and active Offers, plus the Account's recent buys
+  and holdings at the moment a Recommendation is built.
 
-The personal preferences are `members`, `blacklist_ids`, `min_net_margin` and
+The personal preferences are `blacklist_ids`, `min_net_margin` and
 `min_profit_per_slot`, plus a default trade-horizon tier, which selects a tier
 rather than filtering. `user_agent`, `db_path`, `journal_path` and the cache and concurrency settings
 are infrastructure the model never reads. `config.OperatorKeys` and
@@ -101,8 +102,9 @@ coexist. [ADR-0009](adr/0009-separate-browse-and-live-allocation.md).
 The Plugin sends spendable gold, free Slots and a complete `active_offers`
 snapshot, and these are used directly. Journal occupancy never adds exclusions
 or caps, because stale server-side Offers would suppress good trades.
-Free Slots plus active Offers never exceed eight; uncollected
-terminal Offers fill the difference.
+Free Slots plus active Offers never exceed the usable capacity: eight for a
+member on a members world, three otherwise. Uncollected terminal Offers fill
+the difference.
 
 **Held units come from shared Offer evidence, not from one device's files**
 (`journal.HoldingQuantities`). A new device, collection, cancellation with
