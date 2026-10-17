@@ -110,7 +110,7 @@ public class CharacterScopedTransportTest
 				fail.accept(new IOException("no Character"));
 				return;
 			}
-			api.pushOfferObservations(c, detected, observationBatch(), new FlipApiClient.PushOfferObservationsCallback()
+			api.pushOfferObservations(c, detected.characterId(), observationBatch(), new FlipApiClient.PushOfferObservationsCallback()
 			{
 				@Override public void onSuccess(OfferObservation.BatchResponse value) { ok.accept(value); }
 				@Override public void onFailure(IOException e) { fail.accept(e); }

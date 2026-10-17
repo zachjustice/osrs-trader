@@ -6,6 +6,8 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -13,34 +15,191 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Durable local queue for irreplaceable offer observations, one file per
  * partition (see {@link PartitionedOfferEvidence}). Every line contains the
  * event and the parent offer needed to commit it in one server transaction.
  *
- * Every file operation holds {@link #LOCK}, shared by all instances: the
- * client thread performs durability-critical appends while a delivery thread,
- * through its own instance, reads batches and rewrites the queue without the
- * acknowledged events. An append can never land between that read and rewrite.
- * The one exception is the unresolved and dead-letter files, which only a
- * delivery thread writes: their list writes ({@link #appendUnresolved(Path,
- * List)}, {@link #appendDeadLetters(Path, List)}) take no lock, so many fsyncs
- * never hold up the recorder.
+ * <p>Several RuneLite processes can share one partition directory, so queue
+ * appends, reads and rewrites, and the sequence checkpoint and snapshot beside
+ * them, hold the partition's file lock ({@link #lock}). The lock lives in its
+ * own file that is never replaced or removed: the data files are replaced by
+ * atomic renames, and a lock on a replaced file would no longer exclude
+ * anything. A recorder holds it across an append and its sequence checkpoint,
+ * and a deliverer across reading a batch and across removing acknowledged
+ * IDs, so an append from any process lands either before the read or after
+ * the removal, never inside a rewrite.
+ *
+ * <p>The unresolved and dead-letter files are written only by the process
+ * holding the partition's delivery lease ({@link #tryDeliveryLease}), which
+ * it keeps from reading a batch until its acknowledgement is applied. Their
+ * list writes therefore take no partition lock, so many fsyncs never hold up
+ * the client thread's next append. A retry after a crash may repeat a record;
+ * {@link #unresolvedEventIds} counts each event once.
  */
 public class OfferObservationOutbox
 {
-	/** Held by every queue file operation, and by a recorder across an append and its sequence checkpoint. */
-	static final Object LOCK = new Object();
+	private static final String LOCK_FILE = "offer-evidence.lock";
+	private static final String DELIVERY_LEASE_FILE = "offer-delivery.lock";
+	// A file lock belongs to the whole JVM, so threads of one process queue on
+	// this monitor first. A thread already holding a partition re-enters it.
+	private static final ConcurrentHashMap<Path, ReentrantLock> PROCESS_LOCKS = new ConcurrentHashMap<>();
+	private static final ThreadLocal<Map<Path, PartitionLock>> HELD = ThreadLocal.withInitial(HashMap::new);
 	private final Gson gson = new Gson();
+
+	/**
+	 * Takes the partition lock of {@code directory}, waiting for another
+	 * thread or process that holds it; reentrant on one thread. Every holder
+	 * keeps it only for local file work, never across a request.
+	 */
+	static PartitionLock lock(Path directory) throws IOException
+	{
+		Files.createDirectories(directory);
+		Path key = directory.toRealPath();
+		ReentrantLock guard = PROCESS_LOCKS.computeIfAbsent(key, ignored -> new ReentrantLock());
+		guard.lock();
+		try
+		{
+			PartitionLock held = HELD.get().get(key);
+			if (held != null)
+			{
+				held.depth++;
+				return held;
+			}
+			FileChannel channel = FileChannel.open(key.resolve(LOCK_FILE), StandardOpenOption.CREATE,
+				StandardOpenOption.WRITE);
+			try
+			{
+				held = new PartitionLock(key, guard, channel, channel.lock());
+			}
+			catch (IOException | RuntimeException e)
+			{
+				channel.close();
+				throw e;
+			}
+			HELD.get().put(key, held);
+			return held;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			guard.unlock();
+			throw e;
+		}
+	}
+
+	static final class PartitionLock implements AutoCloseable
+	{
+		private final Path key;
+		private final ReentrantLock guard;
+		private final FileChannel channel;
+		private final FileLock file;
+		private int depth = 1;
+
+		private PartitionLock(Path key, ReentrantLock guard, FileChannel channel, FileLock file)
+		{
+			this.key = key;
+			this.guard = guard;
+			this.channel = channel;
+			this.file = file;
+		}
+
+		@Override
+		public void close() throws IOException
+		{
+			try
+			{
+				if (--depth == 0)
+				{
+					HELD.get().remove(key);
+					try
+					{
+						file.release();
+					}
+					finally
+					{
+						channel.close();
+					}
+				}
+			}
+			finally
+			{
+				guard.unlock();
+			}
+		}
+	}
+
+	/**
+	 * The right to send {@code directory}'s next batch, or null while another
+	 * process (or this one) holds it. A process that dies loses it with its
+	 * file handles, so a crash never leaves a partition undeliverable.
+	 */
+	static DeliveryLease tryDeliveryLease(Path directory) throws IOException
+	{
+		FileChannel channel = FileChannel.open(directory.resolve(DELIVERY_LEASE_FILE), StandardOpenOption.CREATE,
+			StandardOpenOption.WRITE);
+		try
+		{
+			FileLock file;
+			try
+			{
+				file = channel.tryLock();
+			}
+			catch (OverlappingFileLockException e)
+			{
+				file = null;
+			}
+			if (file == null)
+			{
+				channel.close();
+				return null;
+			}
+			return new DeliveryLease(channel, file);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			channel.close();
+			throw e;
+		}
+	}
+
+	static final class DeliveryLease implements AutoCloseable
+	{
+		private final FileChannel channel;
+		private final FileLock file;
+
+		private DeliveryLease(FileChannel channel, FileLock file)
+		{
+			this.channel = channel;
+			this.file = file;
+		}
+
+		@Override
+		public void close() throws IOException
+		{
+			try
+			{
+				file.release();
+			}
+			finally
+			{
+				channel.close();
+			}
+		}
+	}
 
 	/** Appends and fsyncs an event before any batch can include it. */
 	public void append(Path path, PendingEvent event) throws IOException
 	{
-		synchronized (LOCK)
+		try (PartitionLock ignored = lock(path.getParent()))
 		{
 			appendLine(path, gson.toJson(event));
 		}
@@ -49,7 +208,7 @@ public class OfferObservationOutbox
 	/** Reads the queue in original observation order, recovering only an incomplete final append. */
 	public List<PendingEvent> readAll(Path path) throws IOException
 	{
-		synchronized (LOCK)
+		try (PartitionLock ignored = lock(path.getParent()))
 		{
 			List<PendingEvent> result = new ArrayList<>();
 			if (!Files.exists(path))
@@ -159,7 +318,7 @@ public class OfferObservationOutbox
 	/** Removes only event IDs named by a committed acknowledgement or durable dead-letter write. */
 	public void remove(Path path, Set<String> eventIds) throws IOException
 	{
-		synchronized (LOCK)
+		try (PartitionLock ignored = lock(path.getParent()))
 		{
 			if (eventIds.isEmpty())
 			{
@@ -183,18 +342,14 @@ public class OfferObservationOutbox
 	 */
 	public void appendUnresolved(Path path, PendingEvent event, String reason, long acknowledgedAtMs) throws IOException
 	{
-		synchronized (LOCK)
-		{
-			appendLine(path, gson.toJson(new UnresolvedRecord(event, reason, acknowledgedAtMs)));
-		}
+		appendUnresolved(path, List.of(new UnresolvedRecord(event, reason, acknowledgedAtMs)));
 	}
 
 	/**
-	 * Keeps every record with one write and one force. Takes no {@link #LOCK}: the
-	 * unresolved file is written only by its partition's delivery thread, never by
-	 * the recorder, so a long list never holds up an append on the client thread.
-	 * A failure keeps nothing the caller may rely on; it keeps every event queued
-	 * and a retry may repeat records, which {@link #unresolvedEventIds} counts once.
+	 * Keeps every record with one write and one force, under the caller's
+	 * delivery lease. A failure keeps nothing the caller may rely on; it keeps
+	 * every event queued and a retry may repeat records, which
+	 * {@link #unresolvedEventIds} counts once.
 	 */
 	public void appendUnresolved(Path path, List<UnresolvedRecord> records) throws IOException
 	{
@@ -203,14 +358,13 @@ public class OfferObservationOutbox
 		{
 			lines.add(gson.toJson(record));
 		}
-		appendLines(path, lines);
+		appendOutcomeLines(path, lines);
 	}
 
 	/**
 	 * Writes every complete rejected event, each stamped with when this device gave
-	 * up on it, with one write and one force. Takes no {@link #LOCK}, for the same
-	 * reason as {@link #appendUnresolved(Path, List)}: only the delivery thread
-	 * writes the dead letter. A failure keeps every event queued.
+	 * up on it, with one write and one force, under the caller's delivery lease.
+	 * A failure keeps every event queued.
 	 */
 	public void appendDeadLetters(Path path, List<DeadLetter> letters) throws IOException
 	{
@@ -219,46 +373,67 @@ public class OfferObservationOutbox
 		{
 			lines.add(gson.toJson(letter));
 		}
-		appendLines(path, lines);
+		appendOutcomeLines(path, lines);
 	}
 
 	/** The distinct event IDs kept as unresolved; a record repeated by a retry after a crash counts once. */
 	public Set<String> unresolvedEventIds(Path path) throws IOException
 	{
-		synchronized (LOCK)
+		Set<String> ids = new HashSet<>();
+		if (!Files.exists(path))
 		{
-			Set<String> ids = new java.util.HashSet<>();
-			if (!Files.exists(path))
-			{
-				return ids;
-			}
-			for (String line : Files.readAllLines(path, StandardCharsets.UTF_8))
-			{
-				if (line.isBlank())
-				{
-					continue;
-				}
-				try
-				{
-					UnresolvedRecord record = gson.fromJson(line, UnresolvedRecord.class);
-					if (record != null && record.event != null && record.event.observation != null
-						&& record.event.observation.eventId != null)
-					{
-						ids.add(record.event.observation.eventId);
-					}
-				}
-				catch (JsonSyntaxException e)
-				{
-					// An interrupted final append; the complete records still count.
-				}
-			}
 			return ids;
 		}
+		for (String line : Files.readAllLines(path, StandardCharsets.UTF_8))
+		{
+			if (line.isBlank())
+			{
+				continue;
+			}
+			try
+			{
+				UnresolvedRecord record = gson.fromJson(line, UnresolvedRecord.class);
+				if (record != null && record.event != null && record.event.observation != null
+					&& record.event.observation.eventId != null)
+				{
+					ids.add(record.event.observation.eventId);
+				}
+			}
+			catch (JsonSyntaxException e)
+			{
+				// An interrupted append, or one being written now; the complete records still count.
+			}
+		}
+		return ids;
 	}
 
 	private void appendLine(Path path, String json) throws IOException
 	{
 		appendLines(path, List.of(json));
+	}
+
+	/**
+	 * Appends outcome records after ending any line a crashed writer left
+	 * unterminated, so that torn record never swallows the first new one.
+	 */
+	private void appendOutcomeLines(Path path, List<String> records) throws IOException
+	{
+		if (records.isEmpty())
+		{
+			return;
+		}
+		if (Files.exists(path))
+		{
+			try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ))
+			{
+				ByteBuffer last = ByteBuffer.allocate(1);
+				if (channel.size() > 0 && channel.read(last, channel.size() - 1) == 1 && last.get(0) != '\n')
+				{
+					appendTerminatingNewline(path);
+				}
+			}
+		}
+		appendLines(path, records);
 	}
 
 	private void appendLines(Path path, List<String> jsonLines) throws IOException
@@ -288,6 +463,7 @@ public class OfferObservationOutbox
 		if (remaining.isEmpty())
 		{
 			Files.deleteIfExists(path);
+			forceDirectory(path.getParent());
 			return;
 		}
 		Files.createDirectories(path.getParent());
@@ -365,7 +541,7 @@ public class OfferObservationOutbox
 	/** Returns the largest pending sequence per offer, used to recover safely after a crash. */
 	public java.util.Map<String, Long> maxSequences(Path path) throws IOException
 	{
-		synchronized (LOCK)
+		try (PartitionLock ignored = lock(path.getParent()))
 		{
 			java.util.Map<String, Long> result = new java.util.HashMap<>();
 			for (PendingEvent pending : readAll(path))
@@ -398,6 +574,8 @@ public class OfferObservationOutbox
 		public String deviceId;
 		@SerializedName("character_binding")
 		public String characterBinding;
+		@SerializedName("character_id")
+		public String characterId;
 		public OfferObservation.ParentOffer parent;
 		public OfferObservation.Event observation;
 		@SerializedName("linked_device_id")

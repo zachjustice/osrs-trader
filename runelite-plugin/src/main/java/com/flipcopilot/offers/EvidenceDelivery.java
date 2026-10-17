@@ -1,6 +1,5 @@
 package com.flipcopilot.offers;
 
-import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
@@ -10,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,18 +24,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Drains each partition's recorded Offer evidence to {@code POST
- * /api/offer-observations} under that partition's own Linked device. The
- * partition is chosen from the live credential's Account and Linked device
- * alone, and a partition recorded under another Account or device is never
- * read, sent, removed or dead-lettered: it stays paused and intact until
- * its own device is connected again. Each batch goes to the Character the
- * partition was recorded for, and only while detection names that Character
- * for this window's login: while another Character, or none yet, is
- * detected, the partition waits ({@link Outcome#CHARACTER_WAIT}) rather than
- * reaching the logged-in Character's Portfolio. Game logout clears the
- * detected Character, so a queue waits through a logout until that
- * Character's next detected login.
+ * Drains every Character partition recorded under the live credential's
+ * Account and Linked device to {@code POST
+ * /api/characters/{character_id}/offer-observations}, each to the Character
+ * it was recorded for ({@link PartitionedOfferEvidence}): whichever Character
+ * is being played, if any, never chooses the target, so queues drain while
+ * another Character is in the game or the game is logged out, and a
+ * Character whose assignment ended still receives its history. A partition
+ * recorded under another Account or device is never read, sent, removed or
+ * dead-lettered: it stays paused and intact until its own device is
+ * connected again, and with no connected session nothing is read at all.
  *
  * <b>Passes.</b> {@link #deliver()} starts one pass, or one more after the
  * pass that is running (which may belong to an Account no longer connected):
@@ -48,13 +46,22 @@ import org.slf4j.LoggerFactory;
  * history. Posting and continuing partial fills do not start a pass, reset
  * retries or request another pass; they can join an allowed pass's normal
  * queued batch. Failures retry at most three times after 2, 5 and 15 seconds
- * (429 honors Retry-After), retaining the five-minute cadence. A pass stops
- * at the first batch that is not completely resolved.
+ * (429 honors Retry-After), retaining the five-minute cadence.
+ *
+ * <b>Fairness.</b> The batch budget is per device, shared by its Characters:
+ * a pass takes one batch from each partition with work in turn, and the next
+ * pass starts after the partition it served last, so one Character's backlog
+ * never starves another's. A partition stops for the pass at its first batch
+ * that is not completely resolved, or at a refusal of that partition alone
+ * (404, 409, 413/422, a malformed answer, a local file it cannot read or
+ * write); the others go on, and the pass ends with that outcome so it is
+ * retried.
  *
  * <b>At least once.</b> Delivery never edits a queued event: a batch is a
  * projection of the queue ({@link EvidenceBatch}), and a retry or a new cut
  * sends the same event IDs, Parents, sequences and timestamps. Only the IDs
- * a committed acknowledgement names leave the queue. An unresolved event is
+ * a committed acknowledgement names leave the queue, and only the queue of
+ * the partition the batch was read from. An unresolved event is
  * acknowledged: a local record is kept for display first, labelled retained
  * but not counted, and is never read back into Offer state. A permanent
  * rejection is written in full to the partition's dead letter first; when
@@ -63,27 +70,26 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
  * renews the connection silently; the pass ends with every event queued, and
- * the next pass that finds this window's detected Character to be the one
- * the partition was recorded for (passes start at each boundary and at game
- * logout, but a logout pass waits) sends the same events under the verified
- * successor. 403 goes to
- * {@link PluginSession#reportForbidden} (paused), 429
- * waits out {@code Retry-After}. A 5xx, network failure, timeout, refused or
- * malformed response, shutdown or session change keeps every event queued.
+ * the next pass sends the same events under the verified successor. 403 goes
+ * to {@link PluginSession#reportForbidden} (paused), 429 waits out {@code
+ * Retry-After}. A 503 or other 5xx, network failure, timeout, shutdown or
+ * session change ends the pass and keeps every event queued.
  * A reply applies only while the session that sent it is still current, so
  * an acknowledgement for Account A never touches anything once Account B is
  * bound; a reply after a timeout or shutdown is dropped, and the next pass
  * resends the same events for the server to acknowledge again.
  *
- * <b>Threads.</b> Every state change runs on {@code work}, one background
- * thread. Public methods only hop onto it, so the client thread never
- * waits on the network or the disk here. Queue reads and rewrites hold
- * {@link OfferObservationOutbox#LOCK}, which the recorder also holds across
- * an append and its sequence checkpoint, so an event appended while a batch
- * is in flight is neither lost nor sent twice in one pass. The unresolved and
- * dead-letter files are the deliverer's alone: an acknowledgement writes each
- * as one list, outside the lock, and only the removal of resolved IDs takes it,
- * so a large rejected batch never stalls the client thread's next append.
+ * <b>Threads and processes.</b> Every state change runs on {@code work}, one
+ * background thread. Public methods only hop onto it, so the client thread
+ * never waits on the network or the disk here. Every RuneLite process of the
+ * installation may deliver: a batch is read and its acknowledgement applied
+ * under the partition's delivery lease, which one process at a time holds
+ * ({@link OfferObservationOutbox#tryDeliveryLease}), so two windows never
+ * send one partition's events at once; a partition another process is
+ * delivering is skipped for the pass. Reading the batch and removing its
+ * acknowledged IDs hold the partition's file lock, which the recorder holds
+ * across an append and its sequence checkpoint, so an event appended in any
+ * process while a batch is in flight is neither lost nor resent in that pass.
  * Statuses go out on {@code ui}.
  */
 public final class EvidenceDelivery
@@ -142,8 +148,6 @@ public final class EvidenceDelivery
 		PARTIAL,
 		/** No connected Account: nothing was read or sent. */
 		NOT_CONNECTED,
-		/** A different or unresolved Character is logged in; this partition waits. */
-		CHARACTER_WAIT,
 		/** 429: no pass sends until Retry-After has passed. */
 		RATE_LIMITED,
 		/** 401: the session is renewing its bearer; everything stays queued for the next pass under the successor. */
@@ -162,7 +166,7 @@ public final class EvidenceDelivery
 		SHUT_DOWN
 	}
 
-	/** One pass's end, for the Sidebar. Counts are for {@link #authorization()}'s partition only. */
+	/** One pass's end, for the Sidebar. Counts cover the connected identity's partitions. */
 	public static final class Status
 	{
 		private final Outcome outcome;
@@ -197,7 +201,7 @@ public final class EvidenceDelivery
 			return authorization;
 		}
 
-		/** Events still queued in the partition. */
+		/** Events still queued across the identity's partitions. */
 		public int pending()
 		{
 			return pending;
@@ -226,17 +230,44 @@ public final class EvidenceDelivery
 	{
 		final long deadlineMs;
 		final SessionAuthorization authorization;
-		final DetectedCharacter character;
+		final List<PartitionedOfferEvidence.Partition> partitions;
+		/** The partitions still to take a batch from this pass, in turn. */
+		final ArrayDeque<PartitionedOfferEvidence.Partition> turns;
+		/** The partition whose batch is being read or is in flight, with its lease. */
 		PartitionedOfferEvidence.Partition partition;
+		OfferObservationOutbox.DeliveryLease lease;
 		int batches;
 		boolean resolvedAny;
 		boolean acceptedChanges;
+		/** Another process holds a partition's lease; its queue waits for a later pass. */
+		boolean busy;
+		/** The first partition that stopped early, and why; the pass ends with it. */
+		Outcome held;
 
-		Pass(long deadlineMs, SessionAuthorization authorization, DetectedCharacter character)
+		Pass(long deadlineMs, SessionAuthorization authorization, List<PartitionedOfferEvidence.Partition> partitions,
+			String after)
 		{
 			this.deadlineMs = deadlineMs;
 			this.authorization = authorization;
-			this.character = character;
+			this.partitions = partitions;
+			int first = 0;
+			while (after != null && first < partitions.size() && partitions.get(first).characterId.compareTo(after) <= 0)
+			{
+				first++;
+			}
+			turns = new ArrayDeque<>(partitions.size());
+			for (int i = 0; i < partitions.size(); i++)
+			{
+				turns.add(partitions.get((first + i) % partitions.size()));
+			}
+		}
+
+		void hold(Outcome outcome)
+		{
+			if (held == null)
+			{
+				held = outcome;
+			}
 		}
 	}
 
@@ -264,6 +295,8 @@ public final class EvidenceDelivery
 	private long notBeforeMs;
 	private int retryAttempts;
 	private Scheduler.Cancellable retry;
+	/** The Character ID of the partition this deliverer last sent a batch for; the next pass starts after it. */
+	private String lastServed;
 
 	/**
 	 * @param root      the authenticated evidence root the Offer Tracker records under
@@ -356,41 +389,29 @@ public final class EvidenceDelivery
 			publish(new Status(Outcome.NOT_CONNECTED, null, 0, 0, false));
 			return;
 		}
-		pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization, api.detectedCharacter());
+		List<PartitionedOfferEvidence.Partition> partitions;
 		try
 		{
-			pass.partition = PartitionedOfferEvidence.select(root, authorization.origin().toString(),
+			partitions = PartitionedOfferEvidence.selectAll(root, authorization.origin().toString(),
 				authorization.identity().userId(), authorization.identity().deviceId());
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
-			log.warn("Offer evidence partition is unreadable; it stays queued: {}", e.toString());
+			log.warn("Offer evidence partitions are unreadable; they stay queued: {}", e.toString());
+			pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization, List.of(), null);
 			end(Outcome.STORAGE_FAILED);
 			return;
 		}
-		if (pass.partition == null)
-		{
-			end(Outcome.IDLE);
-			return;
-		}
-		if (pass.character == null || !pass.partition.belongsTo(pass.character.recordingKey()))
-		{
-			end(Outcome.CHARACTER_WAIT);
-			return;
-		}
+		pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization, partitions, lastServed);
 		sendNext();
 	}
 
+	/** Takes the next batch in turn, or ends the pass once no partition has one to send. */
 	private void sendNext()
 	{
-		if (!current())
+		if (!session.isCurrent(pass.authorization))
 		{
 			end(Outcome.STALE);
-			return;
-		}
-		if (pass.partition == null)
-		{
-			end(Outcome.IDLE);
 			return;
 		}
 		if (rateLimited())
@@ -398,42 +419,57 @@ public final class EvidenceDelivery
 			end(Outcome.RATE_LIMITED);
 			return;
 		}
-		for (;;)
+		for (PartitionedOfferEvidence.Partition partition; (partition = pass.turns.poll()) != null; )
 		{
-			List<OfferObservationOutbox.PendingEvent> pending;
-			synchronized (OfferObservationOutbox.LOCK)
+			Path directory = partition.outbox.getParent();
+			try
 			{
-				try
+				pass.lease = OfferObservationOutbox.tryDeliveryLease(directory);
+			}
+			catch (IOException e)
+			{
+				log.warn("Offer evidence delivery lease is unavailable; the queue stays: {}", e.toString());
+				pass.hold(Outcome.STORAGE_FAILED);
+				continue;
+			}
+			if (pass.lease == null)
+			{
+				pass.busy = true;
+				continue;
+			}
+			pass.partition = partition;
+			List<OfferObservationOutbox.PendingEvent> pending;
+			try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(directory))
+			{
+				pending = outbox.readAll(partition.outbox);
+				for (OfferObservationOutbox.PendingEvent event : pending)
 				{
-					pending = outbox.readAll(pass.partition.outbox);
-					for (OfferObservationOutbox.PendingEvent event : pending)
+					if (!partition.owns(event))
 					{
-						if (!pass.partition.owns(event))
-						{
-							throw new IOException("queued Offer evidence has a different partition stamp");
-						}
-					}
-					if (!pending.isEmpty())
-					{
-						pass.partition.coverSequences(pending);
+						throw new IOException("queued Offer evidence has a different partition stamp");
 					}
 				}
-				catch (IOException e)
+				if (!pending.isEmpty())
 				{
-					log.warn("Offer evidence queue is unreadable; it stays queued: {}", e.toString());
-					end(Outcome.STORAGE_FAILED);
-					return;
+					partition.coverSequences(pending);
 				}
+			}
+			catch (IOException e)
+			{
+				log.warn("Offer evidence queue is unreadable; it stays queued: {}", e.toString());
+				releaseLease();
+				pass.hold(Outcome.STORAGE_FAILED);
+				continue;
 			}
 			if (pending.isEmpty())
 			{
-				end(pass.resolvedAny ? Outcome.DELIVERED : Outcome.IDLE);
-				return;
+				releaseLease();
+				continue;
 			}
 			long now = clock.millis();
 			if (pass.batches >= MAX_BATCHES_PER_PASS || now >= pass.deadlineMs)
 			{
-				end(Outcome.MORE_PENDING);
+				end(pass.held != null ? pass.held : Outcome.MORE_PENDING);
 				return;
 			}
 			EvidenceBatch built = EvidenceBatch.build(pending, limits, UUID.randomUUID().toString(), now);
@@ -442,18 +478,19 @@ public final class EvidenceDelivery
 				send(built);
 				return;
 			}
-			if (!deadLetterOversized(built))
+			if (deadLetterOversized(built))
 			{
-				end(Outcome.STORAGE_FAILED);
-				return;
+				// The rest of this queue moves on without spending a batch.
+				pass.turns.addFirst(partition);
 			}
+			else
+			{
+				pass.hold(Outcome.STORAGE_FAILED);
+			}
+			releaseLease();
 		}
-	}
-
-	/** A reply or a next batch applies only while the pass's session and Character are still this window's. */
-	private boolean current()
-	{
-		return session.isCurrent(pass.authorization) && pass.character.equals(api.detectedCharacter());
+		end(pass.held != null ? pass.held : pass.busy ? Outcome.MORE_PENDING
+			: pass.resolvedAny ? Outcome.DELIVERED : Outcome.IDLE);
 	}
 
 	private boolean deadLetterOversized(EvidenceBatch built)
@@ -481,10 +518,13 @@ public final class EvidenceDelivery
 	private void send(EvidenceBatch built)
 	{
 		pass.batches++;
+		// Set before the request so any outcome rotates the next pass past this partition: a Character whose
+		// batch keeps failing must not hold every other Character's evidence behind it.
+		lastServed = pass.partition.characterId;
 		long sent = ++flight;
 		long wait = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, pass.deadlineMs - clock.millis()));
 		timeout = scheduler.schedule(() -> hop(() -> timedOut(sent)), Duration.ofMillis(wait));
-		api.pushOfferObservations(pass.authorization.credential(), pass.character, built.batch(),
+		api.pushOfferObservations(pass.authorization.credential(), pass.partition.characterId, built.batch(),
 			new FlipApiClient.PushOfferObservationsCallback()
 			{
 				@Override
@@ -508,16 +548,21 @@ public final class EvidenceDelivery
 			return;
 		}
 		cancelTimeout();
-		if (!current())
+		if (!session.isCurrent(pass.authorization))
 		{
 			end(Outcome.STALE);
 			return;
 		}
+		PartitionedOfferEvidence.Partition served = pass.partition;
 		Outcome stop = apply(built, response);
-		if (stop != null)
+		releaseLease();
+		if (stop == null)
 		{
-			end(stop);
-			return;
+			pass.turns.addLast(served);
+		}
+		else
+		{
+			pass.hold(stop);
 		}
 		sendNext();
 	}
@@ -568,9 +613,8 @@ public final class EvidenceDelivery
 			letters.add(new OfferObservationOutbox.DeadLetter(event, rejected.reason, now));
 			letterEvents.add(rejected);
 		}
-		// The unresolved and dead-letter files are written by this thread alone, so
-		// their fsyncs run outside LOCK; the recorder never waits on them. Only the
-		// removal below takes it. A failed list write keeps all of that list's events.
+		// A failed outcome write keeps its events queued; a retry adds only outcomes
+		// absent from the durable file before removing acknowledged IDs.
 		boolean storageFailed = false;
 		if (!keep.isEmpty())
 		{
@@ -652,6 +696,16 @@ public final class EvidenceDelivery
 					notBeforeMs = clock.millis() + seconds * 1000;
 					outcome = Outcome.RATE_LIMITED;
 					break;
+				case NOT_FOUND:
+				case CONFLICT:
+				case REQUEST_REFUSED:
+				case MALFORMED_RESPONSE:
+					// About this partition's Character or batch alone: the others go on.
+					log.info("Offer observation batch kept queued for its Character: error={}", failure.toString());
+					releaseLease();
+					pass.hold(Outcome.RETRY);
+					sendNext();
+					return;
 				default:
 					break;
 			}
@@ -679,6 +733,7 @@ public final class EvidenceDelivery
 	private void end(Outcome outcome)
 	{
 		Pass ended = pass;
+		releaseLease();
 		pass = null;
 		cancelTimeout();
 		SessionAuthorization owner = null;
@@ -687,12 +742,12 @@ public final class EvidenceDelivery
 		if (outcome != Outcome.STALE && session.isCurrent(ended.authorization))
 		{
 			owner = ended.authorization;
-			if (ended.partition != null)
+			for (PartitionedOfferEvidence.Partition partition : ended.partitions)
 			{
 				try
 				{
-					pending = outbox.readAll(ended.partition.outbox).size();
-					unresolved = outbox.unresolvedEventIds(ended.partition.unresolved).size();
+					pending += outbox.readAll(partition.outbox).size();
+					unresolved += outbox.unresolvedEventIds(partition.unresolved).size();
 				}
 				catch (IOException e)
 				{
@@ -714,6 +769,24 @@ public final class EvidenceDelivery
 			again = false;
 			hop(this::startPass);
 		}
+	}
+
+	private void releaseLease()
+	{
+		if (pass == null || pass.lease == null)
+		{
+			return;
+		}
+		try
+		{
+			pass.lease.close();
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to release Offer delivery lease: {}", e.toString());
+		}
+		pass.lease = null;
+		pass.partition = null;
 	}
 
 	/** A pass that left evidence queued for a reason a later attempt can clear. */

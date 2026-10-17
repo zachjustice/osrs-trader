@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.PersonalRecommendations;
 import com.flipcopilot.api.DecisionSubmission;
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.TransportException;
@@ -77,6 +78,11 @@ import org.junit.rules.TemporaryFolder;
 public class LoginReconciliationTest
 {
 	private static final String SLOTS = SessionHarness.portfolio("/slots");
+
+	private static String slotsPath(DetectedCharacter character)
+	{
+		return "/api/characters/" + character.characterId() + "/slots";
+	}
 	private static final String OBSERVATIONS = SessionHarness.portfolio("/offer-observations");
 	private static final String DECISIONS = SessionHarness.portfolio("/decisions");
 	private static final Duration WAIT = Duration.ofSeconds(20);
@@ -214,6 +220,61 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void returningAfterThePluginWasAbsentRecordsOnlyWhatTheGameStillShows() throws Exception
+	{
+		device.login(slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
+		OfferObservationOutbox.PendingEvent before = device.recorded().get(0);
+		device.restart();
+		device.clock.addAndGet(60_000);
+		device.serverLists(Map.of(0, List.of(listed(before.parent.uuid, "posted", 554, true, 5, 2, 10,
+			0, "BUYING", before.parent.postedAtMs, null, 10L))));
+		device.login(slots(Map.of(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10))));
+
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals(2, events.size());
+		assertObservation(events.get(1), "snapshot", before.parent.uuid, 1, 10, "BOUGHT");
+		assertEquals(NOW + 60_000, events.get(1).observation.observedAtMs);
+		assertNull("the Plugin did not see when the offer filled", events.get(1).parent.completedAtMs);
+		assertEquals(before.parent.postedAtMs, events.get(1).parent.postedAtMs);
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	@Test
+	public void returningToACharacterAfterAnotherWasPlayedHereReconcilesOnlyItsOwnEvidence() throws Exception
+	{
+		DetectedCharacter other = new DetectedCharacter("character-b", "account:2002");
+		device.h.server.byDefault(slotsPath(other), new Reply(200, slotsBody(Map.of())));
+		device.h.server.byDefault("/api/characters/character-b/offer-observations", UNAVAILABLE);
+		device.login(slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
+		String uuid = device.recorded(SessionHarness.CHARACTER).get(0).parent.uuid;
+		device.logout();
+
+		// Another Character uses slot 0 on this device; then the first plays on mobile.
+		device.login(other, slots(Map.of()));
+		device.change(0, offer(GrandExchangeOfferState.SELLING, 995, 9, 0, 50));
+		List<OfferObservationOutbox.PendingEvent> otherBefore = device.recorded(other);
+		device.logout();
+		device.clock.addAndGet(3_600_000);
+		device.serverLists(Map.of(0, List.of(listed(uuid, "posted", 554, true, 5, 2, 10, 0, "BUYING",
+			NOW, null, 10L))));
+		device.login(SessionHarness.CHARACTER, slots(Map.of(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10))));
+
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded(SessionHarness.CHARACTER);
+		assertEquals("the other Character's Offer is neither continued nor departed here", 2, events.size());
+		assertObservation(events.get(1), "snapshot", uuid, 1, 10, "BOUGHT");
+		assertEquals(NOW + 3_600_000, events.get(1).observation.observedAtMs);
+		assertNull("the Plugin did not see when the offer filled", events.get(1).parent.completedAtMs);
+		assertEquals(otherBefore.size(), device.recorded(other).size());
+		for (OfferObservationOutbox.PendingEvent event : device.recorded(other))
+		{
+			assertFalse(OfferObservation.KIND_DEPARTED.equals(event.observation.kind));
+		}
+		device.assertNoGrandExchangeInteraction();
+	}
+
+	@Test
 	public void twoCompatibleCandidatesResolveToTheFurthestProgress() throws Exception
 	{
 		device.login(slots(Map.of()));
@@ -304,7 +365,7 @@ public class LoginReconciliationTest
 	{
 		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
 			1_600_000_000_000L, null, 15L))));
-		device.tracker.characterLogin("Character A");
+		device.tracker.characterLogin(SessionHarness.CHARACTER);
 		device.answerRead();
 
 		device.gameState.set(GameState.LOADING);
@@ -401,7 +462,7 @@ public class LoginReconciliationTest
 		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
 			1_600_000_000_000L, null, 15L))));
 
-		device.tracker.characterLogin("Character A");
+		device.tracker.characterLogin(SessionHarness.CHARACTER);
 		device.client.runAll();
 		device.h.settle();
 		assertEquals("nothing is sent before a Character is detected", 0, device.h.server.requests(SLOTS).size());
@@ -500,7 +561,7 @@ public class LoginReconciliationTest
 	{
 		device.serverLists(Map.of(0, List.of(listed("server-offer", "posted", 554, true, 5, 4, 10,
 			0, "BUYING", 1_600_000_000_000L, null, 20L))));
-		device.tracker.characterLogin("Character A");
+		device.tracker.characterLogin(SessionHarness.CHARACTER);
 		GrandExchangeOffer[] beforeHop = slots(Map.of(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10)));
 		for (int slot = 0; slot < 8; slot++)
 		{
@@ -574,7 +635,7 @@ public class LoginReconciliationTest
 			device.h.server.script(SLOTS, new Reply(200, slotsBody(Map.of(0, List.of(gson.toJson(parent))))));
 		}
 		device.serverLists(Map.of(0, List.of(valid)));
-		device.tracker.characterLogin("Character A");
+		device.tracker.characterLogin(SessionHarness.CHARACTER);
 		for (String[] invalid : invalidFields)
 		{
 			device.answerRead();
@@ -604,7 +665,7 @@ public class LoginReconciliationTest
 		held.hold = hold;
 		device.h.server.script(OBSERVATIONS, held);
 		device.serverLists(Map.of());
-		device.tracker.characterLogin("Character A");
+		device.tracker.characterLogin(SessionHarness.CHARACTER);
 		device.h.untilRequested(OBSERVATIONS, posts + 1);
 		device.answerRead();
 		for (int slot = 0; slot < 8; slot++)
@@ -778,7 +839,7 @@ public class LoginReconciliationTest
 		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10));
 		assertTrue("nothing records before the Connect", device.recorded().isEmpty());
 
-		device.tracker.connectedInGame("Character A");
+		device.tracker.connectedInGame(SessionHarness.CHARACTER);
 		device.answerRead();
 
 		assertTrue(device.tracker.isRecording());
@@ -788,7 +849,7 @@ public class LoginReconciliationTest
 		SessionView view = device.h.last();
 		assertFalse("a repeated authentication result is not a new identity",
 			device.tracker.connected(view.origin(), view.accountId(), view.deviceId()));
-		device.tracker.connectedInGame("Character A");
+		device.tracker.connectedInGame(SessionHarness.CHARACTER);
 		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 7, 10));
 		device.h.settle();
 		device.client.runAll();
@@ -816,7 +877,7 @@ public class LoginReconciliationTest
 		device.gameState.set(GameState.LOGGED_IN);
 		device.tracker.onGameStateChanged(gameState(GameState.LOGGED_IN));
 
-		device.tracker.connectedInGame("Character A");
+		device.tracker.connectedInGame(SessionHarness.CHARACTER);
 		device.answerRead();
 
 		assertTrue("the Connect recording started", device.tracker.isRecording());
@@ -851,7 +912,7 @@ public class LoginReconciliationTest
 		device.change(1, empty());
 		device.change(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10));
 
-		device.tracker.connectedInGame("Character A");
+		device.tracker.connectedInGame(SessionHarness.CHARACTER);
 		device.answerRead();
 
 		assertTrue(device.tracker.isRecording());
@@ -875,7 +936,7 @@ public class LoginReconciliationTest
 		// A fresh tracker: the game logged in before it existed, so it saw no callback.
 		device.restart();
 
-		device.tracker.connectedInGame("Character A");
+		device.tracker.connectedInGame(SessionHarness.CHARACTER);
 		device.answerRead();
 
 		assertTrue(device.tracker.isRecording());
@@ -1128,8 +1189,10 @@ public class LoginReconciliationTest
 		final Client game;
 		OfferTracker tracker;
 		EvidenceDelivery delivery;
+		/** This installation's transport; detection names {@link SessionHarness#CHARACTER} until a test says otherwise. */
+		FlipApiClient api;
 		String bearer;
-		private int reads;
+		private final Map<String, Integer> reads = new HashMap<>();
 		private int consumed;
 
 		Installation(SessionHarness h, Path root) throws Exception
@@ -1154,7 +1217,8 @@ public class LoginReconciliationTest
 					}
 				});
 			h.start();
-			delivery = new EvidenceDelivery(h.detectedApi(), h.session, root, h.work,
+			api = h.detectedApi();
+			delivery = new EvidenceDelivery(api, h.session, root, h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
@@ -1167,8 +1231,7 @@ public class LoginReconciliationTest
 			field.set(built, (LongSupplier) clock::get);
 			built.configureAuthenticated(root);
 			built.setEvidenceDelivery(delivery);
-			built.setSlotReader(new SessionSlotReader(h.detectedApi(), h.session,
-				client, retries));
+			built.setSlotReader(new SessionSlotReader(api, h.session, client, retries));
 			return built;
 		}
 
@@ -1191,8 +1254,15 @@ public class LoginReconciliationTest
 		/** A genuine game login whose eight slots then arrive live, and the slot read lands. */
 		void login(GrandExchangeOffer[] game) throws Exception
 		{
-			tracker.characterLogin("Character A");
-			answerRead();
+			login(SessionHarness.CHARACTER, game);
+		}
+
+		/** A login that detection resolves to {@code character}, which reads that Character's Slots. */
+		void login(DetectedCharacter character, GrandExchangeOffer[] game) throws Exception
+		{
+			api.setDetectedCharacter(character);
+			tracker.characterLogin(character);
+			answerRead(slotsPath(character));
 			for (int slot = 0; slot < game.length; slot++)
 			{
 				change(slot, game[slot]);
@@ -1202,7 +1272,12 @@ public class LoginReconciliationTest
 		/** Waits for the next slot read to be answered and runs its hop onto the client thread. */
 		void answerRead() throws Exception
 		{
-			h.untilRequested(SLOTS, ++reads);
+			answerRead(SLOTS);
+		}
+
+		void answerRead(String path) throws Exception
+		{
+			h.untilRequested(path, reads.merge(path, 1, Integer::sum));
 			long giveUp = System.nanoTime() + WAIT.toNanos();
 			while (!client.runNext(Duration.ofMillis(50)))
 			{
@@ -1278,6 +1353,13 @@ public class LoginReconciliationTest
 				}
 				h.work.runNext(Duration.ofMillis(50));
 			}
+		}
+
+		/** The observations queued for {@code character}, in recorded order. */
+		List<OfferObservationOutbox.PendingEvent> recorded(DetectedCharacter character) throws Exception
+		{
+			return recorded().stream().filter(event -> character.characterId().equals(event.characterId))
+				.collect(Collectors.toList());
 		}
 
 		/** Every observation queued in this installation's partitions, in recorded order. */

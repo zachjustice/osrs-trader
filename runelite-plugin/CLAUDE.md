@@ -469,9 +469,14 @@ Rules a change must keep:
   is `MALFORMED_RESPONSE`. `CharacterScopedTransportTest` pins every route.
 
 **Offer Tracker.** See `CONTEXT.md`. It records only into a connected
-partition (`PartitionedOfferEvidence`): one per Account, Linked device and
-character, under `~/.runelite/flipcopilot/authenticated`. With no connected
-session it keeps nothing and writes no file. It reads, writes and uploads no
+partition (`PartitionedOfferEvidence`): one per canonical origin, Account,
+Linked device and app Character ID, under
+`~/.runelite/flipcopilot/authenticated`, so several Characters record side by
+side on one installation and every event keeps the Character it was recorded
+for. Recording starts only from the Character detection named for this login
+(`OfferTracker.connectedInGame`); with no connected session, before detection
+or for a Character the website has not linked, it keeps nothing and writes no
+file. It reads, writes and uploads no
 other file: the Offer History File (`trades.json`), its write-ahead log and the
 old unowned outbox, dead-letter and sequence files belong to the removed
 no-login mode, and the plugin ignores any an earlier install left behind
@@ -481,56 +486,72 @@ times. Only a server acknowledgement removes a partition's queued event; a
 permanent rejection is written in full to the partition's dead letter first.
 See the root `CLAUDE.md` for the observation ledger.
 
-**Evidence delivery.** `offers/EvidenceDelivery`
-drains each partition's queue (recorded by `PartitionedOfferEvidence`) to
-`POST .../offer-observations` under that partition's own Linked device and
-the Character it was recorded for: while detection names another Character,
-or none yet, the pass ends `CHARACTER_WAIT` and the queue waits intact. It
-starts a pass on every UTC five-minute boundary, when an identity connects, and
-on game logout, but a pass sends only while this window's detected Character is
-the one the partition was recorded for, so a queue waits through a game logout. `EvidenceDeliveryTest` drives it through
-`SessionHarness` with a real `OfferTracker`; `EvidenceBatchTest` holds the
-server's real limits. Rules a change must keep:
+**Evidence delivery.** `offers/EvidenceDelivery` drains every Character
+partition of the live credential's Account and Linked device to
+`POST /api/characters/{character_id}/offer-observations`, each to the Character
+it was recorded for, never the one detected now: queues drain while another
+Character is in the game or the game is logged out, and a Character whose
+assignment ended still receives its history. It starts a pass on every UTC
+five-minute boundary, when an identity connects, and on game login and
+logout. `EvidenceDeliveryTest` drives it through `SessionHarness` with a real
+`OfferTracker`; `EvidenceBatchTest` holds the server's real limits;
+`CrossProcessOfferEvidenceTest` runs real JVMs (`OfferEvidencePeer`) on one
+partition. Rules a change must keep:
 
-- The partition comes from the live credential's Account and Linked device
+- The partitions come from the live credential's Account and Linked device
   only. Another Account's or device's partition is never read, sent, removed or
-  dead-lettered; it stays paused and intact until its own device connects.
-- A batch is a prefix of the queue within 1 MiB, 1,000 Parents and 5,000
-  Observations (`EvidenceBatch`), with one recorded Parent per Offer. Nothing
-  queued is edited: retries and new cuts send the same event IDs, Parents,
-  sequences and timestamps.
-- Only IDs a committed acknowledgement names leave the queue, and only while
-  `PluginSession.isCurrent` still holds for the session that sent the batch.
-  An unresolved event is kept in `offer-observations.unresolved.jsonl`
-  (`retained_not_counted`) before it leaves; nothing reads that file back into
-  Offer state, and the Sidebar only shows its count. A rejection, and a head
-  event too large to send alone, is written in full to the partition's dead
-  letter first. A failed write keeps the event queued.
+  dead-lettered; it stays paused and intact until its own device connects, and
+  with no connected session (a revoked or logged-out one) nothing is read.
+- A batch is a prefix of one partition's queue within 1 MiB, 1,000 Parents and
+  5,000 Observations (`EvidenceBatch`), with one recorded Parent per Offer.
+  Nothing queued is edited: retries and new cuts send the same event IDs,
+  Parents, sequences and timestamps.
+- The `MAX_BATCHES_PER_PASS` budget is the device's, shared by its Characters:
+  a pass takes one batch from each partition in turn and the next pass starts
+  after the partition served last, so no backlog starves another Character. A
+  refusal about one partition (404, 409, 413/422, a malformed answer, an
+  unreadable file) stops only that partition for the pass and the pass ends
+  `RETRY` or `STORAGE_FAILED`.
+- Only IDs a committed acknowledgement names leave the queue, only the queue
+  the batch was read from, and only while `PluginSession.isCurrent` still holds
+  for the session that sent the batch. An unresolved event is kept in
+  `offer-observations.unresolved.jsonl` (`retained_not_counted`) before it
+  leaves; nothing reads that file back into Offer state, and the Sidebar only
+  shows its count. A rejection, and a head event too large to send alone, is
+  written in full to the partition's dead letter first. A failed write keeps
+  the event queued.
 - 401 → `reportUnauthorized`, 403 → `reportForbidden`, 429 waits
-  `Retry-After`; 5xx, network failure, timeout, refused or malformed responses,
-  shutdown and a session change keep everything queued. A pass sends at most
+  `Retry-After`; 503 and other 5xx, network failure, timeout, shutdown and a
+  session change end the pass and keep everything queued. A pass sends at most
   `MAX_BATCHES_PER_PASS` batches within `PASS_BUDGET_MS`; game logout only
   starts one, on the deliverer's own thread.
-- Queue reads and rewrites hold `OfferObservationOutbox.LOCK`, which the
-  recorder holds across an append and its sequence checkpoint, so an event
-  appended while a batch is in flight is neither lost nor resent in that pass.
-  The unresolved and dead-letter files are written by the deliverer alone, each
-  acknowledgement's records as one list (one write, one force) outside the lock;
-  only removing resolved IDs takes it, so the client thread's next append never
-  waits on those fsyncs. A failed list write keeps all of that list's events.
+- RuneLite processes share partitions. Queue appends, reads and rewrites, the
+  sequence checkpoint and the snapshot hold the partition's file lock
+  (`OfferObservationOutbox.lock`, a sibling `offer-evidence.lock` that is never
+  replaced), which the recorder holds across an append and its checkpoint and
+  the deliverer while reading a batch and while removing its IDs. A batch is
+  read, sent and applied under the partition's delivery lease
+  (`tryDeliveryLease`), which one process holds at a time; a partition another
+  process is delivering is skipped (`MORE_PENDING`). The unresolved and
+  dead-letter files are written only under that lease, each acknowledgement's
+  records as one list (one write, one force) outside the file lock, so the
+  client thread's next append never waits on those fsyncs. A checkpoint covers
+  every queued sequence before its event can leave, so a death between an
+  append and its checkpoint never loses a sequence.
 
-**Login reconciliation.** On every genuine game login for the bound
-character, and on the first Connect made while already in the game (never a
+**Login reconciliation.** When detection names the Character of a genuine
+game login, and on the first Connect made while already in the game (never a
 world hop, a delivery or a repeated authentication result), the Offer Tracker
-starts a delivery pass for the partition without waiting on it, then
-reads `GET /api/slots` through `offers/SessionSlotReader`, and
+starts a delivery pass without waiting on it, then
+reads `GET /api/characters/{character_id}/slots` through `offers/SessionSlotReader`, and
 `offers/SlotReconciliation` reconciles the eight slots against it.
 Two classes cover it, each with the harness that fits: `LoginReconciliationTest`
 (the real session, slot reader and a game-state stand-in that fails on any
 other client call) holds the reconciliation scenarios, including the mid-game
-Connect ones and two installations on one scripted server; `OfferTrackerTest`
-holds the tracker-level cases (`connectedInGame*`, `isRecording`, the character
-binding). Rules a change must keep:
+Connect ones, a return after play without the Plugin and two installations on
+one scripted server; `OfferTrackerTest` holds the tracker-level cases
+(`connectedInGame*`, `isRecording`, the Character partitions). Rules a change
+must keep:
 
 - A slot is initialized only by a live offer callback while logged in. The
   array the client holds at login and EMPTY callbacks while loading or hopping
@@ -551,36 +572,31 @@ binding). Rules a change must keep:
   stays uninitialized until its own callback arrives, and nothing is recorded
   until all eight are initialized and the read has answered. A Connect does not
   make all eight slots available at once.
-- The character key is `FlipCopilotPlugin.characterIdentity(accountHash,
-  username)`: `account:<hash>` when the client has an account hash, else the
-  username (a Jagex login has none). The partition holds a hash of that key
-  beside the Account and Linked device, so a store bound by username before
-  the account-hash change reports a mismatch (`characterMismatch`) under the
-  hash key. The rejected recording login is safe: nothing is recorded, and it
-  does not migrate, relabel or assign the old evidence to another character.
-  Normal delivery remains separate: the original Account and Linked device can
-  read, checkpoint and drain its already queued evidence under that binding.
-  There is no rebinding: the first character to record under an Account on an
-  installation is its character (a local digest, never sent), and the only way
-  to record another is Log out and Connect the Account for that character.
-- A mismatch (`OfferTracker.characterMismatch()`, set by the refused login and
-  cleared by a game logout, a disconnect or a newly connected identity) pauses
-  everything personal for the connected Account (#206). `FlipCopilotPlugin.personalAllowed()`
-  is the one gate: `currentLiveContext()` (so every Recommendation poll and
-  Quote, including the in-game highlighters' through `QuoteCache`),
-  `reportDecision`, `fetchFlipStats` and the `LastBuyPriceCache` source all
-  ask it, and a slot read only ever starts from a recording login. A newly
-  connected identity is also held (`characterUnchecked`) until the client
-  thread has run `recordIfInGame`, so a Connect made in the game cannot send
-  a request for a character it has not checked. The Sidebar drops the shortlist,
-  Quotes, last buys, Stats and slot count (`applyCharacterCheck`, which bumps
-  the session generation and resets the Portfolio and Quotes so a reply asked
-  before the change is dropped), then shows "This character isn't linked to
-  *Account*. Log out and connect the Account for this character." There is no
-  picker or rebind control. Delivery of the bound partition's queued evidence
-  goes on. A world hop changes none of this. The check that passes asks again
-  for what the pause held back. `CharacterChangeTest` drives the real plugin
-  wiring through these cases.
+- The partition is the detected Character's app ID. Its marker also keeps a
+  digest of the local recording key (`account:<hash>`, never sent); a
+  detection that pairs the directory with another key is refused, not merged.
+  Reconciliation sees only that Character's local Offers and Slots, so another
+  Character played on this device in between is neither continued nor
+  departed. A partition from before app Character IDs (one Character per
+  Account and device) moves into the Character's partition, event IDs intact,
+  only when detection resolves the same `account:<hash>`; a username-bound,
+  unreadable or other binding stays where it is for repair and is never
+  delivered. The move holds the device's `account-character-binding.lock`;
+  another process holding it is `bindingBusy`, retried from the client thread
+  without waiting on it.
+- `FlipCopilotPlugin.personalAllowed()` is the one gate: `currentLiveContext()`
+  (so every Recommendation poll and Quote, including the in-game highlighters'
+  through `QuoteCache`), `reportDecision`, `fetchFlipStats` and the
+  `LastBuyPriceCache` source all ask it, and a slot read only ever starts from a
+  recording login. It opens once `recordIfInGame` has started recording the
+  detected Character for this login and connection (`characterUnchecked`,
+  `characterVerified`), so nothing personal goes out before detection or for a
+  partition that cannot be opened. A check for another Character than the one
+  the Sidebar's personal state was asked for drops the shortlist, Quotes, last
+  buys and Stats first (`resumePersonal`, which bumps the session generation
+  and resets the Portfolio and Quotes so a reply asked before the change is
+  dropped), then asks again. A world hop changes none of this.
+  `CharacterChangeTest` drives the real plugin wiring through these cases.
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.
   An occupied slot continues the furthest-progressed compatible listed Offer,

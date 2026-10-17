@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.api.DecisionSubmission;
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ActiveOffer;
@@ -52,7 +53,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
@@ -68,21 +68,23 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 /**
- * A character the connected Account does not record (#206), end to end through
- * the real {@link FlipCopilotPlugin} wiring: the real Plugin session
+ * Changing Character, Account or login under one installation, end to end
+ * through the real {@link FlipCopilotPlugin} wiring: the real Plugin session
  * ({@link SessionHarness}), Offer Tracker, Sidebar and personal consumers, with
  * only the server transport replaced by one that counts what the plugin asks
- * and keeps its callbacks, so a reply can land late. Nothing sleeps.
+ * and keeps its callbacks, so a reply can land late. Detection is not under
+ * test: the transport names the detected Character directly. Nothing sleeps.
  *
- * <p>Account A (u-1) is bound to the character with account hash 1001, the one
- * the scenarios start with; 2002 is the other character.
+ * <p>The scenarios start in the game as {@link SessionHarness#CHARACTER}
+ * (account hash 1001); {@link #CHARACTER_B} (2002) is another Character of
+ * the same Account.
  */
 public class CharacterChangeTest
 {
-	private static final long CHARACTER_A = 1001;
-	private static final long CHARACTER_B = 2002;
+	private static final long CHARACTER_A_HASH = 1001;
+	private static final long CHARACTER_B_HASH = 2002;
+	private static final DetectedCharacter CHARACTER_B = new DetectedCharacter("character-b", "account:2002");
 	private static final int NO_ITEM = -1;
-	private static final String BOUND_NOTICE = "Log out and connect the Account for this character.";
 
 	@Rule
 	public final TemporaryFolder temp = new TemporaryFolder();
@@ -91,12 +93,13 @@ public class CharacterChangeTest
 	private FlipCopilotPlugin plugin;
 	private FlipCopilotPanel panel;
 	private OfferTracker tracker;
+	private FlipApiClient api;
 	private Path root;
 	private ScheduledExecutorService sessionExecutor;
 	private ScheduledExecutorService evidenceExecutor;
 	private int fed;
 
-	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A);
+	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A_HASH);
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGGED_IN);
 	private final GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
 	/** What the plugin asked the server, by kind, in order. */
@@ -177,7 +180,8 @@ public class CharacterChangeTest
 		set("pluginSession", h.session);
 		set("sessionExecutor", sessionExecutor);
 		set("evidenceExecutor", evidenceExecutor);
-		set("apiClient", countingApi());
+		api = countingApi();
+		set("apiClient", api);
 		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
@@ -195,7 +199,7 @@ public class CharacterChangeTest
 		h.close();
 	}
 
-	// --- the first binding, a genuine login, a world hop, a game logout ---------
+	// --- the first check, a genuine login, a world hop, a game logout ----------
 
 	@Test
 	public void restoredConnectionWaitsForItsCharacterCheckBeforeSending() throws Exception
@@ -243,15 +247,16 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void missingCharacterAndUnreadableBindingKeepPersonalGateClosed() throws Exception
+	public void noDetectionOrAnUnreadablePartitionKeepsThePersonalGateClosed() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		gameLogout();
-		logIn(-1);
+		api.clearDetectedCharacter();
+		logIn(CHARACTER_A_HASH);
 		asked.clear();
 		call("fetchFlipStats");
 		askForAdvice();
-		assertFalse(tracker.characterVerified());
+		assertFalse("nothing records before detection names the Character", tracker.characterVerified());
 		assertEquals(List.of(), asked);
 
 		Path marker;
@@ -262,7 +267,8 @@ public class CharacterChangeTest
 		}
 		Files.writeString(marker, "broken metadata");
 		gameLogout();
-		logIn(CHARACTER_A);
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
+		logIn(CHARACTER_A_HASH);
 		asked.clear();
 		call("fetchFlipStats");
 		askForAdvice();
@@ -292,47 +298,7 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void olderEdtCheckCannotMarkTheNextAccountUnlinked() throws Exception
-	{
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		switchCharacter(CHARACTER_B);
-		assertTrue(noticeShown());
-		h.session.logout();
-		h.until(Phase.RECONNECT_REQUIRED);
-		h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
-			new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
-		h.connect();
-		h.approve("code-" + h.browser.opened.size());
-		SessionView view = h.until(v -> v.phase() == Phase.CONNECTED || v.phase() == Phase.DEVICE_CHANGED);
-		if (view.phase() == Phase.DEVICE_CHANGED)
-		{
-			h.session.acceptDeviceChange();
-			view = h.until(v -> v.phase() == Phase.CONNECTED && "Op Beta".equals(v.accountName()));
-		}
-		final SessionView next = view;
-		Method settle = FlipCopilotPlugin.class.getDeclaredMethod("settleCharacter", long.class);
-		settle.setAccessible(true);
-		Method sessionView = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
-		sessionView.setAccessible(true);
-		long oldCheck = (Long) get("characterCheckGeneration");
-		SwingUtilities.invokeAndWait(() -> {
-			try
-			{
-				settle.invoke(plugin, oldCheck); // queues A's mismatch result on the EDT
-				sessionView.invoke(plugin, next); // B connects before that queued result runs
-			}
-			catch (ReflectiveOperationException e)
-			{
-				throw new AssertionError(e);
-			}
-		});
-		flushEdt();
-		assertTrue(tracker.characterVerified());
-		assertFalse(noticeShown());
-	}
-
-	@Test
-	public void renewalDecisionWaitsWhileTrackerHasDetectedCharacterSwitch() throws Exception
+	public void renewalDecisionWaitsWhileTheTrackerHasStoppedRecording() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		h.storage.held = true;
@@ -341,8 +307,7 @@ public class CharacterChangeTest
 		feedViews();
 		((PersonalRecommendations) get("personal")).decide(new DecisionSubmission(
 			"00000000-0000-0000-0000-000000000001", 42, 555, DecisionSubmission.SKIP, 4, 7, 100, 2.5));
-		tracker.characterLogin("account:" + CHARACTER_B);
-		assertTrue(tracker.characterMismatch());
+		tracker.characterLogout();
 		h.storage.held = false;
 		h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
 		feedViews();
@@ -350,27 +315,29 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void theFirstCharacterToRecordBindsTheAccountAndNothingRawLeavesTheMachine() throws Exception
+	public void aRecordingKeepsTheCharacterIdAndOnlyADigestOfTheGameIdentity() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		offerArrives(0, GrandExchangeOfferState.BUYING, 554);
 
 		assertTrue(tracker.isRecording());
-		assertFalse(tracker.characterMismatch());
-		assertFalse(noticeShown());
 		Map<String, String> files = storeContents(root);
 		String marker = files.entrySet().stream().filter(e -> e.getKey().endsWith("character-binding.json"))
 			.map(Map.Entry::getValue).findFirst().orElseThrow(AssertionError::new);
-		assertTrue("the binding is a digest of the character key", marker.matches("(?s).*\"character_binding\":\"[0-9a-f]{64}\".*"));
+		assertTrue("the binding is a digest of the recording key",
+			marker.matches("(?s).*\"character_binding\":\"[0-9a-f]{64}\".*"));
+		assertTrue(marker.contains("\"character_id\":\"" + SessionHarness.CHARACTER.characterId() + "\""));
 		for (String content : files.values())
 		{
-			assertFalse("no raw account hash is stored", content.contains(String.valueOf(CHARACTER_A)));
+			assertFalse("no raw account hash is stored", content.contains(String.valueOf(CHARACTER_A_HASH)));
+			assertFalse("no raw recording key is stored", content.contains(SessionHarness.CHARACTER.recordingKey()));
 		}
-		assertTrue(files.keySet().stream().anyMatch(name -> name.endsWith("offer-observations.outbox.jsonl")));
+		assertTrue(files.keySet().stream().anyMatch(name ->
+			name.endsWith(SessionHarness.CHARACTER.characterId() + "/offer-observations.outbox.jsonl")));
 	}
 
 	@Test
-	public void aGenuineLoginOfTheBoundCharacterRecordsAndAsksForAdvice() throws Exception
+	public void aGenuineLoginRecordsAndAsksForAdvice() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		offerArrives(0, GrandExchangeOfferState.BUYING, 554);
@@ -379,16 +346,15 @@ public class CharacterChangeTest
 
 		gameLogout();
 		assertFalse("a game logout stops recording", tracker.isRecording());
-		logIn(CHARACTER_A);
+		logIn(CHARACTER_A_HASH);
 
 		assertTrue(tracker.isRecording());
 		assertEquals("the next login reconciles the slots again", readsBefore + 1, slotReads);
-		assertFalse(noticeShown());
 		assertEquals("advice is asked for once the game has been read", 1, count("recommendations"));
 	}
 
 	@Test
-	public void anotherProcessHoldingTheAccountLockDoesNotFreezeLoginAndRecordingRetries() throws Exception
+	public void anotherProcessHoldingTheMigrationLockDoesNotFreezeLoginAndRecordingRetries() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		gameLogout();
@@ -406,10 +372,12 @@ public class CharacterChangeTest
 		{
 			BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
 			assertEquals("LOCKED", output.readLine());
+			// B has no partition here yet, so opening it takes the lock.
+			api.setDetectedCharacter(CHARACTER_B);
 			Future<?> login = client.submit(() -> {
 				try
 				{
-					logIn(CHARACTER_A);
+					logIn(CHARACTER_B_HASH);
 				}
 				catch (Exception e)
 				{
@@ -417,8 +385,7 @@ public class CharacterChangeTest
 				}
 			});
 			login.get(2, TimeUnit.SECONDS);
-			assertFalse("binding stays closed during contention", tracker.characterVerified());
-			assertFalse("a busy lock is not a character mismatch", tracker.characterMismatch());
+			assertFalse("the gate stays closed during contention", tracker.characterVerified());
 			assertEquals(0, count("recommendations"));
 			holdClientChecks = true;
 			holder.getOutputStream().close();
@@ -437,7 +404,7 @@ public class CharacterChangeTest
 			deliverEmptySlots();
 			offerArrives(0, GrandExchangeOfferState.BUYING, 554);
 			assertTrue(storeContents(root).keySet().stream()
-				.anyMatch(path -> path.endsWith("offer-observations.outbox.jsonl")));
+				.anyMatch(path -> path.endsWith(CHARACTER_B.characterId() + "/offer-observations.outbox.jsonl")));
 			gameLogout();
 			oldRetry.run();
 			assertFalse("a callback from the old login cannot restart recording", tracker.isRecording());
@@ -450,7 +417,7 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void aWorldHopKeepsTheBindingTheSessionAndTheRecording() throws Exception
+	public void aWorldHopKeepsTheSessionAndTheRecording() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		long generation = generation();
@@ -465,45 +432,48 @@ public class CharacterChangeTest
 		}
 
 		assertTrue(tracker.isRecording());
-		assertFalse(tracker.characterMismatch());
 		assertEquals("no second slot read", readsBefore, slotReads);
 		assertEquals("the session is the one it was", generation, generation());
-		assertFalse(noticeShown());
 	}
 
 	// --- a character change ----------------------------------------------------
 
 	@Test
-	public void aCharacterChangeStopsRecordingAndClearsEverythingPersonal() throws Exception
+	public void anotherCharacterRecordsIntoItsOwnPartitionWithNothingOfTheFirstShown() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		offerArrives(0, GrandExchangeOfferState.BUYING, 554);
 		pinARecommendationAndALedger();
-		assertTrue(noticeHidden());
-		Map<String, String> partitionBefore = storeContents(root);
+		Map<String, String> before = storeContents(root);
 		long generation = generation();
+		asked.clear();
 
-		switchCharacter(CHARACTER_B);
+		switchCharacter(CHARACTER_B, CHARACTER_B_HASH);
+		offerArrives(1, GrandExchangeOfferState.BUYING, 556);
 
-		assertFalse(tracker.isRecording());
-		assertTrue(tracker.characterMismatch());
+		assertTrue(tracker.isRecording());
 		assertTrue("the generation was bumped", generation() > generation);
 		assertEquals("the shortlist is gone", NO_ITEM, pinnedItemId());
-		assertTrue(((Collection<?>) get("currentItems")).isEmpty());
 		assertEquals("Stats are empty", 0, portfolioProfit());
 		assertEquals("no held buy price outlives the character", null, tracker.heldBuyPrice(554));
-		assertEquals("the Sidebar says why", "Character not linked", messageTitle());
-		assertEquals("This character isn't linked to Op Alpha. " + BOUND_NOTICE, noticeText());
-		assertTrue(noticeShown());
-		assertEquals("the former partition is not rewritten, migrated or relabelled",
-			partitionBefore, storeContents(root));
+		assertTrue("advice is asked for the new Character", count("recommendations") >= 1);
+		Map<String, String> after = storeContents(root);
+		for (Map.Entry<String, String> file : before.entrySet())
+		{
+			assertEquals("the first Character's partition is not rewritten", file.getValue(), after.get(file.getKey()));
+		}
+		assertTrue(after.keySet().stream()
+			.anyMatch(path -> path.endsWith(CHARACTER_B.characterId() + "/offer-observations.outbox.jsonl")));
 	}
 
 	@Test
-	public void noPersonalRequestIsMadeWhileTheCharacterDoesNotMatch() throws Exception
+	public void noPersonalRequestIsMadeBeforeDetectionNamesTheCharacter() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		switchCharacter(CHARACTER_B);
+		gameLogout();
+		api.clearDetectedCharacter();
+		logIn(CHARACTER_B_HASH);
+		deliverEmptySlots();
 		asked.clear();
 		int readsBefore = slotReads;
 
@@ -529,31 +499,37 @@ public class CharacterChangeTest
 
 		assertEquals("no Recommendation, Quote, Decision, last buy or Flips request", List.of(), asked);
 		assertEquals("no slot read", readsBefore, slotReads);
-		assertEquals("Character not linked", messageTitle());
+		assertFalse(tracker.isRecording());
 	}
 
 	@Test
-	public void offersSeenWhileUnboundAreNeverRecordedAndNoLaterBindingClaimsThem() throws Exception
+	public void offersSeenBeforeDetectionAreNeverRecordedAndDetectionAdoptsOnlyWhatRemains() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		Map<String, String> partitionBefore = storeContents(root);
-		switchCharacter(CHARACTER_B);
+		Map<String, String> before = storeContents(root);
+		gameLogout();
+		api.clearDetectedCharacter();
+		logIn(CHARACTER_B_HASH);
+		deliverEmptySlots();
 
 		offerArrives(0, GrandExchangeOfferState.BUYING, 555);
 		offerArrives(0, GrandExchangeOfferState.BOUGHT, 555);
 		offerArrives(0, GrandExchangeOfferState.EMPTY, 0);
 		offerArrives(1, GrandExchangeOfferState.SELLING, 556);
+		assertEquals("nothing was queued for upload", before, storeContents(root));
 
-		assertEquals("nothing was queued for upload", partitionBefore, storeContents(root));
-
-		// The Account for this character connects: the slot as it stands now is adopted.
-		switchAccount(2, "Op Beta", DEVICE_B);
+		// Detection names B: the slots as they stand now are adopted.
+		api.setDetectedCharacter(CHARACTER_B);
+		Method record = FlipCopilotPlugin.class.getDeclaredMethod("recordIfInGame", long.class);
+		record.setAccessible(true);
+		record.invoke(plugin, (Long) get("characterCheckGeneration"));
+		flushEdt();
 
 		assertTrue(tracker.isRecording());
 		List<String> kinds = new ArrayList<>();
 		for (Map.Entry<String, String> file : storeContents(root).entrySet())
 		{
-			if (file.getKey().endsWith("offer-observations.outbox.jsonl"))
+			if (file.getKey().endsWith(CHARACTER_B.characterId() + "/offer-observations.outbox.jsonl"))
 			{
 				for (String line : file.getValue().split("\n"))
 				{
@@ -572,19 +548,16 @@ public class CharacterChangeTest
 	// --- Log out and Connect ---------------------------------------------------
 
 	@Test
-	public void connectingAnAccountWithNoBindingHereResumesRecordingAndAdvice() throws Exception
+	public void connectingAnotherAccountInTheGameRecordsUnderItsOwnPartitionAndAsksAgain() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		offerArrives(0, GrandExchangeOfferState.BUYING, 554);
 		Map<String, String> aBefore = storeContents(root);
-		switchCharacter(CHARACTER_B);
-		assertTrue(noticeShown());
 		asked.clear();
 
 		switchAccount(2, "Op Beta", DEVICE_B);
 
 		assertTrue("recording resumes at the reconciliation", tracker.isRecording());
-		assertFalse(tracker.characterMismatch());
-		assertFalse("the notice is gone", noticeShown());
 		for (Map.Entry<String, String> file : aBefore.entrySet())
 		{
 			assertEquals("Account A's partition is as it was", file.getValue(), storeContents(root).get(file.getKey()));
@@ -593,64 +566,10 @@ public class CharacterChangeTest
 		assertTrue("the Stats read is asked for again", count("flips") >= 1);
 	}
 
-	@Test
-	public void connectingTheAccountBoundToThisCharacterResumesRecording() throws Exception
-	{
-		// Account B records character B on this installation.
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		switchCharacter(CHARACTER_B);
-		switchAccount(2, "Op Beta", DEVICE_B);
-		assertTrue(tracker.isRecording());
-		offerArrives(0, GrandExchangeOfferState.BUYING, 555);
-		Map<String, String> bPartition = storeContents(root);
-
-		// Back to Account A with character B still in the game: the pause.
-		switchAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		assertFalse(tracker.isRecording());
-		assertEquals("This character isn't linked to Op Alpha. " + BOUND_NOTICE, noticeText());
-		asked.clear();
-		askForAdvice();
-		assertEquals(List.of(), asked);
-
-		// Log out, then connect the Account bound to character B.
-		asked.clear();
-		switchAccount(2, "Op Beta", DEVICE_B);
-		assertTrue(tracker.isRecording());
-		assertFalse(noticeShown());
-		for (Map.Entry<String, String> file : bPartition.entrySet())
-		{
-			if (file.getKey().endsWith(".outbox.jsonl"))
-			{
-				assertTrue("B's queued evidence is kept, and only appended to",
-					storeContents(root).get(file.getKey()).startsWith(file.getValue()));
-			}
-		}
-		assertTrue("advice is asked for again", count("recommendations") >= 1);
-	}
-
-	@Test
-	public void loggingTheBoundCharacterBackInClearsTheNoticeAndResumes() throws Exception
-	{
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		switchCharacter(CHARACTER_B);
-		assertTrue(noticeShown());
-		asked.clear();
-
-		gameLogout();
-		assertFalse("no character is in the game to be unlinked", noticeShown());
-		assertFalse(tracker.characterMismatch());
-		logIn(CHARACTER_A);
-
-		assertTrue(tracker.isRecording());
-		assertFalse(noticeShown());
-		assertEquals("advice is asked for again", 1, count("recommendations"));
-		assertTrue("so are the Flips", count("flips") >= 1);
-	}
-
 	// --- replies from before the change ----------------------------------------
 
 	@Test
-	public void repliesAskedBeforeTheChangeAreDroppedWhenTheyLand() throws Exception
+	public void repliesAskedForThePreviousCharacterAreDroppedWhenTheyLand() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		askForAdvice();
@@ -665,7 +584,7 @@ public class CharacterChangeTest
 		flushEdt();
 		assertEquals("a second read is waiting on its answer", 2, flipReplies.size());
 
-		switchCharacter(CHARACTER_B);
+		switchCharacter(CHARACTER_B, CHARACTER_B_HASH);
 		assertEquals("Stats are cleared", 0, portfolioProfit());
 		pollReplies.get(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
 		flipReplies.get(1).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
@@ -674,7 +593,6 @@ public class CharacterChangeTest
 		assertEquals("the late Recommendation shows nowhere", NO_ITEM, pinnedItemId());
 		assertTrue(((Collection<?>) get("currentItems")).isEmpty());
 		assertEquals("the late Flips never become the ledger", 0, portfolioProfit());
-		assertEquals("Character not linked", messageTitle());
 	}
 
 	// --- helpers -----------------------------------------------------------------
@@ -795,9 +713,11 @@ public class CharacterChangeTest
 		}
 	}
 
-	private void switchCharacter(long hash) throws Exception
+	/** A game logout and a login that detection resolves to {@code character}. */
+	private void switchCharacter(DetectedCharacter character, long hash) throws Exception
 	{
 		gameLogout();
+		api.setDetectedCharacter(character);
 		logIn(hash);
 		deliverEmptySlots();
 	}
@@ -906,26 +826,6 @@ public class CharacterChangeTest
 	private long portfolioProfit() throws Exception
 	{
 		return ((PersonalPortfolio) get("personalPortfolio")).ledger().slice(0).profit;
-	}
-
-	private boolean noticeShown() throws Exception
-	{
-		return ((JLabel) getFrom(panel, "characterNotice")).isVisible();
-	}
-
-	private boolean noticeHidden() throws Exception
-	{
-		return !noticeShown();
-	}
-
-	private String noticeText() throws Exception
-	{
-		return ((JLabel) getFrom(panel, "characterNotice")).getText().replaceAll("<[^>]+>", "");
-	}
-
-	private String messageTitle() throws Exception
-	{
-		return ((JLabel) getFrom(panel, "messageTitle")).getText();
 	}
 
 	/** Every file under {@code root}, by relative path, with its content: the store as it stands on disk. */

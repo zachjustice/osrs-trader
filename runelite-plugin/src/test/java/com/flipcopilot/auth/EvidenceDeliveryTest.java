@@ -22,11 +22,14 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -64,9 +67,11 @@ import org.junit.rules.TemporaryFolder;
 public class EvidenceDeliveryTest
 {
 	private static final String PATH = SessionHarness.portfolio("/offer-observations");
-	/** Another Character, recorded locally as "Character B". */
+	/** Other Characters of the same Account, sorted after {@link SessionHarness#CHARACTER} by ID. */
 	private static final DetectedCharacter CHARACTER_B = new DetectedCharacter("character-b", "Character B");
+	private static final DetectedCharacter CHARACTER_C = new DetectedCharacter("character-c", "Character C");
 	private static final String PATH_B = "/api/characters/" + CHARACTER_B.characterId() + "/offer-observations";
+	private static final String PATH_C = "/api/characters/" + CHARACTER_C.characterId() + "/offer-observations";
 	private static final EvidenceDelivery.Limits LIMITS = new EvidenceDelivery.Limits(1 << 20, 3, 5);
 	private static final Duration WAIT = Duration.ofSeconds(20);
 
@@ -78,6 +83,8 @@ public class EvidenceDeliveryTest
 	private final List<EvidenceDelivery.Status> statuses = new CopyOnWriteArrayList<>();
 	private int consumed;
 	private boolean immediateDelivery;
+	/** No pass starts at all, not even at a login or logout. */
+	private boolean quiet;
 	private SessionHarness h;
 	private Path root;
 	private FlipApiClient api;
@@ -92,6 +99,7 @@ public class EvidenceDeliveryTest
 		h.connectAndApprove(Phase.CONNECTED);
 		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_B, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
+		h.server.respond(PATH_C, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		root = temp.getRoot().toPath().resolve("authenticated");
 		api = h.detectedApi();
 		delivery = delivery(LIMITS);
@@ -104,7 +112,7 @@ public class EvidenceDeliveryTest
 		tracker.setSlotReader(EvidenceDeliveryTest::serverListsNothing);
 		bindTracker();
 		assertEquals("a new identity delivers at once; nothing is recorded yet", Outcome.IDLE, nextStatus().outcome());
-		login("Character A");
+		login(SessionHarness.CHARACTER);
 	}
 
 	@After
@@ -304,7 +312,7 @@ public class EvidenceDeliveryTest
 		assertNoDelivery();
 		tracker.characterLogout();
 		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
-		tracker.characterLogin("Character A");
+		tracker.characterLogin(SessionHarness.CHARACTER);
 		assertEquals(Outcome.IDLE, nextStatus().outcome());
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 10));
 		for (int slot = 1; slot < 8; slot++)
@@ -541,7 +549,7 @@ public class EvidenceDeliveryTest
 
 		tracker.characterLogout();
 		nextStatus();
-		login("Character A", offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		login(SessionHarness.CHARACTER, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 10));
 		List<OfferObservationOutbox.PendingEvent> next = queued();
 		assertEquals("the recorder's own Offer continues", uuid, next.get(0).parent.uuid);
@@ -603,7 +611,7 @@ public class EvidenceDeliveryTest
 		assertEquals(1, gson.fromJson(Files.readString(checkpoint), JsonObject.class)
 			.getAsJsonObject("sequences").get(uuid).getAsLong());
 
-		login("Character A", offer(GrandExchangeOfferState.BUYING, 554, 2, 10));
+		login(SessionHarness.CHARACTER, offer(GrandExchangeOfferState.BUYING, 554, 2, 10));
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
 		OfferObservationOutbox.PendingEvent next = queued().get(0);
 		assertEquals(uuid, next.parent.uuid);
@@ -661,94 +669,20 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
-	public void aRecorderAppendDoesNotWaitForARejectedBatchBeingDeadLettered() throws Exception
+	public void anAppendDuringAnInFlightBatchSurvivesItsAcknowledgement() throws Exception
 	{
 		recordOffers(1);
-		int rejectedCount = queued().size();
-		Path deadLetter = partition().resolve("offer-observations.dead-letter.jsonl");
-		Field lockField = OfferObservationOutbox.class.getDeclaredField("LOCK");
-		lockField.setAccessible(true);
-		Object lock = lockField.get(null);
-		CountDownLatch held = new CountDownLatch(1);
-		CountDownLatch release = new CountDownLatch(1);
-		AtomicReference<Throwable> failure = new AtomicReference<>();
-		// A stand-in recorder takes LOCK after the batch is read and before the
-		// acknowledgement is applied, and appends while it still holds it.
-		Thread recorder = new Thread(() -> {
-			try
-			{
-				synchronized (lock)
-				{
-					held.countDown();
-					assertTrue(release.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
-					change(0, offer(GrandExchangeOfferState.BUYING, 600, 0, 10));
-				}
-			}
-			catch (Throwable t)
-			{
-				failure.set(t);
-			}
-		});
-		recorder.setDaemon(true);
-		AtomicBoolean first = new AtomicBoolean(true);
-		h.server.respond(PATH, seen -> {
-			if (!first.getAndSet(false))
-			{
-				return new Reply(503, "{\"detail\":\"no\",\"code\":\"unavailable\"}");
-			}
-			recorder.start();
-			try
-			{
-				assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
-			}
-			catch (InterruptedException e)
-			{
-				throw new AssertionError(e);
-			}
-			Map<String, String> rejected = new HashMap<>();
-			eventIds(seen).forEach(id -> rejected.put(id, "sequence_reused"));
-			return answer(seen, List.of(), Map.of(), rejected);
-		});
-
-		AtomicReference<EvidenceDelivery.Status> ended = new AtomicReference<>();
-		Thread delivering = new Thread(() -> {
-			try
-			{
-				ended.set(pass());
-			}
-			catch (Throwable t)
-			{
-				failure.set(t);
-			}
-		});
-		delivering.setDaemon(true);
-		delivering.start();
-		// Every rejected event reaches the dead letter while LOCK is held elsewhere.
-		long giveUp = System.nanoTime() + WAIT.toNanos();
-		while (completeLines(deadLetter) < rejectedCount)
-		{
-			assertTrue("the dead-letter write waited for LOCK", System.nanoTime() < giveUp && failure.get() == null);
-			Thread.sleep(5);
-		}
-		assertEquals("one write holds every rejected event", rejectedCount, completeLines(deadLetter));
+		CountDownLatch release = holdNext();
+		delivery.deliver();
+		h.untilRequested(PATH, 1);
+		change(0, offer(GrandExchangeOfferState.BUYING, 600, 0, 10));
+		String appended = queued().get(2).observation.eventId;
+		assertFalse(eventIds(h.server.requests(PATH).get(0)).contains(appended));
 		release.countDown();
-		recorder.join(WAIT.toMillis());
-		delivering.join(WAIT.toMillis());
-
-		assertNull(failure.get());
-		assertEquals(Outcome.RETRY, ended.get().outcome());
-		assertEquals("only the appended event is left", 1, queued().size());
-		assertEquals(600, queued().get(0).parent.itemId);
-	}
-
-	private static int completeLines(Path path) throws IOException
-	{
-		if (!Files.exists(path))
-		{
-			return 0;
-		}
-		String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-		return (int) text.chars().filter(c -> c == '\n').count();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(2, h.server.requests(PATH).size());
+		assertEquals(List.of(appended), eventIds(h.server.requests(PATH).get(1)));
+		assertTrue(queued().isEmpty());
 	}
 
 	@Test
@@ -921,33 +855,158 @@ public class EvidenceDeliveryTest
 	// --- queued evidence goes only to the Character it was recorded for -------
 
 	@Test
-	public void queuedEvidenceWaitsWhileAnotherCharacterIsDetectedThenGoesUnchangedToItsOwn() throws Exception
+	public void queuedEvidenceGoesUnchangedToItsOwnCharacterWhileAnotherOrNoneIsInTheGame() throws Exception
 	{
 		recordOffers(2);
 		JsonArray recorded = new JsonArray();
 		queued().forEach(event -> recorded.add(gson.toJsonTree(event.observation)));
-		byte[] before = Files.readAllBytes(outbox());
-
-		api.setDetectedCharacter(CHARACTER_B);
-		assertEquals(Outcome.CHARACTER_WAIT, pass().outcome());
 		api.clearDetectedCharacter();
-		assertEquals("nothing is sent before detection names a Character", Outcome.CHARACTER_WAIT, pass().outcome());
-		assertTrue(h.server.requests(PATH).isEmpty());
-		assertTrue(h.server.requests(PATH_B).isEmpty());
-		assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(outbox())));
-
-		api.setDetectedCharacter(SessionHarness.CHARACTER);
-		assertEquals(Outcome.DELIVERED, pass().outcome());
-		assertEquals(1, h.server.requests(PATH).size());
+		tracker.characterLogout();
+		assertEquals("a game logout drains the queue with no Character detected", Outcome.DELIVERED,
+			nextStatus().outcome());
 		assertEquals("event IDs, sequences and observed times are as recorded", recorded,
 			gson.fromJson(h.server.requests(PATH).get(0).body, JsonObject.class).getAsJsonArray("observations"));
+
+		recordQueued(SessionHarness.CHARACTER, 1);
+		Set<String> aIds = queuedIds();
+		api.setDetectedCharacter(CHARACTER_B);
+		tracker.characterLogin(CHARACTER_B);
+		assertEquals("B's login delivers A's queue", Outcome.DELIVERED, nextStatus().outcome());
+
+		assertEquals("A's queue goes to A while B is in the game", aIds,
+			new HashSet<>(eventIds(h.server.requests(PATH).get(1))));
+		assertTrue("B recorded nothing, so nothing reaches B", h.server.requests(PATH_B).isEmpty());
 	}
 
 	@Test
-	public void aCharacterChangeWhileABatchIsInFlightAppliesNothing() throws Exception
+	public void aCharacterWhoseAssignmentEndedStillReceivesItsQueue() throws Exception
 	{
 		recordOffers(1);
 		Set<String> ids = queuedIds();
+		tracker.characterLogout();
+		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
+		// Detection now answers another Character; A is linked but no longer assigned.
+		api.setDetectedCharacter(CHARACTER_B);
+
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, new HashSet<>(eventIds(h.server.requests(PATH).get(0))));
+		assertTrue(queued().isEmpty());
+	}
+
+	@Test
+	public void onePassTakesOneBatchFromEachCharacterInTurn() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 5);
+		recordQueued(CHARACTER_B, 1);
+		api.clearDetectedCharacter();
+
+		assertEquals(Outcome.DELIVERED, pass().outcome());
+		assertEquals("B's queue is served before A's second batch", List.of(PATH, PATH_B, PATH), uploads());
+	}
+
+	@Test
+	public void theNextPassStartsAfterTheCharacterServedLast() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 8);
+		recordQueued(CHARACTER_B, 8);
+		recordQueued(CHARACTER_C, 8);
+		api.clearDetectedCharacter();
+
+		assertEquals(Outcome.MORE_PENDING, pass().outcome());
+		assertEquals(Outcome.MORE_PENDING, pass().outcome());
+
+		assertEquals("no Character's backlog holds back another's", List.of(PATH, PATH_B, PATH_C, PATH,
+			PATH_B, PATH_C, PATH, PATH_B), uploads());
+	}
+
+	@Test
+	public void aFailedRequestStillRotatesTheNextPassPastItsCharacter() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
+		api.clearDetectedCharacter();
+		h.server.script(PATH, new Reply(503, "{\"detail\":\"no\",\"code\":\"unavailable\"}"));
+
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(List.of(PATH), uploads());
+
+		assertEquals(Outcome.DELIVERED, pass().outcome());
+		assertEquals("the retry serves B before A is tried again", List.of(PATH, PATH_B, PATH), uploads());
+		List<Seen> sent = h.server.requests(PATH);
+		assertEquals("A's events go out unchanged", observationsText(sent.get(0)), observationsText(sent.get(1)));
+		assertTrue(queued().isEmpty());
+		assertTrue(queued(CHARACTER_B).isEmpty());
+	}
+
+	@Test
+	public void aRefusalForOneCharacterLetsTheOthersDrainAndIsRetried() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
+		api.clearDetectedCharacter();
+		Set<String> aIds = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(404, "{\"detail\":\"not found\",\"code\":\"not_found\"}"));
+
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(1, h.server.requests(PATH_B).size());
+		assertTrue(queued(CHARACTER_B).isEmpty());
+		assertEquals("A's queue is kept whole", aIds, queuedIds());
+	}
+
+	@Test
+	public void aPartitionAnotherProcessIsDeliveringIsLeftToItWhileTheOthersDrain() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
+		Set<String> aIds = queuedIds();
+		Path barrier = temp.getRoot().toPath().resolve("start");
+		Path release = temp.getRoot().toPath().resolve("release");
+		Process holder = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
+			"-cp", System.getProperty("java.class.path"), "com.flipcopilot.offers.OfferEvidencePeer",
+			root.toString(), "hold-lease", barrier.toString(), partition().toString(), release.toString())
+			.redirectErrorStream(true).start();
+		try
+		{
+			Files.createFile(barrier);
+			BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(),
+				StandardCharsets.UTF_8));
+			assertEquals("HELD", output.readLine());
+
+			assertEquals(Outcome.MORE_PENDING, pass().outcome());
+			assertTrue("A's batch is the other process's to send", h.server.requests(PATH).isEmpty());
+			assertEquals(1, h.server.requests(PATH_B).size());
+			assertEquals(aIds, queuedIds());
+
+			Files.createFile(release);
+			assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
+			assertEquals(Outcome.DELIVERED, pass().outcome());
+			assertTrue(queued().isEmpty());
+		}
+		finally
+		{
+			holder.destroyForcibly();
+		}
+	}
+
+	@Test
+	public void aQueueStaysPausedAndIntactWhileItsAuthorizationIsRevoked() throws Exception
+	{
+		recordOffers(1);
+		byte[] recorded = Files.readAllBytes(outbox());
+		tracker.characterLogout();
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		tracker.disconnected();
+
+		assertEquals(Outcome.NOT_CONNECTED, pass().outcome());
+		assertTrue(java.util.Arrays.equals(recorded, Files.readAllBytes(outbox())));
+		assertTrue(h.server.requests(PATH).isEmpty());
+	}
+
+	@Test
+	public void aCharacterChangeWhileABatchIsInFlightStillAppliesItsAcknowledgement() throws Exception
+	{
+		recordOffers(1);
 		CountDownLatch hold = holdNext();
 		delivery.deliver();
 		h.untilRequested(PATH, 1);
@@ -955,8 +1014,8 @@ public class EvidenceDeliveryTest
 		api.setDetectedCharacter(CHARACTER_B);
 		hold.countDown();
 
-		assertEquals(Outcome.STALE, nextStatus().outcome());
-		assertEquals(ids, queuedIds());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertTrue(queued().isEmpty());
 		assertTrue(h.server.requests(PATH_B).isEmpty());
 	}
 
@@ -1031,7 +1090,7 @@ public class EvidenceDeliveryTest
 		assertFalse(Files.exists(aOutbox.resolveSibling("offer-observations.dead-letter.jsonl")));
 		assertFalse(Files.exists(aOutbox.resolveSibling("offer-observations.unresolved.jsonl")));
 
-		login("Character B");
+		login(CHARACTER_B);
 		recordOffers(1);
 		EvidenceDelivery.Status b = pass();
 		assertEquals(Outcome.DELIVERED, b.outcome());
@@ -1090,9 +1149,9 @@ public class EvidenceDeliveryTest
 	 * slots then arrive (EMPTY past {@code live}); its delivery pass finds
 	 * nothing queued.
 	 */
-	private void login(String character, GrandExchangeOffer... live) throws InterruptedException
+	private void login(DetectedCharacter character, GrandExchangeOffer... live) throws InterruptedException
 	{
-		api.setDetectedCharacter(character.equals(CHARACTER_B.recordingKey()) ? CHARACTER_B : SessionHarness.CHARACTER);
+		api.setDetectedCharacter(character);
 		tracker.characterLogin(character);
 		assertEquals("a login delivers before it reads the slots", Outcome.IDLE, nextStatus().outcome());
 		for (int slot = 0; slot < 8; slot++)
@@ -1230,25 +1289,24 @@ public class EvidenceDeliveryTest
 		event.setOffer(offer);
 		if (!immediateDelivery) tracker.setEvidenceDelivery(null);
 		try { tracker.onGrandExchangeOfferChanged(event); }
-		finally { tracker.setEvidenceDelivery(delivery); }
+		finally { tracker.setEvidenceDelivery(quiet ? null : delivery); }
 	}
 
-	/** Account A's queue: u-1 on the first Linked device. */
+	/** Account A's queue for {@link SessionHarness#CHARACTER}: u-1 on the first Linked device. */
 	private Path outbox() throws Exception
 	{
-		Path account = accountDirectory("u-1", SessionHarness.DEVICE_A);
-		try (Stream<Path> files = Files.walk(account))
-		{
-			// The queue file goes when it empties; the sequence checkpoint stays.
-			List<Path> found = files.filter(p -> p.getFileName().toString().equals("offer-observation-sequences.json"))
-				.collect(Collectors.toList());
-			assertEquals(1, found.size());
-			return found.get(0).resolveSibling("offer-observations.outbox.jsonl");
-		}
+		return outbox(SessionHarness.CHARACTER);
 	}
 
-	/** An identity's Account directory, found by the marker its recorder wrote. */
-	private Path accountDirectory(String userId, String deviceId) throws Exception
+	private Path outbox(DetectedCharacter character) throws Exception
+	{
+		// The queue file goes when it empties; the marker stays.
+		return partitionDirectory("u-1", SessionHarness.DEVICE_A, character.characterId())
+			.resolve("offer-observations.outbox.jsonl");
+	}
+
+	/** One Character's partition, found by the marker its recorder wrote. */
+	private Path partitionDirectory(String userId, String deviceId, String characterId) throws Exception
 	{
 		try (Stream<Path> markers = Files.walk(root))
 		{
@@ -1257,13 +1315,50 @@ public class EvidenceDeliveryTest
 			{
 				JsonObject saved = gson.fromJson(Files.readString(marker), JsonObject.class);
 				if (saved.get("user_id").getAsString().equals(userId)
-					&& saved.get("device_id").getAsString().equals(deviceId))
+					&& saved.get("device_id").getAsString().equals(deviceId)
+					&& saved.get("character_id").getAsString().equals(characterId))
 				{
 					return marker.getParent();
 				}
 			}
 		}
-		throw new AssertionError("nothing recorded for " + userId + " on " + deviceId);
+		throw new AssertionError("nothing recorded for " + characterId + " of " + userId + " on " + deviceId);
+	}
+
+	/** Records {@code count} Offers' evidence for {@code character} without starting any pass. */
+	private void recordQueued(DetectedCharacter character, int count) throws Exception
+	{
+		quiet = true;
+		tracker.setEvidenceDelivery(null);
+		try
+		{
+			tracker.characterLogout();
+			tracker.characterLogin(character);
+			for (int slot = 0; slot < 8; slot++)
+			{
+				change(slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+			}
+			recordOffers(count);
+			tracker.characterLogout();
+		}
+		finally
+		{
+			quiet = false;
+			tracker.setEvidenceDelivery(delivery);
+		}
+	}
+
+	/** The Characters each upload so far went to, in order. */
+	private List<String> uploads()
+	{
+		return h.server.seen.stream().map(seen -> seen.path)
+			.filter(path -> PATH.equals(path) || PATH_B.equals(path) || PATH_C.equals(path))
+			.collect(Collectors.toList());
+	}
+
+	private List<OfferObservationOutbox.PendingEvent> queued(DetectedCharacter character) throws Exception
+	{
+		return new OfferObservationOutbox().readAll(outbox(character));
 	}
 
 	private Path partition() throws Exception

@@ -2,6 +2,7 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.CharacterDetectionRequest;
 import com.flipcopilot.api.DecisionSubmission;
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.ItemQuote;
@@ -327,23 +328,21 @@ public class FlipCopilotPlugin extends Plugin
 	private boolean shownFirstSessionView;
 	private boolean sessionWasConnected;
 	private SessionView.Phase sessionPhase = SessionView.Phase.DISCONNECTED;
-	// A newly connected identity's character is not checked against its binding
-	// until the client thread has run recordIfInGame or a login; until then no
-	// personal request goes out, since a Connect made in the game could be for a
-	// character the Account does not record. Written on the client thread and
+	// A login or a newly connected identity is unchecked until the client
+	// thread has run recordIfInGame for the Character detection named; until
+	// then no personal request goes out, since nothing yet says which
+	// Character's Portfolio it would reach. Written on the client thread and
 	// the EDT, read by every request path.
 	private volatile boolean characterUnchecked = true;
 	private final Object characterCheckLock = new Object();
 	private long characterCheckGeneration;
 	private long pendingCharacterRetry = -1;
-	// The Account the Sidebar says the character is not linked to; null while it
-	// is, or none is connected. The Sidebar's card and notice follow it. EDT-only.
-	private String unlinkedAccount;
-	// The connected Account's display name, for the notice. EDT-only.
-	private String boundAccountName;
 	// Personal state was dropped, or a new identity connected, and nothing has
 	// asked since: the next character check that passes asks again. EDT-only.
 	private boolean personalResumeNeeded;
+	// The Character the Sidebar's personal state was last asked for under the
+	// bound identity; null when none was. EDT-only.
+	private String shownCharacter;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -1061,15 +1060,15 @@ public class FlipCopilotPlugin extends Plugin
 					{
 						reader.characterDetected();
 					}
-				}
-				if (detection != null && detection.character() != null && personalAllowed())
-				{
-					fetchRecommendations();
-					fetchFlipStats();
-					if (evidenceDelivery != null)
+					// Recording, and with it personal traffic, starts from the
+					// Character detection named; the check that passes asks again.
+					long check;
+					synchronized (characterCheckLock)
 					{
-						evidenceDelivery.deliver();
+						check = characterCheckGeneration;
 					}
+					personalResumeNeeded = true;
+					clientThread.invokeLater(() -> recordIfInGame(check));
 				}
 			});
 	}
@@ -1160,9 +1159,9 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * False while the character in the game is not the connected Account's (or
-	 * not yet checked against it), or detection has not yet named its
-	 * Character: no personal request goes out for the Account, whatever asks.
+	 * False until detection has named the Character in the game and recording
+	 * has opened its partition for this connection and login: no personal
+	 * request goes out for the Account, whatever asks.
 	 * Every Recommendation, Quote, Decision, last buy price and Flips read
 	 * passes through here. Safe from any thread.
 	 */
@@ -1280,15 +1279,13 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		String binding = bindingOf(view);
-		boundAccountName = binding == null ? null : view.accountName();
 		boolean first = !shownFirstSessionView;
 		boolean changed = !Objects.equals(binding, shownBinding);
 		shownFirstSessionView = true;
 		shownBinding = binding;
 		if (changed)
 		{
-			unlinkedAccount = null;
-			panel.showCharacterMismatch(null);
+			shownCharacter = null;
 			resetShownRecommendations();
 			resetPortfolio();
 		}
@@ -1487,7 +1484,6 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				characterDetector.logout();
 			}
-			SwingUtilities.invokeLater(this::clearCharacterNotice);
 		}
 		if (isNewLogin(previous, current))
 		{
@@ -1496,9 +1492,11 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				characterUnchecked = true;
 				check = ++characterCheckGeneration;
-				offerTracker.characterLogin(character());
-				settleCharacter(check);
 			}
+			// A reconnect reaches here without the login screen: its recording
+			// starts again from this login's reconciliation.
+			offerTracker.characterLogout();
+			recordIfInGame(check);
 			clientThread.invokeLater(this::readCurrentInventory);
 			characterDetectionPending = true;
 			characterDetectionTicks = 0;
@@ -1549,21 +1547,14 @@ public class FlipCopilotPlugin extends Plugin
 			|| state == GameState.CONNECTION_LOST;
 	}
 
-	/** Client thread. The character a recording login binds, and its mismatch shown in the Sidebar. */
-	private String character()
-	{
-		return characterIdentity(client.getAccountHash(), client.getUsername());
-	}
-
 	/**
-	 * Client thread, after the Offer Tracker has checked the character against
-	 * the connected Account's binding. Only a successful check for this
-	 * connection opens personal traffic. The EDT also rejects a result if a
-	 * newer connection or login has replaced the check that produced it.
+	 * Client thread, after the Offer Tracker has tried to open the detected
+	 * Character's partition. Only a successful start for this connection and
+	 * login opens personal traffic. The EDT also rejects a result if a newer
+	 * connection or login has replaced the check that produced it.
 	 */
 	private void settleCharacter(long check)
 	{
-		boolean mismatch;
 		boolean verified;
 		boolean retry;
 		synchronized (characterCheckLock)
@@ -1572,7 +1563,6 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				return;
 			}
-			mismatch = offerTracker.characterMismatch();
 			verified = offerTracker.characterVerified();
 			characterUnchecked = !verified;
 			retry = offerTracker.bindingBusy() && pendingCharacterRetry != check;
@@ -1608,7 +1598,7 @@ public class FlipCopilotPlugin extends Plugin
 				}
 			}
 		}
-		if (mismatch || verified)
+		if (verified)
 		{
 			SwingUtilities.invokeLater(() -> {
 				synchronized (characterCheckLock)
@@ -1617,8 +1607,8 @@ public class FlipCopilotPlugin extends Plugin
 					{
 						return;
 					}
-					applyCharacterCheck(mismatch);
-					if (verified && personal != null)
+					resumePersonal();
+					if (personal != null)
 					{
 						personal.resumePending();
 					}
@@ -1628,71 +1618,51 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * EDT. A character the connected Account does not record: the Sidebar drops
-	 * everything personal it shows (the shortlist, Quotes, last buys and Stats,
-	 * the slot count) and says why. {@code session.startNewSession()} inside
-	 * {@link #resetShownRecommendations} bumps the generation, and the Portfolio
-	 * and Quote resets bump their own, so a reply asked before the change is
-	 * dropped when it lands. A match shows nothing of this, and asks again for
-	 * whatever the pause or a new connection held back.
+	 * EDT. A passed check asks again for whatever a new connection or detection
+	 * held back. A check for another Character than the one the Sidebar's
+	 * personal state was asked for first drops all of it (the shortlist,
+	 * Quotes, last buys and Stats): {@code session.startNewSession()} inside
+	 * {@link #resetShownRecommendations} bumps the generation, and the
+	 * Portfolio and Quote resets bump their own, so a reply asked for the
+	 * previous Character is dropped when it lands.
 	 */
-	private void applyCharacterCheck(boolean mismatch)
+	private void resumePersonal()
 	{
 		if (panel == null)
 		{
 			return;
 		}
-		if (mismatch)
+		DetectedCharacter detected = apiClient.detectedCharacter();
+		String character = detected == null ? null : detected.characterId();
+		if (shownCharacter != null && !shownCharacter.equals(character))
 		{
-			unlinkedAccount = boundAccountName == null ? "" : boundAccountName;
 			personalResumeNeeded = true;
 			invalidatePersonalContext();
 			resetShownRecommendations();
 			resetPortfolio();
-			panel.showCharacterMismatch(unlinkedAccount);
 			renderCurrentCandidate();
 			showSuggestedSearchItem();
 			panel.setShortlistAge(lastGeneratedAt);
 			renderStaleness();
-			return;
 		}
-		boolean wasUnlinked = unlinkedAccount != null;
-		unlinkedAccount = null;
-		panel.showCharacterMismatch(null);
-		if (personalResumeNeeded)
-		{
-			personalResumeNeeded = false;
-			if (wasUnlinked)
-			{
-				renderCurrentCandidate();
-			}
-			fetchRecommendations();
-			fetchFlipStats();
-		}
-	}
-
-	/** EDT. The game logged out: no character is in the game to be unlinked. Personal state stays dropped until a check passes. */
-	private void clearCharacterNotice()
-	{
-		if (panel == null)
+		shownCharacter = character;
+		if (!personalResumeNeeded)
 		{
 			return;
 		}
-		boolean wasUnlinked = unlinkedAccount != null;
-		unlinkedAccount = null;
-		panel.showCharacterMismatch(null);
-		if (wasUnlinked)
-		{
-			renderCurrentCandidate();
-		}
+		personalResumeNeeded = false;
+		fetchRecommendations();
+		fetchFlipStats();
 	}
 
 	/**
-	 * Client thread, after a newly connected identity. A Connect made while
-	 * already in the game starts recording now; one made before login leaves
-	 * it to the login. Reads the client, not lastGameState, which is null when
-	 * the plugin started after login. Either way the identity's character is
-	 * settled here, which is what lets personal requests go out for it.
+	 * Client thread, after a login, a newly connected identity or a detection.
+	 * While the game is in and detection has named its Character, recording
+	 * starts into that Character's partition; before detection, or for a
+	 * Character the website has not linked, nothing is recorded. Reads the
+	 * client, not lastGameState, which is null when the plugin started after
+	 * login. Either way the check is settled here, which is what lets
+	 * personal requests go out for the Character.
 	 */
 	private void recordIfInGame(long check)
 	{
@@ -1702,27 +1672,14 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				return;
 			}
-			if (inGame(client.getGameState()) && !offerTracker.isRecording())
+			DetectedCharacter detected = apiClient.detectedCharacter();
+			if (inGame(client.getGameState()) && !offerTracker.isRecording() && detected != null)
 			{
-				log.info("Connected while in the game; starting Offer recording");
-				offerTracker.connectedInGame(character());
+				log.info("Character detected in the game; starting Offer recording");
+				offerTracker.connectedInGame(detected);
 			}
 			settleCharacter(check);
 		}
-	}
-
-	/**
-	 * The local character identity that selects an authenticated evidence
-	 * partition. A Jagex account login leaves {@code getUsername()} empty, which
-	 * would bind no character and record nothing, so the account hash is
-	 * preferred; the username remains only for a login that has no hash (-1).
-	 * An evidence partition saved under a username key reports a character
-	 * mismatch under the hash key and is left intact, never migrated (see
-	 * PartitionedOfferEvidence). Pure: never reads Client.
-	 */
-	static String characterIdentity(long accountHash, String username)
-	{
-		return accountHash != -1 ? CharacterDetectionRequest.recordingKey(accountHash) : username;
 	}
 
 	/**
@@ -2721,11 +2678,6 @@ public class FlipCopilotPlugin extends Plugin
 	// the field comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
-		if (unlinkedAccount != null)
-		{
-			panel.showCharacterNotLinked();
-			return;
-		}
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
@@ -2868,9 +2820,8 @@ public class FlipCopilotPlugin extends Plugin
 		liveContextKnown = false;
 		lastGameState = null;
 		characterUnchecked = true;
-		unlinkedAccount = null;
-		boundAccountName = null;
 		personalResumeNeeded = false;
+		shownCharacter = null;
 		panel = null;
 	}
 }

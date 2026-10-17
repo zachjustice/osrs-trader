@@ -109,22 +109,24 @@ public class FlipApiClient
 	// answer about another Character's Portfolio is never applied.
 
 	/**
-	 * POST .../offer-observations under {@code character}, the Character the
-	 * events were recorded for, in the authenticated grammar. The body is
-	 * the queued events exactly as recorded (Parents with origin). A 200 is
-	 * the commit acknowledgement; its body must be the exact documented
-	 * shape, correlate to {@code batch} and classify each event at most once,
-	 * or the whole response is a MALFORMED_RESPONSE failure and every event
-	 * stays queued.
+	 * POST .../offer-observations under {@code characterId}, the Character the
+	 * events were recorded for (their partition's), whichever Character is
+	 * detected now. The body is the queued events exactly as recorded (Parents
+	 * with origin). A 200 is the commit acknowledgement; its body must name
+	 * {@code characterId}, be the exact documented shape, correlate to {@code
+	 * batch} and classify each event at most once, or the whole response is a
+	 * MALFORMED_RESPONSE failure and every event stays queued.
 	 */
-	public void pushOfferObservations(PluginCredential credential, DetectedCharacter character,
+	public void pushOfferObservations(PluginCredential credential, String characterId,
 		OfferObservation.Batch batch, PushOfferObservationsCallback callback)
 	{
-		if (character == null)
+		// The identifier becomes a path segment, so anything that would need
+		// escaping is refused rather than encoded.
+		if (characterId == null || !characterId.matches("[A-Za-z0-9_-]+"))
 		{
 			throw new IllegalArgumentException("Offer evidence goes only to the Character it was recorded for");
 		}
-		callPortfolio(credential, character, "/offer-observations", gson.toJson(batch), Collections.emptyMap(),
+		callPortfolio(credential, characterId, "/offer-observations", gson.toJson(batch), Collections.emptyMap(),
 			body -> parseBatchResponse(batch, body), callback::onSuccess, callback::onFailure);
 	}
 
@@ -317,18 +319,24 @@ public class FlipApiClient
 			fail.accept(new IOException("No Character is detected yet"));
 			return;
 		}
-		callAuthenticated(credential, "/api/characters/" + character.characterId() + suffix, jsonBody, headers,
+		callPortfolio(credential, character.characterId(), suffix, jsonBody, headers, parser, succeed, fail);
+	}
+
+	private <T> void callPortfolio(PluginCredential credential, String characterId, String suffix,
+		String jsonBody, Map<String, String> headers, Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
+	{
+		callAuthenticated(credential, "/api/characters/" + characterId + suffix, jsonBody, headers,
 			body -> {
-				requireCharacter(character, body);
+				requireCharacter(characterId, body);
 				return parser.parse(body);
 			}, succeed, fail);
 	}
 
-	private static void requireCharacter(DetectedCharacter character, String body) throws TransportException
+	private static void requireCharacter(String characterId, String body) throws TransportException
 	{
 		JsonObject response = responseObject(body, "Invalid Portfolio response");
 		requireString(response, "character_id");
-		if (!character.characterId().equals(response.get("character_id").getAsString()))
+		if (!characterId.equals(response.get("character_id").getAsString()))
 		{
 			throw malformed("Portfolio response belongs to another Character");
 		}
