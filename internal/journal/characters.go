@@ -239,7 +239,8 @@ const (
 	// DetectionInactive: the Character is linked and holds no assignment.
 	DetectionInactive
 	// DetectionConfirmationNeeded: the identity is not linked and the Account
-	// already has Characters; nothing was written.
+	// already has Characters; nothing is linked or assigned, and a pending
+	// connection opens for the website to confirm.
 	DetectionConfirmationNeeded
 )
 
