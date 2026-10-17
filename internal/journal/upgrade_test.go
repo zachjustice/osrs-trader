@@ -39,6 +39,15 @@ func specAhead(step func(ctx context.Context, conn *sql.Conn) error) schemaSpec 
 	}
 }
 
+// specThrough is the production schema as a binary at version would know it,
+// for a test about a step before the latest: the steps after version need
+// inputs (the legacy Character mapping) that test does not concern.
+func specThrough(version int) schemaSpec {
+	spec := productionSchema()
+	spec.version = version
+	return spec
+}
+
 // ignoreEnv adapts a test step that needs nothing from the opener.
 func ignoreEnv(step func(ctx context.Context, conn *sql.Conn) error) func(context.Context, *sql.Conn, upgradeEnv) error {
 	return func(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error { return step(ctx, conn) }
@@ -450,6 +459,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	19: seedV19Rows,
 	20: seedV18Rows,
 	21: seedV21Rows,
+	22: seedV22Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -501,6 +511,14 @@ func seedV16Rows(t *testing.T, db *sql.DB) {
 func seedV17Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV16Rows(t, db)
+	seedPluginSessionRows(t, db)
+}
+
+// seedPluginSessionRows seeds, for the Account and device seedIdentityRows
+// creates, a Plugin session with an access digest and one consumed and one
+// live refresh digest. It is valid from v17 on.
+func seedPluginSessionRows(t *testing.T, db *sql.DB) {
+	t.Helper()
 	for _, stmt := range []string{
 		`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms)
 			VALUES ('s1', 'u1', 'd1', 'trades:read', 30, 31)`,
@@ -535,11 +553,51 @@ func seedV19Rows(t *testing.T, db *sql.DB) {
 	}
 }
 
-// seedV21Rows is the v18 rows plus a linked Character that is the Primary
-// character and holds the Account's free slot.
+// seedV21Rows is an Account with Plugin credentials and a linked Character
+// that is the Primary character and holds the Account's free slot, and no
+// trading records: the upgrade to v22 needs a legacy mapping for any, and
+// that mapping is rehearsed by hand rather than tested here.
 func seedV21Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
-	seedV18Rows(t, db)
+	seedIdentityRows(t, db)
+	seedPluginSessionRows(t, db)
+	if _, err := db.Exec(`INSERT INTO plugin_refresh_recoveries
+		(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
+		VALUES ('r1', 'u1', 's1', 'r2', 31, 31, 32, 1, 'check', x'00')`); err != nil {
+		t.Fatalf("seed plugin refresh recovery: %v", err)
+	}
+	seedCharacterRows(t, db)
+}
+
+// seedV22Rows is the v21 rows plus a trading record of every kind under the
+// linked Character.
+func seedV22Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV21Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json, request_key, request_hash, response_json)
+			VALUES ('u1', 'c1', 10, 'recommendation', 'abc', 6, '{}', 'key-1', 'hash-1', '{"items":[]}')`,
+		`INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+			VALUES ('u1', 'c1', 1, 561, 'Nature rune', 100, 120, 50, 18.5, 925.0, 0.5, 0.5, 1.0, 4)`,
+		`INSERT INTO ge_offers (user_id, character_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state, imported_at_ms, spent)
+			VALUES ('u1', 'c1', 'offer-1', 'd1', 561, 'Nature rune', 1, 100, 10, 50, 2, 'BUYING', 11, 1000)`,
+		`INSERT INTO ge_offer_observations (user_id, character_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
+			VALUES ('u1', 'c1', 'ev-1', 'd1', 'offer-1', 0, 12, 10, 1000, 'BUYING', 'posted', 13)`,
+		`INSERT INTO decisions (user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+			VALUES ('u1', 'c1', 'd1', 21, 1, 561, 'accept', 100, 120, 40, 18.5, 'offer-1', 'dec-1')`,
+		`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms) VALUES ('u1', 'c1', 'offer-1', 'not_flip', 22)`,
+		`INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES ('u1', 'c1', 'offer-1', 23)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// seedCharacterRows links Character c1 to u1 as its Primary character on the
+// free slot. It is valid from v21 on.
+func seedCharacterRows(t *testing.T, db *sql.DB) {
+	t.Helper()
 	for _, stmt := range []string{
 		`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, membership_observed_at_ms, linked_at_ms)
 			VALUES ('c1', 'u1', 42, 'Zezima', 'member', 40, 40)`,
@@ -555,6 +613,10 @@ func seedV21Rows(t *testing.T, db *sql.DB) {
 }
 
 func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
+	seedV17Credentials := func(t *testing.T, db *sql.DB) {
+		seedIdentityRows(t, db)
+		seedPluginSessionRows(t, db)
+	}
 	for _, path := range []string{"fresh", "upgraded from v17"} {
 		t.Run(path, func(t *testing.T) {
 			journalPath := filepath.Join(t.TempDir(), "journal.db")
@@ -565,7 +627,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				seedV17Rows(t, j.db)
+				seedV17Credentials(t, j.db)
 			} else {
 				_, golden := readGolden(t, 17)
 				old, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on")
@@ -578,7 +640,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 				if _, err := old.Exec("PRAGMA user_version = 17"); err != nil {
 					t.Fatal(err)
 				}
-				seedV17Rows(t, old)
+				seedV17Credentials(t, old)
 				if err := old.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -618,14 +680,29 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 	}
 }
 
-func seedRowsNamed(t *testing.T, db *sql.DB, table, idCol string) {
+// seedIdentityRows seeds an Account u1 with a password and a Linked device
+// d1. It is valid from v13 on.
+func seedIdentityRows(t *testing.T, db *sql.DB) {
 	t.Helper()
-	rename := strings.NewReplacer("runs", table, "run_id", idCol).Replace
 	for _, stmt := range []string{
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
 			VALUES ('u1', 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 5, 1, 2)`,
 		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('u1', 'hash', 3)`,
 		`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d1', 'u1', 'Laptop', 4)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// seedRowsNamed is the identity rows plus trading records valid before v22,
+// under the given name for the Recommendation table and its id column.
+func seedRowsNamed(t *testing.T, db *sql.DB, table, idCol string) {
+	t.Helper()
+	seedIdentityRows(t, db)
+	rename := strings.NewReplacer("runs", table, "run_id", idCol).Replace
+	for _, stmt := range []string{
 		`INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json) VALUES ('u1', 10, 'cli', 'abc', 1, '{}')`,
 		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 			VALUES ('u1', 1, 561, 'Nature rune', 100, 120, 50, 18.5, 925.0, 0.5, 0.5, 1.0, 4)`,
@@ -993,8 +1070,8 @@ func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
 	path := currentJournalWithRow(t)
 	insert := func(db *sql.DB, uuid string) {
 		t.Helper()
-		if _, err := db.Exec(`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES (?, ?, ?, 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID, "ev-"+uuid, uuid); err != nil {
+		if _, err := db.Exec(`INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
+			VALUES (?, 'c1', ?, ?, 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID, "ev-"+uuid, uuid); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1006,8 +1083,8 @@ func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
 	raw.Close()
 
 	_, err = openWith(path, specAhead(func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES (?, 'ev-missing-2', 'missing-2', 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID)
+		_, err := conn.ExecContext(ctx, `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
+			VALUES (?, 'c1', 'ev-missing-2', 'missing-2', 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID)
 		return err
 	}))
 	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
@@ -1037,7 +1114,7 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	seedV13Rows(t, db)
 	db.Close()
 
-	j, err := Open(path, WithPreferencesTemplate(template(999)))
+	j, err := openWith(path, specThrough(21), WithPreferencesTemplate(template(999)))
 	if err != nil {
 		t.Fatalf("upgrade v13 journal: %v", err)
 	}

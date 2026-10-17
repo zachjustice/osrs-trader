@@ -90,6 +90,7 @@ func main() {
 	dbPath := flag.String("db", "data/market.db", "market.db path")
 	journalPath := flag.String("journal", "data/journal.db", "journal.db path")
 	userID := flag.String("user", "", "account id whose shortlist history to read (required; see `flip accounts list`)")
+	characterID := flag.String("character", "", "app identifier of the Character whose shortlist history to read (required when the Account has several)")
 	mappingPath := flag.String("mapping", "", "path to a mapping JSON if not cached")
 	cacheDir := flag.String("cache-dir", "", "wiki disk cache dir (default: config default)")
 	days := flag.Float64("days", 7, "window, in days")
@@ -100,17 +101,17 @@ func main() {
 	}
 	item := flag.Arg(0)
 
-	// One account's shortlist history, never the shared journal's: "ever
+	// One Character's shortlist history, never the shared journal's: "ever
 	// recommended" is only meaningful about the operator asking. The account
 	// is validated, not merely required -- an unchecked id would report this
 	// item as never recommended, which is a research card's headline answer
-	// delivered wrong rather than an error -- and journal.OpenForUser gives
+	// delivered wrong rather than an error -- and journal.OpenPortfolio gives
 	// an unconverted or too-new journal the same typed guidance every other
 	// command does.
 	//
 	// It happens HERE, before the mapping fetch and the window scan, so a
 	// mistyped id costs a sentence rather than the whole analysis.
-	j, owner, err := journal.OpenForUser(*journalPath, "-user", *userID)
+	j, owner, err := journal.OpenPortfolio(*journalPath, "-user", *userID, "-character", *characterID)
 	if err != nil {
 		fail("%v", err)
 	}
@@ -266,7 +267,7 @@ func main() {
 		}
 	}
 
-	sugs, err := owner.Portfolio().LoadSuggestions(nil, nil)
+	sugs, err := owner.LoadSuggestions(nil, nil)
 	if err != nil {
 		fail("%v", err)
 	}

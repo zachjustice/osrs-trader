@@ -160,7 +160,7 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser(testOwnerID): %v", err)
 	}
-	offers, err := configOwner.Portfolio().Offers().AllOffers()
+	offers, err := mustTestPortfolio(t, configOwner).Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("AllOffers: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	offers, err := scoped.Portfolio().Offers().AllOffers()
+	offers, err := mustTestPortfolio(t, scoped).Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("AllOffers: %v", err)
 	}
@@ -281,7 +281,7 @@ func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	offers, err := scoped.Portfolio().Offers().AllOffers()
+	offers, err := mustTestPortfolio(t, scoped).Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("AllOffers: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	offers, err := scoped.Portfolio().Offers().AllOffers()
+	offers, err := mustTestPortfolio(t, scoped).Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("AllOffers: %v", err)
 	}

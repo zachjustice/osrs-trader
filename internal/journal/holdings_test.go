@@ -17,7 +17,9 @@ type holdingsFixture struct {
 func newHoldingsFixture(t *testing.T) *holdingsFixture {
 	t.Helper()
 	j := newTestJournal(t)
-	return &holdingsFixture{t: t, j: j, u: newTestAccount(t, j, "operator")}
+	u := newTestAccount(t, j, "operator")
+	portfolioOf(t, u)
+	return &holdingsFixture{t: t, j: j, u: u}
 }
 
 // heldOffer is one ge_offers row; completedAt 0 means not completed, and a
@@ -42,9 +44,9 @@ func (f *holdingsFixture) offers(rows ...heldOffer) {
 		}
 		completed := sql.NullInt64{Int64: o.completedAt, Valid: o.completedAt != 0}
 		duplicateOf := sql.NullString{String: o.duplicateOf, Valid: o.duplicateOf != ""}
-		if _, err := f.j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+		if _, err := f.j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, posted_at_ms, completed_at_ms, imported_at_ms, pairing, duplicate_of)
-			VALUES ('operator', ?, 561, 'Nature rune', ?, 100, ?, 100, ?, ?, ?, 1, ?, ?)`,
+			VALUES ('operator', 'operator-main', ?, 561, 'Nature rune', ?, 100, ?, 100, ?, ?, ?, 1, ?, ?)`,
 			o.uuid, o.isBuy, o.filled, o.state, o.postedAt, completed, pairing, duplicateOf); err != nil {
 			f.t.Fatalf("seed Offer %s: %v", o.uuid, err)
 		}
@@ -57,8 +59,8 @@ func (f *holdingsFixture) observe(eventID, uuid string, seq, observedAt, filled 
 	f.t.Helper()
 	reason := sql.NullString{String: unresolved, Valid: unresolved != ""}
 	if _, err := f.j.db.Exec(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, unresolved_reason, received_at_ms)
-		VALUES ('operator', ?, ?, ?, ?, ?, 'BUYING', ?, ?, ?)`,
+		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, unresolved_reason, received_at_ms)
+		VALUES ('operator', 'operator-main', ?, ?, ?, ?, ?, 'BUYING', ?, ?, ?)`,
 		eventID, uuid, seq, observedAt, filled, kind, reason, observedAt+1); err != nil {
 		f.t.Fatalf("seed observation %s: %v", eventID, err)
 	}
@@ -66,7 +68,7 @@ func (f *holdingsFixture) observe(eventID, uuid string, seq, observedAt, filled 
 
 func (f *holdingsFixture) want(want map[int64]int64) {
 	f.t.Helper()
-	got, err := f.u.Portfolio().Offers().HoldingQuantities()
+	got, err := portfolioOf(f.t, f.u).Offers().HoldingQuantities()
 	if err != nil {
 		f.t.Fatalf("HoldingQuantities: %v", err)
 	}
@@ -105,8 +107,8 @@ func TestHoldingsIgnoreUnresolvedAndDepartedObservations(t *testing.T) {
 	f.observe("trusted", "buy", 0, 100, 10, "fill_change", "")
 	f.observe("untrusted", "buy", 1, 200, 30, "fill_change", "identity_mismatch")
 	if _, err := f.j.db.Exec(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
-		VALUES ('operator', 'departed', 'buy', 2, 300, NULL, 'EMPTY', 'departed', 301)`); err != nil {
+		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
+		VALUES ('operator', 'operator-main', 'departed', 'buy', 2, 300, NULL, 'EMPTY', 'departed', 301)`); err != nil {
 		t.Fatal(err)
 	}
 	// Departure says nothing about ownership: the 10 bought units remain.

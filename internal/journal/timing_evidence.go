@@ -51,9 +51,9 @@ func (s *Offers) TimingObservations() (TimingEvidence, error) {
 			COALESCE(o.qty_filled, 0), o.spent, o.state, o.kind, o.received_at_ms,
 			o.unresolved_reason IS NOT NULL, p.pairing <> 'none'
 		FROM ge_offer_observations o
-		JOIN ge_offers p ON p.user_id = o.user_id AND p.uuid = o.offer_uuid
-		WHERE o.user_id = ? AND o.kind <> 'departed'
-		ORDER BY o.offer_uuid, o.device_id, o.offer_seq`, s.owner)
+		JOIN ge_offers p ON p.user_id = o.user_id AND p.character_id = o.character_id AND p.uuid = o.offer_uuid
+		WHERE o.user_id = ? AND o.character_id = ? AND o.kind <> 'departed'
+		ORDER BY o.offer_uuid, o.device_id, o.offer_seq`, s.owner, s.character)
 	if err != nil {
 		return TimingEvidence{}, fmt.Errorf("offers: timing observations: %w", err)
 	}

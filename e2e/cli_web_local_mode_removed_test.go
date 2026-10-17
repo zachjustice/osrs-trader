@@ -25,8 +25,8 @@ const shippedObservationBatch = `{"batch_id":"shipped-1","sent_at_ms":5000,` +
 // handlers are gone. A fully verified, signed-in Browser on the production
 // HTTPS server gets no recommendations shortlist -- GET /api/recommendations is
 // answered exactly as a path that was never registered -- and the quote and
-// decisions routes refuse the local-mode requests, rather than serving the
-// Plugin-shaped payloads local mode served.
+// decisions routes answer the stable client-update error, rather than serving
+// the Plugin-shaped payloads local mode served.
 func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -55,12 +55,11 @@ func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 			status, body, unknownStatus, unknownBody)
 	}
 
-	// The authenticated quote takes gold and slots too (issue #161), so the
-	// removed local-mode request is refused as incomplete, never answered with
-	// the Plugin-shaped payload.
+	// Old unscoped Portfolio routes carry no trading data, even for a signed-in
+	// Browser submitting the removed local-mode request shape.
 	status, body = get("/api/quote/561?horizon=480")
-	if status != http.StatusUnprocessableEntity || strings.Contains(body, `"item_id"`) {
-		t.Fatalf("GET /api/quote = %d: %s, want the local-mode request refused with 422", status, body)
+	if status != http.StatusGone || !strings.Contains(body, `"code":"client_update_required"`) || strings.Contains(body, `"item_id"`) {
+		t.Fatalf("GET /api/quote = %d: %s, want client update required", status, body)
 	}
 
 	token := e2eCSRFToken(t, proc.Client, proc.BaseURL)
@@ -76,9 +75,9 @@ func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The local-mode body (run_id, no decision_id) is not this route's
-	// contract: the authenticated route refuses it before anything is written.
-	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity || strings.Contains(body, "recorded") {
-		t.Fatalf("POST /api/decisions = %d: %s, want the local-mode body refused with 422", resp.StatusCode, body)
+	// The old route refuses this body before anything can be written.
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusGone ||
+		!strings.Contains(body, `"code":"client_update_required"`) || strings.Contains(body, "recorded") {
+		t.Fatalf("POST /api/decisions = %d: %s, want client update required", resp.StatusCode, body)
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// HistoryEvidence is the counted Portfolio, classifications, and saved zone
-// from one SQLite read transaction. Date selection happens after this read.
+// HistoryEvidence is one Character's counted Portfolio and classifications,
+// with the Account's saved zone, from one SQLite read transaction. Date selection happens after this read.
 type HistoryEvidence struct {
 	Offers    []Offer
 	Overrides map[string]string
@@ -22,7 +22,7 @@ func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error
 	}
 	defer tx.Rollback()
 	result := HistoryEvidence{Offers: []Offer{}, Overrides: map[string]string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT `+offerColumns+` FROM ge_offers WHERE user_id=? `+pairingNoneSQL+` ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid`, u.userID)
+	rows, err := tx.QueryContext(ctx, `SELECT `+offerColumns+` FROM ge_offers WHERE user_id=? AND character_id=? `+pairingNoneSQL+` ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid`, u.userID, u.characterID)
 	if err != nil {
 		return result, fmt.Errorf("history offers: %w", err)
 	}
@@ -39,7 +39,7 @@ func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error
 	if err != nil {
 		return result, err
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT uuid, override FROM flip_overrides WHERE user_id=? ORDER BY uuid`, u.userID)
+	rows, err = tx.QueryContext(ctx, `SELECT uuid, override FROM flip_overrides WHERE user_id=? AND character_id=? ORDER BY uuid`, u.userID, u.characterID)
 	if err != nil {
 		return result, err
 	}

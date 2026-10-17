@@ -58,6 +58,14 @@ func seedPreviewWorkdir(t *testing.T) *harness.Workdir {
 	return w
 }
 
+func seedPreviewPortfolioWorkdir(t *testing.T) *harness.Workdir {
+	t.Helper()
+	w := seedPreviewWorkdir(t)
+	w.SeedCharacter(t, previewOwnerA)
+	w.SeedCharacter(t, previewOwnerB)
+	return w
+}
+
 func seedPreviewDevice(t *testing.T, w *harness.Workdir, deviceID, userID string) {
 	t.Helper()
 	db := harness.OpenJournalDB(t, w.JournalPath())

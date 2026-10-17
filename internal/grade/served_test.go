@@ -1,6 +1,7 @@
 package grade
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -52,7 +53,7 @@ func recordWith(t *testing.T, u *journal.UserJournal, rec journal.Recommendation
 		sw := horizonH
 		rows[i].HorizonHours, rows[i].SellWindowHours = horizonH, &sw
 	}
-	id, err := u.Portfolio().RecordRecommendation(rec, rows)
+	id, err := mustTestPortfolio(t, u).RecordRecommendation(rec, rows)
 	if err != nil {
 		t.Fatalf("RecordRecommendation: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestServedWindowsStartAtRequestTime(t *testing.T) {
 		return 200
 	})
 
-	graded, pending, err := GradeAll(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID), nil, float64(servedAt+10_000))
+	graded, pending, err := GradeAll(pathsConfig(jPath, dbPath), testPortfolioOwner(auth.UserID(testOwnerID)), nil, float64(servedAt+10_000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +179,8 @@ func loadSeries(t *testing.T, dbPath string, itemID int64) []store.SeriesPoint {
 }
 
 // TestCalibrationCountsServedExposuresOnce is the deduplication contract:
-// repeated polls of one Account, item, tier and snapshot are one exposure,
-// while a different item, tier, snapshot, semantics or Account is another.
+// repeated polls of one Character, item, tier and snapshot are one exposure,
+// while a different item, tier, snapshot, semantics or Character is another.
 // Imported rows carry no snapshot identity and legacy scheduler rows are not
 // served semantics, so neither is ever collapsed even when identical.
 func TestCalibrationCountsServedExposuresOnce(t *testing.T) {
@@ -193,6 +194,7 @@ func TestCalibrationCountsServedExposuresOnce(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	seedGradeCharacter(t, jPath, otherAccount)
 	u2, err := j.ForUser(otherAccount)
 	if err != nil {
 		t.Fatal(err)
@@ -221,6 +223,29 @@ func TestCalibrationCountsServedExposuresOnce(t *testing.T) {
 	}
 	// Another Account polling the very same snapshot.
 	recordServed(t, u2, at+10_000, snap1, servedTier30, servedSug(42))
+	// Another Character of the first Account polls the same snapshot twice.
+	const altCharacter = "33333333-3333-4333-8333-333333333333"
+	if _, err := openJournalFile(t, jPath).Exec(`INSERT INTO characters
+		(character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+		VALUES (?, ?, 2, 'Alt', 'unknown', 1)`, altCharacter, testOwnerID); err != nil {
+		t.Fatal(err)
+	}
+	alt, err := u.CharacterPortfolio(context.Background(), altCharacter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, when := range []int64{at + 10_000, at + 40_000} {
+		suggestion := servedSug(42)
+		suggestion.HorizonHours = servedTier30
+		suggestion.SellWindowHours = &suggestion.HorizonHours
+		if _, err := alt.RecordRecommendation(journal.RecommendationRecord{
+			CreatedAtMs: when, ScoreGeneratedAtMs: &snap1,
+			Source: journal.SourceRecommendation, GitSHA: "sha", Semantics: journal.SemanticsServedRecommendation,
+			Config: map[string]any{"horizon_hours": servedTier30, "sell_window_hours": servedTier30},
+		}, []journal.Suggestion{suggestion}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	seedDenseMarket(t, dbPath, []int64{42, 43}, servedAt-1800, servedAt+10_800, neverTouches)
 	cfg := pathsConfig(jPath, dbPath)
@@ -228,18 +253,21 @@ func TestCalibrationCountsServedExposuresOnce(t *testing.T) {
 
 	type want struct{ n, copies int }
 	for _, c := range []struct {
-		owner  auth.UserID
+		owner  journal.PortfolioOwner
 		graded int
 		strata map[CalibrationKey]want
 	}{
-		{auth.UserID(testOwnerID), 10, map[CalibrationKey]want{
+		{testPortfolioOwner(auth.UserID(testOwnerID)), 10, map[CalibrationKey]want{
 			{Semantics: journal.SemanticsServedRecommendation, TierMinutes: 30}: {3, 2},
 			{Semantics: journal.SemanticsServedRecommendation, TierMinutes: 60}: {1, 0},
 			{Semantics: 6, TierMinutes: 30}:                                     {2, 0},
 			{Semantics: 14, TierMinutes: 30}:                                    {2, 0},
 		}},
-		{otherAccount, 1, map[CalibrationKey]want{
+		{testPortfolioOwner(otherAccount), 1, map[CalibrationKey]want{
 			{Semantics: journal.SemanticsServedRecommendation, TierMinutes: 30}: {1, 0},
+		}},
+		{alt.Owner(), 2, map[CalibrationKey]want{
+			{Semantics: journal.SemanticsServedRecommendation, TierMinutes: 30}: {1, 1},
 		}},
 	} {
 		graded, _, err := GradeAll(cfg, c.owner, nil, now)
@@ -295,13 +323,13 @@ func TestDecisionsOnSharedSnapshotPollsAllCount(t *testing.T) {
 		{DecidedAtMs: at + 22_000, RecommendationID: poll2, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, Qty: 10, NetUnit: 8, DecisionID: id("skip-1")},
 		{DecidedAtMs: at + 2_000, RecommendationID: imported, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, Qty: 10, NetUnit: 8, DecisionID: id("accept-old")},
 	} {
-		if err := u.Portfolio().InsertDecision(d); err != nil {
+		if err := mustTestPortfolio(t, u).InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
 	seedDenseMarket(t, dbPath, []int64{42}, servedAt-1800, servedAt+7200, neverTouches)
 
-	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID))
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), testPortfolioOwner(auth.UserID(testOwnerID)))
 	if err != nil {
 		t.Fatal(err)
 	}

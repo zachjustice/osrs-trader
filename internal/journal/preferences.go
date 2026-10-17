@@ -63,6 +63,7 @@ type Option func(*openOptions) error
 type openOptions struct {
 	prefTemplate     preferences.Preferences
 	templateExplicit bool
+	legacyCharacter  *LegacyCharacterMapping
 }
 
 // WithPreferencesTemplate sets the deployment template that Register copies

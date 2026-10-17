@@ -76,6 +76,10 @@ func mustRefreshPlugin(t *testing.T, proc *harness.WebProcess, refreshToken stri
 	if issued.AccessToken == "" || issued.RefreshToken == "" || issued.RefreshToken == refreshToken {
 		t.Fatalf("refresh returned %s, want a new access and refresh credential", body)
 	}
+	if owner, ok := callerOwners.Load(refreshToken); ok {
+		callerOwners.Store(issued.AccessToken, owner)
+		callerOwners.Store(issued.RefreshToken, owner)
+	}
 	return issued
 }
 
@@ -93,6 +97,7 @@ func connectPlugin(t *testing.T, proc *harness.WebProcess, req pluginBearerReque
 
 func pluginGet(t *testing.T, proc *harness.WebProcess, token, path string) (int, string) {
 	t.Helper()
+	path = scopedPortfolioPath(t, token, http.MethodGet, path)
 	req, err := http.NewRequest(http.MethodGet, proc.BaseURL+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +126,7 @@ func journalCount(t *testing.T, w *harness.Workdir, query string, args ...any) i
 // without the Browser, bind through /api/me, and read personal data.
 func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
 	proc := w.StartWeb(t, env)
@@ -198,7 +203,7 @@ func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {
 // their exact boundaries under a controlled clock.
 func TestWebPluginRefreshHonorsTheIdleAndAbsoluteDeadlines(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
 	proc := w.StartWeb(t, env)
@@ -253,7 +258,7 @@ func TestWebPluginRefreshHonorsTheIdleAndAbsoluteDeadlines(t *testing.T) {
 // widen scope and never takes another session slot.
 func TestWebPluginRefreshKeepsScopeAndSlots(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	narrow := connectPlugin(t, proc, pluginBearerRequest{email: previewMailA, scope: "trades:read"})
 
@@ -306,7 +311,7 @@ func TestWebPluginRefreshKeepsScopeAndSlots(t *testing.T) {
 // credential and refreshes after logout and device revocation.
 func TestWebPluginRefreshRacesAndRevocation(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
 	t.Run("concurrent refreshes", func(t *testing.T) {

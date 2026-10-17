@@ -41,6 +41,16 @@ owning package (`store`, `journal`) composes every query against it, so owner
 scoping is checkable in one package. `cmd/misses` and `cmd/profile` open
 `market.db` directly; that is debt, not a pattern to extend.
 
+Opening an older journal normally upgrades it after a checked backup. Version
+22 is the exception when pre-Character trading records exist: an ordinary open
+refuses because the journal cannot identify their Character. Stop long-lived
+`flip` processes, find the Character's decimal RuneLite account hash in the
+Plugin's local binding, then run
+`flip journal upgrade --user <account id> --account-hash <hash> --display-name <name>`.
+The command attributes those records to that Character and takes the usual
+checked backup. Rebuild and restart the long-lived processes afterward. An
+older journal without trading records needs no mapping and upgrades on open.
+
 ### One invariant, one transaction
 
 A repository method is a transaction, and a write spanning tables is one method

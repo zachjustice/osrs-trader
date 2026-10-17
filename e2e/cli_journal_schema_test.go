@@ -144,14 +144,15 @@ func seedSchemaCheckUser(t *testing.T, db *sql.DB) {
 		VALUES ('schema-check', 'schema-check@example.com', 'schema-check@example.com', 'Schema check', 'active', 'user', 0, 0)`); err != nil {
 		t.Fatalf("seed schema-check user: %v", err)
 	}
+	harness.SeedCharacterRows(t, db, "schema-check")
 }
 
 func insertV14CheckedOffer(t *testing.T, db *sql.DB, origin string, firstState, firstQty any) bool {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO ge_offers
-		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms,
+		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms,
 		 origin, first_state, first_qty_filled)
-		VALUES ('schema-check', ?, 561, 'Nature rune', 1, 100, 0, 100, 'BUYING', 0, ?, ?, ?)`,
-		origin+"-"+t.Name(), origin, firstState, firstQty)
+		VALUES ('schema-check', ?, ?, 561, 'Nature rune', 1, 100, 0, 100, 'BUYING', 0, ?, ?, ?)`,
+		harness.CharacterOf("schema-check"), origin+"-"+t.Name(), origin, firstState, firstQty)
 	return err == nil
 }

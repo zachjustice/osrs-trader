@@ -13,12 +13,12 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 
-	aliceOffers := alice.Portfolio().Offers()
-	if aliceOffers == alice.Portfolio().Offers() {
+	aliceOffers := portfolioOf(t, alice).Offers()
+	if aliceOffers == portfolioOf(t, alice).Offers() {
 		t.Fatal("Offers returned the same repository twice; each call must return a fresh value")
 	}
-	aliceOverrides := alice.Portfolio().Overrides()
-	if aliceOverrides == alice.Portfolio().Overrides() {
+	aliceOverrides := portfolioOf(t, alice).Overrides()
+	if aliceOverrides == portfolioOf(t, alice).Overrides() {
 		t.Fatal("Overrides returned the same repository twice; each call must return a fresh value")
 	}
 
@@ -33,7 +33,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	}
 	bobsVersion := shared.OfferRecord
 	bobsVersion.Price = 250
-	if _, err := bob.Portfolio().Offers().UpsertOffers([]OfferRecord{bobsVersion}, 2); err != nil {
+	if _, err := portfolioOf(t, bob).Offers().UpsertOffers([]OfferRecord{bobsVersion}, 2); err != nil {
 		t.Fatalf("bob UpsertOffers: %v", err)
 	}
 
@@ -41,7 +41,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alice AllOffers: %v", err)
 	}
-	bobRows, err := bob.Portfolio().Offers().AllOffers()
+	bobRows, err := portfolioOf(t, bob).Offers().AllOffers()
 	if err != nil {
 		t.Fatalf("bob AllOffers: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	if err := aliceOverrides.SetOverride("shared-offer", &notFlip, 3); err != nil {
 		t.Fatalf("alice SetOverride: %v", err)
 	}
-	bobOverrides, err := bob.Portfolio().Overrides().AllOverrides()
+	bobOverrides, err := portfolioOf(t, bob).Overrides().AllOverrides()
 	if err != nil {
 		t.Fatalf("bob AllOverrides: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 func TestOffersQueriesAgainstSQLite(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Portfolio().Offers()
+	repository := portfolioOf(t, u).Offers()
 
 	completedOld, completedNew, postedOpen := int64(1_000), int64(2_000), int64(3_000)
 	records := []OfferRecord{
@@ -142,16 +142,16 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 		Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
 	}
 	for _, u := range []*UserJournal{alice, bob} {
-		if _, err := u.Portfolio().Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
+		if _, err := portfolioOf(t, u).Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
 			t.Fatalf("UpsertOffers: %v", err)
 		}
 	}
 
-	if err := alice.Portfolio().Offers().MarkNotified("slot-0", 2_000); err != nil {
+	if err := portfolioOf(t, alice).Offers().MarkNotified("slot-0", 2_000); err != nil {
 		t.Fatalf("alice MarkNotified: %v", err)
 	}
 
-	bobState, err := bob.Portfolio().Offers().AlreadyNotified([]string{"slot-0"})
+	bobState, err := portfolioOf(t, bob).Offers().AlreadyNotified([]string{"slot-0"})
 	if err != nil {
 		t.Fatalf("bob AlreadyNotified: %v", err)
 	}
@@ -161,11 +161,11 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 
 	// And bob can record his own, on the same uuid, without colliding with
 	// hers -- the flip side of the same boundary.
-	if err := bob.Portfolio().Offers().MarkNotified("slot-0", 3_000); err != nil {
+	if err := portfolioOf(t, bob).Offers().MarkNotified("slot-0", 3_000); err != nil {
 		t.Fatalf("bob MarkNotified on a uuid alice already notified: %v", err)
 	}
 	for name, u := range map[string]*UserJournal{"alice": alice, "bob": bob} {
-		state, err := u.Portfolio().Offers().AlreadyNotified([]string{"slot-0"})
+		state, err := portfolioOf(t, u).Offers().AlreadyNotified([]string{"slot-0"})
 		if err != nil {
 			t.Fatalf("%s AlreadyNotified: %v", name, err)
 		}
@@ -248,7 +248,7 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			j := newTestJournal(t)
 			u := newTestAccount(t, j, "operator")
-			repository := u.Portfolio().Offers()
+			repository := portfolioOf(t, u).Offers()
 
 			if _, err := repository.UpsertOffers([]OfferRecord{tc.stored}, 1000); err != nil {
 				t.Fatalf("seed upsert: %v", err)
@@ -286,11 +286,11 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Portfolio().Offers()
+	repository := portfolioOf(t, u).Offers()
 
-	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 		qty_filled, qty_total, state, posted_at_ms, imported_at_ms, origin, departed, pairing)
-		VALUES ('operator', 'gone', 561, 'Nature rune', 1, 100, 2, 100, 'BUYING', 1000, 1, 'imported', 1, 'none')`); err != nil {
+		VALUES ('operator', 'operator-main', 'gone', 561, 'Nature rune', 1, 100, 2, 100, 'BUYING', 1000, 1, 'imported', 1, 'none')`); err != nil {
 		t.Fatalf("seed departed open offer: %v", err)
 	}
 	if _, err := repository.UpsertOffers([]OfferRecord{
@@ -330,7 +330,7 @@ func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Portfolio().Offers()
+	repository := portfolioOf(t, u).Offers()
 
 	const itemID = 561
 	sides := []struct {
@@ -344,12 +344,12 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 	}
 	for _, side := range sides {
 		a, b, c := side.name+"-a", side.name+"-b", side.name+"-c"
-		if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+		if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, posted_at_ms, completed_at_ms, imported_at_ms, pairing, duplicate_of)
 			VALUES
-			('operator', ?, ?, 'Nature rune', ?, ?, 5, 10, ?, 1000, NULL, 1, 'none', NULL),
-			('operator', ?, ?, 'Nature rune', ?, ?, 7, 10, ?, 1100, 3000, 1, 'paired', ?),
-			('operator', ?, ?, 'Nature rune', ?, ?, 3, 10, ?, 2000, NULL, 1, 'ambiguous', NULL)`,
+			('operator', 'operator-main', ?, ?, 'Nature rune', ?, ?, 5, 10, ?, 1000, NULL, 1, 'none', NULL),
+			('operator', 'operator-main', ?, ?, 'Nature rune', ?, ?, 7, 10, ?, 1100, 3000, 1, 'paired', ?),
+			('operator', 'operator-main', ?, ?, 'Nature rune', ?, ?, 3, 10, ?, 2000, NULL, 1, 'ambiguous', NULL)`,
 			a, itemID, side.isBuy, side.priceA, side.openState,
 			b, itemID, side.isBuy, side.priceB, side.terminalState, a,
 			c, itemID, side.isBuy, side.priceC, side.openState,
@@ -405,13 +405,13 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 
 	t.Run("observation readers", func(t *testing.T) {
 		if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
-			(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind,
+			(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind,
 			 unresolved_reason, received_at_ms)
 			VALUES
-			('operator', 'resolved', 'buy-a', 0, 1000, 2, 'BUYING', 'fill_change', NULL, 1001),
-			('operator', 'unresolved', 'buy-a', 1, 3000, 8, 'BUYING', 'fill_change', 'identity_mismatch', 3001),
-			('operator', 'of-paired', 'buy-b', 0, 1100, 7, 'BOUGHT', 'terminal', NULL, 1101),
-			('operator', 'of-ambiguous', 'buy-c', 0, 2000, 3, 'BUYING', 'fill_change', NULL, 2001)`,
+			('operator', 'operator-main', 'resolved', 'buy-a', 0, 1000, 2, 'BUYING', 'fill_change', NULL, 1001),
+			('operator', 'operator-main', 'unresolved', 'buy-a', 1, 3000, 8, 'BUYING', 'fill_change', 'identity_mismatch', 3001),
+			('operator', 'operator-main', 'of-paired', 'buy-b', 0, 1100, 7, 'BOUGHT', 'terminal', NULL, 1101),
+			('operator', 'operator-main', 'of-ambiguous', 'buy-c', 0, 2000, 3, 'BUYING', 'fill_change', NULL, 2001)`,
 		); err != nil {
 			t.Fatalf("seed observations: %v", err)
 		}
@@ -474,18 +474,18 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 func TestReadersTolerateDepartedObservations(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	repository := u.Portfolio().Offers()
+	repository := portfolioOf(t, u).Offers()
 	seedOffer(t, j, "operator", "offer-a")
 
 	// seq 1 departs with no cumulative fields; seq 3 departs carrying a
 	// qty_filled (1) and time (1200) that would reject seq 2 below were it
 	// treated as seq 2's later progress neighbour.
 	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
+		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
 		VALUES
-		('operator', 'filled', 'offer-a', 0, 1000, 2, NULL, 'BUYING', 'fill_change', 1001),
-		('operator', 'left-bare', 'offer-a', 1, 1100, NULL, NULL, 'EMPTY', 'departed', 1101),
-		('operator', 'left-with-fill', 'offer-a', 3, 1200, 1, NULL, 'EMPTY', 'departed', 1201)`,
+		('operator', 'operator-main', 'filled', 'offer-a', 0, 1000, 2, NULL, 'BUYING', 'fill_change', 1001),
+		('operator', 'operator-main', 'left-bare', 'offer-a', 1, 1100, NULL, NULL, 'EMPTY', 'departed', 1101),
+		('operator', 'operator-main', 'left-with-fill', 'offer-a', 3, 1200, 1, NULL, 'EMPTY', 'departed', 1201)`,
 	); err != nil {
 		t.Fatalf("seed observations: %v", err)
 	}

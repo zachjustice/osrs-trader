@@ -39,12 +39,14 @@
   "decision_recorded": {
     "status": 200,
     "body": {
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "recorded": true
     }
   },
   "decision_replayed": {
     "status": 200,
     "body": {
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "recorded": false
     }
   },

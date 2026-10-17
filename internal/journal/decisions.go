@@ -65,7 +65,8 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 	}
 	var one int
 	err := u.j.db.QueryRowContext(ctx,
-		"SELECT 1 FROM recommendations WHERE user_id = ? AND recommendation_id = ?", string(u.userID), d.RecommendationID,
+		"SELECT 1 FROM recommendations WHERE user_id = ? AND character_id = ? AND recommendation_id = ?",
+		string(u.userID), u.characterID, d.RecommendationID,
 	).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRecommendationNotFound
@@ -87,11 +88,11 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 	return u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		var one int
 		err := conn.QueryRowContext(ctx,
-			"SELECT 1 FROM decisions WHERE user_id = ? AND decision_id = ? LIMIT 1",
-			string(u.userID), *d.DecisionID,
+			"SELECT 1 FROM decisions WHERE user_id = ? AND character_id = ? AND decision_id = ? LIMIT 1",
+			string(u.userID), u.characterID, *d.DecisionID,
 		).Scan(&one)
 		if err == nil {
-			return nil // already recorded for this Account.
+			return nil // already recorded for this Character.
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("journal: check decision_id: %w", err)
@@ -102,10 +103,10 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 
 func (u *Portfolio) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
 	_, err := exec.ExecContext(ctx,
-		`INSERT INTO decisions (user_id, device_id, decided_at_ms, recommendation_id, item_id, action,
+		`INSERT INTO decisions (user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action,
 		                        buy, sell, qty, net_unit, offer_uuid, decision_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(u.userID), d.DeviceID, d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(u.userID), u.characterID, d.DeviceID, d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action,
 		d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, decisionID,
 	)
 	if err != nil {
@@ -121,13 +122,13 @@ var decisionColumns = []string{
 	"qty", "net_unit", "offer_uuid", "decision_id", "device_id",
 }
 
-// AllDecisions loads this Account's decisions, ordered by decided_at_ms
+// AllDecisions loads this Character's decisions, ordered by decided_at_ms
 // ascending then row_id ascending (allocation order within one millisecond).
 func (u *Portfolio) AllDecisions() ([]Decision, error) {
 	rows, err := u.j.db.Query(
-		"SELECT "+joinColumns(decisionColumns)+` FROM decisions WHERE user_id = ?
+		"SELECT "+joinColumns(decisionColumns)+` FROM decisions WHERE user_id = ? AND character_id = ?
 		 ORDER BY decided_at_ms ASC, row_id ASC`,
-		string(u.userID),
+		string(u.userID), u.characterID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("journal: all_decisions: %w", err)
@@ -148,7 +149,7 @@ func (u *Portfolio) AllDecisions() ([]Decision, error) {
 	return out, rows.Err()
 }
 
-// backfillDecisionOffer fills offer_uuid on owner's newest `accept` decision
+// backfillDecisionOffer fills offer_uuid on s's newest `accept` decision
 // for itemID that doesn't have one yet, inside conn's transaction, so the
 // upload that justifies the link commits it atomically (see
 // Offers.linkAcceptedDecisions).
@@ -160,8 +161,8 @@ func (u *Portfolio) AllDecisions() ([]Decision, error) {
 // called once per BUY Offer in that upload.
 //
 // The match is precise on purpose, per all four of its WHERE clauses:
-// user_id must equal, so a decision belonging to another Account is
-// unreachable even though the two may hold the same offer uuid; item_id
+// user_id and character_id must equal, so a decision belonging to another
+// Character is unreachable even though the two may hold the same offer uuid; item_id
 // must equal, so this can never steal a row belonging to a different item;
 // action must be 'accept', so a skip row is never touched; offer_uuid must
 // still be NULL, so an already-filled row is never overwritten. Among rows
@@ -185,11 +186,11 @@ func (u *Portfolio) AllDecisions() ([]Decision, error) {
 // every other column are provenance of who decided and stay exactly as
 // RecordDecision stored them, whichever Linked device later uploads the
 // Offer's evidence or becomes its latest writer.
-func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, itemID int64, offerUUID string) (bool, error) {
+func (s *Offers) backfillDecisionOffer(ctx context.Context, conn *sql.Conn, itemID int64, offerUUID string) (bool, error) {
 	var duplicate int
 	err := conn.QueryRowContext(ctx,
-		"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> ?",
-		owner, offerUUID, PairingNone,
+		"SELECT 1 FROM ge_offers WHERE user_id = ? AND character_id = ? AND uuid = ? AND pairing <> ?",
+		s.owner, s.character, offerUUID, PairingNone,
 	).Scan(&duplicate)
 	if err == nil {
 		return false, nil // a duplicate is never the Offer a Decision describes.
@@ -199,11 +200,11 @@ func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, it
 	}
 	var exists int
 	err = conn.QueryRowContext(ctx,
-		"SELECT 1 FROM decisions WHERE user_id = ? AND offer_uuid = ? LIMIT 1",
-		owner, offerUUID,
+		"SELECT 1 FROM decisions WHERE user_id = ? AND character_id = ? AND offer_uuid = ? LIMIT 1",
+		s.owner, s.character, offerUUID,
 	).Scan(&exists)
 	if err == nil {
-		return false, nil // this Account already linked that offer.
+		return false, nil // this Character already linked that offer.
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("journal: check offer uuid: %w", err)
@@ -211,13 +212,13 @@ func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, it
 	res, err := conn.ExecContext(ctx,
 		`UPDATE decisions
 		 SET offer_uuid = ?
-		 WHERE user_id = ? AND row_id = (
+		 WHERE user_id = ? AND character_id = ? AND row_id = (
 		     SELECT row_id FROM decisions
-		     WHERE user_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+		     WHERE user_id = ? AND character_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
 		     ORDER BY decided_at_ms DESC, row_id DESC
 		     LIMIT 1
 		 )`,
-		offerUUID, owner, owner, itemID,
+		offerUUID, s.owner, s.character, s.owner, s.character, itemID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
@@ -230,7 +231,7 @@ func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, it
 }
 
 // linkAcceptedDecisions links, inside conn's transaction, an accepted
-// Decision to each BUY Offer in offers that this Account's ledger now holds
+// Decision to each BUY Offer in offers that this Character's ledger now holds
 // as a counted Offer. It is how an authenticated upload (MergeParents,
 // MergeObservationBatch) backfills Decision.OfferUUID in the same transaction
 // as the evidence that justifies it: the link commits with the Offer or not
@@ -243,7 +244,7 @@ func (s *Offers) linkAcceptedDecisions(ctx context.Context, conn *sql.Conn, offe
 		if reasons[i] != "" || !p.IsBuy {
 			continue
 		}
-		if _, err := backfillDecisionOffer(ctx, conn, s.owner, p.ItemID, p.UUID); err != nil {
+		if _, err := s.backfillDecisionOffer(ctx, conn, p.ItemID, p.UUID); err != nil {
 			return err
 		}
 		if err := reachObservationStage(ctx, "decision_link"); err != nil {
@@ -327,8 +328,8 @@ func (u *Portfolio) RecordDecision(ctx context.Context, d Decision) (bool, error
 		var sug Suggestion
 		err := conn.QueryRowContext(ctx,
 			`SELECT buy_price, sell_price, qty, net_unit FROM suggestions
-			 WHERE user_id = ? AND recommendation_id = ? AND item_id = ?`,
-			string(u.userID), d.RecommendationID, d.ItemID,
+			 WHERE user_id = ? AND character_id = ? AND recommendation_id = ? AND item_id = ?`,
+			string(u.userID), u.characterID, d.RecommendationID, d.ItemID,
 		).Scan(&sug.BuyPrice, &sug.SellPrice, &sug.Qty, &sug.NetUnit)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSuggestionNotFound
@@ -343,8 +344,8 @@ func (u *Portfolio) RecordDecision(ctx context.Context, d Decision) (bool, error
 		var prior Decision
 		err = conn.QueryRowContext(ctx,
 			`SELECT recommendation_id, item_id, action, buy, sell, qty, net_unit FROM decisions
-			 WHERE user_id = ? AND decision_id = ?`,
-			string(u.userID), *d.DecisionID,
+			 WHERE user_id = ? AND character_id = ? AND decision_id = ?`,
+			string(u.userID), u.characterID, *d.DecisionID,
 		).Scan(&prior.RecommendationID, &prior.ItemID, &prior.Action, &prior.Buy, &prior.Sell, &prior.Qty, &prior.NetUnit)
 		switch {
 		case err == nil:

@@ -35,7 +35,7 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 	}
 
 	const widestOutcomeSpanH = 1.0 // h=0.5 buy + h=0.5 sell.
-	ticks, err := panel.LoadTicks(baseCfg, env.UserID, 6, 8, widestOutcomeSpanH, env.EndTS)
+	ticks, err := panel.LoadTicks(baseCfg, testPortfolioOwner(env.UserID), 6, 8, widestOutcomeSpanH, env.EndTS)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -432,8 +432,8 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 		}
 		res, err := conn.ExecContext(ctx,
 			`UPDATE recommendations SET response_json = ?
-			 WHERE user_id = ? AND recommendation_id = ? AND response_json IS NULL`,
-			string(response), string(u.userID), recommendationID,
+			 WHERE user_id = ? AND character_id = ? AND recommendation_id = ? AND response_json IS NULL`,
+			string(response), string(u.userID), u.characterID, recommendationID,
 		)
 		if err != nil {
 			return fmt.Errorf("journal: store recommendation %d response: %w", recommendationID, err)
@@ -517,8 +517,8 @@ func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey
 	var hash, response sql.NullString
 	err := conn.QueryRowContext(ctx,
 		`SELECT recommendation_id, request_hash, response_json FROM recommendations
-		 WHERE user_id = ? AND request_key = ?`,
-		string(u.userID), requestKey,
+		 WHERE user_id = ? AND character_id = ? AND request_key = ?`,
+		string(u.userID), u.characterID, requestKey,
 	).Scan(&id, &hash, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -552,11 +552,11 @@ func validRecommendationRecord(rec RecommendationRecord) (string, error) {
 // returns the identity the database allocated for it.
 func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
 	res, err := conn.ExecContext(ctx,
-		`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
+		`INSERT INTO recommendations (user_id, character_id, created_at_ms, score_generated_at_ms, source,
 		                   git_sha, semantics, config_json, request_key, request_hash,
 		                   response_json, preferences_version)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(u.userID), rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(u.userID), u.characterID, rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
 		rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
 		rec.ResponseJSON, rec.PreferencesVersion,
 	)
@@ -581,7 +581,7 @@ func (u *Portfolio) insertSuggestions(ctx context.Context, conn *sql.Conn, recom
 		return nil
 	}
 	stmt, err := conn.PrepareContext(ctx, fmt.Sprintf(
-		`INSERT OR REPLACE INTO suggestions (user_id, recommendation_id, %s) VALUES (?, ?, %s)`,
+		`INSERT OR REPLACE INTO suggestions (user_id, character_id, recommendation_id, %s) VALUES (?, ?, ?, %s)`,
 		joinColumns(suggestionColumns), placeholdersN(len(suggestionColumns)),
 	))
 	if err != nil {
@@ -591,7 +591,7 @@ func (u *Portfolio) insertSuggestions(ctx context.Context, conn *sql.Conn, recom
 
 	for _, s := range rows {
 		if _, err := stmt.ExecContext(ctx,
-			string(u.userID), recommendationID,
+			string(u.userID), u.characterID, recommendationID,
 			s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty,
 			s.NetUnit, s.EProfit, s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB,
 			s.EssBuy, s.EssSell, s.Q, s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH,
@@ -609,8 +609,9 @@ func (u *Portfolio) insertSuggestions(ctx context.Context, conn *sql.Conn, recom
 // query here that could see it.
 func (u *Portfolio) GetRecommendation(recommendationID int64) (*Recommendation, error) {
 	row := u.j.db.QueryRow(
-		"SELECT "+joinColumns(recommendationColumns)+" FROM recommendations WHERE user_id = ? AND recommendation_id = ?",
-		string(u.userID), recommendationID,
+		"SELECT "+joinColumns(recommendationColumns)+
+			" FROM recommendations WHERE user_id = ? AND character_id = ? AND recommendation_id = ?",
+		string(u.userID), u.characterID, recommendationID,
 	)
 	r, err := scanRecommendation(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -628,9 +629,9 @@ func (u *Portfolio) GetRecommendation(recommendationID int64) (*Recommendation, 
 // case the old timestamp-as-identity schema could not represent at all.
 func (u *Portfolio) AllRecommendations() ([]Recommendation, error) {
 	rows, err := u.j.db.Query(
-		"SELECT "+joinColumns(recommendationColumns)+` FROM recommendations WHERE user_id = ?
+		"SELECT "+joinColumns(recommendationColumns)+` FROM recommendations WHERE user_id = ? AND character_id = ?
 		 ORDER BY created_at_ms ASC, recommendation_id ASC`,
-		string(u.userID),
+		string(u.userID), u.characterID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("journal: all_recommendations: %w", err)
@@ -675,9 +676,10 @@ func scanRecommendation(scan func(...any) error) (Recommendation, error) {
 func (u *Portfolio) LoadSuggestions(sinceMs, untilMs *int64) ([]Suggestion, error) {
 	query := `SELECT s.recommendation_id, ` + prefixColumns("s.", suggestionColumns) + `
 		FROM suggestions s
-		JOIN recommendations r ON r.user_id = s.user_id AND r.recommendation_id = s.recommendation_id
-		WHERE s.user_id = ?`
-	args := []any{string(u.userID)}
+		JOIN recommendations r ON r.user_id = s.user_id AND r.character_id = s.character_id
+			AND r.recommendation_id = s.recommendation_id
+		WHERE s.user_id = ? AND s.character_id = ?`
+	args := []any{string(u.userID), u.characterID}
 	if sinceMs != nil {
 		query += " AND r.created_at_ms >= ?"
 		args = append(args, *sinceMs)

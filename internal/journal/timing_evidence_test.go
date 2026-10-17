@@ -15,7 +15,7 @@ func eventIDs(obs []Observation) []string {
 
 func (f *mergeFixture) timing(t *testing.T) TimingEvidence {
 	t.Helper()
-	got, err := f.u.Portfolio().Offers().TimingObservations()
+	got, err := portfolioOf(t, f.u).Offers().TimingObservations()
 	if err != nil {
 		t.Fatalf("TimingObservations: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestTimingCountsUnresolvedAndDuplicate(t *testing.T) {
 // own sequence order, and an interval between it and a device is excluded.
 func TestTimingKeepsImportedSequenceOrder(t *testing.T) {
 	f := newMergeFixture(t)
-	if _, err := f.u.Portfolio().Offers().UpsertObservationBatch(
+	if _, err := portfolioOf(t, f.u).Offers().UpsertObservationBatch(
 		[]OfferRecord{{UUID: "o1", ItemID: 561, ItemName: "Nature rune", IsBuy: true, QtyTotal: 100, State: "BUYING"}},
 		[]ObservationRecord{
 			obsRecord("i2", "o1", 2, 3_000, 30, "BUYING", "fill_change"),

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 type jsonItemMeta struct {
@@ -95,14 +96,20 @@ type jsonBest struct {
 }
 
 type jsonExplainOut struct {
-	Item            jsonItemMeta `json:"item"`
-	CoverageBid     float64      `json:"coverage_bid"`
-	CoverageAsk     float64      `json:"coverage_ask"`
-	OUSource        string       `json:"ou_source"`
-	Checks          []jsonCheck  `json:"checks"`
-	Best            *jsonBest    `json:"best"`
-	DriftPerHorizon *float64     `json:"drift_per_horizon"`
-	Rejected        *string      `json:"rejected"`
+	Context         jsonExplainContext `json:"context"`
+	Item            jsonItemMeta       `json:"item"`
+	CoverageBid     float64            `json:"coverage_bid"`
+	CoverageAsk     float64            `json:"coverage_ask"`
+	OUSource        string             `json:"ou_source"`
+	Checks          []jsonCheck        `json:"checks"`
+	Best            *jsonBest          `json:"best"`
+	DriftPerHorizon *float64           `json:"drift_per_horizon"`
+	Rejected        *string            `json:"rejected"`
+}
+
+type jsonExplainContext struct {
+	UserID      string `json:"user_id"`
+	CharacterID string `json:"character_id"`
 }
 
 func planSourceJSON(s evaluate.PlanSource) string {
@@ -146,6 +153,7 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 func newExplainCmd() *cobra.Command {
 	var jsonOutput bool
 	var wideGrid bool
+	var userID, characterID string
 
 	cmd := &cobra.Command{
 		Use:   "explain <item>",
@@ -153,11 +161,17 @@ func newExplainCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 	}
 	cf := addCommonConfigFlags(cmd)
+	addPortfolioFlags(cmd, &userID, &characterID)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
 	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price this item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cfg, err := cf.resolve(cmd)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		owner, err := resolvePortfolioOwner(cfg, userID, characterID)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -180,10 +194,13 @@ func newExplainCmd() *cobra.Command {
 		}
 
 		if jsonOutput {
-			printJSON(evaluationToJSON(*ev))
+			out := evaluationToJSON(*ev)
+			out.Context = explainContext(owner)
+			printJSON(out)
 			return nil
 		}
 
+		fmt.Printf("Account: %s  Character: %s\n", owner.UserID, owner.CharacterID)
 		fmt.Printf("%s (id %d, limit %d) — %s\n", ev.Item.Name, ev.Item.ID, ev.Item.Limit, wikiURL(ev.Item.ID))
 		fmt.Printf("Coverage: bid %.0f%%, ask %.0f%% (mean-reversion fit: %s)\n",
 			ev.CoverageBid*100, ev.CoverageAsk*100, ev.OUSource)
@@ -249,4 +266,8 @@ func newExplainCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+func explainContext(owner journal.PortfolioOwner) jsonExplainContext {
+	return jsonExplainContext{UserID: string(owner.UserID), CharacterID: owner.CharacterID}
 }

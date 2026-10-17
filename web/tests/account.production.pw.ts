@@ -93,8 +93,12 @@ test('Account manages identity and timezone without inventing membership', async
   await expect(page.getByRole('status')).toContainText(
     'Display timezone saved.',
   )
-  const history = await page.request.get('/api/timeseries?tz=Europe%2FLondon')
-  expect(history.status()).toBe(200)
+  const preferences = await page.request.get('/api/preferences')
+  expect(preferences.status()).toBe(200)
+  const savedPreferences: unknown = await preferences.json()
+  expect(savedPreferences).toMatchObject({
+    display: { timezone: 'Europe/London' },
+  })
 
   for (const [path, hash] of [
     ['/account/identity', '#profile'],

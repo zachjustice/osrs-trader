@@ -28,8 +28,10 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
 ## Gotchas
 
 - **Owner comes from the Principal.** Personal handlers read through
-  `journalForPrincipal`; HTTP input never selects an owner. Lift a route-registry
-  denial by adding a real check plus a caller-bound handler.
+  `journalForPrincipal`; Portfolio handlers resolve the path's Character inside
+  that Account before any Portfolio read or write. Unknown and foreign
+  Characters answer the same not-found. Lift a route-registry denial by adding
+  a real check plus a caller-bound handler.
 - **Personal SQL lives only in `internal/journal`**, reached via
   `journal.ForUser`; `market.db` is an ownerless cache. Timestamps are `_ms`
   columns; `consumers_test.go` enforces both.

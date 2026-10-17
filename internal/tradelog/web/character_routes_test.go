@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -127,7 +126,7 @@ func TestCharacterRoutesAnswerOneNotFoundForAnyCharacterTheAccountDoesNotOwn(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if overrides, err := scoped.Portfolio().Overrides().AllOverrides(); err != nil || len(overrides) != 0 {
+	if overrides, err := mustTestPortfolio(t, scoped).Overrides().AllOverrides(); err != nil || len(overrides) != 0 {
 		t.Errorf("B's overrides = %v (%v), want none", overrides, err)
 	}
 	if n := countRows(t, f.s.journalPath, "recommendations"); n != 0 {
@@ -274,38 +273,30 @@ func TestNoBodyMemberSelectsAnotherCharacter(t *testing.T) {
 	}
 }
 
-// TestUnscopedPortfolioRoutesKeepServingTheAccount covers the aliases the
-// current Plugin build still calls: same Portfolio, the shapes they always
-// had, and no character_id.
-func TestUnscopedPortfolioRoutesKeepServingTheAccount(t *testing.T) {
+// TestLegacyPortfolioRoutesRequireAClientUpdate pins one stable, data-free
+// response for every unscoped Portfolio path.
+func TestLegacyPortfolioRoutesRequireAClientUpdate(t *testing.T) {
 	f := newCharacterRouteFixture(t)
-	scoped := decode[characterOffersBody](t, f.send(t, characterRoutes[3], characterOf(recOwnerA), "", nil).Body.Bytes()).Offers
-	rr := f.a.do(http.MethodGet, "/api/offers", nil, nil)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /api/offers = %d: %s", rr.Code, rr.Body.String())
-	}
-	unscoped := decode[[]map[string]any](t, rr.Body.Bytes())
-	uuids := func(rows []map[string]any) []string {
-		var out []string
-		for _, row := range rows {
-			out = append(out, row["uuid"].(string))
+	var first string
+	for _, pattern := range legacyPortfolioRoutes {
+		method, path, _ := strings.Cut(pattern, " ")
+		path = strings.ReplaceAll(strings.ReplaceAll(path, "{item_id}", "101"), "{uuid}", "shared")
+		req := httptest.NewRequest(method, path+"?bogus=1", strings.NewReader(`{"offers":[{"uuid":"secret"}]}`))
+		rr := httptest.NewRecorder()
+		f.s.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusGone {
+			t.Errorf("%s = %d: %s", pattern, rr.Code, rr.Body.String())
 		}
-		slices.Sort(out)
-		return out
-	}
-	if !slices.Equal(uuids(unscoped), uuids(scoped)) || len(unscoped) != 1 {
-		t.Errorf("unscoped offers = %v, want the Character's %v", uuids(unscoped), uuids(scoped))
-	}
-
-	upload := httptest.NewRecorder()
-	req := pluginRequest(http.MethodPost, "/api/offers", []byte(parentUploadBody(parentJSON("legacy", "BUYING", 0))), f.tokenA)
-	req.Header.Set("Content-Type", "application/json")
-	f.s.SecureHandler().ServeHTTP(upload, req)
-	if upload.Code != http.StatusOK || upload.Body.String() != `{"accepted":1,"unresolved":0}`+"\n" {
-		t.Errorf("POST /api/offers = %d %q, want the unnamed acknowledgement", upload.Code, upload.Body.String())
-	}
-	lastBuy := f.a.do(http.MethodGet, "/api/last-buy/101", nil, nil)
-	if lastBuy.Code != http.StatusOK || strings.Contains(lastBuy.Body.String(), "character_id") {
-		t.Errorf("GET /api/last-buy/101 = %d %s, want 200 without character_id", lastBuy.Code, lastBuy.Body.String())
+		if code := decode[errorBody](t, rr.Body.Bytes()).Code; code != clientUpdateRequiredCode {
+			t.Errorf("%s code = %q", pattern, code)
+		}
+		if strings.Contains(rr.Body.String(), "secret") || strings.Contains(rr.Body.String(), "shared") {
+			t.Errorf("%s leaked record data: %s", pattern, rr.Body.String())
+		}
+		if first == "" {
+			first = rr.Body.String()
+		} else if rr.Body.String() != first {
+			t.Errorf("%s body differs from other legacy paths: %s", pattern, rr.Body.String())
+		}
 	}
 }

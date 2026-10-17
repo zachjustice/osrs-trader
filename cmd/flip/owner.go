@@ -3,7 +3,6 @@ package main
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
@@ -13,35 +12,34 @@ import (
 // operator copies, not something they compose.
 const userFlagHelp = "Account id that owns the journal records this command reads or writes (see `flip accounts list`)"
 
+// characterFlagHelp is the shared --character description. An Account with
+// one Character needs no flag; with several, the refusal lists their ids.
+const characterFlagHelp = "App identifier of the Character whose Portfolio this command reads; required when the Account has several Characters"
+
 func addUserFlag(cmd *cobra.Command, target *string) {
 	cmd.Flags().StringVar(target, "user", "", userFlagHelp)
 }
 
-// resolveOwner turns this command's `--user` value into an open journal and
-// the repository scoped to that Account, or fails before any personal work
-// begins.
-//
-// It is journal.OpenForUser against the configured journal path, named here
-// because "resolve the owner" is a step of every personal command in this
-// binary and reads better at those call sites than the path plumbing does.
-// See OpenForUser for why omitted, malformed and nonexistent are three
-// separate messages, and why none of them picks an owner.
-//
-// The caller owns the returned journal and must Close it.
-func resolveOwner(cfg *config.Config, raw string) (*journal.Journal, *journal.UserJournal, error) {
-	return journal.OpenForUser(cfg.JournalPath, "--user", raw, journal.WithOperatorConfig(cfg))
+// addPortfolioFlags adds --user and --character, the pair every command that
+// reads one Character's Portfolio takes.
+func addPortfolioFlags(cmd *cobra.Command, user, character *string) {
+	addUserFlag(cmd, user)
+	cmd.Flags().StringVar(character, "character", "", characterFlagHelp)
 }
 
-// resolveOwnerID is resolveOwner for the callers that hand an account id to
-// a function which opens the journal itself (grade, fill calibration, the
-// experiment harness). It performs the same three checks and then closes
-// its handle, so validation still happens at the command edge rather than
-// somewhere inside the analysis.
-func resolveOwnerID(cfg *config.Config, raw string) (auth.UserID, error) {
-	j, u, err := resolveOwner(cfg, raw)
+// resolvePortfolioOwner turns this command's --user and --character values
+// into the Portfolio they name, for the callers that hand it to a function
+// which opens the journal itself (grade, fill calibration). It performs every
+// check journal.OpenPortfolio does and then closes its handle, so validation
+// still happens at the command edge rather than somewhere inside the
+// analysis. See journal.OpenForUser and UserJournal.SelectCharacter for why
+// none of the refusals picks an Account or a Character.
+func resolvePortfolioOwner(cfg *config.Config, rawUser, rawCharacter string) (journal.PortfolioOwner, error) {
+	j, pf, err := journal.OpenPortfolio(cfg.JournalPath, "--user", rawUser, "--character", rawCharacter,
+		journal.WithOperatorConfig(cfg))
 	if err != nil {
-		return "", err
+		return journal.PortfolioOwner{}, err
 	}
 	defer j.Close()
-	return u.UserID(), nil
+	return pf.Owner(), nil
 }

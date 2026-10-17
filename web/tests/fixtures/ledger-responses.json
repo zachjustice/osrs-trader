@@ -37,186 +37,199 @@
   },
   "offers": {
     "status": 200,
-    "body": [
-      {
-        "completed_at_ms": null,
-        "imported_at_ms": 1780000000123,
-        "is_buy": false,
-        "item_id": 561,
-        "item_name": "Nature rune",
-        "override": null,
-        "posted_at_ms": 1780000720001,
-        "price": 260,
-        "qty_filled": 2,
-        "qty_total": 5,
-        "slot": 3,
-        "spent": 510,
-        "state": "SELLING",
-        "uuid": "ledger-sell-open"
-      },
-      {
-        "completed_at_ms": 1780000500000,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 560,
-        "item_name": "Death rune",
-        "override": "not_flip",
-        "posted_at_ms": 1780000400000,
-        "price": 180,
-        "qty_filled": 0,
-        "qty_total": 100,
-        "slot": 7,
-        "spent": 0,
-        "state": "CANCELLED_BUY",
-        "uuid": "ledger-cancelled"
-      },
-      {
-        "completed_at_ms": 1780000360789,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 554,
-        "item_name": "Fire rune",
-        "override": null,
-        "posted_at_ms": 1780000000456,
-        "price": 100,
-        "qty_filled": 10,
-        "qty_total": 10,
-        "slot": 0,
-        "spent": 950,
-        "state": "BOUGHT",
-        "uuid": "ledger-buy"
-      },
-      {
-        "completed_at_ms": null,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 563,
-        "item_name": "Law <img src=x onerror=alert(188)> rune",
-        "override": null,
-        "posted_at_ms": null,
-        "price": 40,
-        "qty_filled": 3,
-        "qty_total": 3,
-        "slot": null,
-        "spent": null,
-        "state": "BOUGHT",
-        "uuid": "ledger-shared"
-      }
-    ]
+    "body": {
+      "character_id": "0f92769f-c372-5cfa-89c8-53f711fc3459",
+      "offers": [
+        {
+          "completed_at_ms": null,
+          "imported_at_ms": 1780000000123,
+          "is_buy": false,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "override": null,
+          "posted_at_ms": 1780000720001,
+          "price": 260,
+          "qty_filled": 2,
+          "qty_total": 5,
+          "slot": 3,
+          "spent": 510,
+          "state": "SELLING",
+          "uuid": "ledger-sell-open"
+        },
+        {
+          "completed_at_ms": 1780000500000,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 560,
+          "item_name": "Death rune",
+          "override": "not_flip",
+          "posted_at_ms": 1780000400000,
+          "price": 180,
+          "qty_filled": 0,
+          "qty_total": 100,
+          "slot": 7,
+          "spent": 0,
+          "state": "CANCELLED_BUY",
+          "uuid": "ledger-cancelled"
+        },
+        {
+          "completed_at_ms": 1780000360789,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "override": null,
+          "posted_at_ms": 1780000000456,
+          "price": 100,
+          "qty_filled": 10,
+          "qty_total": 10,
+          "slot": 0,
+          "spent": 950,
+          "state": "BOUGHT",
+          "uuid": "ledger-buy"
+        },
+        {
+          "completed_at_ms": null,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(188)> rune",
+          "override": null,
+          "posted_at_ms": null,
+          "price": 40,
+          "qty_filled": 3,
+          "qty_total": 3,
+          "slot": null,
+          "spent": null,
+          "state": "BOUGHT",
+          "uuid": "ledger-shared"
+        }
+      ]
+    }
   },
   "offers_after_set": {
     "status": 200,
-    "body": [
-      {
-        "completed_at_ms": null,
-        "imported_at_ms": 1780000000123,
-        "is_buy": false,
-        "item_id": 561,
-        "item_name": "Nature rune",
-        "override": null,
-        "posted_at_ms": 1780000720001,
-        "price": 260,
-        "qty_filled": 2,
-        "qty_total": 5,
-        "slot": 3,
-        "spent": 510,
-        "state": "SELLING",
-        "uuid": "ledger-sell-open"
-      },
-      {
-        "completed_at_ms": 1780000500000,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 560,
-        "item_name": "Death rune",
-        "override": "not_flip",
-        "posted_at_ms": 1780000400000,
-        "price": 180,
-        "qty_filled": 0,
-        "qty_total": 100,
-        "slot": 7,
-        "spent": 0,
-        "state": "CANCELLED_BUY",
-        "uuid": "ledger-cancelled"
-      },
-      {
-        "completed_at_ms": 1780000360789,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 554,
-        "item_name": "Fire rune",
-        "override": null,
-        "posted_at_ms": 1780000000456,
-        "price": 100,
-        "qty_filled": 10,
-        "qty_total": 10,
-        "slot": 0,
-        "spent": 950,
-        "state": "BOUGHT",
-        "uuid": "ledger-buy"
-      },
-      {
-        "completed_at_ms": null,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 563,
-        "item_name": "Law <img src=x onerror=alert(188)> rune",
-        "override": "force_flip",
-        "posted_at_ms": null,
-        "price": 40,
-        "qty_filled": 3,
-        "qty_total": 3,
-        "slot": null,
-        "spent": null,
-        "state": "BOUGHT",
-        "uuid": "ledger-shared"
-      }
-    ]
+    "body": {
+      "character_id": "0f92769f-c372-5cfa-89c8-53f711fc3459",
+      "offers": [
+        {
+          "completed_at_ms": null,
+          "imported_at_ms": 1780000000123,
+          "is_buy": false,
+          "item_id": 561,
+          "item_name": "Nature rune",
+          "override": null,
+          "posted_at_ms": 1780000720001,
+          "price": 260,
+          "qty_filled": 2,
+          "qty_total": 5,
+          "slot": 3,
+          "spent": 510,
+          "state": "SELLING",
+          "uuid": "ledger-sell-open"
+        },
+        {
+          "completed_at_ms": 1780000500000,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 560,
+          "item_name": "Death rune",
+          "override": "not_flip",
+          "posted_at_ms": 1780000400000,
+          "price": 180,
+          "qty_filled": 0,
+          "qty_total": 100,
+          "slot": 7,
+          "spent": 0,
+          "state": "CANCELLED_BUY",
+          "uuid": "ledger-cancelled"
+        },
+        {
+          "completed_at_ms": 1780000360789,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "override": null,
+          "posted_at_ms": 1780000000456,
+          "price": 100,
+          "qty_filled": 10,
+          "qty_total": 10,
+          "slot": 0,
+          "spent": 950,
+          "state": "BOUGHT",
+          "uuid": "ledger-buy"
+        },
+        {
+          "completed_at_ms": null,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 563,
+          "item_name": "Law <img src=x onerror=alert(188)> rune",
+          "override": "force_flip",
+          "posted_at_ms": null,
+          "price": 40,
+          "qty_filled": 3,
+          "qty_total": 3,
+          "slot": null,
+          "spent": null,
+          "state": "BOUGHT",
+          "uuid": "ledger-shared"
+        }
+      ]
+    }
   },
   "offers_empty": {
     "status": 200,
-    "body": []
+    "body": {
+      "character_id": "81bf007f-6ac0-56cb-81c0-f771ff1f7d14",
+      "offers": []
+    }
   },
   "offers_other": {
     "status": 200,
-    "body": [
-      {
-        "completed_at_ms": 1780000900000,
-        "imported_at_ms": 1780000000123,
-        "is_buy": false,
-        "item_id": 565,
-        "item_name": "Blood rune",
-        "override": null,
-        "posted_at_ms": null,
-        "price": 400,
-        "qty_filled": 7,
-        "qty_total": 7,
-        "slot": 1,
-        "spent": null,
-        "state": "SOLD",
-        "uuid": "ledger-foreign"
-      },
-      {
-        "completed_at_ms": null,
-        "imported_at_ms": 1780000000123,
-        "is_buy": true,
-        "item_id": 564,
-        "item_name": "Cosmic rune",
-        "override": "not_flip",
-        "posted_at_ms": null,
-        "price": 999,
-        "qty_filled": 1,
-        "qty_total": 1,
-        "slot": null,
-        "spent": null,
-        "state": "BOUGHT",
-        "uuid": "ledger-shared"
-      }
-    ]
+    "body": {
+      "character_id": "252d0ed8-8ae8-5f42-915c-be52e6f937f4",
+      "offers": [
+        {
+          "completed_at_ms": 1780000900000,
+          "imported_at_ms": 1780000000123,
+          "is_buy": false,
+          "item_id": 565,
+          "item_name": "Blood rune",
+          "override": null,
+          "posted_at_ms": null,
+          "price": 400,
+          "qty_filled": 7,
+          "qty_total": 7,
+          "slot": 1,
+          "spent": null,
+          "state": "SOLD",
+          "uuid": "ledger-foreign"
+        },
+        {
+          "completed_at_ms": null,
+          "imported_at_ms": 1780000000123,
+          "is_buy": true,
+          "item_id": 564,
+          "item_name": "Cosmic rune",
+          "override": "not_flip",
+          "posted_at_ms": null,
+          "price": 999,
+          "qty_filled": 1,
+          "qty_total": 1,
+          "slot": null,
+          "spent": null,
+          "state": "BOUGHT",
+          "uuid": "ledger-shared"
+        }
+      ]
+    }
   },
   "override_cleared": {
     "status": 200,
     "body": {
+      "character_id": "0f92769f-c372-5cfa-89c8-53f711fc3459",
       "override": null,
       "uuid": "ledger-shared"
     }
@@ -231,6 +244,7 @@
   "override_set": {
     "status": 200,
     "body": {
+      "character_id": "0f92769f-c372-5cfa-89c8-53f711fc3459",
       "override": "force_flip",
       "uuid": "ledger-shared"
     }

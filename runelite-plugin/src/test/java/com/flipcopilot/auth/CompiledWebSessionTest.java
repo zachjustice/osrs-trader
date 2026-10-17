@@ -43,6 +43,7 @@ public class CompiledWebSessionTest
 	private String origin;
 	private OkHttpClient http;
 	private Path hintFile;
+	private String characterId;
 
 	@Test
 	public void persistentSessionSurvivesRestartLostResponseAndLogout() throws Exception
@@ -50,6 +51,7 @@ public class CompiledWebSessionTest
 		assumeTrue("run by the compiled-server e2e test", System.getenv("FLIP_COMPILED_SESSION_DIR") != null);
 		exchange = Paths.get(System.getenv("FLIP_COMPILED_SESSION_DIR"));
 		origin = required("FLIP_COMPILED_SESSION_ORIGIN");
+		characterId = required("FLIP_COMPILED_SESSION_CHARACTER_ID");
 		http = loopbackClient();
 		hintFile = exchange.resolve("runelite.properties");
 		ServerOrigin target = ServerOrigin.parse(origin);
@@ -176,10 +178,10 @@ public class CompiledWebSessionTest
 	{
 		SessionAuthorization authorization = h.session.authorization();
 		assertNotNull(authorization);
-		Request request = new Request.Builder().url(origin + "/api/flips").get().build();
+		Request request = new Request.Builder().url(origin + "/api/characters/" + characterId + "/flips").get().build();
 		try (Response response = http.newCall(authorization.sign(request)).execute())
 		{
-			assertEquals("personal GET /api/flips", 200, response.code());
+			assertEquals("personal GET /api/characters/{character_id}/flips", 200, response.code());
 			assertFalse(response.body().string().isEmpty());
 		}
 	}

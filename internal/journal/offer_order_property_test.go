@@ -188,7 +188,7 @@ func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, orde
 		if b.device == "b" {
 			w = f.b
 		}
-		res, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), w, b.parents, b.observations, 5_000)
+		res, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), w, b.parents, b.observations, 5_000)
 		if err != nil {
 			t.Fatalf("order %v batch %s: %v", order, b.name, err)
 		}
@@ -200,7 +200,7 @@ func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, orde
 	}
 
 	out := orderOutcome{Offers: map[string]Offer{}, Unresolved: map[string]string{}}
-	counted, err := f.u.Portfolio().Offers().AllOffers()
+	counted, err := portfolioOf(t, f.u).Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func deliverInOrder(t *testing.T, f *mergeFixture, batches []deliveryBatch, orde
 		t.Fatalf("order %v: %s = %s/%q, want the duplicate of %s", order, dupX, p, dup, countedX)
 	}
 
-	slots, err := f.u.Portfolio().Offers().SlotOccupants()
+	slots, err := portfolioOf(t, f.u).Offers().SlotOccupants()
 	if err != nil {
 		t.Fatal(err)
 	}

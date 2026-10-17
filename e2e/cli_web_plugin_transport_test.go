@@ -23,7 +23,7 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	env := map[string]string{"FLIP_NOW": clock.EnvValue()}
 	addr := harness.FreeLoopbackAddr(t)
@@ -38,7 +38,8 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	cmd.Dir = filepath.Join(root, "runelite-plugin")
 	cmd.Env = append(os.Environ(),
 		"FLIP_COMPILED_SESSION_DIR="+exchange,
-		"FLIP_COMPILED_SESSION_ORIGIN="+proc.BaseURL)
+		"FLIP_COMPILED_SESSION_ORIGIN="+proc.BaseURL,
+		"FLIP_COMPILED_SESSION_CHARACTER_ID="+harness.CharacterOf(previewOwnerA))
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {

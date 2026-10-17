@@ -203,12 +203,13 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 		otherSide = `c.origin IN ('posted', 'imported')`
 	}
 	rows, err := conn.QueryContext(ctx, `SELECT c.uuid FROM ge_offers c
-		WHERE c.user_id = ? AND c.uuid <> ? AND c.slot = ?
+		WHERE c.user_id = ? AND c.character_id = ? AND c.uuid <> ? AND c.slot = ?
 		  AND c.item_id = ? AND c.is_buy = ? AND c.price = ? AND c.qty_total = ?
 		  AND c.pairing = 'none' AND `+otherSide+`
-		  AND NOT EXISTS (SELECT 1 FROM ge_offers t WHERE t.user_id = c.user_id AND t.duplicate_of = c.uuid)
+		  AND NOT EXISTS (SELECT 1 FROM ge_offers t
+		      WHERE t.user_id = c.user_id AND t.character_id = c.character_id AND t.duplicate_of = c.uuid)
 		ORDER BY c.uuid`,
-		s.owner, in.UUID, *in.Slot, in.ItemID, boolToInt(in.IsBuy), in.Price, in.QtyTotal)
+		s.owner, s.character, in.UUID, *in.Slot, in.ItemID, boolToInt(in.IsBuy), in.Price, in.QtyTotal)
 	if err != nil {
 		return fmt.Errorf("offers: pairing candidates uuid=%s: %w", in.UUID, err)
 	}
@@ -250,7 +251,7 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 	case 1:
 		counted := matches[0]
 		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET pairing = 'paired', duplicate_of = ?
-			WHERE user_id = ? AND uuid = ?`, counted.UUID, s.owner, in.UUID); err != nil {
+			WHERE user_id = ? AND character_id = ? AND uuid = ?`, counted.UUID, s.owner, s.character, in.UUID); err != nil {
 			return fmt.Errorf("offers: pair uuid=%s with %s: %w", in.UUID, counted.UUID, err)
 		}
 		// pairable already proved this merge consistent.
@@ -261,7 +262,7 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 		}
 	default:
 		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET pairing = 'ambiguous'
-			WHERE user_id = ? AND uuid = ?`, s.owner, in.UUID); err != nil {
+			WHERE user_id = ? AND character_id = ? AND uuid = ?`, s.owner, s.character, in.UUID); err != nil {
 			return fmt.Errorf("offers: mark uuid=%s ambiguous: %w", in.UUID, err)
 		}
 	}
@@ -333,8 +334,8 @@ func (s *Offers) firstObservedProgress(ctx context.Context, conn *sql.Conn, adop
 		first.State, first.QtyFilled = adopted.FirstProgress.State, adopted.FirstProgress.QtyFilled
 	}
 	rows, err := conn.QueryContext(ctx, `SELECT qty_filled, state FROM ge_offer_observations
-		WHERE user_id = ? AND offer_uuid = ? AND unresolved_reason IS NULL AND kind <> 'departed'`,
-		s.owner, adopted.UUID)
+		WHERE user_id = ? AND character_id = ? AND offer_uuid = ? AND unresolved_reason IS NULL AND kind <> 'departed'`,
+		s.owner, s.character, adopted.UUID)
 	if err != nil {
 		return OfferRecord{}, fmt.Errorf("offers: first progress uuid=%s: %w", adopted.UUID, err)
 	}
@@ -360,11 +361,11 @@ func (s *Offers) firstObservedProgress(ctx context.Context, conn *sql.Conn, adop
 func (s *Offers) posterReportedDeparture(ctx context.Context, conn *sql.Conn, uuid string) (bool, error) {
 	var one int
 	err := conn.QueryRowContext(ctx, `SELECT 1 FROM ge_offer_observations d
-		WHERE d.user_id = ? AND d.offer_uuid = ? AND d.kind = 'departed' AND d.unresolved_reason IS NULL
+		WHERE d.user_id = ? AND d.character_id = ? AND d.offer_uuid = ? AND d.kind = 'departed' AND d.unresolved_reason IS NULL
 		  AND d.device_id IN (SELECT p.device_id FROM ge_offer_observations p
-		      WHERE p.user_id = d.user_id AND p.offer_uuid = d.offer_uuid
+		      WHERE p.user_id = d.user_id AND p.character_id = d.character_id AND p.offer_uuid = d.offer_uuid
 		        AND p.kind = 'posted' AND p.unresolved_reason IS NULL AND p.device_id IS NOT NULL)
-		LIMIT 1`, s.owner, uuid).Scan(&one)
+		LIMIT 1`, s.owner, s.character, uuid).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -431,7 +432,7 @@ func (s *Offers) recordDeparture(ctx context.Context, conn *sql.Conn, cur parent
 	}
 	for _, uuid := range uuids {
 		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET departed = 1
-			WHERE user_id = ? AND uuid = ? AND departed = 0`, s.owner, uuid); err != nil {
+			WHERE user_id = ? AND character_id = ? AND uuid = ? AND departed = 0`, s.owner, s.character, uuid); err != nil {
 			return fmt.Errorf("offers: record departure offer_uuid=%s: %w", uuid, err)
 		}
 	}

@@ -28,7 +28,7 @@ func TestRunsAndSuggestionsAreAccountScoped(t *testing.T) {
 	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"), mkSuggestion(561, "Nature rune"))
 
-	aliceRuns, err := alice.Portfolio().AllRecommendations()
+	aliceRuns, err := portfolioOf(t, alice).AllRecommendations()
 	if err != nil {
 		t.Fatalf("alice AllRecommendations: %v", err)
 	}
@@ -36,20 +36,20 @@ func TestRunsAndSuggestionsAreAccountScoped(t *testing.T) {
 		t.Fatalf("alice sees %+v, want only her own run %d", aliceRuns, aliceRun)
 	}
 
-	if run, err := alice.Portfolio().GetRecommendation(bobRun); err != nil {
+	if run, err := portfolioOf(t, alice).GetRecommendation(bobRun); err != nil {
 		t.Fatalf("alice GetRecommendation(bob's run): %v", err)
 	} else if run != nil {
 		t.Errorf("alice read bob's run: %+v", run)
 	}
 
-	aliceSugs, err := alice.Portfolio().LoadSuggestions(nil, nil)
+	aliceSugs, err := portfolioOf(t, alice).LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("alice LoadSuggestions: %v", err)
 	}
 	if len(aliceSugs) != 1 {
 		t.Errorf("alice sees %d suggestions, want 1", len(aliceSugs))
 	}
-	bobSugs, err := bob.Portfolio().LoadSuggestions(nil, nil)
+	bobSugs, err := portfolioOf(t, bob).LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("bob LoadSuggestions: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestRequestKeysAreIndependentAcrossAccounts(t *testing.T) {
 	mustRecordRecommendation(t, alice, rec)
 	mustRecordRecommendation(t, bob, rec)
 
-	if _, err := alice.Portfolio().RecordRecommendation(rec, nil); err == nil {
+	if _, err := portfolioOf(t, alice).RecordRecommendation(rec, nil); err == nil {
 		t.Fatal("expected a repeated request key within one account to be refused")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
 		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
@@ -112,46 +112,46 @@ func TestCrossOwnerForeignKeysRejectRawSQL(t *testing.T) {
 		args  []any
 	}{
 		"suggestion under another account's run": {
-			`INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
+			`INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			                          net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-			 VALUES ('bob', ?, 554, 'Fire rune', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
+			 VALUES ('bob', 'bob-main', ?, 554, 'Fire rune', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
 			[]any{aliceRun},
 		},
 		"decision under another account's run": {
-			`INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
-			 VALUES ('bob', 1, ?, 554, 'accept', 100, 110, 10, 8, 'd-1')`,
+			`INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+			 VALUES ('bob', 'bob-main', 1, ?, 554, 'accept', 100, 110, 10, 8, 'd-1')`,
 			[]any{aliceRun},
 		},
 		"decision linked to another account's offer": {
-			`INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
-			 VALUES ('alice', 1, ?, 554, 'accept', 100, 110, 10, 8, 'offer-b', 'd-2')`,
+			`INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+			 VALUES ('alice', 'alice-main', 1, ?, 554, 'accept', 100, 110, 10, 8, 'offer-b', 'd-2')`,
 			[]any{aliceRun},
 		},
 		"observation under another account's offer": {
-			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
+			`INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms,
 			                                    qty_filled, state, kind, received_at_ms)
-			 VALUES ('bob', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
+			 VALUES ('bob', 'bob-main', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
 			nil,
 		},
 		"override on another account's offer": {
-			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-			 VALUES ('bob', 'offer-a', 'not_flip', 1)`,
+			`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms)
+			 VALUES ('bob', 'bob-main', 'offer-a', 'not_flip', 1)`,
 			nil,
 		},
 		"notified fill on another account's offer": {
-			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms) VALUES ('bob', 'offer-a', 1)`,
+			`INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES ('bob', 'bob-main', 'offer-a', 1)`,
 			nil,
 		},
 		"offer attributed to another account's device": {
-			`INSERT INTO ge_offers (user_id, uuid, device_id, item_id, item_name, is_buy, price,
+			`INSERT INTO ge_offers (user_id, character_id, uuid, device_id, item_id, item_name, is_buy, price,
 			                        qty_filled, qty_total, state, imported_at_ms)
-			 VALUES ('bob', 'offer-c', 'device-a', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
+			 VALUES ('bob', 'bob-main', 'offer-c', 'device-a', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
 			nil,
 		},
 		"offer paired as another account's duplicate": {
-			`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			                        qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
-			 VALUES ('bob', 'offer-d', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', 'offer-a')`,
+			 VALUES ('bob', 'bob-main', 'offer-d', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', 'offer-a')`,
 			nil,
 		},
 	}
@@ -181,21 +181,21 @@ func TestSameClientIdentifiersMayBeReusedAcrossAccounts(t *testing.T) {
 
 	for _, owner := range []string{"alice", "bob"} {
 		if _, err := j.db.Exec(
-			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
+			`INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms,
 			                                    qty_filled, state, kind, received_at_ms)
-			 VALUES (?, 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
+			 VALUES (?, ?1 || '-main', 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
 			owner,
 		); err != nil {
 			t.Fatalf("insert observation for %s: %v", owner, err)
 		}
 		if _, err := j.db.Exec(
-			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms) VALUES (?, 'shared-uuid', 'not_flip', 1)`,
+			`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms) VALUES (?, ?1 || '-main', 'shared-uuid', 'not_flip', 1)`,
 			owner,
 		); err != nil {
 			t.Fatalf("insert override for %s: %v", owner, err)
 		}
 		if _, err := j.db.Exec(
-			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (?, 'shared-uuid', 1)`,
+			`INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES (?, ?1 || '-main', 'shared-uuid', 1)`,
 			owner,
 		); err != nil {
 			t.Fatalf("insert notified fill for %s: %v", owner, err)
@@ -223,9 +223,9 @@ func TestSameEventAndSequenceMayBeReusedAcrossAccountsWithDevices(t *testing.T) 
 
 	for owner, deviceID := range map[string]string{"alice": "alice-device", "bob": "bob-device"} {
 		if _, err := j.db.Exec(
-			`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq,
+			`INSERT INTO ge_offer_observations (user_id, character_id, event_id, device_id, offer_uuid, offer_seq,
 			                                    observed_at_ms, qty_filled, state, kind, received_at_ms)
-			 VALUES (?, 'shared-event', ?, 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
+			 VALUES (?, ?1 || '-main', 'shared-event', ?, 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
 			owner, deviceID,
 		); err != nil {
 			t.Fatalf("insert device-scoped observation for %s: %v", owner, err)
@@ -243,7 +243,7 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	seedOffer(t, j, "alice", "offer-a")
 	if _, err := j.db.Exec(
-		`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms) VALUES ('alice', 'offer-a', 'not_flip', 1)`,
+		`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms) VALUES ('alice', 'alice-main', 'offer-a', 'not_flip', 1)`,
 	); err != nil {
 		t.Fatalf("seed override: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 			t.Errorf("%s kept %d rows after its owner was deleted", table, n)
 		}
 	}
-	bobRuns, err := bob.Portfolio().AllRecommendations()
+	bobRuns, err := portfolioOf(t, bob).AllRecommendations()
 	if err != nil {
 		t.Fatalf("bob AllRecommendations: %v", err)
 	}
@@ -287,20 +287,20 @@ func TestDeletingAnOfferTakesOnlyItsOwnersDependentRows(t *testing.T) {
 	for _, owner := range []string{"alice", "bob"} {
 		seedOffer(t, j, owner, "shared-uuid")
 		if _, err := j.db.Exec(
-			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
+			`INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms,
 			                                    qty_filled, state, kind, received_at_ms)
-			 VALUES (?, 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`, owner,
+			 VALUES (?, ?1 || '-main', 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`, owner,
 		); err != nil {
 			t.Fatalf("seed observation for %s: %v", owner, err)
 		}
 		if _, err := j.db.Exec(
-			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-			 VALUES (?, 'shared-uuid', 'not_flip', 1)`, owner,
+			`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms)
+			 VALUES (?, ?1 || '-main', 'shared-uuid', 'not_flip', 1)`, owner,
 		); err != nil {
 			t.Fatalf("seed override for %s: %v", owner, err)
 		}
 		if _, err := j.db.Exec(
-			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (?, 'shared-uuid', 1)`, owner,
+			`INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES (?, ?1 || '-main', 'shared-uuid', 1)`, owner,
 		); err != nil {
 			t.Fatalf("seed notified fill for %s: %v", owner, err)
 		}
@@ -358,6 +358,7 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	"recommendations": {
 		{"recommendation_id", "INTEGER", 0, 1},
 		{"user_id", "TEXT", 1, 0},
+		{"character_id", "TEXT", 1, 0},
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"score_generated_at_ms", "INTEGER", 0, 0},
 		{"source", "TEXT", 1, 0},
@@ -371,8 +372,9 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	},
 	"suggestions": {
 		{"user_id", "TEXT", 1, 1},
-		{"recommendation_id", "INTEGER", 1, 2},
-		{"item_id", "INTEGER", 1, 3},
+		{"character_id", "TEXT", 1, 2},
+		{"recommendation_id", "INTEGER", 1, 3},
+		{"item_id", "INTEGER", 1, 4},
 		{"name", "TEXT", 1, 0},
 		{"buy_price", "INTEGER", 1, 0},
 		{"sell_price", "INTEGER", 1, 0},
@@ -394,6 +396,7 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	"decisions": {
 		{"row_id", "INTEGER", 0, 1},
 		{"user_id", "TEXT", 1, 0},
+		{"character_id", "TEXT", 1, 0},
 		{"device_id", "TEXT", 0, 0},
 		{"decided_at_ms", "INTEGER", 1, 0},
 		{"recommendation_id", "INTEGER", 1, 0},
@@ -408,7 +411,8 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	},
 	"ge_offers": {
 		{"user_id", "TEXT", 1, 1},
-		{"uuid", "TEXT", 1, 2},
+		{"character_id", "TEXT", 1, 2},
+		{"uuid", "TEXT", 1, 3},
 		{"device_id", "TEXT", 0, 0},
 		{"item_id", "INTEGER", 1, 0},
 		{"item_name", "TEXT", 1, 0},
@@ -431,7 +435,8 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	},
 	"ge_offer_observations": {
 		{"user_id", "TEXT", 1, 1},
-		{"event_id", "TEXT", 1, 2},
+		{"character_id", "TEXT", 1, 2},
+		{"event_id", "TEXT", 1, 3},
 		{"device_id", "TEXT", 0, 0},
 		{"offer_uuid", "TEXT", 1, 0},
 		{"offer_seq", "INTEGER", 1, 0},
@@ -446,13 +451,15 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	},
 	"flip_overrides": {
 		{"user_id", "TEXT", 1, 1},
-		{"uuid", "TEXT", 1, 2},
+		{"character_id", "TEXT", 1, 2},
+		{"uuid", "TEXT", 1, 3},
 		{"override", "TEXT", 1, 0},
 		{"updated_at_ms", "INTEGER", 1, 0},
 	},
 	"notified_fills": {
 		{"user_id", "TEXT", 1, 1},
-		{"uuid", "TEXT", 1, 2},
+		{"character_id", "TEXT", 1, 2},
+		{"uuid", "TEXT", 1, 3},
 		{"notified_at_ms", "INTEGER", 1, 0},
 	},
 	"plugin_devices": {
@@ -508,14 +515,19 @@ var expectedOwnedColumns = map[string][]columnSpec{
 // that fact back out of the same literal it is checking would prove nothing.
 var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 	"recommendations": {
+		{"characters", "character_id", "character_id", "NO ACTION"},
+		{"characters", "user_id", "user_id", "NO ACTION"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"suggestions": {
+		{"recommendations", "character_id", "character_id", "CASCADE"},
 		{"recommendations", "user_id", "user_id", "CASCADE"},
 		{"recommendations", "recommendation_id", "recommendation_id", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"decisions": {
+		{"ge_offers", "character_id", "character_id", "NO ACTION"},
+		{"recommendations", "character_id", "character_id", "CASCADE"},
 		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
 		{"ge_offers", "user_id", "user_id", "NO ACTION"},
@@ -525,6 +537,9 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"ge_offers": {
+		{"ge_offers", "character_id", "character_id", "NO ACTION"},
+		{"characters", "character_id", "character_id", "NO ACTION"},
+		{"characters", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
 		{"ge_offers", "user_id", "user_id", "NO ACTION"},
@@ -532,6 +547,7 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"ge_offer_observations": {
+		{"ge_offers", "character_id", "character_id", "CASCADE"},
 		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
 		{"ge_offers", "user_id", "user_id", "CASCADE"},
@@ -539,11 +555,13 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"flip_overrides": {
+		{"ge_offers", "character_id", "character_id", "CASCADE"},
 		{"ge_offers", "user_id", "user_id", "CASCADE"},
 		{"ge_offers", "uuid", "uuid", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"notified_fills": {
+		{"ge_offers", "character_id", "character_id", "CASCADE"},
 		{"ge_offers", "user_id", "user_id", "CASCADE"},
 		{"ge_offers", "uuid", "uuid", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
@@ -569,18 +587,18 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 }
 
 var expectedOwnedIndexes = map[string][]string{
-	"recommendations_user_time":             {"user_id", "created_at_ms", "recommendation_id"},
-	"recommendations_user_request":          {"user_id", "request_key"},
-	"decisions_user_decision":               {"user_id", "decision_id"},
-	"decisions_user_recommendation":         {"user_id", "recommendation_id"},
-	"offers_user_item":                      {"user_id", "item_id", "completed_at_ms"},
-	"observations_user_offer_time":          {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
-	"observations_user_device_offer_seq":    {"user_id", "device_id", "offer_uuid", "offer_seq"},
-	"observations_user_offer_seq_no_device": {"user_id", "offer_uuid", "offer_seq"},
-	"plugin_sessions_user_device":           {"user_id", "device_id"},
-	"plugin_access_tokens_expiry":           {"expires_at_ms"},
-	"plugin_authorizations_expiry":          {"request_expires_at_ms"},
-	"plugin_authorizations_user_status":     {"user_id", "status"},
+	"recommendations_character_time":             {"user_id", "character_id", "created_at_ms", "recommendation_id"},
+	"recommendations_character_request":          {"user_id", "character_id", "request_key"},
+	"decisions_character_decision":               {"user_id", "character_id", "decision_id"},
+	"decisions_character_recommendation":         {"user_id", "character_id", "recommendation_id"},
+	"offers_character_item":                      {"user_id", "character_id", "item_id", "completed_at_ms"},
+	"observations_character_offer_time":          {"user_id", "character_id", "offer_uuid", "observed_at_ms", "offer_seq"},
+	"observations_character_device_offer_seq":    {"user_id", "character_id", "device_id", "offer_uuid", "offer_seq"},
+	"observations_character_offer_seq_no_device": {"user_id", "character_id", "offer_uuid", "offer_seq"},
+	"plugin_sessions_user_device":                {"user_id", "device_id"},
+	"plugin_access_tokens_expiry":                {"expires_at_ms"},
+	"plugin_authorizations_expiry":               {"request_expires_at_ms"},
+	"plugin_authorizations_user_status":          {"user_id", "status"},
 }
 
 func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
@@ -630,7 +648,7 @@ func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !slices.Equal(names, []string{"recommendations_user_request", "recommendations_user_time"}) {
+	if !slices.Equal(names, []string{"recommendations_character_request", "recommendations_character_time"}) {
 		t.Errorf("explicit recommendations indexes = %v, want only the justified user/time and user/request ones", names)
 	}
 }
@@ -709,77 +727,77 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 	seedOffer(t, j, "alice", "offer-a")
 
 	cases := map[string]string{
-		"run source outside the enum": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES ('alice', 1, 'scheduler', 'sha', 1, '{}')`,
-		"run config that is not JSON": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES ('alice', 1, 'cli', 'sha', 1, 'not json')`,
-		"run response that is not JSON": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json, response_json)
-			VALUES ('alice', 1, 'cli', 'sha', 1, '{}', 'not json')`,
-		"negative run time": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES ('alice', -1, 'cli', 'sha', 1, '{}')`,
-		"run id past the JSON safe range": `INSERT INTO recommendations (recommendation_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES (9007199254740992, 'alice', 1, 'cli', 'sha', 1, '{}')`,
-		"probability above one": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
+		"run source outside the enum": `INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES ('alice', 'alice-main', 1, 'scheduler', 'sha', 1, '{}')`,
+		"run config that is not JSON": `INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES ('alice', 'alice-main', 1, 'cli', 'sha', 1, 'not json')`,
+		"run response that is not JSON": `INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json, response_json)
+			VALUES ('alice', 'alice-main', 1, 'cli', 'sha', 1, '{}', 'not json')`,
+		"negative run time": `INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES ('alice', 'alice-main', -1, 'cli', 'sha', 1, '{}')`,
+		"run id past the JSON safe range": `INSERT INTO recommendations (recommendation_id, user_id, character_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES (9007199254740992, 'alice', 'alice-main', 1, 'cli', 'sha', 1, '{}')`,
+		"probability above one": `INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-			VALUES ('alice', ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 1.5, 0.9, 0.1, 4)`,
-		"negative price": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
+			VALUES ('alice', 'alice-main', ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 1.5, 0.9, 0.1, 4)`,
+		"negative price": `INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-			VALUES ('alice', ` + fmt.Sprint(runID) + `, 2, 'X', -1, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
-		"decision action outside the enum": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
-			VALUES ('alice', 1, ` + fmt.Sprint(runID) + `, 1, 'maybe', 100, 110, 10, 8, 'd-1')`,
-		"is_buy outside the boolean domain": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', ` + fmt.Sprint(runID) + `, 2, 'X', -1, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
+		"decision action outside the enum": `INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+			VALUES ('alice', 'alice-main', 1, ` + fmt.Sprint(runID) + `, 1, 'maybe', 100, 110, 10, 8, 'd-1')`,
+		"is_buy outside the boolean domain": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms)
-			VALUES ('alice', 'offer-bad', 554, 'Fire rune', 2, 100, 0, 10, 'BUYING', 1)`,
-		"observation kind outside the enum": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'offer-bad', 554, 'Fire rune', 2, 100, 0, 10, 'BUYING', 1)`,
+		"observation kind outside the enum": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES ('alice', 'ev-bad', 'offer-a', 0, 1, 0, 'BUYING', 'guessed', 1)`,
-		"negative observation sequence": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'ev-bad', 'offer-a', 0, 1, 0, 'BUYING', 'guessed', 1)`,
+		"negative observation sequence": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES ('alice', 'ev-bad2', 'offer-a', -1, 1, 0, 'BUYING', 'posted', 1)`,
-		"override outside the enum": `INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-			VALUES ('alice', 'offer-a', 'maybe_flip', 1)`,
-		"empty decision id": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
-			VALUES ('alice', 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, '')`,
-		"offer origin outside the enum": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'ev-bad2', 'offer-a', -1, 1, 0, 'BUYING', 'posted', 1)`,
+		"override outside the enum": `INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms)
+			VALUES ('alice', 'alice-main', 'offer-a', 'maybe_flip', 1)`,
+		"empty decision id": `INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+			VALUES ('alice', 'alice-main', 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, '')`,
+		"offer origin outside the enum": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, origin)
-			VALUES ('alice', 'offer-bad-origin', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
-		"offer departed outside the boolean domain": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-bad-origin', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
+		"offer departed outside the boolean domain": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, departed)
-			VALUES ('alice', 'offer-bad-departed', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 2)`,
-		"offer pairing outside the enum": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-bad-departed', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 2)`,
+		"offer pairing outside the enum": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, pairing)
-			VALUES ('alice', 'offer-bad-pairing', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
-		"paired offer with no duplicate_of": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-bad-pairing', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
+		"paired offer with no duplicate_of": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, pairing)
-			VALUES ('alice', 'offer-paired-no-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired')`,
-		"unpaired offer with a duplicate_of": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-paired-no-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired')`,
+		"unpaired offer with a duplicate_of": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
-			VALUES ('alice', 'offer-unpaired-with-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'none', 'offer-a')`,
-		"adopted offer with no establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-unpaired-with-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'none', 'offer-a')`,
+		"adopted offer with no establishing progress": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, origin)
-			VALUES ('alice', 'offer-adopted-no-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted')`,
-		"posted offer with an establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-adopted-no-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted')`,
+		"posted offer with an establishing progress": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, origin, first_state, first_qty_filled)
-			VALUES ('alice', 'offer-posted-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'posted', 'BUYING', 0)`,
-		"adopted offer with half an establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES ('alice', 'alice-main', 'offer-posted-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'posted', 'BUYING', 0)`,
+		"adopted offer with half an establishing progress": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, origin, first_state)
-			VALUES ('alice', 'offer-adopted-half', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted', 'BUYING')`,
-		"observation unresolved_reason outside the enum": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'offer-adopted-half', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted', 'BUYING')`,
+		"observation unresolved_reason outside the enum": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason)
-			VALUES ('alice', 'ev-bad-reason', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'guessed')`,
-		"observation submitted_parent without an unresolved_reason": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'ev-bad-reason', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'guessed')`,
+		"observation submitted_parent without an unresolved_reason": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, submitted_parent)
-			VALUES ('alice', 'ev-bad-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, '{}')`,
-		"observation submitted_parent that is not JSON": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'ev-bad-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, '{}')`,
+		"observation submitted_parent that is not JSON": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
-			VALUES ('alice', 'ev-bad-parent-json', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch', 'not json')`,
-		"observation submitted_parent over 4096 bytes": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES ('alice', 'alice-main', 'ev-bad-parent-json', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch', 'not json')`,
+		"observation submitted_parent over 4096 bytes": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
-			VALUES ('alice', 'ev-big-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch',
+			VALUES ('alice', 'alice-main', 'ev-big-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch',
 			        '"' || hex(zeroblob(2048)) || '"')`,
-		"observation null qty_filled on a non-departed kind": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+		"observation null qty_filled on a non-departed kind": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES ('alice', 'ev-null-qty', 'offer-a', 0, 1, NULL, 'BUYING', 'fill_change', 1)`,
+			VALUES ('alice', 'alice-main', 'ev-null-qty', 'offer-a', 0, 1, NULL, 'BUYING', 'fill_change', 1)`,
 	}
 	for name, statement := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -802,9 +820,9 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 	seedOffer(t, j, "alice", "offer-a")
 	seedOffer(t, j, "alice", "offer-b")
 	seedOffer(t, j, "alice", "offer-c")
-	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 		qty_filled, qty_total, state, imported_at_ms, origin, first_state, first_qty_filled)
-		VALUES ('alice', 'offer-d', 554, 'Fire rune', 1, 100, 5, 10, 'BUYING', 1, 'adopted', 'BUYING', 2)`); err != nil {
+		VALUES ('alice', 'alice-main', 'offer-d', 554, 'Fire rune', 1, 100, 5, 10, 'BUYING', 1, 'adopted', 'BUYING', 2)`); err != nil {
 		t.Fatalf("seed adopted offer: %v", err)
 	}
 
@@ -823,10 +841,10 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 			t.Fatalf("%s: expected the forward move to succeed, got: %v", step.name, err)
 		}
 	}
-	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 		observed_at_ms, qty_filled, state, kind, received_at_ms)
-		VALUES ('alice', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1),
-		       ('alice', 'ev-2', 'offer-c', 0, 1, 0, 'BUYING', 'posted', 1)`); err != nil {
+		VALUES ('alice', 'alice-main', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1),
+		       ('alice', 'alice-main', 'ev-2', 'offer-c', 0, 1, 0, 'BUYING', 'posted', 1)`); err != nil {
 		t.Fatalf("seed observations: %v", err)
 	}
 
@@ -890,22 +908,22 @@ func TestEveryPersonalTableRequiresAnOwner(t *testing.T) {
 	seedOffer(t, j, "alice", "offer-a")
 
 	cases := map[string]string{
-		"recommendations": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES (NULL, 1, 'cli', 'sha', 1, '{}')`,
-		"suggestions": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
+		"recommendations": `INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES (NULL, 'nobody-main', 1, 'cli', 'sha', 1, '{}')`,
+		"suggestions": `INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-			VALUES (NULL, ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
-		"decisions": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
-			VALUES (NULL, 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, 'd-1')`,
-		"ge_offers": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			VALUES (NULL, 'nobody-main', ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
+		"decisions": `INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+			VALUES (NULL, 'nobody-main', 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, 'd-1')`,
+		"ge_offers": `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms)
-			VALUES (NULL, 'offer-x', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
-		"ge_offer_observations": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			VALUES (NULL, 'nobody-main', 'offer-x', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
+		"ge_offer_observations": `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms)
-			VALUES (NULL, 'ev-x', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
-		"flip_overrides": `INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-			VALUES (NULL, 'offer-a', 'not_flip', 1)`,
-		"notified_fills": `INSERT INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (NULL, 'offer-a', 1)`,
+			VALUES (NULL, 'nobody-main', 'ev-x', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
+		"flip_overrides": `INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms)
+			VALUES (NULL, 'nobody-main', 'offer-a', 'not_flip', 1)`,
+		"notified_fills": `INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES (NULL, 'nobody-main', 'offer-a', 1)`,
 		"plugin_devices": `INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d-x', NULL, 'RuneLite', 1)`,
 	}
 	for table, statement := range cases {
@@ -937,9 +955,9 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	defer tx.Rollback()
 
 	if _, err := j.db.Exec(
-		`INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
+		`INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 		                          net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-		 VALUES ('alice', 999999, 1, 'Orphan', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
+		 VALUES ('alice', 'alice-main', 999999, 1, 'Orphan', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
 	); err == nil {
 		t.Fatal("expected an orphan suggestion insert on a second pooled connection to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
@@ -965,9 +983,9 @@ func TestObservationUniquenessRules(t *testing.T) {
 
 	insert := func(eventID string, deviceID any, seq int64) error {
 		_, err := j.db.Exec(
-			`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq,
+			`INSERT INTO ge_offer_observations (user_id, character_id, event_id, device_id, offer_uuid, offer_seq,
 			                                    observed_at_ms, qty_filled, state, kind, received_at_ms)
-			 VALUES ('alice', ?, ?, 'offer-a', ?, 1, 0, 'BUYING', 'posted', 1)`,
+			 VALUES ('alice', 'alice-main', ?, ?, 'offer-a', ?, 1, 0, 'BUYING', 'posted', 1)`,
 			eventID, deviceID, seq,
 		)
 		return err

@@ -43,7 +43,7 @@ func e2eParentUploadBody(parents ...map[string]any) string {
 
 func postOffersAsPlugin(t *testing.T, proc *harness.WebProcess, token, body string) (int, string, http.Header) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodPost, "/api/offers"), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +62,15 @@ func mustUploadParents(t *testing.T, proc *harness.WebProcess, token string, par
 	if status != http.StatusOK {
 		t.Fatalf("upload = %d: %s", status, body)
 	}
-	var counts map[string]float64
-	if err := json.Unmarshal([]byte(body), &counts); err != nil || len(counts) != 2 {
-		t.Fatalf("upload body = %s (%v), want exactly {accepted, unresolved}", body, err)
+	var result struct {
+		CharacterID string  `json:"character_id"`
+		Accepted    float64 `json:"accepted"`
+		Unresolved  float64 `json:"unresolved"`
 	}
-	return counts
+	if err := json.Unmarshal([]byte(body), &result); err != nil || result.CharacterID == "" {
+		t.Fatalf("upload body = %s (%v), want the Character's acknowledgement", body, err)
+	}
+	return map[string]float64{"accepted": result.Accepted, "unresolved": result.Unresolved}
 }
 
 // signedInBrowser logs email in once; the same session links several Plugin
@@ -94,7 +98,7 @@ func linkDevices(t *testing.T, proc *harness.WebProcess, browser *http.Client, e
 
 func browserLedger(t *testing.T, proc *harness.WebProcess, browser *http.Client) []map[string]any {
 	t.Helper()
-	resp, err := browser.Get(proc.BaseURL + "/api/offers")
+	resp, err := browser.Get(proc.BaseURL + scopedPortfolioPath(t, browser, http.MethodGet, "/api/offers"))
 	if err != nil {
 		t.Fatalf("GET /api/offers: %v", err)
 	}
@@ -102,11 +106,7 @@ func browserLedger(t *testing.T, proc *harness.WebProcess, browser *http.Client)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/offers = %d: %s", resp.StatusCode, body)
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(body), &rows); err != nil {
-		t.Fatalf("decode offers: %v; body=%s", err, body)
-	}
-	return rows
+	return e2eDecodeOffers(t, body)
 }
 
 // e2eMergedOffer reads one Offer from a Browser's ledger view without the
@@ -124,7 +124,7 @@ func e2eMergedOffer(t *testing.T, proc *harness.WebProcess, browser *http.Client
 
 func TestWebOfferUploadMergesTwoDevicesTwoAccountsInEitherOrderAcrossARestart(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
 	browserA := signedInBrowser(t, proc, previewMailA)
@@ -200,7 +200,7 @@ func TestWebOfferUploadMergesTwoDevicesTwoAccountsInEitherOrderAcrossARestart(t 
 
 func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
 	browserB := signedInBrowser(t, proc, previewMailB)
@@ -232,7 +232,7 @@ func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
 			t.Errorf("%s: status = %d, want %d: %.200s", name, status, tc.status, body)
 		}
 	}
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers?user_id="+previewOwnerB,
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodPost, "/api/offers?user_id="+previewOwnerB),
 		strings.NewReader(e2eParentUploadBody()))
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
 
 func TestWebOfferUploadRefusesTheShippedFormat(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
 	shipped := `[{"id":561,"name":"Nature rune","offer":{"uuid":"shipped","b":true,"p":145,"cQIT":100,"tQIT":100,"st":"BOUGHT","t":1000000}}]`
@@ -269,7 +269,7 @@ func TestWebOfferUploadRefusesTheShippedFormat(t *testing.T) {
 
 func TestWebOfferUploadRevocationBetweenUploadsStopsTheDevice(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	revoked := issuePluginBearer(t, proc, previewMailA, "")
 	other := issuePluginBearer(t, proc, previewMailA, "")
@@ -311,7 +311,7 @@ func TestWebOfferUploadRevocationBetweenUploadsStopsTheDevice(t *testing.T) {
 
 func TestWebOfferUploadBudgetsAnswer429WithRetryAfter(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
 	other := issuePluginBearer(t, proc, previewMailA, "")

@@ -94,6 +94,11 @@ func getQuoteAs(t *testing.T, client *http.Client, baseURL string, item int64, q
 
 func getQuotePath(t *testing.T, client *http.Client, baseURL, path, bearer string) (int, string, http.Header) {
 	t.Helper()
+	if bearer != "" {
+		path = scopedPortfolioPath(t, bearer, http.MethodGet, path)
+	} else {
+		path = scopedPortfolioPath(t, client, http.MethodGet, path)
+	}
 	req, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -497,7 +502,7 @@ func TestWebQuoteStatuses(t *testing.T) {
 	} {
 		refused(name, path, http.StatusUnprocessableEntity)
 	}
-	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/quote/561?"+quoteOpen, strings.NewReader(`{"active_offers":[],"gold":1}`))
+	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+ownCharacterPath(t, a, "/quote/561?"+quoteOpen), strings.NewReader(`{"active_offers":[],"gold":1}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.Do(req)
 	if err != nil {

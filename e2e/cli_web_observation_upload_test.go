@@ -53,7 +53,7 @@ func e2eObservationBatch(batchID string, parents []map[string]any, observations 
 
 func postObservationBatchAsPlugin(t *testing.T, proc *harness.WebProcess, token, body string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offer-observations", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+scopedPortfolioPath(t, token, http.MethodPost, "/api/offer-observations"), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func e2eLedger(t *testing.T, journalPath, owner string) map[string]e2eLedgerRow 
 // and expects byte-identical acknowledgements and one ledger row per event.
 func TestWebObservationBatchMixedResultsAndLostResponseRetry(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browser := signedInBrowser(t, proc, previewMailA)
 	devices := linkDevices(t, proc, browser, previewMailA, 2)
@@ -240,7 +240,7 @@ func TestWebObservationBatchMixedResultsAndLostResponseRetry(t *testing.T) {
 // UUID, event ID and sequence equal across the two Accounts.
 func TestWebObservationBatchTwoDevicesEitherOrderAcrossAccounts(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	browserA := signedInBrowser(t, proc, previewMailA)
 	browserB := signedInBrowser(t, proc, previewMailB)
@@ -331,7 +331,7 @@ func TestWebObservationBatchTwoDevicesEitherOrderAcrossAccounts(t *testing.T) {
 
 func TestWebObservationBatchRefusesTheShippedFormat(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	proc := w.StartWeb(t, nil)
 	token := issuePluginBearer(t, proc, previewMailA, "")
 	if status, body := postObservationBatchAsPlugin(t, proc, token, shippedObservationBatch); status != http.StatusUnprocessableEntity {

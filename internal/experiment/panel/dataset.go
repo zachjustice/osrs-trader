@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -196,8 +195,8 @@ type Tick struct {
 // and would order nondeterministically against each other. Unioning them
 // here keeps one moment one tick, and makes the returned order total.
 //
-// userID is required. The panel harness compares scoring changes against a
-// record of what was actually scored, and two Accounts' shortlists are two
+// owner is required. The panel harness compares scoring changes against a
+// record of what was actually scored, and two Portfolios' shortlists are two
 // different records -- pooling them would measure nobody's strategy.
 //
 // A Recommendation served on request (journal.ServedSemantics) is never a
@@ -225,18 +224,18 @@ type Tick struct {
 // effect: it moved a window-3 control result by 9% between two builds an
 // hour apart. Any number meant to be compared against another must come from
 // a panel built with the same cap.
-func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
+func LoadTicks(cfg *config.Config, owner journal.PortfolioOwner, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
 	defer j.Close()
-	u, err := j.ForUser(userID)
+	pf, err := j.PortfolioFor(context.Background(), owner)
 	if err != nil {
 		return nil, err
 	}
 
-	recommendations, err := u.Portfolio().AllRecommendations()
+	recommendations, err := pf.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +248,7 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 		tickTS[recommendation.RecommendationID] = recommendation.CreatedAtMs / 1000
 	}
 
-	sugs, err := u.Portfolio().LoadSuggestions(nil, nil)
+	sugs, err := pf.LoadSuggestions(nil, nil)
 	if err != nil {
 		return nil, err
 	}

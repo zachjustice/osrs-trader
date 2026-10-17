@@ -201,8 +201,8 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 
 	var holder string
 	err := conn.QueryRowContext(ctx, `SELECT event_id FROM ge_offer_observations
-		WHERE user_id = ? AND device_id = ? AND offer_uuid = ? AND offer_seq = ?`,
-		s.owner, writer.DeviceID, obs.OfferUUID, obs.OfferSeq).Scan(&holder)
+		WHERE user_id = ? AND character_id = ? AND device_id = ? AND offer_uuid = ? AND offer_seq = ?`,
+		s.owner, s.character, writer.DeviceID, obs.OfferUUID, obs.OfferSeq).Scan(&holder)
 	if err == nil {
 		return rejected(fmt.Sprintf("offer_seq %d of offer %q is already used by event_id %q on this device",
 			obs.OfferSeq, obs.OfferUUID, holder)), nil
@@ -218,7 +218,7 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 	if !found {
 		// Every Parent in the envelope was established above, so an Offer
 		// that still does not exist was named by neither.
-		return rejected(fmt.Sprintf("offer_uuid %q names no Parent in this batch and no Offer in this Account", obs.OfferUUID)), nil
+		return rejected(fmt.Sprintf("offer_uuid %q names no Parent in this batch and no Offer of this Character", obs.OfferUUID)), nil
 	}
 	bounds := current.OfferRecord
 	if p, ok := envelope[obs.OfferUUID]; ok {
@@ -269,10 +269,10 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 		qtyFilled = &obs.QtyFilled
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offer_observations
-		(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent,
+		(user_id, character_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent,
 		 state, kind, unresolved_reason, submitted_parent, received_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.owner, obs.EventID, writer.DeviceID, obs.OfferUUID, obs.OfferSeq, obs.ObservedAtMs,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.owner, s.character, obs.EventID, writer.DeviceID, obs.OfferUUID, obs.OfferSeq, obs.ObservedAtMs,
 		qtyFilled, obs.Spent, obs.State, obs.Kind, unresolved, submitted, nowMs); err != nil {
 		return ObservationOutcome{}, fmt.Errorf("offers: insert observation event_id=%s: %w", obs.EventID, err)
 	}
@@ -312,7 +312,7 @@ func (s *Offers) loadStoredObservation(ctx context.Context, conn *sql.Conn, even
 	var st storedObservation
 	err := conn.QueryRowContext(ctx, `SELECT event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
 			qty_filled, spent, state, kind, unresolved_reason
-		FROM ge_offer_observations WHERE user_id = ? AND event_id = ?`, s.owner, eventID,
+		FROM ge_offer_observations WHERE user_id = ? AND character_id = ? AND event_id = ?`, s.owner, s.character, eventID,
 	).Scan(&st.EventID, &st.deviceID, &st.OfferUUID, &st.OfferSeq, &st.ObservedAtMs,
 		&st.qtyFilled, &st.Spent, &st.State, &st.Kind, &st.unresolvedReason)
 	if errors.Is(err, sql.ErrNoRows) {

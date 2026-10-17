@@ -178,7 +178,7 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 
 func newCalibrateFillCmd() *cobra.Command {
 	var configPath string
-	var userID string
+	var userID, characterID string
 	var horizonHours, buyHorizonHours, sellHorizonHours float64
 	var endTS int64
 	var jsonOutput bool
@@ -195,7 +195,7 @@ func newCalibrateFillCmd() *cobra.Command {
 			"many polls repeated them, are not read.",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
-	addUserFlag(cmd, &userID)
+	addPortfolioFlags(cmd, &userID, &characterID)
 	cmd.Flags().Float64Var(&horizonHours, "horizon", 0, "Compatibility alias: set both leg windows in hours")
 	cmd.Flags().Float64Var(&buyHorizonHours, "buy-horizon", 0, "Buy window in hours (default: config's horizon_hours)")
 	cmd.Flags().Float64Var(&sellHorizonHours, "sell-horizon", 0, "Sell window in hours (default: config's sell_window_hours)")
@@ -223,13 +223,13 @@ func newCalibrateFillCmd() *cobra.Command {
 			endTSPtr = &endTS
 		}
 
-		ownerID, err := resolveOwnerID(cfg, userID)
+		owner, err := resolvePortfolioOwner(cfg, userID, characterID)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 
-		result, err := calibrate.Run(cfg, ownerID, buyH, sellH, endTSPtr)
+		result, err := calibrate.Run(cfg, owner, buyH, sellH, endTSPtr)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

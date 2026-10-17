@@ -229,6 +229,11 @@ func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 	} else if path == "" {
 		path = ownCharacterPath(t, c.client, "/recommendations")
 	}
+	if c.bearer != "" {
+		path = scopedPortfolioPath(t, c.bearer, http.MethodPost, path)
+	} else {
+		path = scopedPortfolioPath(t, c.client, http.MethodPost, path)
+	}
 	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, strings.NewReader(c.body))
 	if err != nil {
 		t.Fatal(err)

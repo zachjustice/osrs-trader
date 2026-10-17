@@ -16,7 +16,7 @@ import (
 func TestBuildPanel(t *testing.T) {
 	env, cfg := setup(t)
 
-	ticks, err := panel.LoadTicks(cfg, env.UserID, 6, 8, cfg.HorizonHours+cfg.SellWindowHours, env.EndTS)
+	ticks, err := panel.LoadTicks(cfg, testPortfolioOwner(env.UserID), 6, 8, cfg.HorizonHours+cfg.SellWindowHours, env.EndTS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestBuildPanel(t *testing.T) {
 func TestBuildPanelSeamNoOp(t *testing.T) {
 	env, cfg := setup(t)
 
-	ticks, err := panel.LoadTicks(cfg, env.UserID, 6, 8, cfg.HorizonHours+cfg.SellWindowHours, env.EndTS)
+	ticks, err := panel.LoadTicks(cfg, testPortfolioOwner(env.UserID), 6, 8, cfg.HorizonHours+cfg.SellWindowHours, env.EndTS)
 	if err != nil {
 		t.Fatal(err)
 	}

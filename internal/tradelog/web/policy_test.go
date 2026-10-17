@@ -400,21 +400,21 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /account/email":                    PolicyBrowserPage,
 		"GET /history":                          PolicyBrowserPage,
 		"GET /settings":                         PolicyBrowserPage,
-		"GET /api/last-buy/{item_id}":           PolicyBrowserOrPluginScope,
-		"GET /api/offers":                       PolicyVerifiedBrowser,
-		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,
+		"GET /api/last-buy/{item_id}":           PolicyPublic,
+		"GET /api/offers":                       PolicyPublic,
+		"PUT /api/overrides/{uuid}":             PolicyPublic,
 		"GET /api/preferences":                  PolicyBrowserOrPluginScope,
 		"PUT /api/preferences":                  PolicyVerifiedBrowser,
-		"GET /api/flips":                        PolicyBrowserOrPluginScope,
-		"GET /api/history":                      PolicyVerifiedBrowser,
-		"GET /api/timeseries":                   PolicyVerifiedBrowser,
-		"GET /api/top-items":                    PolicyVerifiedBrowser,
-		"GET /api/quote/{item_id}":              PolicyBrowserOrPluginScope,
-		"POST /api/decisions":                   PolicyBrowserOrPluginScope,
-		"POST /api/recommendations":             PolicyBrowserOrPluginScope,
-		"POST /api/offers":                      PolicyPlugin,
-		"POST /api/offer-observations":          PolicyPlugin,
-		"GET /api/slots":                        PolicyPlugin,
+		"GET /api/flips":                        PolicyPublic,
+		"GET /api/history":                      PolicyPublic,
+		"GET /api/timeseries":                   PolicyPublic,
+		"GET /api/top-items":                    PolicyPublic,
+		"GET /api/quote/{item_id}":              PolicyPublic,
+		"POST /api/decisions":                   PolicyPublic,
+		"POST /api/recommendations":             PolicyPublic,
+		"POST /api/offers":                      PolicyPublic,
+		"POST /api/offer-observations":          PolicyPublic,
+		"GET /api/slots":                        PolicyPublic,
 		"POST /api/character-detections":        PolicyPluginSession,
 		"GET /api/characters/{character_id}/last-buy/{item_id}":  PolicyBrowserOrPluginScope,
 		"GET /api/characters/{character_id}/offers":              PolicyVerifiedBrowser,
@@ -550,8 +550,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/me/sign-out-everywhere"},
 		{http.MethodGet, "/swagger/doc.json"},
 	}
-	// Every Portfolio route, under a Character that exists and unscoped: the
-	// credential is checked before the Character is ever resolved.
+	// Every Character Portfolio route checks credentials before resolving the Character.
 	for _, route := range []struct{ method, suffix string }{
 		{http.MethodGet, "/offers"},
 		{http.MethodGet, "/flips"},
@@ -567,9 +566,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/decisions"},
 		{http.MethodPost, "/recommendations"},
 	} {
-		routes = append(routes,
-			struct{ method, path string }{route.method, charPath(testOwnerID, route.suffix)},
-			struct{ method, path string }{route.method, "/api" + route.suffix})
+		routes = append(routes, struct{ method, path string }{route.method, charPath(testOwnerID, route.suffix)})
 	}
 	for _, tc := range routes {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

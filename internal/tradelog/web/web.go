@@ -382,13 +382,9 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // #28's acceptance criteria: "Remove ... including compatibility
 // registrations") -- see recommendations.go's removal.
 //
-// The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id},
-// PUT /api/overrides/{uuid}) is the first group of personal routes issue
-// #31 made genuinely reachable: PolicyVerifiedBrowser authenticates the
-// caller and their handlers scope to that Principal (offers_api.go); issue
-// #32 did the same for the derived history (flips.go). Every route carries
-// the policy that actually authorizes it, and a path matching none of them
-// is denied (see each policy's doc comment in policy.go).
+// Every Portfolio route resolves the path's Character inside the caller's
+// Account before it reads or writes trading records. A path matching no
+// registered route is denied (see each policy's doc comment in policy.go).
 func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
@@ -528,10 +524,8 @@ func (s *Server) routes() {
 	s.registerPage("/account/profile", PolicyBrowserPage)
 	s.registerPage("/account/password", PolicyBrowserPage)
 	s.registerPage("/account/email", PolicyBrowserPage)
-	// Issue #188's Offer ledger page admits a pending Account for the same
-	// reason the workspace does: the client renders its verification
-	// guidance, while GET /api/offers and the override write stay
-	// verified-only.
+	// The History page admits a pending Account so it can render verification
+	// guidance. Character Portfolio reads and writes still require verification.
 	s.registerPage("/history", PolicyBrowserPage)
 	// The Personal preferences page (issue #190). Like the workspace, its
 	// shell admits a pending Account, which the client shows verification
@@ -549,57 +543,66 @@ func (s *Server) routes() {
 
 	// Every Portfolio route is served under the Character it belongs to,
 	// resolved as Principal -> Account -> owned Character -> Portfolio
-	// (ownedPortfolio), and also unscoped at its old /api path, which serves
-	// installed Plugins that predate Character detection. Both spellings
-	// carry the same policy, scope and CSRF handling: reaching a Character
-	// never stands in for a credential.
-	for _, prefix := range []string{"/api/characters/{character_id}", "/api"} {
-		// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
-		// Browser caller reaches these three through SecureHandler, and each
-		// reads or writes ONLY the Portfolio of the Principal that policy layer
-		// authorized. The override write is CSRF-protected here, innermost of
-		// the policy middleware, so authentication and current Account
-		// eligibility are checked before the token is (see csrf.go).
-		// Issue #195: a Plugin holding trades:read reads its own last-buy price and
-		// Flips too; both handlers bind to the Principal either credential resolved.
-		s.registerBrowserOrPluginScope("GET "+prefix+"/last-buy/{item_id}", journal.PluginScopeTradesRead, s.handleLastBuy)
-		s.register("GET "+prefix+"/offers", PolicyVerifiedBrowser, s.handleGetOffers)
-		s.register("PUT "+prefix+"/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
+	// (ownedPortfolio). Reaching a Character never stands in for a
+	// credential: each route keeps the policy, scope and CSRF handling it
+	// had before Characters existed.
+	const prefix = "/api/characters/{character_id}"
+	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
+	// Browser caller reaches these three through SecureHandler, and each
+	// reads or writes ONLY the Portfolio of the Principal that policy layer
+	// authorized. The override write is CSRF-protected here, innermost of
+	// the policy middleware, so authentication and current Account
+	// eligibility are checked before the token is (see csrf.go).
+	// Issue #195: a Plugin holding trades:read reads its own last-buy price and
+	// Flips too; both handlers bind to the Principal either credential resolved.
+	s.registerBrowserOrPluginScope("GET "+prefix+"/last-buy/{item_id}", journal.PluginScopeTradesRead, s.handleLastBuy)
+	s.register("GET "+prefix+"/offers", PolicyVerifiedBrowser, s.handleGetOffers)
+	s.register("PUT "+prefix+"/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
 
-		// The derived history (issue #32/T5, flips.go): realized Flips, daily
-		// cashflow and the item ranking, each FIFO-matched from ONLY the
-		// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
-		s.registerBrowserOrPluginScope("GET "+prefix+"/flips", journal.PluginScopeTradesRead, s.handleFlips)
-		s.register("GET "+prefix+"/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
-		s.register("GET "+prefix+"/history", PolicyVerifiedBrowser, s.handleHistory)
-		s.register("GET "+prefix+"/top-items", PolicyVerifiedBrowser, s.handleTopItems)
+	// The derived history (issue #32/T5, flips.go): realized Flips, daily
+	// cashflow and the item ranking, each FIFO-matched from ONLY the
+	// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
+	s.registerBrowserOrPluginScope("GET "+prefix+"/flips", journal.PluginScopeTradesRead, s.handleFlips)
+	s.register("GET "+prefix+"/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
+	s.register("GET "+prefix+"/history", PolicyVerifiedBrowser, s.handleHistory)
+	s.register("GET "+prefix+"/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 
-		// Issue #161: the caller's personal Quote for one item (quote_api.go),
-		// for a verified Browser or a Plugin holding recommendations:read. A
-		// read, so neither credential carries a CSRF token.
-		s.registerBrowserOrPluginScope("GET "+prefix+"/quote/{item_id}", journal.PluginScopeRecommendationsRead, s.handleQuote)
-		// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
-		// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
-		// CSRF). recommendations:read alone does not reach it. The Character
-		// is resolved before the body cap, then CSRF runs before the handler.
-		s.registerBrowserOrPluginScope("POST "+prefix+"/decisions", journal.PluginScopeDecisionsWrite,
-			s.withResolvedPortfolio("could not record decision",
-				wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions))))
-		// Issue #158: personal Recommendations (recommendations_api.go), for a
-		// verified Browser plus CSRF or a Plugin holding recommendations:read
-		// (which carries no cookie, so no CSRF). The Character is resolved
-		// before the body cap, then CSRF runs before the handler.
-		s.registerBrowserOrPluginScope("POST "+prefix+"/recommendations", journal.PluginScopeRecommendationsRead,
-			s.withResolvedPortfolio("could not create recommendations",
-				wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations))))
+	// Issue #161: the caller's personal Quote for one item (quote_api.go),
+	// for a verified Browser or a Plugin holding recommendations:read. A
+	// read, so neither credential carries a CSRF token.
+	s.registerBrowserOrPluginScope("GET "+prefix+"/quote/{item_id}", journal.PluginScopeRecommendationsRead, s.handleQuote)
+	// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
+	// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
+	// CSRF). recommendations:read alone does not reach it. The Character
+	// is resolved before the body cap, then CSRF runs before the handler.
+	s.registerBrowserOrPluginScope("POST "+prefix+"/decisions", journal.PluginScopeDecisionsWrite,
+		s.withResolvedPortfolio("could not record decision",
+			wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions))))
+	// Issue #158: personal Recommendations (recommendations_api.go), for a
+	// verified Browser plus CSRF or a Plugin holding recommendations:read
+	// (which carries no cookie, so no CSRF). The Character is resolved
+	// before the body cap, then CSRF runs before the handler.
+	s.registerBrowserOrPluginScope("POST "+prefix+"/recommendations", journal.PluginScopeRecommendationsRead,
+		s.withResolvedPortfolio("could not create recommendations",
+			wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations))))
 
-		// The offer uploads stay PolicyPlugin, unlike quote/decisions/
-		// recommendations above: api.md scopes both to Plugin bearer
-		// credentials only, with the fixed offers:write scope (issue #93).
-		s.registerPluginScope("POST "+prefix+"/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
-		s.registerPluginScope("POST "+prefix+"/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
-		s.registerPluginScope("GET "+prefix+"/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
+	// The offer uploads stay PolicyPlugin, unlike quote/decisions/
+	// recommendations above: api.md scopes both to Plugin bearer
+	// credentials only, with the fixed offers:write scope (issue #93).
+	s.registerPluginScope("POST "+prefix+"/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
+	s.registerPluginScope("POST "+prefix+"/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
+	s.registerPluginScope("GET "+prefix+"/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
+
+	// The old unscoped Portfolio paths answer only "client update required".
+	// A client that still calls them predates Characters, and serving it any
+	// one Character's Portfolio -- even the Primary character's -- would
+	// write evidence or show advice under a Character it never named. The
+	// answer is public and carries no data, so it says nothing about the
+	// caller or any Account.
+	for _, pattern := range legacyPortfolioRoutes {
+		s.register(pattern, PolicyPublic, handleClientUpdateRequired)
 	}
+
 	// Detection resolves the calling Plugin's logged-in Character inside its
 	// Account; like GET /api/me it is identity, not a capability, so it needs
 	// a live Plugin session and no scope.

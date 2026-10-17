@@ -111,19 +111,19 @@ func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *
 // UserID is the Account every operation on this repository is scoped to.
 func (u *UserJournal) UserID() auth.UserID { return u.userID }
 
-// Portfolio is the repository for the trading record one Account owns:
-// Offers and Offer Observations, Holdings, Recommendations and Suggestions,
-// Decisions, overrides, notified fills and history evidence.
+// Portfolio is the repository for one Character's trading record: Offers and
+// Offer Observations, Holdings, Recommendations and Suggestions, Decisions,
+// overrides, notified fills and history evidence.
 //
-// It is obtainable only from an owned Account repository (UserJournal.Portfolio
-// and UserJournal.CharacterPortfolio) and no method takes an owner or
-// Portfolio identifier, so the way a Portfolio is derived from its Account is
-// decided in those constructors rather than at every consumer.
+// It is obtainable only from an owned Account repository, through
+// UserJournal.CharacterPortfolio, and only for a Character that Account owns.
+// No method takes an owner or Character identifier: every query is bound to
+// the Account and Character fixed here, so evidence is scoped before
+// anything (Holdings, duplicate pairing, FIFO matching, statistics) is
+// derived from it.
 type Portfolio struct {
-	j      *Journal
-	userID auth.UserID
-	// characterID is the owned Character this Portfolio was resolved for, ""
-	// when it was obtained for the Account as a whole.
+	j           *Journal
+	userID      auth.UserID
 	characterID string
 }
 
@@ -132,15 +132,8 @@ type Portfolio struct {
 // same error, so a caller cannot tell them apart.
 var ErrCharacterNotFound = errors.New("journal: no such character in this account")
 
-// Portfolio returns the Portfolio repository this Account owns.
-func (u *UserJournal) Portfolio() *Portfolio {
-	return &Portfolio{j: u.j, userID: u.userID}
-}
-
 // CharacterPortfolio resolves one Character this Account owns and returns its
-// Portfolio, or ErrCharacterNotFound. The records are still stored for the
-// Account: an Account has at most one Character while only its first
-// detection links one, so that Character's Portfolio is the Account's.
+// Portfolio, or ErrCharacterNotFound.
 func (u *UserJournal) CharacterPortfolio(ctx context.Context, characterID string) (*Portfolio, error) {
 	var found string
 	err := u.j.db.QueryRowContext(ctx,
@@ -155,9 +148,89 @@ func (u *UserJournal) CharacterPortfolio(ctx context.Context, characterID string
 	return &Portfolio{j: u.j, userID: u.userID, characterID: found}, nil
 }
 
-// CharacterID is the Character this Portfolio was resolved for, "" when it
-// was obtained for the Account as a whole.
+// CharacterID is the Character this Portfolio was resolved for.
 func (u *Portfolio) CharacterID() string { return u.characterID }
+
+// Owner names this Portfolio for an analysis that reopens the journal and
+// resolves it again through PortfolioFor.
+func (u *Portfolio) Owner() PortfolioOwner {
+	return PortfolioOwner{UserID: u.userID, CharacterID: u.characterID}
+}
+
+// PortfolioOwner is one Character of one Account, as a command edge resolved
+// it, for an analysis that opens the journal itself.
+type PortfolioOwner struct {
+	UserID      auth.UserID
+	CharacterID string
+}
+
+// PortfolioFor resolves owner's Portfolio through its Account repository, so
+// the Character must still belong to that Account.
+func (j *Journal) PortfolioFor(ctx context.Context, owner PortfolioOwner) (*Portfolio, error) {
+	u, err := j.ForUser(owner.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return u.CharacterPortfolio(ctx, owner.CharacterID)
+}
+
+// SelectCharacter resolves the Portfolio an operator command works on: the
+// Character raw names, or the Account's only Character when raw is empty. It
+// never creates a Character and never picks one of several. Each refusal is
+// a sentence for the operator; flagName is the caller's own spelling of the
+// flag.
+func (u *UserJournal) SelectCharacter(ctx context.Context, flagName, raw string) (*Portfolio, error) {
+	list, err := u.Characters().List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if raw != "" {
+		pf, err := u.CharacterPortfolio(ctx, raw)
+		if errors.Is(err, ErrCharacterNotFound) {
+			return nil, fmt.Errorf("%s %q is not a Character of account %s.%s", flagName, raw, u.userID, characterChoices(list.Characters))
+		}
+		return pf, err
+	}
+	switch len(list.Characters) {
+	case 0:
+		return nil, fmt.Errorf("account %s has no Characters yet, so it has no trading records to read or write. "+
+			"Connect one through RuneLite: sign in to the flip Plugin and log into the game, and the first Character it detects is linked.", u.userID)
+	case 1:
+		return u.CharacterPortfolio(ctx, list.Characters[0].CharacterID)
+	default:
+		return nil, fmt.Errorf("account %s has several Characters; choose one with %s <id>.%s", u.userID, flagName, characterChoices(list.Characters))
+	}
+}
+
+// OpenPortfolio is OpenForUser followed by SelectCharacter: the journal and
+// the Portfolio an operator's flags name, or an explanation of what to type
+// instead. The caller owns the returned Journal and must Close it; on any
+// error nothing is left open.
+func OpenPortfolio(journalPath, userFlag, rawUser, characterFlag, rawCharacter string, opts ...Option) (*Journal, *Portfolio, error) {
+	j, u, err := OpenForUser(journalPath, userFlag, rawUser, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	pf, err := u.SelectCharacter(context.Background(), characterFlag, rawCharacter)
+	if err != nil {
+		j.Close()
+		return nil, nil, err
+	}
+	return j, pf, nil
+}
+
+// characterChoices lists Characters by app identifier and display label.
+func characterChoices(characters []Character) string {
+	if len(characters) == 0 {
+		return " It has no Characters."
+	}
+	var b strings.Builder
+	b.WriteString(" Its Characters:")
+	for _, c := range characters {
+		fmt.Fprintf(&b, "\n  %s  %s", c.CharacterID, c.Label())
+	}
+	return b.String()
+}
 
 // -- shared plumbing --------------------------------------------------------
 

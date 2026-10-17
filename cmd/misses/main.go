@@ -93,25 +93,26 @@ func main() {
 	dbPath := flag.String("db", "data/market.db", "market.db path")
 	journalPath := flag.String("journal", "data/journal.db", "journal.db path")
 	userID := flag.String("user", "", "account id whose shortlist history to compare against (required; see `flip accounts list`)")
+	characterID := flag.String("character", "", "app identifier of the Character whose shortlist history to read (required when the Account has several)")
 	mappingPath := flag.String("mapping", "", "path to a mapping JSON if not cached")
 	cacheDir := flag.String("cache-dir", "", "wiki disk cache dir (default: config default)")
 	days := flag.Float64("days", 7, "window, in days")
 	top := flag.Int("top", 30, "rows to print")
 	flag.Parse()
 
-	// "Was this item ever recommended?" is a question about ONE account's
+	// "Was this item ever recommended?" is a question about ONE Character's
 	// shortlist history: journal.db is shared, and an answer pooled across
-	// accounts would call an item recommended because somebody else saw it.
+	// Portfolios would call an item recommended because somebody else saw it.
 	//
 	// The account is validated, not merely required. An unchecked id is the
 	// worst input this tool can take: every item comes back never-recommended,
 	// so the output is a full page of confident misses rather than an error.
-	// Going through journal.OpenForUser also turns an unconverted or too-new
+	// Going through journal.OpenPortfolio also turns an unconverted or too-new
 	// journal into the typed guidance every other command gives, instead of
 	// a bare "no such column: user_id" -- and doing it HERE, before the
 	// mapping fetch and the window scan, costs a mistyped id a sentence
 	// rather than the whole analysis.
-	j, owner, err := journal.OpenForUser(*journalPath, "-user", *userID)
+	j, owner, err := journal.OpenPortfolio(*journalPath, "-user", *userID, "-character", *characterID)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -182,7 +183,7 @@ func main() {
 	}
 	rows.Close()
 
-	sugs, err := owner.Portfolio().LoadSuggestions(nil, nil)
+	sugs, err := owner.LoadSuggestions(nil, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

@@ -5,13 +5,13 @@ import "testing"
 func TestOverrideQueriesAgainstSQLite(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	if _, err := u.Portfolio().Offers().UpsertOffers([]OfferRecord{
+	if _, err := portfolioOf(t, u).Offers().UpsertOffers([]OfferRecord{
 		{UUID: "excluded", ItemID: 561, State: "BOUGHT"},
 		{UUID: "forced", ItemID: 554, State: "BOUGHT"},
 	}, 1); err != nil {
 		t.Fatalf("seed offers: %v", err)
 	}
-	repository := u.Portfolio().Overrides()
+	repository := portfolioOf(t, u).Overrides()
 	notFlip, forceFlip := "not_flip", "force_flip"
 	if err := repository.SetOverride("excluded", &notFlip, 2); err != nil {
 		t.Fatalf("SetOverride not_flip: %v", err)

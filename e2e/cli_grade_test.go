@@ -597,6 +597,7 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
 		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
 	}})
+	harness.SeedCharacterRows(t, db, harness.DefaultOwnerID)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -630,8 +631,8 @@ func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
-	if res.ExitCode != 0 {
-		t.Fatalf("grade: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
+	if res.ExitCode == 0 || !contains(res.Stderr, "no Characters yet") {
+		t.Fatalf("grade after an empty legacy upgrade = %+v, want a Character selection refusal", res)
 	}
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var profit int64
@@ -662,12 +663,6 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 			VALUES ('f0000000-0000-4000-8000-000000000002', 'second@example.com', 'second@example.com', 'Second', 'pending', 'user', 1, 1)`,
-		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, origin)
-			VALUES ('` + harness.DefaultOwnerID + `', 'adopted-1', 561, 'Nature rune', 1, 100, 20, 50, 'BUYING', 2, 'adopted')`,
-		`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES (41, '` + harness.DefaultOwnerID + `', 1700000000000, 'cli', 'abc', 6, '{}')`,
-		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
-			VALUES ('` + harness.DefaultOwnerID + `', 41, 561, 'Nature rune', 100, 120, 50, 18.5, 925.0, 0.5, 0.5, 1.0, 4)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed v13 journal: %v", err)
@@ -681,11 +676,11 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v21-*")
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v22-*")
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v21-<timestamp>", backups, err)
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v22-<timestamp>", backups, err)
 	}
-	if !contains(res.Stderr, "from schema version 13 to 21") || !contains(res.Stderr, filepath.Base(backups[0])) {
+	if !contains(res.Stderr, "from schema version 13 to 22") || !contains(res.Stderr, filepath.Base(backups[0])) {
 		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
 	}
 	if contains(res.Stdout, "upgraded") {
@@ -694,16 +689,12 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var version int
-	var state string
-	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 21 {
-		t.Errorf("user_version = %d (%v), want 21", version, err)
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 22 {
+		t.Errorf("user_version = %d (%v), want 22", version, err)
 	}
-	if err := got.QueryRow(`SELECT first_state FROM ge_offers WHERE uuid = 'adopted-1'`).Scan(&state); err != nil || state != "BUYING" {
-		t.Errorf("adopted offer after upgrade: first_state = %q (%v), want BUYING", state, err)
-	}
-	var recs, sugs int
-	if err := got.QueryRow(`SELECT count(*), (SELECT count(*) FROM suggestions WHERE recommendation_id = 41) FROM recommendations WHERE recommendation_id = 41 AND source = 'cli'`).Scan(&recs, &sugs); err != nil || recs != 1 || sugs != 1 {
-		t.Errorf("run 41 after upgrade: %d recommendations, %d suggestions (%v), want 1 and 1 under recommendation_id", recs, sugs, err)
+	var characters int
+	if err := got.QueryRow(`SELECT count(*) FROM characters`).Scan(&characters); err != nil || characters != 0 {
+		t.Errorf("unpopulated upgrade linked %d Characters (%v)", characters, err)
 	}
 	assertUpgradedPreferences := func(when string) {
 		t.Helper()
@@ -809,10 +800,10 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 
 	_, err := db.Exec(
 		`INSERT INTO suggestions
-		 (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		 (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		  p_buy, p_sell, q, horizon_hours)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		harness.DefaultOwnerID, 999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		harness.DefaultOwnerID, harness.CharacterOf(harness.DefaultOwnerID), 999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
 	)
 	if err == nil {
 		t.Fatal("expected an orphan suggestions row (recommendation_id with no matching recommendations row) to be rejected by " +

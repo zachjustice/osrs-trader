@@ -109,6 +109,7 @@ func intPtr(v int) *int { return &v }
 func e2ePutJSON(t *testing.T, client *http.Client, baseURL, path string, body []byte) *http.Response {
 	t.Helper()
 	token := e2eCSRFToken(t, client, baseURL)
+	path = scopedPortfolioPath(t, client, http.MethodPut, path)
 	req, err := http.NewRequest(http.MethodPut, baseURL+path, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +128,7 @@ func e2ePutJSON(t *testing.T, client *http.Client, baseURL, path string, body []
 // test can assert on exact keys as well as values.
 func e2eGetJSON(t *testing.T, client *http.Client, baseURL, path string) (*http.Response, string) {
 	t.Helper()
+	path = scopedPortfolioPath(t, client, http.MethodGet, path)
 	resp, err := client.Get(baseURL + path)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)

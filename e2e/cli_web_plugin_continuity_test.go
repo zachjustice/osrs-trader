@@ -12,7 +12,7 @@ import (
 // the verified Linked device and one session family stay the same.
 func TestWebPluginRenewsBeforeExpiryAndAfterSleepWithoutBrowser(t *testing.T) {
 	t.Parallel()
-	w := seedPreviewWorkdir(t)
+	w := seedPreviewPortfolioWorkdir(t)
 	clock := harness.NewMutableClock(t, w, 0)
 	proc := w.StartWeb(t, map[string]string{"FLIP_NOW": clock.EnvValue()})
 	connected := connectPlugin(t, proc, pluginBearerRequest{email: previewMailA})

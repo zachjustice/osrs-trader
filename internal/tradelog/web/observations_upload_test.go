@@ -227,7 +227,7 @@ func TestObservationBatchLostResponseRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := owner.Portfolio().Offers().ObservationsForOffer("p1")
+	rows, err := mustTestPortfolio(t, owner).Offers().ObservationsForOffer("p1")
 	if err != nil || len(rows) != 3 || rows[1].QtyFilled != 50 {
 		t.Fatalf("ledger = %+v (%v), want three rows, e1 still 50", rows, err)
 	}

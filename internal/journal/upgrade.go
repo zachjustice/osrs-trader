@@ -54,9 +54,11 @@ type upgradeStep struct {
 }
 
 // upgradeEnv is what the opener knows that a step may need and the journal
-// file cannot say: the Personal preferences template that Open was given.
+// file cannot say: the Personal preferences template and the legacy Character
+// mapping that Open was given.
 type upgradeEnv struct {
-	prefTemplate preferences.Preferences
+	prefTemplate    preferences.Preferences
+	legacyCharacter *LegacyCharacterMapping
 }
 
 // upgradeSteps is the ordered list of upgrade steps, ascending by from. The
@@ -73,6 +75,7 @@ var upgradeSteps = []upgradeStep{
 	{from: 18, run: upgradeV18ToV19},
 	{from: 19, run: upgradeV19ToV20},
 	{from: 20, run: upgradeV20ToV21},
+	{from: 21, run: upgradeV21ToV22},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than

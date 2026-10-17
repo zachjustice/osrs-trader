@@ -1,6 +1,7 @@
 package calibrate
 
 import (
+	"context"
 	"database/sql"
 	"math"
 	"math/rand"
@@ -449,7 +450,7 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMs := base * 1000
 	completedMs := postedMs + 10*60*1000
-	offers := owner.Portfolio().Offers()
+	offers := mustTestPortfolio(t, owner).Offers()
 	if _, err := offers.UpsertOffers([]journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
@@ -461,7 +462,7 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 		t.Fatalf("close journal: %v", err)
 	}
 
-	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -503,14 +504,14 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 	}
-	if _, err := owner.Portfolio().Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
+	if _, err := mustTestPortfolio(t, owner).Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
 		t.Fatalf("seed observed discarded parents: %v", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -565,6 +566,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	seedCalibrateCharacter(t, cfg.JournalPath, otherAccount)
 	other, err := j.ForUser(otherAccount)
 	if err != nil {
 		t.Fatalf("ForUser(other): %v", err)
@@ -572,7 +574,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 
 	postedMs := int64(1_700_001_600_000)
 	completedMs := postedMs + 10*60*1000
-	if _, err := owner.Portfolio().Offers().UpsertOffers([]journal.OfferRecord{{
+	if _, err := mustTestPortfolio(t, owner).Offers().UpsertOffers([]journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
@@ -582,7 +584,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	// The SAME uuid, for a DIFFERENT Account, with a wildly different
 	// qty_filled: if this leaked into our cohort it would change both N and
 	// the discard/cohort counts below.
-	if _, err := other.Portfolio().Offers().UpsertOffers([]journal.OfferRecord{{
+	if _, err := mustTestPortfolio(t, other).Offers().UpsertOffers([]journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
 		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
@@ -593,7 +595,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -947,11 +949,38 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 		t.Fatalf("open journal: %v", err)
 	}
 	seedAccount(t, path, testOwnerID)
+	seedCalibrateCharacter(t, path, testOwnerID)
 	u, err := j.ForUser(testOwnerID)
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
 	return j, u
+}
+
+func mustTestPortfolio(t *testing.T, u *journal.UserJournal) *journal.Portfolio {
+	t.Helper()
+	pf, err := u.SelectCharacter(context.Background(), "--character", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pf
+}
+
+func testPortfolioOwner(owner auth.UserID) journal.PortfolioOwner {
+	return journal.PortfolioOwner{UserID: owner, CharacterID: string(owner) + "-main"}
+}
+
+func seedCalibrateCharacter(t *testing.T, path string, owner auth.UserID) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+		VALUES (?, ?, 1, 'Fixture', 'unknown', 1)`, string(owner)+"-main", string(owner)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedAccount inserts one `users` row through a test-owned connection to the

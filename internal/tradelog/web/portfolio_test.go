@@ -286,11 +286,65 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	aliceOverrides, err := scoped.Portfolio().Overrides().AllOverrides()
+	aliceOverrides, err := mustTestPortfolio(t, scoped).Overrides().AllOverrides()
 	if err != nil {
 		t.Fatalf("AllOverrides: %v", err)
 	}
 	if len(aliceOverrides) != 0 {
 		t.Errorf("bob's refused request still wrote against alice's offer: %+v", aliceOverrides)
+	}
+}
+
+// Each Account has two Characters using identical Offer UUIDs, item IDs and
+// quantities. FIFO must read only one Character's offers before matching.
+func TestTwoServersKeepFourCharacterPortfoliosSeparate(t *testing.T) {
+	first, second := twoServers(t)
+	for _, owner := range []auth.UserID{testOwnerID, secondOwnerID} {
+		seedCharacter(t, first.journalPath, owner)
+		alt := seedAlternateCharacter(t, first.journalPath, owner)
+		for i, character := range []string{characterOf(owner), alt} {
+			buy, sell := int64(100), int64(300)
+			if i == 1 {
+				buy, sell = 1000, 1100
+			}
+			seedOffersForCharacter(t, first, owner, character,
+				offerRecord("buy", true, buy, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
+				offerRecord("sell", false, sell, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
+			)
+		}
+	}
+	for _, server := range []*Server{first, second} {
+		for _, owner := range []auth.UserID{testOwnerID, secondOwnerID} {
+			for i, character := range []string{characterOf(owner), alternateCharacterOf(owner)} {
+				path := "/api/characters/" + character
+				got := getOwnedJSON[flipSummary](t, server, path+"/flips", owner)
+				want := int64(1940)
+				if i == 1 {
+					want = 780
+				}
+				if got.Totals.LotCount != 1 || got.Totals.Profit != want || got.Totals.Qty != 10 {
+					t.Errorf("%s/%s flips = %+v, want one lot and profit %d", owner, character, got.Totals, want)
+				}
+				price := getOwnedJSON[map[string]any](t, server, path+"/last-buy/1", owner)
+				wantBuy := float64(100)
+				if i == 1 {
+					wantBuy = 1000
+				}
+				if price["last_buy_price"] != wantBuy {
+					t.Errorf("%s/%s last buy = %v, want %v", owner, character, price, wantBuy)
+				}
+			}
+		}
+	}
+	seedOffersForCharacter(t, first, testOwnerID, characterOf(testOwnerID),
+		offerRecord("main-only", true, 50, 1, "BOUGHT", i64(3_000_000), 1, "Fire rune"))
+	request := func(uuid string) *httptest.ResponseRecorder {
+		return ownedCSRFRequest(t, first, http.MethodPut,
+			"/api/characters/"+alternateCharacterOf(testOwnerID)+"/overrides/"+uuid,
+			[]byte(`{"override":"not_flip"}`), testOwnerID)
+	}
+	foreign, absent := request("main-only"), request("missing")
+	if foreign.Code != http.StatusNotFound || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("same Account's other Character = %d %s, absent = %d %s", foreign.Code, foreign.Body.String(), absent.Code, absent.Body.String())
 	}
 }

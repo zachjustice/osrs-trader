@@ -18,7 +18,7 @@ func recordAccepted(t *testing.T, u *UserJournal, itemID int64, decisionID, devi
 	if deviceID != "" {
 		d.DeviceID = &deviceID
 	}
-	if recorded, err := u.Portfolio().RecordDecision(context.Background(), d); err != nil || !recorded {
+	if recorded, err := portfolioOf(t, u).RecordDecision(context.Background(), d); err != nil || !recorded {
 		t.Fatalf("RecordDecision %s = %v, %v", decisionID, recorded, err)
 	}
 }
@@ -26,7 +26,7 @@ func recordAccepted(t *testing.T, u *UserJournal, itemID int64, decisionID, devi
 // decisionByID reads one stored Decision.
 func decisionByID(t *testing.T, u *UserJournal, decisionID string) Decision {
 	t.Helper()
-	all, err := u.Portfolio().AllDecisions()
+	all, err := portfolioOf(t, u).AllDecisions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func decisionByID(t *testing.T, u *UserJournal, decisionID string) Decision {
 // "" when none is linked.
 func linkedOfferUUID(t *testing.T, u *UserJournal) string {
 	t.Helper()
-	all, err := u.Portfolio().AllDecisions()
+	all, err := portfolioOf(t, u).AllDecisions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestUploadNeverLinksWithoutAMatch(t *testing.T) {
 	t.Run("imported history", func(t *testing.T) {
 		f := newMergeFixture(t)
 		recordAccepted(t, f.u, 561, "click-1", "device-a", "accept")
-		if _, err := f.u.Portfolio().Offers().MergeImported(context.Background(), []OfferRecord{parent("o1", "BUYING", 0).OfferRecord}, 2_000); err != nil {
+		if _, err := portfolioOf(t, f.u).Offers().MergeImported(context.Background(), []OfferRecord{parent("o1", "BUYING", 0).OfferRecord}, 2_000); err != nil {
 			t.Fatal(err)
 		}
 		wantLink(t, f.u, "click-1", "", "device-a")
@@ -168,7 +168,7 @@ func TestUploadLinkStaysWithinTheAccount(t *testing.T) {
 	bobWriter := ParentWriter{SessionID: bobSession.Session.ID, DeviceID: "bob-device"}
 
 	recordAccepted(t, f.u, 561, "alice-click", "device-a", "accept")
-	if _, err := bob.Portfolio().Offers().MergeParents(context.Background(), bobWriter, []ParentRecord{parent("shared", "BUYING", 0)}, 2_000); err != nil {
+	if _, err := portfolioOf(t, bob).Offers().MergeParents(context.Background(), bobWriter, []ParentRecord{parent("shared", "BUYING", 0)}, 2_000); err != nil {
 		t.Fatal(err)
 	}
 	wantLink(t, f.u, "alice-click", "", "device-a")
@@ -186,11 +186,11 @@ func TestUploadLinkStaysWithinTheAccount(t *testing.T) {
 func TestUploadDecisionLinkIsAtomicWithTheEvidence(t *testing.T) {
 	for name, upload := range map[string]func(*mergeFixture) error{
 		"MergeParents": func(f *mergeFixture) error {
-			_, err := f.u.Portfolio().Offers().MergeParents(context.Background(), f.b, []ParentRecord{parent("o1", "BUYING", 0)}, 2_000)
+			_, err := portfolioOf(t, f.u).Offers().MergeParents(context.Background(), f.b, []ParentRecord{parent("o1", "BUYING", 0)}, 2_000)
 			return err
 		},
 		"MergeObservationBatch": func(f *mergeFixture) error {
-			_, err := f.u.Portfolio().Offers().MergeObservationBatch(context.Background(), f.b, []ParentRecord{parent("o1", "BUYING", 0)},
+			_, err := portfolioOf(t, f.u).Offers().MergeObservationBatch(context.Background(), f.b, []ParentRecord{parent("o1", "BUYING", 0)},
 				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 0, "BUYING", "posted")}, 2_000)
 			return err
 		},
@@ -281,11 +281,11 @@ func TestDecisionBackfillRacesCaptureTakeover(t *testing.T) {
 			}()
 		}
 		run(0, func() error {
-			_, err := handles[0].Portfolio().Offers().MergeParents(context.Background(), writers["device-b"], []ParentRecord{parent(uuid, "BUYING", 10)}, 2_000)
+			_, err := portfolioOf(t, handles[0]).Offers().MergeParents(context.Background(), writers["device-b"], []ParentRecord{parent(uuid, "BUYING", 10)}, 2_000)
 			return err
 		})
 		run(1, func() error {
-			_, err := handles[1].Portfolio().Offers().MergeObservationBatch(context.Background(), writers["device-c"],
+			_, err := portfolioOf(t, handles[1]).Offers().MergeObservationBatch(context.Background(), writers["device-c"],
 				[]ParentRecord{parent(uuid, "BUYING", 20)},
 				[]ObservationRecord{obsRecord(fmt.Sprintf("e%d", i), uuid, 0, 100, 20, "BUYING", "fill_change")}, 2_000)
 			return err
