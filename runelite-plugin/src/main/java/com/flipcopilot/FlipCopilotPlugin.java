@@ -1439,9 +1439,11 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = judgedState(previous, current);
-		if (current != GameState.LOGGED_IN && previous == GameState.LOGGED_IN)
+		if (previous == GameState.LOGGED_IN && lastGameState != GameState.LOGGED_IN)
 		{
 			// A hop can expose a temporary zero before the paid varp arrives.
+			// A region load's LOADING is not judged a transition, so it keeps
+			// live context: the membership varp only resets on login and hop.
 			settledMembership = null;
 			membershipZeroTicks = 0;
 			resetClientGeState();

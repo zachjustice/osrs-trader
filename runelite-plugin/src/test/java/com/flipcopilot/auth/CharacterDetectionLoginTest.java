@@ -240,6 +240,24 @@ public class CharacterDetectionLoginTest
 	}
 
 	@Test
+	public void aRegionLoadKeepsLiveContext() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+		long revision = ((AtomicLong) getFrom(plugin, "personalContextRevision")).get();
+
+		fire(GameState.LOADING);
+		fire(GameState.LOGGED_IN);
+		tick();
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+		assertEquals("a region load must not restart advice", revision,
+			((AtomicLong) getFrom(plugin, "personalContextRevision")).get());
+	}
+
+	@Test
 	public void detectionWaitsForTheMembershipSignal() throws Exception
 	{
 		membershipDays.set(-1);

@@ -188,37 +188,9 @@ func formatNow(now float64) string {
 // the suite.
 func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string) Result {
 	t.Helper()
-	args = withExplainInputs(args)
 	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
 	cmd.Stdin = bytes.NewReader(nil)
 	return result(t, cmd, cmd.Run(), stdout, stderr)
-}
-
-// withExplainInputs gives existing market fixtures explicit live inputs;
-// RunRaw remains the seam for checking the CLI's required flags.
-func withExplainInputs(args []string) []string {
-	if len(args) == 0 || args[0] != "explain" {
-		return args
-	}
-	out := append([]string{}, args...)
-	contains := func(name string) bool {
-		for _, arg := range args {
-			if arg == name || strings.HasPrefix(arg, name+"=") {
-				return true
-			}
-		}
-		return false
-	}
-	if !contains("--gold") {
-		out = append(out, "--gold", "100000")
-	}
-	if !contains("--slots") {
-		out = append(out, "--slots", "3")
-	}
-	if !contains("--members") && !contains("--no-members") {
-		out = append(out, "--no-members")
-	}
-	return out
 }
 
 // ownerScopedCommands are the `flip` subcommands that read or write
