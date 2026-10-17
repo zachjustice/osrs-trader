@@ -52,6 +52,10 @@ func assertSameJSON(t *testing.T, name string, got any) {
 	}
 }
 
+// contractCharacter is the detected Character every Portfolio fixture is
+// served for: the one character-detection-response.json assigns.
+const contractCharacter = "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93"
+
 func contractParent() journal.ParentRecord {
 	slot, spent := int64(2), int64(15)
 	return journal.ParentRecord{Origin: "adopted", OfferRecord: journal.OfferRecord{
@@ -93,14 +97,15 @@ func TestPluginContractObservationBatchRequestDecodes(t *testing.T) {
 }
 
 func TestPluginContractResponsesEncode(t *testing.T) {
-	assertSameJSON(t, "offer-upload-response.json", offerUploadResponse{Accepted: 1, Unresolved: 0})
+	assertSameJSON(t, "offer-upload-response.json", offerUploadResponse{CharacterID: contractCharacter, Accepted: 1, Unresolved: 0})
 	assertSameJSON(t, "observation-batch-response.json", observationBatchResponse{
+		CharacterID:          contractCharacter,
 		BatchID:              "batch-1",
 		AcknowledgedEventIDs: []string{"event-1", "event-2"},
 		UnresolvedEvents:     []eventResult{{EventID: "event-2", Reason: journal.UnresolvedAmbiguousDuplicate}},
 		RejectedEvents:       []eventResult{{EventID: "event-3", Reason: "event_id already used with different content"}},
 	})
-	slots := slotsResponse{Slots: make([]slotOccupancyJSON, 8)}
+	slots := slotsResponse{CharacterID: contractCharacter, Slots: make([]slotOccupancyJSON, 8)}
 	for i := range slots.Slots {
 		slots.Slots[i] = slotOccupancyJSON{Slot: i, Offers: []journal.ParentRecord{}}
 	}
@@ -146,7 +151,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	const user = "f0000000-0000-4000-8000-0000000166a1"
 
 	assertSameJSON(t, "recommendation-response.json", recommendationResponse{
-		UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
+		CharacterID: contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
 		HorizonMinutes: 240, PreferencesVersion: 3,
 		Items: []recommendationItem{
 			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75,
@@ -158,26 +163,26 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
 	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
-		UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
+		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
 		Buy: int64p(4), Sell: int64p(7), Qty: int64p(12_000), NetUnit: float64p(2.5), EProfit: float64p(29_500.5),
 		Score: float64p(1250.75), FullQty: int64p(20_000), LiveCapped: true,
 		InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 		RemainingGold: 1_000_000, RemainingSlots: 3, OpenOffers: 0, RemainingBuyLimit: 12_000,
 	})
 	assertSameJSON(t, "quote-response-no-plan.json", quoteResponse{CapacityReasons: []capacityReason{},
-		UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
+		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
 		Rejected: stringp("history too sparse"), RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 11_000,
 	})
-	assertSameJSON(t, "last-buy-response.json", lastBuyResponse{ItemID: 554, LastBuyPrice: int64p(4)})
-	assertSameJSON(t, "last-buy-response-never-bought.json", lastBuyResponse{ItemID: 561})
+	assertSameJSON(t, "last-buy-response.json", lastBuyResponse{CharacterID: contractCharacter, ItemID: 554, LastBuyPrice: int64p(4)})
+	assertSameJSON(t, "last-buy-response-never-bought.json", lastBuyResponse{CharacterID: contractCharacter, ItemID: 561})
 	buyPosted, buyDone := int64(1_787_273_000_000), int64(1_787_273_100_000)
-	assertSameJSON(t, "flips-response.json", matching.Summarize([]matching.MatchedLot{
+	assertSameJSON(t, "flips-response.json", flipsResponse{CharacterID: contractCharacter, SummaryResult: matching.Summarize([]matching.MatchedLot{
 		{ItemID: 554, ItemName: "Fire rune", Qty: 1000, BuyPrice: 4, SellPrice: 7, BuyPostedAtMs: &buyPosted,
 			BuyCompletedAtMs: &buyDone, SellCompletedAtMs: 1_787_276_600_000, BuyUUID: "buy-1", SellUUID: "sell-1"},
 		{ItemID: 561, ItemName: "Nature rune", Qty: 10, BuyPrice: 100, SellPrice: 110,
 			SellCompletedAtMs: 1_787_276_700_000, BuyUUID: "buy-2", SellUUID: "sell-2"},
-	}))
-	assertSameJSON(t, "decision-response.json", decisionResponse{Recorded: true})
+	})})
+	assertSameJSON(t, "decision-response.json", decisionResponse{CharacterID: contractCharacter, Recorded: true})
 	assertSameJSON(t, "error-response.json", errorBody{
 		Detail: "This Idempotency-Key already answered a different request; use a new key for new inputs.",
 		Code:   "idempotency_key_reused",

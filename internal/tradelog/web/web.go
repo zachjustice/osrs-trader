@@ -549,8 +549,8 @@ func (s *Server) routes() {
 
 	// Every Portfolio route is served under the Character it belongs to,
 	// resolved as Principal -> Account -> owned Character -> Portfolio
-	// (ownedPortfolio), and also unscoped at its old /api path for the
-	// current Plugin build. Both spellings carry the same policy, scope and
+	// (ownedPortfolio), and also unscoped at its old /api path, which
+	// installed Plugins that predate Character detection still call. Both spellings carry the same policy, scope and
 	// CSRF handling: reaching a Character never stands in for a credential.
 	for _, prefix := range []string{"/api/characters/{character_id}", "/api"} {
 		// The owned Offer ledger (issue #31/T4, offers_api.go): a verified

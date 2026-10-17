@@ -62,6 +62,7 @@ public class AuthenticatedPersonalTransportTest
 			}
 		}).build();
 		FlipApiClient client = new FlipApiClient(withCookies, new Gson());
+		client.setDetectedCharacter(CHARACTER);
 		reply(200, "{}");
 		reply(200, "{}");
 		CountDownLatch done = new CountDownLatch(2);
@@ -82,6 +83,9 @@ public class AuthenticatedPersonalTransportTest
 			assertNull("personal transport must discard injected cookies", request.cookie);
 		}
 	}
+	private static final DetectedCharacter CHARACTER =
+		new DetectedCharacter("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", "account:1");
+	private static final String SCOPE = "/api/characters/" + CHARACTER.characterId();
 	private static final String FIXED_DECISION_ID = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 
 	/** One scripted server answer. */
@@ -152,6 +156,7 @@ public class AuthenticatedPersonalTransportTest
 		server.start();
 		httpClient = new OkHttpClient();
 		apiClient = new FlipApiClient(httpClient, new Gson());
+		apiClient.setDetectedCharacter(CHARACTER);
 		credential = new PluginCredential("http://127.0.0.1:" + server.getAddress().getPort(), "secret-token", "device-1");
 	}
 
@@ -205,7 +210,7 @@ public class AuthenticatedPersonalTransportTest
 		assertNull(outcome.failure);
 		Seen request = seen.get(0);
 		assertEquals("POST", request.method);
-		assertEquals("/api/recommendations", request.uri);
+		assertEquals(SCOPE + "/recommendations", request.uri);
 		assertEquals("Bearer secret-token", request.authorization);
 		assertEquals(poll.idempotencyKey(), request.idempotencyKey);
 		assertTrue(request.contentType.startsWith("application/json"));
@@ -464,7 +469,7 @@ public class AuthenticatedPersonalTransportTest
 
 		Seen request = seen.get(0);
 		assertEquals("GET", request.method);
-		assertEquals("/api/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", request.uri);
+		assertEquals(SCOPE + "/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", request.uri);
 		assertEquals("Bearer secret-token", request.authorization);
 		assertNull(request.idempotencyKey);
 		assertEquals("", request.body);
@@ -561,7 +566,7 @@ public class AuthenticatedPersonalTransportTest
 			((TransportException) quote(555, 240, 1, 1).failure).kind());
 
 		// A quote without the authenticated members is not accepted.
-		reply(200, "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"remaining_buy_limit\":1}");
+		reply(200, "{\"character_id\":\"" + CHARACTER.characterId() + "\",\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"remaining_buy_limit\":1}");
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) quote(555, 240, 1, 1).failure).kind());
 	}
@@ -602,7 +607,7 @@ public class AuthenticatedPersonalTransportTest
 		assertTrue(outcome.success.isRecorded());
 		Seen request = seen.get(0);
 		assertEquals("POST", request.method);
-		assertEquals("/api/decisions", request.uri);
+		assertEquals(SCOPE + "/decisions", request.uri);
 		assertEquals("Bearer secret-token", request.authorization);
 		assertNull("only recommendations are keyed by header", request.idempotencyKey);
 		assertSameJson(fixture("decision-request.json"), request.body);
@@ -616,8 +621,8 @@ public class AuthenticatedPersonalTransportTest
 		assertNotEquals(first.decisionId(), second.decisionId());
 
 		reply(429, fixture("error-response.json"), "1");
-		reply(200, "{\"recorded\":true}");
-		reply(200, "{\"recorded\":false}");
+		reply(200, "{\"character_id\":\"" + CHARACTER.characterId() + "\",\"recorded\":true}");
+		reply(200, "{\"character_id\":\"" + CHARACTER.characterId() + "\",\"recorded\":false}");
 		assertNotNull(decide(first).failure);
 		assertTrue(decide(first).success.isRecorded());
 		assertFalse("an identical retry is acknowledged as already recorded", decide(first).success.isRecorded());
@@ -661,8 +666,9 @@ public class AuthenticatedPersonalTransportTest
 	@Test
 	public void decisionAcknowledgementMustCarryRecorded() throws Exception
 	{
-		for (String body : new String[] {"{}", "{\"recorded\":\"true\"}", "{\"recorded\":1}", "{\"recorded\":null}"})
+		for (String recorded : new String[] {"", ",\"recorded\":\"true\"", ",\"recorded\":1", ",\"recorded\":null"})
 		{
+			String body = "{\"character_id\":\"" + CHARACTER.characterId() + "\"" + recorded + "}";
 			reply(200, body);
 			assertEquals("accepted " + body, TransportException.Kind.MALFORMED_RESPONSE,
 				((TransportException) decide(fixtureDecision()).failure).kind());

@@ -1,5 +1,11 @@
 package com.flipcopilot.auth;
 
+import com.flipcopilot.api.DetectedCharacter;
+import com.flipcopilot.api.FlipApiClient;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,6 +52,13 @@ final class SessionHarness implements AutoCloseable
 	static final String DEVICE_A = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 	static final String DEVICE_B = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
 	static final long LIFETIME_SECONDS = 3_600;
+	/**
+	 * The Character detection resolved for the game login every Portfolio test
+	 * runs under; the Offer Tracker tests record its evidence as "Character A".
+	 */
+	static final DetectedCharacter CHARACTER =
+		new DetectedCharacter("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", "Character A");
+	private static final String CHARACTER_PREFIX = "/api/characters/";
 	private static final Duration WAIT = Duration.ofSeconds(20);
 
 	/** One request as the scripted server saw it. */
@@ -167,6 +180,7 @@ final class SessionHarness implements AutoCloseable
 				}
 				String text = reply.body.contains("{token}")
 					? reply.body.replace("{token}", "bearer-" + tokens.incrementAndGet()) : reply.body;
+				text = servedFor(request.path, reply.status, text);
 				byte[] body = text.getBytes(StandardCharsets.UTF_8);
 				exchange.getResponseHeaders().set("Content-Type", "application/json");
 				reply.headers.forEach((name, value) -> exchange.getResponseHeaders().set(name, value));
@@ -182,6 +196,37 @@ final class SessionHarness implements AutoCloseable
 		String origin()
 		{
 			return "http://127.0.0.1:" + server.getAddress().getPort();
+		}
+
+		/**
+		 * As the server does, a Portfolio 200 names the Character of its path.
+		 * A scripted body that already names one (another, to test a mismatch)
+		 * is sent as written.
+		 */
+		private static String servedFor(String path, int status, String body)
+		{
+			if (status != 200 || !path.startsWith(CHARACTER_PREFIX))
+			{
+				return body;
+			}
+			JsonElement parsed;
+			try
+			{
+				parsed = new JsonParser().parse(body);
+			}
+			catch (RuntimeException notJson)
+			{
+				return body;
+			}
+			if (!parsed.isJsonObject() || parsed.getAsJsonObject().has("character_id"))
+			{
+				return body;
+			}
+			String characterId = path.substring(CHARACTER_PREFIX.length(), path.indexOf('/', CHARACTER_PREFIX.length()));
+			JsonObject served = new JsonObject();
+			served.addProperty("character_id", characterId);
+			parsed.getAsJsonObject().entrySet().forEach(member -> served.add(member.getKey(), member.getValue()));
+			return served.toString();
 		}
 
 		String newSecret()
@@ -546,6 +591,20 @@ final class SessionHarness implements AutoCloseable
 		String name = hintFile.getFileName().toString();
 		connectionsDir = hintFile.resolveSibling(name.substring(0, name.lastIndexOf('.') < 0 ? name.length()
 			: name.lastIndexOf('.')) + ".connections");
+	}
+
+	/** {@code suffix} under {@link #CHARACTER}'s Portfolio, such as "/slots". */
+	static String portfolio(String suffix)
+	{
+		return CHARACTER_PREFIX + CHARACTER.characterId() + suffix;
+	}
+
+	/** A transport for this harness's server that detection has already pointed at {@link #CHARACTER}. */
+	FlipApiClient detectedApi()
+	{
+		FlipApiClient api = new FlipApiClient(http, new Gson());
+		api.setDetectedCharacter(CHARACTER);
+		return api;
 	}
 
 	static String me(String userId, String displayName, String status, String deviceId)

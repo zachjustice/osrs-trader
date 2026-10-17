@@ -2,6 +2,7 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.CharacterDetectionRequest;
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
@@ -29,8 +30,11 @@ import org.slf4j.LoggerFactory;
  * <b>What it holds.</b> Only the last observation and whether it was answered.
  * The credential, the Linked device and the Plugin session hold no current
  * Character: two RuneLite windows on one installation may each report their
- * own. The request's {@code toString} omits the account hash, so nothing here
- * can log it.
+ * own. The answered Character goes to this window's {@link FlipApiClient},
+ * which sends every Portfolio request under it; a new observation, logout or
+ * binding clears it first, so nothing is sent under the previous login. The
+ * request's {@code toString} omits the account hash, so nothing here can log
+ * it.
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized} and
  * 403 to {@link PluginSession#reportForbidden}; the next connected view sends
@@ -201,6 +205,10 @@ public final class CharacterDetector
 				return;
 			}
 			answered = true;
+			if (detection.character() != null)
+			{
+				api.setDetectedCharacter(new DetectedCharacter(detection.character().characterId(), observed.recordingKey()));
+			}
 			show(detection);
 		}
 	}
@@ -295,6 +303,7 @@ public final class CharacterDetector
 
 	private void restart()
 	{
+		api.clearDetectedCharacter();
 		epoch++;
 		inFlight = false;
 		answered = false;

@@ -13,10 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * {@code GET /api/slots} under the Plugin session, for login reconciliation.
+ * {@code GET .../slots} under the Plugin session, for login reconciliation.
  * An attempt goes out only while the session is connected as exactly the
- * partition's origin, Account and Linked device, and its answer applies only
- * while that session is still current; otherwise it counts as a failure.
+ * partition's origin, Account and Linked device and detection has named the
+ * logged-in Character, and its answer applies only while that session is
+ * still current; otherwise it counts as a failure.
  * Failures back off from {@link #FIRST_RETRY_MS} to {@link #MAX_RETRY_MS},
  * or wait out a 429's {@code Retry-After}. A 401 goes to
  * {@link PluginSession#reportUnauthorized}, which renews the connection in
@@ -86,7 +87,8 @@ public final class SessionSlotReader implements SlotReader
 			SessionAuthorization authorization = session.authorization();
 			if (authorization == null || !origin.equals(authorization.origin().toString())
 				|| !userId.equals(authorization.identity().userId())
-				|| !deviceId.equals(authorization.identity().deviceId()))
+				|| !deviceId.equals(authorization.identity().deviceId())
+				|| api.detectedCharacter() == null)
 			{
 				failed(0);
 				return;

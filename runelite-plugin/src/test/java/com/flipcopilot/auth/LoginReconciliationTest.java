@@ -76,9 +76,9 @@ import org.junit.rules.TemporaryFolder;
  */
 public class LoginReconciliationTest
 {
-	private static final String SLOTS = "/api/slots";
-	private static final String OBSERVATIONS = "/api/offer-observations";
-	private static final String DECISIONS = "/api/decisions";
+	private static final String SLOTS = SessionHarness.portfolio("/slots");
+	private static final String OBSERVATIONS = SessionHarness.portfolio("/offer-observations");
+	private static final String DECISIONS = SessionHarness.portfolio("/decisions");
 	private static final Duration WAIT = Duration.ofSeconds(20);
 	private static final long NOW = 1_700_000_000_000L;
 	private static final Reply UNAVAILABLE = new Reply(503, "{\"detail\":\"later\",\"code\":\"unavailable\"}");
@@ -635,7 +635,7 @@ public class LoginReconciliationTest
 
 		// The plugin's EDT side: every snapshot goes to the Offer Tracker, and a connected
 		// one lets held Decisions go out (FlipCopilotPlugin.onSessionView).
-		PersonalRecommendations feed = new PersonalRecommendations(new FlipApiClient(device.h.http, new Gson()), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
+		PersonalRecommendations feed = new PersonalRecommendations(device.h.detectedApi(), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
 			new PersonalRecommendations.Context()
 			{
 				@Override
@@ -1117,7 +1117,7 @@ public class LoginReconciliationTest
 					}
 				});
 			h.start();
-			delivery = new EvidenceDelivery(new FlipApiClient(h.http, new Gson()), h.session, root, h.work,
+			delivery = new EvidenceDelivery(h.detectedApi(), h.session, root, h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
@@ -1130,7 +1130,7 @@ public class LoginReconciliationTest
 			field.set(built, (LongSupplier) clock::get);
 			built.configureAuthenticated(root);
 			built.setEvidenceDelivery(delivery);
-			built.setSlotReader(new SessionSlotReader(new FlipApiClient(h.http, new Gson()), h.session,
+			built.setSlotReader(new SessionSlotReader(h.detectedApi(), h.session,
 				client, retries));
 			return built;
 		}

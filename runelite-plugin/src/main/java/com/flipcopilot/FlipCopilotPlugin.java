@@ -1011,6 +1011,15 @@ public class FlipCopilotPlugin extends Plugin
 				{
 					panel.showCharacter(detection);
 				}
+				if (detection != null && detection.character() != null && personalAllowed())
+				{
+					fetchRecommendations();
+					fetchFlipStats();
+					if (evidenceDelivery != null)
+					{
+						evidenceDelivery.deliver();
+					}
+				}
 			});
 	}
 
@@ -1101,13 +1110,15 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * False while the character in the game is not the connected Account's (or
-	 * not yet checked against it): no personal request goes out for the Account,
-	 * whatever asks. Every Recommendation, Quote, Decision, last buy price and
-	 * Flips read passes through here. Safe from any thread.
+	 * not yet checked against it), or detection has not yet named its
+	 * Character: no personal request goes out for the Account, whatever asks.
+	 * Every Recommendation, Quote, Decision, last buy price and Flips read
+	 * passes through here. Safe from any thread.
 	 */
 	private boolean personalAllowed()
 	{
-		return !characterUnchecked && offerTracker != null && offerTracker.characterVerified();
+		return !characterUnchecked && offerTracker != null && offerTracker.characterVerified()
+			&& apiClient.detectedCharacter() != null;
 	}
 
 	/**

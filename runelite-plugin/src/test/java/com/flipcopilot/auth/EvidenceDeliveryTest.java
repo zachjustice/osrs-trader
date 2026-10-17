@@ -7,6 +7,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
@@ -62,7 +63,10 @@ import org.junit.rules.TemporaryFolder;
  */
 public class EvidenceDeliveryTest
 {
-	private static final String PATH = "/api/offer-observations";
+	private static final String PATH = SessionHarness.portfolio("/offer-observations");
+	/** Another Character, recorded locally as "Character B". */
+	private static final DetectedCharacter CHARACTER_B = new DetectedCharacter("character-b", "Character B");
+	private static final String PATH_B = "/api/characters/" + CHARACTER_B.characterId() + "/offer-observations";
 	private static final EvidenceDelivery.Limits LIMITS = new EvidenceDelivery.Limits(1 << 20, 3, 5);
 	private static final Duration WAIT = Duration.ofSeconds(20);
 
@@ -76,6 +80,7 @@ public class EvidenceDeliveryTest
 	private boolean immediateDelivery;
 	private SessionHarness h;
 	private Path root;
+	private FlipApiClient api;
 	private OfferTracker tracker;
 	private EvidenceDelivery delivery;
 
@@ -86,7 +91,9 @@ public class EvidenceDeliveryTest
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
+		h.server.respond(PATH_B, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		root = temp.getRoot().toPath().resolve("authenticated");
+		api = h.detectedApi();
 		delivery = delivery(LIMITS);
 		tracker = new OfferTracker(null, null);
 		tracker.configureAuthenticated(root);
@@ -911,6 +918,64 @@ public class EvidenceDeliveryTest
 		assertEquals(1, h.server.requests(PATH).size());
 	}
 
+	// --- queued evidence goes only to the Character it was recorded for -------
+
+	@Test
+	public void queuedEvidenceWaitsWhileAnotherCharacterIsDetectedThenGoesUnchangedToItsOwn() throws Exception
+	{
+		recordOffers(2);
+		JsonArray recorded = new JsonArray();
+		queued().forEach(event -> recorded.add(gson.toJsonTree(event.observation)));
+		byte[] before = Files.readAllBytes(outbox());
+
+		api.setDetectedCharacter(CHARACTER_B);
+		assertEquals(Outcome.CHARACTER_WAIT, pass().outcome());
+		api.clearDetectedCharacter();
+		assertEquals("nothing is sent before detection names a Character", Outcome.CHARACTER_WAIT, pass().outcome());
+		assertTrue(h.server.requests(PATH).isEmpty());
+		assertTrue(h.server.requests(PATH_B).isEmpty());
+		assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(outbox())));
+
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
+		assertEquals(Outcome.DELIVERED, pass().outcome());
+		assertEquals(1, h.server.requests(PATH).size());
+		assertEquals("event IDs, sequences and observed times are as recorded", recorded,
+			gson.fromJson(h.server.requests(PATH).get(0).body, JsonObject.class).getAsJsonArray("observations"));
+	}
+
+	@Test
+	public void aCharacterChangeWhileABatchIsInFlightAppliesNothing() throws Exception
+	{
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		CountDownLatch hold = holdNext();
+		delivery.deliver();
+		h.untilRequested(PATH, 1);
+
+		api.setDetectedCharacter(CHARACTER_B);
+		hold.countDown();
+
+		assertEquals(Outcome.STALE, nextStatus().outcome());
+		assertEquals(ids, queuedIds());
+		assertTrue(h.server.requests(PATH_B).isEmpty());
+	}
+
+	@Test
+	public void anAcknowledgementForAnotherCharacterLeavesEveryEventQueued() throws Exception
+	{
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> {
+			JsonObject body = gson.fromJson(answer(seen, eventIds(seen), Map.of(), Map.of()).body, JsonObject.class);
+			body.addProperty("character_id", CHARACTER_B.characterId());
+			return new Reply(200, gson.toJson(body));
+		});
+
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(ids, queuedIds());
+		assertFalse(Files.exists(partition().resolve("offer-observations.unresolved.jsonl")));
+	}
+
 	// --- partitions belong to their own Linked device -------------------------
 
 	@Test
@@ -970,7 +1035,8 @@ public class EvidenceDeliveryTest
 		recordOffers(1);
 		EvidenceDelivery.Status b = pass();
 		assertEquals(Outcome.DELIVERED, b.outcome());
-		Seen bRequest = h.server.requests(PATH).get(1);
+		assertEquals(1, h.server.requests(PATH).size());
+		Seen bRequest = h.server.requests(PATH_B).get(0);
 		assertEquals("Bearer bearer-2", bRequest.authorization);
 		for (String id : eventIds(bRequest))
 		{
@@ -1015,13 +1081,18 @@ public class EvidenceDeliveryTest
 
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{
-		return new EvidenceDelivery(new FlipApiClient(h.http, new Gson()), h.session, root, h.work,
+		return new EvidenceDelivery(api, h.session, root, h.work,
 			scheduler, h.ui, h.clock, limits, statuses::add);
 	}
 
-	/** A genuine game login whose slots then arrive (EMPTY past {@code live}); its delivery pass finds nothing queued. */
+	/**
+	 * A genuine game login, which detection resolves to its Character, whose
+	 * slots then arrive (EMPTY past {@code live}); its delivery pass finds
+	 * nothing queued.
+	 */
 	private void login(String character, GrandExchangeOffer... live) throws InterruptedException
 	{
+		api.setDetectedCharacter(character.equals(CHARACTER_B.recordingKey()) ? CHARACTER_B : SessionHarness.CHARACTER);
 		tracker.characterLogin(character);
 		assertEquals("a login delivers before it reads the slots", Outcome.IDLE, nextStatus().outcome());
 		for (int slot = 0; slot < 8; slot++)

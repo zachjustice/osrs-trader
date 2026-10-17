@@ -458,6 +458,12 @@ Rules a change must keep:
   connected origin) is not retried.
 - The Connection card names the Character only while `CONNECTED`; an
   unlinked one reads "Not linked" and says to confirm it on the website.
+- An answer naming a Character points this window's `FlipApiClient` at it
+  (`DetectedCharacter`, in memory only); a new observation, the login screen
+  or a new binding clears it before anything else. Every Portfolio request
+  goes under `/api/characters/{character_id}`, none goes before detection
+  names a Character, and a 200 whose `character_id` is not the requested one
+  is `MALFORMED_RESPONSE`. `CharacterScopedTransportTest` pins every route.
 
 **Offer Tracker.** See `CONTEXT.md`. It records only into a connected
 partition (`PartitionedOfferEvidence`): one per Account, Linked device and
@@ -474,7 +480,9 @@ See the root `CLAUDE.md` for the observation ledger.
 
 **Evidence delivery.** `offers/EvidenceDelivery`
 drains each partition's queue (recorded by `PartitionedOfferEvidence`) to
-`POST /api/offer-observations` under that partition's own Linked device. It
+`POST .../offer-observations` under that partition's own Linked device and
+the Character it was recorded for: while detection names another Character,
+or none yet, the pass ends `CHARACTER_WAIT` and the queue waits intact. It
 runs on every UTC five-minute boundary, when an identity connects, and on game
 logout, logged in to the game or not. `EvidenceDeliveryTest` drives it through
 `SessionHarness` with a real `OfferTracker`; `EvidenceBatchTest` holds the

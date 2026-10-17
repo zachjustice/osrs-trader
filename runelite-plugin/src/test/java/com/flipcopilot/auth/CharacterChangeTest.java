@@ -679,9 +679,14 @@ public class CharacterChangeTest
 
 	// --- helpers -----------------------------------------------------------------
 
+	/**
+	 * Counts the plugin's Portfolio calls. Detection is not under test here, so
+	 * it has already named a Character: what gates a call is the Offer
+	 * Tracker's character check.
+	 */
 	private FlipApiClient countingApi()
 	{
-		return new FlipApiClient(null, new Gson())
+		FlipApiClient api = new FlipApiClient(null, new Gson())
 		{
 			@Override
 			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
@@ -724,6 +729,8 @@ public class CharacterChangeTest
 				asked.add("slots");
 			}
 		};
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
+		return api;
 	}
 
 	/** Connects the first Account while character A is in the game, as Connect made in the game would. */

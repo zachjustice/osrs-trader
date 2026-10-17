@@ -58,6 +58,12 @@ public final class CharacterDetectionRequest
 		return membership;
 	}
 
+	/** The key this login's Offer evidence is recorded under, as {@code FlipCopilotPlugin.characterIdentity} spells it. */
+	public String recordingKey()
+	{
+		return "account:" + accountHash;
+	}
+
 	/** True when both describe one observation of one Character. */
 	public boolean sameAs(CharacterDetectionRequest other)
 	{

@@ -23,6 +23,10 @@ import javax.annotation.Nullable;
  */
 public class PersonalQuote
 {
+	@SerializedName("character_id")
+	@Nullable
+	private String characterId;
+
 	@SerializedName("user_id")
 	@Nullable
 	private String userId;

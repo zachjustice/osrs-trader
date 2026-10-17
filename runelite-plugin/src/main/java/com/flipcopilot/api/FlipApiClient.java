@@ -46,6 +46,32 @@ public class FlipApiClient
 
 	private final OkHttpClient authenticatedClient;
 	private final Gson gson;
+	private volatile DetectedCharacter detected;
+
+	/**
+	 * The Character every later Portfolio request is sent under, until
+	 * {@link #clearDetectedCharacter}. Held in memory only, never with the bearer.
+	 */
+	public void setDetectedCharacter(DetectedCharacter character)
+	{
+		if (character == null)
+		{
+			throw new IllegalArgumentException("a detected Character is required");
+		}
+		detected = character;
+	}
+
+	/** From now on no Portfolio request is sent until a Character is detected again. */
+	public void clearDetectedCharacter()
+	{
+		detected = null;
+	}
+
+	/** The Character Portfolio requests go under now; null while detection has not resolved one. */
+	public DetectedCharacter detectedCharacter()
+	{
+		return detected;
+	}
 
 	@Inject
 	public FlipApiClient(OkHttpClient httpClient, Gson gson)
@@ -75,41 +101,52 @@ public class FlipApiClient
 	// server answered, so a caller can only ever retry: no failure path
 	// carries an acknowledgement. Redirects are never followed -- a bearer
 	// token must not be replayed to wherever a response points.
+	//
+	// Portfolio routes go under /api/characters/{character_id}: the detected
+	// Character, or for Offer evidence the Character it was recorded for.
+	// Until detection resolves one nothing is sent, and a 200 whose
+	// character_id is not the requested one is MALFORMED_RESPONSE, so an
+	// answer about another Character's Portfolio is never applied.
 
 	/**
-	 * POST /api/offer-observations in the authenticated grammar. The body is
+	 * POST .../offer-observations under {@code character}, the Character the
+	 * events were recorded for, in the authenticated grammar. The body is
 	 * the queued events exactly as recorded (Parents with origin). A 200 is
 	 * the commit acknowledgement; its body must be the exact documented
 	 * shape, correlate to {@code batch} and classify each event at most once,
 	 * or the whole response is a MALFORMED_RESPONSE failure and every event
 	 * stays queued.
 	 */
-	public void pushOfferObservations(PluginCredential credential, OfferObservation.Batch batch,
-		PushOfferObservationsCallback callback)
+	public void pushOfferObservations(PluginCredential credential, DetectedCharacter character,
+		OfferObservation.Batch batch, PushOfferObservationsCallback callback)
 	{
-		callAuthenticated(credential, "/api/offer-observations", gson.toJson(batch),
+		if (character == null)
+		{
+			throw new IllegalArgumentException("Offer evidence goes only to the Character it was recorded for");
+		}
+		callPortfolio(credential, character, "/offer-observations", gson.toJson(batch), Collections.emptyMap(),
 			body -> parseBatchResponse(batch, body), callback::onSuccess, callback::onFailure);
 	}
 
-	/** POST /api/offers: exactly {offers: Parent[]}; answers {accepted, unresolved} after commit. */
+	/** POST .../offers: exactly {offers: Parent[]}; answers {accepted, unresolved} after commit. */
 	public void pushOffers(PluginCredential credential, List<OfferObservation.ParentOffer> parents,
 		PushOffersCallback callback)
 	{
 		OfferObservation.OfferUpload upload = new OfferObservation.OfferUpload();
 		upload.offers = parents;
-		callAuthenticated(credential, "/api/offers", gson.toJson(upload),
+		callPortfolio(credential, "/offers", gson.toJson(upload),
 			this::parseOfferUploadResponse, callback::onSuccess, callback::onFailure);
 	}
 
-	/** GET /api/slots (no query, no body): the server's view of what occupies each of the eight slots. */
+	/** GET .../slots (no query, no body): the server's view of what occupies each of the eight slots. */
 	public void fetchSlots(PluginCredential credential, SlotsCallback callback)
 	{
-		callAuthenticated(credential, "/api/slots", null,
+		callPortfolio(credential, "/slots", null,
 			this::parseSlotsResponse, callback::onSuccess, callback::onFailure);
 	}
 
 	/**
-	 * POST /api/recommendations: one Account's Recommendation, saved before it
+	 * POST .../recommendations: one Character's Recommendation, saved before it
 	 * is sent. The body is exactly {@code poll.request()} and the
 	 * Idempotency-Key header is exactly {@code poll.idempotencyKey()}, so a
 	 * caller makes a new logical poll by building a new
@@ -129,7 +166,7 @@ public class FlipApiClient
 		RecommendationSetCallback callback)
 	{
 		RecommendationRequest request = poll.request();
-		callAuthenticated(credential, "/api/recommendations", gson.toJson(request),
+		callPortfolio(credential, detected, "/recommendations", gson.toJson(request),
 			Map.of("Idempotency-Key", poll.idempotencyKey()),
 			body -> parseRecommendationSet(request, body), callback::onSuccess, callback::onFailure);
 	}
@@ -142,7 +179,7 @@ public class FlipApiClient
 	}
 
 	/**
-	 * GET /api/quote/{item_id}: one Account's Quote for one item. {@code horizon}
+	 * GET .../quote/{item_id}: one Character's Quote for one item. {@code horizon}
 	 * (a configured tier, in minutes), {@code gold}, {@code slots} and the
 	 * complete {@code activeOffers} snapshot are all required by the server --
 	 * a Quote priced under an unstated window, budget, Slot count or Offer set
@@ -161,14 +198,14 @@ public class FlipApiClient
 			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
 		}
 		String active = URLEncoder.encode(gson.toJson(ActiveOffer.snapshot(activeOffers)), StandardCharsets.UTF_8);
-		callAuthenticated(credential,
-			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots
+		callPortfolio(credential, detected,
+			"/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots
 				+ "&active_offers=" + active, null,
 			Collections.emptyMap(), body -> parsePersonalQuote(itemId, body), callback::onSuccess, callback::onFailure);
 	}
 
 	/**
-	 * GET /api/last-buy/{item_id}: the Account's own last buy price for one
+	 * GET .../last-buy/{item_id}: the Character's own last buy price for one
 	 * item (null when it has none). Needs trades:read. No query, no body.
 	 */
 	public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
@@ -177,19 +214,19 @@ public class FlipApiClient
 		{
 			throw new IllegalArgumentException("a last buy price needs a positive item");
 		}
-		callAuthenticated(credential, "/api/last-buy/" + itemId, null,
+		callPortfolio(credential, "/last-buy/" + itemId, null,
 			body -> parseLastBuyPrice(itemId, body), callback::onSuccess, callback::onFailure);
 	}
 
 	/**
-	 * GET /api/flips with no query: every realized lot of the Account, FIFO
+	 * GET .../flips with no query: every realized lot of the Character, FIFO
 	 * matched by the server. Needs trades:read. Lot times are Unix
 	 * milliseconds; a lot with a missing or non-integer figure makes the whole
 	 * response MALFORMED_RESPONSE rather than a card of guessed zeros.
 	 */
 	public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
 	{
-		callAuthenticated(credential, "/api/flips", null,
+		callPortfolio(credential, "/flips", null,
 			this::parseFlips, callback::onSuccess, callback::onFailure);
 	}
 
@@ -248,7 +285,7 @@ public class FlipApiClient
 	 */
 	public void postDecision(PluginCredential credential, DecisionSubmission decision, DecisionAckCallback callback)
 	{
-		callAuthenticated(credential, "/api/decisions", gson.toJson(decision), Collections.emptyMap(),
+		callPortfolio(credential, detected, "/decisions", gson.toJson(decision), Collections.emptyMap(),
 			this::parseDecisionAck, callback::onSuccess, callback::onFailure);
 	}
 
@@ -262,13 +299,39 @@ public class FlipApiClient
 		CharacterDetectionCallback callback)
 	{
 		callAuthenticated(credential, "/api/character-detections", gson.newBuilder().serializeNulls().create().toJson(request),
-			this::parseCharacterDetection, callback::onSuccess, callback::onFailure);
+			Collections.emptyMap(), this::parseCharacterDetection, callback::onSuccess, callback::onFailure);
 	}
 
-	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
+	private <T> void callPortfolio(PluginCredential credential, String suffix, String jsonBody,
 		Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
 	{
-		callAuthenticated(credential, path, jsonBody, Collections.emptyMap(), parser, succeed, fail);
+		callPortfolio(credential, detected, suffix, jsonBody, Collections.emptyMap(), parser, succeed, fail);
+	}
+
+	/** {@code suffix} is what follows /api/characters/{character_id}, such as "/slots". */
+	private <T> void callPortfolio(PluginCredential credential, DetectedCharacter character, String suffix,
+		String jsonBody, Map<String, String> headers, Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
+	{
+		if (character == null)
+		{
+			fail.accept(new IOException("No Character is detected yet"));
+			return;
+		}
+		callAuthenticated(credential, "/api/characters/" + character.characterId() + suffix, jsonBody, headers,
+			body -> {
+				requireCharacter(character, body);
+				return parser.parse(body);
+			}, succeed, fail);
+	}
+
+	private static void requireCharacter(DetectedCharacter character, String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid Portfolio response");
+		requireString(response, "character_id");
+		if (!character.characterId().equals(response.get("character_id").getAsString()))
+		{
+			throw malformed("Portfolio response belongs to another Character");
+		}
 	}
 
 	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
