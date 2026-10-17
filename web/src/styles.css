@@ -139,6 +139,12 @@
   .history-refresh {
     @apply flex flex-wrap items-center gap-3;
   }
+  .history-character {
+    @apply grid gap-1 text-sm text-muted;
+  }
+  .history-character select {
+    @apply min-h-touch rounded-control border border-control bg-canvas px-3 text-ink;
+  }
   .history-tabs {
     @apply flex border-b border-line gap-1;
   }

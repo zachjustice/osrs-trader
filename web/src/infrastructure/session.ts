@@ -406,9 +406,11 @@ export class Session {
   }
   // History stays cached until retirement so Back restores the loaded pages.
   // A new order keeps the previous snapshot as placeholder data only when it
-  // answers the same selection: its totals still hold, but the page must not
-  // present its rows as the new order's.
+  // answers the same Character and selection: its totals still hold, but the
+  // page must not present its rows as the new order's, nor another
+  // Character's totals as this one's.
   historyOptions(
+    characterId: string,
     filters: HistoryFilters,
     { sort, direction }: HistoryOrder,
     enabled = true,
@@ -420,13 +422,13 @@ export class Session {
         'personal',
         generation,
         'history',
+        characterId,
         ...historySelectionKey(filters),
         sort,
         direction,
       ],
       queryFn: async ({ signal }) => {
         const lease = this.captureGeneration(generation)
-        const characterId = await this.primaryCharacter(lease, signal)
         const snapshot = await this.read(
           historyPath(characterId, filters, { sort, direction }),
           historySchema,
@@ -441,13 +443,18 @@ export class Session {
         return snapshot
       },
       placeholderData: (previous) =>
-        previous && answersSelection(filters, previous) ? previous : undefined,
+        previous &&
+        previous.character_id === characterId &&
+        answersSelection(filters, previous)
+          ? previous
+          : undefined,
       staleTime: 0,
       gcTime: Infinity,
       retry: retryRead,
     })
   }
   historyPagesOptions(
+    characterId: string,
     filters: HistoryFilters,
     snapshotId: string,
     { sort, direction }: HistoryOrder,
@@ -459,6 +466,7 @@ export class Session {
         'personal',
         generation,
         'history',
+        characterId,
         ...historySelectionKey(filters),
         'pages',
         snapshotId,
@@ -468,7 +476,6 @@ export class Session {
       initialPageParam: firstCursor,
       queryFn: async ({ pageParam, signal }) => {
         const lease = this.captureGeneration(generation)
-        const characterId = await this.primaryCharacter(lease, signal)
         const page = await this.read(
           historyPath(characterId, filters, { sort, direction }, pageParam),
           historySchema,
@@ -491,6 +498,11 @@ export class Session {
       gcTime: Infinity,
       retry: retryRead,
     })
+  }
+  async retireHistory(characterId: string) {
+    const queryKey = ['personal', this.state.generation, 'history', characterId]
+    await this.queryClient.cancelQueries({ queryKey })
+    this.queryClient.removeQueries({ queryKey })
   }
   sessionsOptions() {
     const generation = this.state.generation
@@ -618,17 +630,6 @@ export class Session {
     if (!this.state.user) return Promise.reject(new ApiError('unauthorized'))
     return this.http.request(path, schema, lease, { personal: true, signal })
   }
-  private async primaryCharacter(lease: Lease, signal?: AbortSignal) {
-    const listed = await this.read(
-      '/api/characters',
-      charactersSchema,
-      lease,
-      signal,
-    )
-    const primary = listed.characters.find((character) => character.is_primary)
-    if (!primary) throw new ApiError('invalid', 404, 'not_found')
-    return primary.character_id
-  }
   private captureGeneration(generation: number) {
     if (this.state.generation !== generation) throw new ApiError('cancelled')
     return this.capture()
@@ -719,6 +720,7 @@ export type AccountSession = Pick<
   | 'preferencesOptions'
   | 'historyOptions'
   | 'historyPagesOptions'
+  | 'retireHistory'
   | 'updateDisplayTimezone'
   | 'sessionsOptions'
   | 'devicesOptions'

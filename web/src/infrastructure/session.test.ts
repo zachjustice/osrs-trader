@@ -11,7 +11,6 @@ import {
   resendFixtures,
   preferencesFixtures,
   accountSessionsFixtures,
-  charactersFixtures,
   historySnapshotFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
@@ -20,14 +19,12 @@ import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
 
-it('reads History through the Primary Character selected from the Account list', async () => {
+it('reads History through the selected Character and keys the snapshot beneath it', async () => {
   const fetcher = vi.fn<typeof fetch>((input) => {
     if (input === '/api/me') return Promise.resolve(fixture('me'))
-    if (input === '/api/characters')
-      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
     if (
       typeof input === 'string' &&
-      input.startsWith('/api/characters/character-main/history?')
+      input.startsWith('/api/characters/character-alt/history?')
     ) {
       const recorded = getFixture(historySnapshotFixtures, 'history')
       return Promise.resolve(
@@ -35,7 +32,7 @@ it('reads History through the Primary Character selected from the Account list',
           ...recorded,
           body: {
             ...z.record(z.string(), z.unknown()).parse(recorded.body),
-            character_id: 'character-main',
+            character_id: 'character-alt',
           },
         }),
       )
@@ -46,14 +43,59 @@ it('reads History through the Primary Character selected from the Account list',
   await session.resolveIdentity()
   const snapshot = await session.queryClient.fetchQuery(
     session.historyOptions(
+      'character-alt',
       { range: '7d', startDate: '', endDate: '', itemId: null, query: '' },
       { sort: 'completed_at', direction: 'desc' },
     ),
   )
-  expect(snapshot.character_id).toBe('character-main')
+  expect(snapshot.character_id).toBe('character-alt')
   expect(fetcher.mock.calls.map(([path]) => path)).toContain(
-    '/api/characters/character-main/history?range=7d&sort=completed_at&direction=desc',
+    '/api/characters/character-alt/history?range=7d&sort=completed_at&direction=desc',
   )
+  expect(
+    session.queryClient
+      .getQueryCache()
+      .getAll()
+      .some((query) => query.queryKey.includes('character-alt')),
+  ).toBe(true)
+})
+
+it('cancels a delayed History read when its Character is retired', async () => {
+  let release: (value: Response) => void = () => {
+    throw new Error('History did not start')
+  }
+  const fetcher = vi.fn<typeof fetch>((input) => {
+    if (input === '/api/me') return Promise.resolve(fixture('me'))
+    if (typeof input === 'string' && input.includes('/history?'))
+      return new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const options = session.historyOptions(
+    'character-main',
+    { range: '7d', startDate: '', endDate: '', itemId: null, query: '' },
+    { sort: 'completed_at', direction: 'desc' },
+  )
+  const read = session.queryClient.fetchQuery(options)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+
+  await session.retireHistory('character-main')
+  const recorded = getFixture(historySnapshotFixtures, 'history')
+  release(
+    response({
+      ...recorded,
+      body: {
+        ...z.record(z.string(), z.unknown()).parse(recorded.body),
+        character_id: 'character-main',
+      },
+    }),
+  )
+
+  await expect(read).rejects.toBeDefined()
+  expect(session.queryClient.getQueryData(options.queryKey)).toBeUndefined()
 })
 function server() {
   let identity = 'me'
