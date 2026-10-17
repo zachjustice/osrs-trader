@@ -50,6 +50,7 @@ func TestWebPluginDetectsTheFirstCharacterAndAsksToConfirmTheNext(t *testing.T) 
 	responseFixtures := []map[string]any{
 		decodeContractObject(t, "character-detection-response.json", pluginContractBody(t, "character-detection-response.json")),
 		decodeContractObject(t, "character-detection-response-inactive.json", pluginContractBody(t, "character-detection-response-inactive.json")),
+		decodeContractObject(t, "character-detection-response-cooldown.json", pluginContractBody(t, "character-detection-response-cooldown.json")),
 		decodeContractObject(t, "character-detection-response-confirmation.json", pluginContractBody(t, "character-detection-response-confirmation.json")),
 	}
 	var characterFixtures []map[string]any

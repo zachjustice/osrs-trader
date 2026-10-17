@@ -76,6 +76,7 @@ public class PluginDtoContractTest
 	{
 		List<JsonObject> bodies = List.of(fixtureObject("character-detection-response.json"),
 			fixtureObject("character-detection-response-inactive.json"),
+			fixtureObject("character-detection-response-cooldown.json"),
 			fixtureObject("character-detection-response-confirmation.json"));
 		assertDeclares(CharacterDetection.class, bodies);
 
@@ -87,7 +88,7 @@ public class PluginDtoContractTest
 				characters.add(body.getAsJsonObject("character"));
 			}
 		}
-		assertTrue("the fixtures must show an assigned and an inactive Character", characters.size() == 2);
+		assertTrue("the fixtures must show an assigned, an inactive and a cooling-down Character", characters.size() == 3);
 		assertDeclares(CharacterDetection.Character.class, characters);
 	}
 

@@ -1159,7 +1159,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1229,7 +1229,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. No query. The body is empty, or exactly {\"choice\": \"free_replace\", \"replaces\": string} (anything else is 422): the connection names the Character, and nothing in the request can name another -- \"replaces\" is the free_slot_character id the caller previewed, a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown (\"assigned\") -- unless another Character than \"replaces\" holds it, which is 409 free_slot_changed and links nothing; otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond free_slot_changed, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. No query. The body is empty, exactly {\"choice\": \"free_replace\", \"replaces\": string}, or exactly {\"choice\": \"reassign\", \"slot_id\": string} with an optional \"replaces\": string (anything else is 422): the connection names the Character, and nothing in the request can name another -- \"replaces\" is the Character the caller previewed holding the slot (the free_slot_character for free_replace; for reassign the slot's holder, omitted when it was open), a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- and applies the explicit capacity choice in the same transaction. An empty body takes an eligible open slot (the free slot or a purchased slot no Character has held) when one exists, otherwise it stays linked and Inactive. An explicit free replacement takes the free slot and makes its holder Inactive, with no cooldown, unless another Character than \"replaces\" holds it (409 free_slot_changed, nothing linked). An explicit reassignment takes the named purchased slot even if another slot is open: its current holder becomes Inactive, and switching from a previous holder starts the 30-day Reassignment cooldown; a changed holder (409 slot_changed), unavailable or retired slot (409 slot_unavailable), or running cooldown (409 reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond those, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1249,7 +1249,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Explicit free replacement",
+                        "description": "Explicit free replacement or reassignment",
                         "name": "body",
                         "in": "body",
                         "schema": {
@@ -1283,9 +1283,9 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "reassignment_cooldown; connection_conflict, free_slot_changed, slot_changed and slot_unavailable carry only detail and code",
                         "schema": {
-                            "$ref": "#/definitions/web.errorBody"
+                            "$ref": "#/definitions/web.cooldownErrorBody"
                         }
                     },
                     "413": {
@@ -1316,7 +1316,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state (unassigned, cooldown or no_capacity, with the earliest purchased slot deadline that blocks its switch when one runs) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1391,7 +1391,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as no_capacity or unassigned), the kind of slot it holds (null when inactive) and the reassignment deadline of that slot (null when there is none). Also the Account's slot capacity and how many slots are assigned. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as unassigned when a slot it could take now is open, cooldown when every open slot is a purchased slot another Character held last whose Reassignment cooldown still runs, or no_capacity when no slot is open), the kind of slot it holds (null when inactive) and its reassignment deadline (when the held slot's cooldown ends while active, when the earliest blocking purchased slot's cooldown ends while inactive; null otherwise). Also the Account's assignable slots -- the free slot first, then purchased slots by creation, each with its holder, its last holder and its running cooldown's end; retired slots are left out until restored -- the slot capacity, how many slots are assigned, and how long a cooldown lasts once a switch starts it. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1446,7 +1446,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {\"choice\": \"assign\"} or {\"choice\": \"free_replace\", \"replaces\": string}; anything else is 422. \"assign\" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. \"free_replace\" takes the free slot, making the Character holding it Inactive in the same transaction; \"replaces\" is the Character id the caller previewed on the free slot, and when another holds it at commit the request is 409 free_slot_changed and nothing changes. The free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {\"choice\": \"assign\"}, {\"choice\": \"free_replace\", \"replaces\": string} or {\"choice\": \"reassign\", \"slot_id\": string} with an optional \"replaces\": string; anything else is 422. \"assign\" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last, whose cooldown deadline stays where it is -- and is 409 no_capacity when there is none. \"free_replace\" takes the free slot, making the Character holding it Inactive in the same transaction; \"replaces\" is the Character id the caller previewed on the free slot, and when another holds it at commit the request is 409 free_slot_changed and nothing changes. The free slot has no cooldown, so it may be replaced again at once. \"reassign\" takes the purchased slot \"slot_id\" names (one of the caller's slots GET /api/characters lists; anything else, the free slot included, is 409 slot_unavailable), making any Character holding it Inactive; \"replaces\" is the Character the caller previewed holding it, omitted when it was open, and another holder at commit is 409 slot_changed with nothing changed. Taking a slot from a last holder other than this Character switches it: while the slot's 30-day Reassignment cooldown runs the switch is 409 reassignment_cooldown, whose body carries reassignment_deadline_ms, and nothing changes; otherwise the switch starts the cooldown again from now. Taking a never-held slot, or the slot this Character held last, starts and moves no clock. Every choice runs in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1501,9 +1501,9 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "reassignment_cooldown; no_capacity, free_slot_changed, slot_changed and slot_unavailable carry only detail and code",
                         "schema": {
-                            "$ref": "#/definitions/web.errorBody"
+                            "$ref": "#/definitions/web.cooldownErrorBody"
                         }
                     },
                     "413": {
@@ -1544,7 +1544,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token is read: an unknown Character and another Account's get the same 404 not_found. No query or body. Ends the Character's assignment and keeps its link, its Portfolio and the slot's record of its last assignment. A released Character stays released: detecting it later answers linked and Inactive and restores nothing. Releasing a Character without an assignment changes nothing. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token is read: an unknown Character and another Account's get the same 404 not_found. No query or body. Ends the Character's assignment and keeps its link, its Portfolio and the slot's record of its last assignment, so the slot keeps any Reassignment cooldown, and assigning the same Character again later moves no deadline. A released Character stays released: detecting it later answers linked and Inactive and restores nothing. Releasing a Character without an assignment changes nothing. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -3803,15 +3803,20 @@ const docTemplate = `{
             ],
             "properties": {
                 "choice": {
-                    "description": "assign takes an open Character slot; free_replace takes the free slot\nfrom the Character holding it.",
+                    "description": "assign takes an open Character slot; free_replace takes the free slot\nfrom the Character holding it; reassign takes the named purchased slot.",
                     "type": "string",
                     "enum": [
                         "assign",
-                        "free_replace"
+                        "free_replace",
+                        "reassign"
                     ]
                 },
                 "replaces": {
-                    "description": "With free_replace only, and then required: the Character the caller\npreviewed on the free slot. It is a precondition, never a target.",
+                    "description": "The Character the caller previewed holding the slot the choice takes, a\nprecondition and never a target. Required with free_replace; with\nreassign, present exactly when the previewed slot was held.",
+                    "type": "string"
+                },
+                "slot_id": {
+                    "description": "With reassign only, and then required: the purchased slot to take.",
                     "type": "string"
                 }
             }
@@ -3855,18 +3860,22 @@ const docTemplate = `{
         "web.ConfirmConnectionRequestDoc": {
             "type": "object",
             "required": [
-                "choice",
-                "replaces"
+                "choice"
             ],
             "properties": {
                 "choice": {
                     "type": "string",
                     "enum": [
-                        "free_replace"
+                        "free_replace",
+                        "reassign"
                     ]
                 },
                 "replaces": {
-                    "description": "The free_slot_character the caller previewed. A precondition: another\nholder at commit is 409 free_slot_changed.",
+                    "description": "The Character the caller previewed holding the slot the choice takes: the\nfree_slot_character for free_replace (required), the slot's holder for\nreassign (omitted when it was open). A precondition: another holder at\ncommit is 409 free_slot_changed or slot_changed.",
+                    "type": "string"
+                },
+                "slot_id": {
+                    "description": "With reassign only, and then required: the purchased slot to take.",
                     "type": "string"
                 }
             }
@@ -5197,64 +5206,6 @@ const docTemplate = `{
                 }
             }
         },
-        "web.accountCharacterJSON": {
-            "type": "object",
-            "required": [
-                "access",
-                "character_id",
-                "display_label",
-                "is_primary",
-                "linked_at_ms",
-                "membership",
-                "membership_observed_at_ms",
-                "reassignment_deadline_ms",
-                "slot_kind"
-            ],
-            "properties": {
-                "access": {
-                    "type": "string",
-                    "enum": [
-                        "active",
-                        "no_capacity",
-                        "unassigned"
-                    ]
-                },
-                "character_id": {
-                    "type": "string"
-                },
-                "display_label": {
-                    "type": "string"
-                },
-                "is_primary": {
-                    "type": "boolean"
-                },
-                "linked_at_ms": {
-                    "type": "integer"
-                },
-                "membership": {
-                    "type": "string",
-                    "enum": [
-                        "member",
-                        "f2p",
-                        "unknown"
-                    ]
-                },
-                "membership_observed_at_ms": {
-                    "type": "integer"
-                },
-                "reassignment_deadline_ms": {
-                    "description": "When the held slot may next be reassigned; null while there is no wait.",
-                    "type": "integer"
-                },
-                "slot_kind": {
-                    "type": "string",
-                    "enum": [
-                        "free",
-                        "purchased"
-                    ]
-                }
-            }
-        },
         "web.activeOffer": {
             "type": "object",
             "required": [
@@ -5374,12 +5325,12 @@ const docTemplate = `{
                     "description": "The Character as it stands after the change.",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/web.accountCharacterJSON"
+                            "$ref": "#/definitions/web.characterJSON"
                         }
                     ]
                 },
                 "replaced_character_id": {
-                    "description": "The Character a free replacement made Inactive; null when none was.",
+                    "description": "The Character a free replacement or a reassignment made Inactive; null\nwhen none was.",
                     "type": "string"
                 }
             }
@@ -5393,7 +5344,9 @@ const docTemplate = `{
                 "free_slot_character",
                 "membership",
                 "outcome",
+                "reassignment_cooldown_ms",
                 "slot_capacity",
+                "slots",
                 "slots_assigned",
                 "status"
             ],
@@ -5439,9 +5392,19 @@ const docTemplate = `{
                         "inactive"
                     ]
                 },
-                "slot_capacity": {
-                    "description": "The Account's slot capacity and occupancy now.",
+                "reassignment_cooldown_ms": {
+                    "description": "How long a purchased slot's Reassignment cooldown lasts once a switch\nstarts it.",
                     "type": "integer"
+                },
+                "slot_capacity": {
+                    "type": "integer"
+                },
+                "slots": {
+                    "description": "The Account's assignable slots, capacity and occupancy now, as\nGET /api/characters lists them.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.characterSlotJSON"
+                    }
                 },
                 "slots_assigned": {
                     "type": "integer"
@@ -5495,15 +5458,18 @@ const docTemplate = `{
                 "linked_at_ms",
                 "membership",
                 "membership_observed_at_ms",
+                "reassignment_deadline_ms",
                 "slot_kind"
             ],
             "properties": {
                 "access": {
+                    "description": "active; or inactive as unassigned (a slot it could take now is open),\ncooldown (every open slot waits on a Reassignment cooldown) or\nno_capacity (no slot is open, possibly with a blocking cooldown).",
                     "type": "string",
                     "enum": [
                         "active",
-                        "no_capacity",
-                        "unassigned"
+                        "unassigned",
+                        "cooldown",
+                        "no_capacity"
                     ]
                 },
                 "character_id": {
@@ -5527,6 +5493,10 @@ const docTemplate = `{
                     ]
                 },
                 "membership_observed_at_ms": {
+                    "type": "integer"
+                },
+                "reassignment_deadline_ms": {
+                    "description": "When a running Reassignment cooldown ends: the held slot's while active,\nthe earliest purchased slot blocking a switch while inactive; null otherwise.",
                     "type": "integer"
                 },
                 "slot_kind": {
@@ -5553,23 +5523,76 @@ const docTemplate = `{
                 }
             }
         },
+        "web.characterSlotJSON": {
+            "type": "object",
+            "required": [
+                "character_id",
+                "cooldown_ends_at_ms",
+                "holder_label",
+                "kind",
+                "last_character_id",
+                "slot_id"
+            ],
+            "properties": {
+                "character_id": {
+                    "description": "The Character holding the slot now; null while it is open.",
+                    "type": "string"
+                },
+                "cooldown_ends_at_ms": {
+                    "description": "When the slot's running Reassignment cooldown ends; null while none runs.",
+                    "type": "integer"
+                },
+                "holder_label": {
+                    "description": "The current holder's display label; null while the slot is open.",
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "free",
+                        "purchased"
+                    ]
+                },
+                "last_character_id": {
+                    "description": "The Character assigned the slot most recently, held now or released;\nnull for a slot never held. Giving the slot to anyone else is a\nreassignment.",
+                    "type": "string"
+                },
+                "slot_id": {
+                    "description": "Opaque; a reassignment names the slot it takes by this id.",
+                    "type": "string"
+                }
+            }
+        },
         "web.charactersResponse": {
             "type": "object",
             "required": [
                 "characters",
+                "reassignment_cooldown_ms",
                 "slot_capacity",
+                "slots",
                 "slots_assigned"
             ],
             "properties": {
                 "characters": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/web.accountCharacterJSON"
+                        "$ref": "#/definitions/web.characterJSON"
                     }
+                },
+                "reassignment_cooldown_ms": {
+                    "description": "How long a purchased slot's Reassignment cooldown lasts once a switch\nstarts it, so a client can preview when it would end.",
+                    "type": "integer"
                 },
                 "slot_capacity": {
                     "description": "Every slot the Account can assign, the free slot included before its\nfirst Character is linked.",
                     "type": "integer"
+                },
+                "slots": {
+                    "description": "The free slot first, then purchased slots by creation. Retired slots\nare left out until they are restored.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.characterSlotJSON"
+                    }
                 },
                 "slots_assigned": {
                     "description": "How many of those slots hold a Character now.",
@@ -5626,6 +5649,29 @@ const docTemplate = `{
             "properties": {
                 "token": {
                     "type": "string"
+                }
+            }
+        },
+        "web.cooldownErrorBody": {
+            "type": "object",
+            "required": [
+                "code",
+                "detail",
+                "reassignment_deadline_ms"
+            ],
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "enum": [
+                        "reassignment_cooldown"
+                    ]
+                },
+                "detail": {
+                    "type": "string"
+                },
+                "reassignment_deadline_ms": {
+                    "description": "When the slot's Reassignment cooldown ends.",
+                    "type": "integer"
                 }
             }
         },

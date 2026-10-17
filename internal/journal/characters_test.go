@@ -28,6 +28,32 @@ func detectFirst(t *testing.T, u *UserJournal, hash string) *Character {
 	return res.Character
 }
 
+func TestInactiveCharacterUsesEarliestOccupiedBlockingDeadline(t *testing.T) {
+	soon, later := int64(200), int64(300)
+	state := slotState{nowMs: 100, freeExists: true, slots: []CharacterSlot{
+		{Kind: SlotFree, CharacterID: "free-holder"},
+		{Kind: SlotPurchased, CharacterID: "holder-one", LastCharacterID: "holder-one", CooldownEndsAtMs: &later},
+		{Kind: SlotPurchased, CharacterID: "holder-two", LastCharacterID: "holder-two", CooldownEndsAtMs: &soon},
+	}}
+	access, deadline := state.access("previous-holder")
+	if access != AccessNoCapacity || deadline == nil || *deadline != soon {
+		t.Errorf("inactive access = %s, deadline %v; want no_capacity and %d", access, deadline, soon)
+	}
+}
+
+func TestInactiveCharacterUsesEarliestBlockingDeadlineAcrossOpenAndOccupiedSlots(t *testing.T) {
+	soon, later := int64(200), int64(300)
+	state := slotState{nowMs: 100, freeExists: true, slots: []CharacterSlot{
+		{Kind: SlotFree, CharacterID: "free-holder"},
+		{Kind: SlotPurchased, LastCharacterID: "former-holder", CooldownEndsAtMs: &later},
+		{Kind: SlotPurchased, CharacterID: "paid-holder", LastCharacterID: "paid-holder", CooldownEndsAtMs: &soon},
+	}}
+	access, deadline := state.access("previous-holder")
+	if access != AccessCooldown || deadline == nil || *deadline != soon {
+		t.Errorf("inactive access = %s, deadline %v; want cooldown and %d", access, deadline, soon)
+	}
+}
+
 func TestCharacterTablesRefuseCrossAccountReferences(t *testing.T) {
 	j := newTestJournal(t)
 	a := newTestAccount(t, j, "acct-a")
@@ -82,6 +108,8 @@ func TestCharacterCapacityInvariantsHoldInTheSchema(t *testing.T) {
 			VALUES ('none', 'acct-a', -1, 'unknown', 3)`,
 		"a known membership without its observation time": `INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
 			VALUES ('m', 'acct-a', 1003, 'member', 3)`,
+		"a cooldown on the free slot": fmt.Sprintf(`UPDATE character_slots SET cooldown_ends_at_ms = 99 WHERE slot_id = '%s'`, free),
+		"retiring the free slot":      fmt.Sprintf(`UPDATE character_slots SET retired_at_ms = 99 WHERE slot_id = '%s'`, free),
 	}
 	for name, stmt := range refused {
 		t.Run(name, func(t *testing.T) {

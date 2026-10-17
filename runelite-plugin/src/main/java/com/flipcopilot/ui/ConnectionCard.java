@@ -9,6 +9,10 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -38,6 +42,9 @@ public final class ConnectionCard extends JPanel
 {
 	private static final int TEXT_WRAP_PX = 162;
 	private static final int MAX_NAME_CHARS = 20;
+	/** A reassignment deadline in the player's own zone and locale. */
+	private static final DateTimeFormatter DEADLINE = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+		.withZone(ZoneId.systemDefault());
 
 	/** What the card's buttons ask of the session. Called on the EDT; each must hand off at once. */
 	public interface Actions
@@ -153,6 +160,20 @@ public final class ConnectionCard extends JPanel
 				return "Your Account has a Character already. Confirm this character on the website to link it.";
 			case CharacterDetection.INACTIVE:
 				CharacterDetection.Character character = detection.character();
+				if (character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
+					&& character.reassignmentDeadlineMs() != null)
+				{
+					return "This character has no free Character slot. A purchased slot is in its reassignment cooldown until "
+						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
+						+ ". Manage your Characters on the website.";
+				}
+				if (character != null && CharacterDetection.COOLDOWN.equals(character.access())
+					&& character.reassignmentDeadlineMs() != null)
+				{
+					return "A purchased Character slot is in its reassignment cooldown until "
+						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
+						+ ". Manage your Characters on the website.";
+				}
 				return character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
 					? "This character has no free Character slot. Manage your Characters on the website."
 					: "This character is not assigned to a Character slot. Manage your Characters on the website.";

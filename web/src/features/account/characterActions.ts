@@ -5,16 +5,22 @@ type AccountCharacter = Awaited<
     NonNullable<ReturnType<AccountSession['charactersOptions']>['queryFn']>
   >
 >['characters'][number]
+type CharacterSlot = Awaited<
+  ReturnType<
+    NonNullable<ReturnType<AccountSession['charactersOptions']>['queryFn']>
+  >
+>['slots'][number]
 
 export type CharacterActionKind =
-  'primary' | 'assign' | 'free_replace' | 'release'
+  'primary' | 'assign' | 'free_replace' | 'reassign' | 'release'
 
 // One choice the Characters area offers for a Character, with the effect it
 // previews before anything is sent. A free replacement carries the holder it
 // previews, which the request names so a changed slot is refused.
 export type CharacterAction = (
-  | { kind: Exclude<CharacterActionKind, 'free_replace'> }
+  | { kind: Exclude<CharacterActionKind, 'free_replace' | 'reassign'> }
   | { kind: 'free_replace'; replaces: string }
+  | { kind: 'reassign'; slot_id: string; replaces?: string }
 ) & {
   // The button that opens the preview; it names the Character so each row's
   // controls are distinct.
@@ -31,6 +37,9 @@ export type CharacterAction = (
 export function characterActions(
   characters: readonly AccountCharacter[],
   character: AccountCharacter,
+  slots: readonly CharacterSlot[] = [],
+  cooldownMs = 30 * 24 * 60 * 60 * 1000,
+  nowMs = Date.now(),
 ): CharacterAction[] {
   const name = character.display_label
   const actions: CharacterAction[] = []
@@ -48,7 +57,17 @@ export function characterActions(
       done: `${name} was released and is Inactive.`,
     })
   } else {
-    if (character.access === 'unassigned')
+    if (
+      character.access === 'unassigned' &&
+      (slots.length === 0 ||
+        slots.some(
+          (slot) =>
+            slot.character_id === null &&
+            (slot.kind === 'free' ||
+              slot.last_character_id === null ||
+              slot.last_character_id === character.character_id),
+        ))
+    )
       actions.push({
         kind: 'assign',
         label: `Assign ${name} a slot`,
@@ -73,6 +92,30 @@ export function characterActions(
         submit: `Replace ${holder.display_label}`,
         done: `${name} is active on the free slot, and ${holder.display_label} is Inactive.`,
       })
+    const purchased = slots.filter((slot) => slot.kind === 'purchased')
+    purchased.forEach((slot, index) => {
+      if (
+        slot.last_character_id === null ||
+        slot.last_character_id === character.character_id ||
+        (slot.cooldown_ends_at_ms !== null && slot.cooldown_ends_at_ms > nowMs)
+      )
+        return
+      const label = `purchased slot ${index + 1}`
+      const replaced = characters.find(
+        (value) => value.character_id === slot.character_id,
+      )
+      const end = new Date(nowMs + cooldownMs).toLocaleString()
+      actions.push({
+        kind: 'reassign',
+        slot_id: slot.slot_id,
+        ...(slot.character_id ? { replaces: slot.character_id } : {}),
+        label: `Reassign ${label} to ${name}`,
+        question: `Reassign ${label} to ${name}?`,
+        effect: `${name} takes ${label}. ${replaced ? `${replaced.display_label} becomes Inactive. ` : ''}A 30-day cooldown starts when you confirm and ends about ${end} if you confirm now.`,
+        submit: `Reassign ${label}`,
+        done: `${name} is active on ${label}.`,
+      })
+    })
   }
   if (!character.is_primary) {
     const primary = characters.find((value) => value.is_primary)

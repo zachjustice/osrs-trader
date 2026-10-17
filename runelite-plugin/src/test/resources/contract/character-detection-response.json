@@ -8,7 +8,8 @@
     "membership": "member",
     "membership_observed_at_ms": 1787273010000,
     "access": "active",
-    "slot_kind": "free"
+    "slot_kind": "free",
+    "reassignment_deadline_ms": null
   },
   "connection_handle": null,
   "website_path": null

@@ -30,7 +30,7 @@ A fixture spells a member that is a whole number without a fraction
 (`"qty": 12000`) and one that may be fractional with one (`"net_unit": 2.5`);
 both the Java DTO's type and the live comparison read that spelling.
 A member that is `null` in any fixture of one response (the Quote has a
-plan and a no-plan variant; a detection is assigned, inactive or needs
-confirmation) is nullable in that response.
+plan and a no-plan variant; a detection is assigned, inactive, inactive in
+a Reassignment cooldown or needs confirmation) is nullable in that response.
 
 Change a fixture only together with every side.

@@ -67,10 +67,10 @@ func linkInactive(t *testing.T, srv detectionServers, acct connectionAccount, ha
 }
 
 // byID indexes the Account's Character list.
-func byID(t *testing.T, c *authClient) (map[string]accountCharacterJSON, charactersResponse) {
+func byID(t *testing.T, c *authClient) (map[string]characterJSON, charactersResponse) {
 	t.Helper()
 	listed := listCharacters(t, c)
-	out := map[string]accountCharacterJSON{}
+	out := map[string]characterJSON{}
 	for _, ch := range listed.Characters {
 		out[ch.CharacterID] = ch
 	}
@@ -132,6 +132,35 @@ func TestAssigningTakesAnOpenSlot(t *testing.T) {
 	}
 	if chars, _ := byID(t, acct.browserA); chars[acct.main.CharacterID].Access != "active" {
 		t.Errorf("Main after assigning Alt = %+v, want it untouched", chars[acct.main.CharacterID])
+	}
+}
+
+func TestPaidSwitchShowsPreviousHolderDeadlineInListAndDetection(t *testing.T) {
+	srv := newDetectionServers(t)
+	acct := newConnectionAccount(t, srv, detectOwnerA, "paid-deadline@example.com")
+	seedPurchasedSlot(t, srv.a, acct.owner, "bought")
+	alt := connectionOK(t, confirmConnection(t, acct.browserA, pendingConnection(t, srv.a, acct.token, "2001", "Alt", "member"))).Character
+	third := linkInactive(t, srv, acct, "2002", "Third")
+	rr := acct.browserA.do(http.MethodPut, assignmentPath(third.CharacterID),
+		[]byte(`{"choice":"reassign","slot_id":"bought","replaces":"`+alt.CharacterID+`"}`),
+		map[string]string{"X-CSRF-Token": csrfFor(t, acct.browserA), "Content-Type": "application/json"})
+	switched := assignmentOK(t, rr)
+	if switched.Character.ReassignmentDeadlineMs == nil {
+		t.Fatal("the switched purchased slot has no deadline")
+	}
+	deadline := *switched.Character.ReassignmentDeadlineMs
+
+	chars, listed := byID(t, acct.browserA)
+	previous := chars[alt.CharacterID]
+	if previous.Access != "no_capacity" || previous.ReassignmentDeadlineMs == nil ||
+		*previous.ReassignmentDeadlineMs != deadline || listed.SlotsAssigned != 2 {
+		t.Errorf("previous holder in Characters = %+v (%d assigned), want no_capacity with deadline %d", previous, listed.SlotsAssigned, deadline)
+	}
+	detected := detectOK(t, srv.b, acct.token, detectionBody("2001", "Alt", "member"))
+	if detected.Outcome != "inactive" || detected.Character == nil ||
+		detected.Character.Access != "no_capacity" || detected.Character.ReassignmentDeadlineMs == nil ||
+		*detected.Character.ReassignmentDeadlineMs != deadline {
+		t.Errorf("previous holder in Plugin detection = %+v, want inactive no_capacity with deadline %d", detected, deadline)
 	}
 }
 

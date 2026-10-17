@@ -52,6 +52,7 @@ test('History selects one Character per document through the compiled HTTPS depl
       slot_capacity: z.number(),
       slots_assigned: z.number(),
     })
+    .passthrough()
     .parse(await listed.json())
   const primary = characters.characters.find(
     (character) => character.is_primary,

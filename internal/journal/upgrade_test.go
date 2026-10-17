@@ -461,6 +461,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	21: seedV21Rows,
 	22: seedV22Rows,
 	23: seedV23Rows,
+	24: seedV24Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -605,6 +606,21 @@ func seedV23Rows(t *testing.T, db *sql.DB) {
 		`INSERT INTO character_connections (handle_digest, user_id, account_hash, display_name, membership, created_at_ms, expires_at_ms,
 			confirmed_at_ms, character_id, outcome)
 			VALUES ('digest-confirmed', 'u1', 42, NULL, 'unknown', 30, 40, 35, 'c1', 'inactive')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// seedV24Rows adds a purchased slot in its Reassignment cooldown and a
+// retired one to the v23 rows.
+func seedV24Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV23Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms, cooldown_ends_at_ms) VALUES ('slot2', 'u1', 'purchased', 40, 90)`,
+		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms, retired_at_ms) VALUES ('slot3', 'u1', 'purchased', 40, 60)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)

@@ -19,6 +19,11 @@ public final class CharacterDetection
 	public static final String CONFIRMATION_NEEDED = "confirmation_needed";
 	/** An inactive Character's access when every Character slot is assigned to another Character. */
 	public static final String NO_CAPACITY = "no_capacity";
+	/**
+	 * An inactive Character's access when the only open Character slots wait on
+	 * a Reassignment cooldown; {@code reassignment_deadline_ms} says until when.
+	 */
+	public static final String COOLDOWN = "cooldown";
 
 	private String outcome;
 	@Nullable
@@ -72,6 +77,9 @@ public final class CharacterDetection
 		@SerializedName("slot_kind")
 		@Nullable
 		private String slotKind;
+		@SerializedName("reassignment_deadline_ms")
+		@Nullable
+		private Long reassignmentDeadlineMs;
 
 		public String characterId()
 		{
@@ -96,6 +104,13 @@ public final class CharacterDetection
 		public String membership()
 		{
 			return membership;
+		}
+
+		/** When a running Reassignment cooldown blocks a switch, or null when none applies. */
+		@Nullable
+		public Long reassignmentDeadlineMs()
+		{
+			return reassignmentDeadlineMs;
 		}
 	}
 }

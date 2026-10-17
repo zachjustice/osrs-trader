@@ -9,9 +9,9 @@ package web
 // Account's handle, an unknown one, a malformed one and an expired one get
 // one byte-identical 404. The handle names a Character the Plugin detected;
 // nothing in the request can name another, which is why confirmation takes no
-// body beyond the explicit free-replacement choice. That choice names the
-// Character the caller previewed on the free slot, as a precondition only:
-// it is never a Character to link. The handle is never logged.
+// body beyond an explicit free replacement or reassignment. That choice names
+// the Character the caller previewed on the slot, as a precondition only: it
+// is never a Character to link. The handle is never logged.
 
 import (
 	"bytes"
@@ -39,9 +39,14 @@ type characterConnectionResponse struct {
 	// While pending and Inactive for lack of capacity, the Character holding
 	// the free slot, which a free replacement would make Inactive; otherwise null.
 	FreeSlotCharacter *characterRefJSON `json:"free_slot_character" binding:"required"`
-	// The Account's slot capacity and occupancy now.
-	SlotCapacity  int `json:"slot_capacity" binding:"required"`
-	SlotsAssigned int `json:"slots_assigned" binding:"required"`
+	// The Account's assignable slots, capacity and occupancy now, as
+	// GET /api/characters lists them.
+	Slots         []characterSlotJSON `json:"slots" binding:"required"`
+	SlotCapacity  int                 `json:"slot_capacity" binding:"required"`
+	SlotsAssigned int                 `json:"slots_assigned" binding:"required"`
+	// How long a purchased slot's Reassignment cooldown lasts once a switch
+	// starts it.
+	ReassignmentCooldownMs int64 `json:"reassignment_cooldown_ms" binding:"required"`
 	// When the connection stops being usable.
 	ExpiresAtMs int64 `json:"expires_at_ms" binding:"required"`
 }
@@ -52,20 +57,24 @@ type characterRefJSON struct {
 	DisplayLabel string `json:"display_label" binding:"required"`
 }
 
-// ConfirmConnectionRequestDoc is confirmation's optional body: the explicit
-// free replacement.
+// ConfirmConnectionRequestDoc is confirmation's optional body: an explicit
+// free replacement or reassignment.
 type ConfirmConnectionRequestDoc struct {
-	Choice string `json:"choice" binding:"required" enums:"free_replace"`
-	// The free_slot_character the caller previewed. A precondition: another
-	// holder at commit is 409 free_slot_changed.
-	Replaces string `json:"replaces" binding:"required"`
+	Choice string `json:"choice" binding:"required" enums:"free_replace,reassign"`
+	// With reassign only, and then required: the purchased slot to take.
+	SlotID *string `json:"slot_id,omitempty"`
+	// The Character the caller previewed holding the slot the choice takes: the
+	// free_slot_character for free_replace (required), the slot's holder for
+	// reassign (omitted when it was open). A precondition: another holder at
+	// commit is 409 free_slot_changed or slot_changed.
+	Replaces *string `json:"replaces,omitempty"`
 }
 
 const connectionUnavailableDetail = "This Character confirmation is not available. It may have expired or belong to " +
 	"another Account. Log in to the Character in RuneLite again to start a new one."
 
 // @Summary      Read a pending Character connection
-// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
+// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Produce      json
 // @Param        handle  path      string  true  "Connection handle"
@@ -89,17 +98,17 @@ func (s *Server) handleCharacterConnection(w http.ResponseWriter, r *http.Reques
 }
 
 // @Summary      Confirm a pending Character connection
-// @Description  Verified Browser with CSRF. No query. The body is empty, or exactly {"choice": "free_replace", "replaces": string} (anything else is 422): the connection names the Character, and nothing in the request can name another -- "replaces" is the free_slot_character id the caller previewed, a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it ("assigned"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown ("assigned") -- unless another Character than "replaces" holds it, which is 409 free_slot_changed and links nothing; otherwise it stays linked and Inactive ("inactive"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond free_slot_changed, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with CSRF. No query. The body is empty, exactly {"choice": "free_replace", "replaces": string}, or exactly {"choice": "reassign", "slot_id": string} with an optional "replaces": string (anything else is 422): the connection names the Character, and nothing in the request can name another -- "replaces" is the Character the caller previewed holding the slot (the free_slot_character for free_replace; for reassign the slot's holder, omitted when it was open), a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- and applies the explicit capacity choice in the same transaction. An empty body takes an eligible open slot (the free slot or a purchased slot no Character has held) when one exists, otherwise it stays linked and Inactive. An explicit free replacement takes the free slot and makes its holder Inactive, with no cooldown, unless another Character than "replaces" holds it (409 free_slot_changed, nothing linked). An explicit reassignment takes the named purchased slot even if another slot is open: its current holder becomes Inactive, and switching from a previous holder starts the 30-day Reassignment cooldown; a changed holder (409 slot_changed), unavailable or retired slot (409 slot_unavailable), or running cooldown (409 reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond those, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Accept       json
 // @Produce      json
 // @Param        handle  path      string                       true   "Connection handle"
-// @Param        body    body      ConfirmConnectionRequestDoc  false  "Explicit free replacement"
+// @Param        body    body      ConfirmConnectionRequestDoc  false  "Explicit free replacement or reassignment"
 // @Success      200     {object}  characterConnectionResponse
 // @Failure      401     {object}  errorBody
 // @Failure      403     {object}  errorBody
 // @Failure      404     {object}  errorBody
-// @Failure      409     {object}  errorBody
+// @Failure      409     {object}  cooldownErrorBody  "reassignment_cooldown; connection_conflict, free_slot_changed, slot_changed and slot_unavailable carry only detail and code"
 // @Failure      413     {object}  errorBody
 // @Failure      422     {object}  errorBody
 // @Failure      500     {object}  errorBody
@@ -116,42 +125,43 @@ func (s *Server) handleConfirmCharacterConnection(w http.ResponseWriter, r *http
 		writeError(w, http.StatusUnprocessableEntity, route+" accepts no query parameters")
 		return
 	}
-	choice, replaces, ok := decodeConfirmChoice(w, r)
+	choice, ok := decodeConfirmChoice(w, r)
 	if !ok {
 		return
 	}
-	connection, err := j.Characters().ConfirmConnection(r.Context(), handle, choice, replaces, nowMS())
+	connection, err := j.Characters().ConfirmConnection(r.Context(), handle, choice, nowMS())
 	s.writeConnection(w, connection, err)
 }
 
-// confirmChoiceMalformed names the one body confirmation accepts.
-const confirmChoiceMalformed = `Body must be empty or exactly {"choice": "free_replace", "replaces": string}.`
+// confirmChoiceMalformed names the bodies confirmation accepts.
+const confirmChoiceMalformed = `Body must be empty, exactly {"choice": "free_replace", "replaces": string}, ` +
+	`or exactly {"choice": "reassign", "slot_id": string} with an optional "replaces": string.`
 
-// decodeConfirmChoice reads confirmation's optional body and returns the
-// choice with the free slot's previewed holder. An empty body takes an open
-// slot or leaves the Character Inactive; the only body is the explicit free
-// replacement, whose holder is checked, never linked, so nothing in it can
-// name the Character to link.
-func decodeConfirmChoice(w http.ResponseWriter, r *http.Request) (journal.AssignmentChoice, string, bool) {
+// decodeConfirmChoice reads confirmation's optional body. An empty body takes
+// an open slot or leaves the Character Inactive; a body is an explicit free
+// replacement or reassignment, whose holder is checked, never linked, so
+// nothing in it can name the Character to link.
+func decodeConfirmChoice(w http.ResponseWriter, r *http.Request) (journal.CapacityChoice, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAssignmentBodyBytes))
 	if err != nil {
 		status, detail := decodeErrorResponse(err, confirmChoiceMalformed)
 		writeError(w, status, detail)
-		return "", "", false
+		return journal.CapacityChoice{}, false
 	}
 	if len(body) == 0 {
-		return journal.AssignOpenSlot, "", true
+		return journal.CapacityChoice{Choice: journal.AssignOpenSlot}, true
 	}
 	var req ConfirmConnectionRequestDoc
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	if !decodeExactJSONObject(w, r, maxAssignmentBodyBytes, confirmChoiceMalformed, &req) {
-		return "", "", false
+		return journal.CapacityChoice{}, false
 	}
-	if journal.AssignmentChoice(req.Choice) != journal.AssignFreeReplacement || req.Replaces == "" {
+	choice, ok := capacityChoice(req.Choice, req.SlotID, req.Replaces)
+	if !ok || choice.Choice == journal.AssignOpenSlot {
 		writeError(w, http.StatusUnprocessableEntity, confirmChoiceMalformed)
-		return "", "", false
+		return journal.CapacityChoice{}, false
 	}
-	return journal.AssignFreeReplacement, req.Replaces, true
+	return choice, true
 }
 
 // ownedConnection resolves the caller's Account and the path's handle. A
@@ -178,8 +188,7 @@ func (s *Server) writeConnection(w http.ResponseWriter, c journal.CharacterConne
 		writeErrorCode(w, http.StatusConflict, "connection_conflict",
 			"This Character is already linked to your Account. Manage it under Characters in Account.")
 		return
-	case errors.Is(err, journal.ErrFreeSlotChanged):
-		writeFreeSlotChanged(w)
+	case writeCapacityRefusal(w, err):
 		return
 	case err != nil:
 		s.logger.Printf("flip web: character connection: %v", err)
@@ -187,13 +196,15 @@ func (s *Server) writeConnection(w http.ResponseWriter, c journal.CharacterConne
 		return
 	}
 	resp := characterConnectionResponse{
-		Status:        "pending",
-		DisplayLabel:  c.Label(),
-		Membership:    string(c.Membership),
-		Outcome:       string(c.Outcome),
-		SlotCapacity:  c.SlotCapacity,
-		SlotsAssigned: c.SlotsAssigned,
-		ExpiresAtMs:   c.ExpiresAtMs,
+		Status:                 "pending",
+		DisplayLabel:           c.Label(),
+		Membership:             string(c.Membership),
+		Outcome:                string(c.Outcome),
+		Slots:                  toCharacterSlotsJSON(c.Slots),
+		SlotCapacity:           c.SlotCapacity,
+		SlotsAssigned:          c.SlotsAssigned,
+		ReassignmentCooldownMs: journal.ReassignmentCooldownMs,
+		ExpiresAtMs:            c.ExpiresAtMs,
 	}
 	if c.FreeSlotHolder != nil {
 		resp.FreeSlotCharacter = &characterRefJSON{CharacterID: c.FreeSlotHolder.CharacterID, DisplayLabel: c.FreeSlotHolder.Label()}

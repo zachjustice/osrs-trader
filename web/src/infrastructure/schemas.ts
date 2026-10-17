@@ -153,16 +153,28 @@ export const characterSchema = z.object({
   linked_at_ms: z.number().int().safe(),
   membership: z.enum(['member', 'f2p', 'unknown']),
   membership_observed_at_ms: z.number().int().safe().nullable(),
-  access: z.enum(['active', 'no_capacity', 'unassigned']),
+  access: z.enum(['active', 'no_capacity', 'unassigned', 'cooldown']),
   slot_kind: z.enum(['free', 'purchased']).nullable(),
   reassignment_deadline_ms: z.number().int().safe().nullable(),
 })
 export const charactersSchema = z.object({
   characters: z.array(characterSchema),
+  slots: z.array(
+    z.object({
+      slot_id: z.string().min(1),
+      kind: z.enum(['free', 'purchased']),
+      character_id: z.string().min(1).nullable(),
+      holder_label: z.string().min(1).nullable(),
+      last_character_id: z.string().min(1).nullable(),
+      cooldown_ends_at_ms: z.number().int().safe().nullable(),
+    }),
+  ),
   slot_capacity: z.number().int().safe().nonnegative(),
   slots_assigned: z.number().int().safe().nonnegative(),
+  reassignment_cooldown_ms: z.number().int().safe().positive(),
 })
 export type AccountCharacter = z.infer<typeof characterSchema>
+export type CharacterSlot = z.infer<typeof charactersSchema>['slots'][number]
 // A connection names its Character with the detection DTO, which has no
 // reassignment deadline. character is null exactly while pending.
 export const characterConnectionSchema = z
@@ -171,9 +183,7 @@ export const characterConnectionSchema = z
     display_label: z.string().min(1),
     membership: z.enum(['member', 'f2p', 'unknown']),
     outcome: z.enum(['assigned', 'inactive']),
-    character: characterSchema
-      .extend({ reassignment_deadline_ms: z.undefined().optional() })
-      .nullable(),
+    character: characterSchema.nullable(),
     // The Character a free replacement would make Inactive, named only while
     // confirming would leave this one Inactive.
     free_slot_character: z
@@ -184,6 +194,8 @@ export const characterConnectionSchema = z
       .nullable(),
     slot_capacity: z.number().int().safe().nonnegative(),
     slots_assigned: z.number().int().safe().nonnegative(),
+    slots: charactersSchema.shape.slots,
+    reassignment_cooldown_ms: z.number().int().safe().positive(),
     expires_at_ms: z.number().int().safe(),
   })
   .refine((value) => (value.status === 'confirmed') === !!value.character)

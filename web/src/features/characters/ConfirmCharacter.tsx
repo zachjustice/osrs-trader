@@ -5,7 +5,13 @@ import { ApiError, safeMessage } from '../../infrastructure/api'
 import { ActionLink, Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
-import { connectionChoices, connectionEffect, slots } from './preview'
+import {
+  connectionChoices,
+  connectionEffect,
+  paidChoice,
+  paidSlotName,
+  slots,
+} from './preview'
 import type { ConnectionChoice } from './preview'
 
 type Connection = NonNullable<
@@ -62,6 +68,7 @@ function Confirmation({
   // that answer outranks the earlier, still-cached preview.
   const [settledCode, setSettledCode] = useState('')
   const [choice, setChoice] = useState<ConnectionChoice>('outcome')
+  const [previewAtMs, setPreviewAtMs] = useState(0)
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
   const formRef = useCallback((node: HTMLFormElement | null) => {
@@ -108,10 +115,14 @@ function Confirmation({
     )
 
   const connection = query.data
-  const choices = connectionChoices(connection)
+  const previewTime = previewAtMs || query.dataUpdatedAt
+  const choices = connectionChoices(connection, previewTime)
   // A refresh that no longer offers the replacement falls back to the outcome.
   const chosen = choices.includes(choice) ? choice : 'outcome'
   const holder = connection.free_slot_character
+  const paidSlot = chosen.startsWith('paid:')
+    ? connection.slots.find((slot) => slot.slot_id === chosen.slice(5))
+    : undefined
   if (connection.character) {
     const active = connection.outcome === 'assigned'
     return (
@@ -160,12 +171,15 @@ function Confirmation({
         </div>
         <div>
           <dt>What happens</dt>
-          <dd aria-live="polite">{connectionEffect(connection, chosen)}</dd>
+          <dd aria-live="polite">
+            {connectionEffect(connection, chosen, previewTime)}
+          </dd>
         </div>
       </dl>
       <Notice>
-        Nothing changes until you confirm. Your other Characters and your
-        Primary character stay as they are.
+        Nothing changes until you confirm. The preview shows which Character
+        loses a slot and when any cooldown ends. Your Primary character stays as
+        it is.
       </Notice>
       <form
         ref={formRef}
@@ -184,7 +198,15 @@ function Confirmation({
               signal,
               chosen === 'free_replace' && holder
                 ? { choice: 'free_replace', replaces: holder.character_id }
-                : undefined,
+                : paidSlot
+                  ? {
+                      choice: 'reassign',
+                      slot_id: paidSlot.slot_id,
+                      ...(paidSlot.character_id
+                        ? { replaces: paidSlot.character_id }
+                        : {}),
+                    }
+                  : undefined,
             )
             .then(
               () => {
@@ -205,12 +227,17 @@ function Confirmation({
                 // show who holds it now and let the choice be made again.
                 if (
                   error instanceof ApiError &&
-                  error.code === 'free_slot_changed'
+                  (error.code === 'free_slot_changed' ||
+                    error.code === 'slot_changed' ||
+                    error.code === 'slot_unavailable' ||
+                    error.code === 'reassignment_cooldown')
                 ) {
                   setChoice('outcome')
                   refetch()
                   setFailure(
-                    'The free slot changed since you reviewed it. Review the replacement again.',
+                    error.code === 'free_slot_changed'
+                      ? 'The free slot changed since you reviewed it. Review the replacement again.'
+                      : 'The purchased slot changed since you reviewed it. Review the choice and its cooldown again.',
                   )
                   return
                 }
@@ -224,7 +251,7 @@ function Confirmation({
             {failure}
           </Notice>
         )}
-        {holder && choices.length > 1 && (
+        {choices.length > 1 && (
           <fieldset className="choice-list" disabled={pending}>
             <legend>Character slot</legend>
             <label>
@@ -234,18 +261,51 @@ function Confirmation({
                 checked={chosen === 'outcome'}
                 onChange={() => setChoice('outcome')}
               />{' '}
-              Link it as Inactive, and keep {holder.display_label} on the free
-              slot
+              {connection.outcome === 'assigned'
+                ? 'Take an open Character slot'
+                : holder
+                  ? `Link it as Inactive, and keep ${holder.display_label} on the free slot`
+                  : 'Link it as Inactive'}
             </label>
-            <label>
-              <input
-                type="radio"
-                name="capacity"
-                checked={chosen === 'free_replace'}
-                onChange={() => setChoice('free_replace')}
-              />{' '}
-              Replace {holder.display_label} on the free slot
-            </label>
+            {holder && connection.outcome === 'inactive' && (
+              <label>
+                <input
+                  type="radio"
+                  name="capacity"
+                  checked={chosen === 'free_replace'}
+                  onChange={() => setChoice('free_replace')}
+                />{' '}
+                Replace {holder.display_label} on the free slot
+              </label>
+            )}
+            {connection.slots
+              .filter(
+                (slot) =>
+                  slot.kind === 'purchased' && slot.last_character_id !== null,
+              )
+              .map((slot) => {
+                const option = paidChoice(slot.slot_id)
+                const deadline = slot.cooldown_ends_at_ms
+                const blocked = deadline !== null && deadline > previewTime
+                return (
+                  <label key={slot.slot_id}>
+                    <input
+                      type="radio"
+                      name="capacity"
+                      checked={chosen === option}
+                      disabled={blocked}
+                      onChange={() => {
+                        setPreviewAtMs(Date.now())
+                        setChoice(option)
+                      }}
+                    />{' '}
+                    Reassign {paidSlotName(connection, slot.slot_id)}
+                    {blocked &&
+                      deadline !== null &&
+                      ` (available after ${new Date(deadline).toLocaleString()})`}
+                  </label>
+                )
+              })}
           </fieldset>
         )}
         <div className="page-actions">
@@ -258,7 +318,9 @@ function Confirmation({
               ? 'Confirming…'
               : chosen === 'free_replace' && holder
                 ? `Confirm and replace ${holder.display_label}`
-                : 'Confirm Character'}
+                : paidSlot
+                  ? `Confirm and reassign ${paidSlotName(connection, paidSlot.slot_id)}`
+                  : 'Confirm Character'}
           </Button>
           <a href="/account#characters" className="text-action">
             Not now
