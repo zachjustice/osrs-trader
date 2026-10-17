@@ -1,0 +1,41 @@
+{
+  "empty": {
+    "status": 200,
+    "body": {
+      "characters": [],
+      "slot_capacity": 1,
+      "slots_assigned": 0
+    }
+  },
+  "listed": {
+    "status": 200,
+    "body": {
+      "characters": [
+        {
+          "access": "active",
+          "character_id": "character-main",
+          "display_label": "Zezima",
+          "is_primary": true,
+          "linked_at_ms": 1800000000000,
+          "membership": "member",
+          "membership_observed_at_ms": 1800000600000,
+          "reassignment_deadline_ms": null,
+          "slot_kind": "free"
+        },
+        {
+          "access": "no_capacity",
+          "character_id": "character-alt",
+          "display_label": "Unnamed character",
+          "is_primary": false,
+          "linked_at_ms": 1800000000000,
+          "membership": "unknown",
+          "membership_observed_at_ms": null,
+          "reassignment_deadline_ms": null,
+          "slot_kind": null
+        }
+      ],
+      "slot_capacity": 1,
+      "slots_assigned": 1
+    }
+  }
+}

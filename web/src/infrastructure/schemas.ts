@@ -145,6 +145,23 @@ export const linkedDevicesSchema = z.object({
   devices: z.array(linkedDeviceSchema),
 })
 export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
+export const characterSchema = z.object({
+  character_id: z.string().min(1),
+  display_label: z.string().min(1),
+  is_primary: z.boolean(),
+  linked_at_ms: z.number().int().safe(),
+  membership: z.enum(['member', 'f2p', 'unknown']),
+  membership_observed_at_ms: z.number().int().safe().nullable(),
+  access: z.enum(['active', 'no_capacity', 'unassigned']),
+  slot_kind: z.enum(['free', 'purchased']).nullable(),
+  reassignment_deadline_ms: z.number().int().safe().nullable(),
+})
+export const charactersSchema = z.object({
+  characters: z.array(characterSchema),
+  slot_capacity: z.number().int().safe().nonnegative(),
+  slots_assigned: z.number().int().safe().nonnegative(),
+})
+export type AccountCharacter = z.infer<typeof characterSchema>
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

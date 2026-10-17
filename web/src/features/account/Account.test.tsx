@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { z } from 'zod'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Account } from './Account'
 import { SessionProvider } from '../../app/runtime'
@@ -8,6 +9,7 @@ import { createSession } from '../../infrastructure/session'
 import {
   accountFixtures,
   accountSessionsFixtures,
+  charactersFixtures,
   getFixture,
   preferencesFixtures,
   response,
@@ -584,6 +586,8 @@ it('recovers from timezone read failures and saves the refreshed preferences', a
         )
       return Promise.reject(new TypeError('Network request failed'))
     }
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
     throw new Error('Unexpected request')
   })
   const session = createSession({ fetcher })
@@ -764,4 +768,150 @@ it('clears submitted passwords and superseded success notices without discarding
     screen.getByLabelText('Account timezone update form'),
   ).findByRole('alert')
   expect(screen.queryByText('Display timezone saved.')).toBeNull()
+})
+
+function renderCharacters(
+  characters: () => Response,
+  me: 'me' | 'me_pending' = 'me',
+) {
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, me)))
+    if (path === '/api/preferences')
+      return Promise.resolve(
+        response(getFixture(preferencesFixtures, 'preferences')),
+      )
+    if (path === '/api/characters') return Promise.resolve(characters())
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  return {
+    fetcher,
+    session,
+    async show() {
+      await session.resolveIdentity()
+      render(
+        <SessionProvider value={session}>
+          <QueryClientProvider client={session.queryClient}>
+            <Account session={session} identity={session.getSnapshot()} />
+          </QueryClientProvider>
+        </SessionProvider>,
+      )
+    },
+  }
+}
+
+it('lists every Character with its status, last-known membership and slot use', async () => {
+  const view = renderCharacters(() =>
+    response(getFixture(charactersFixtures, 'listed')),
+  )
+  await view.show()
+
+  const list = await screen.findByRole('list', { name: 'Characters' })
+  const [primary, inactive] = within(list).getAllByRole('listitem')
+  if (!primary || !inactive) throw new Error('Expected two Characters.')
+  expect(
+    within(primary).getByRole('heading', { name: 'Zezima (Primary)' }),
+  ).toBeTruthy()
+  expect(primary.textContent).toContain('Active, using the free Character slot')
+  expect(primary.textContent).toContain('Membership (last known): Member')
+  expect(primary.textContent).toContain('observed')
+  expect(
+    within(inactive).getByRole('heading', { name: 'Unnamed character' }),
+  ).toBeTruthy()
+  expect(inactive.textContent).toContain(
+    'Inactive, every Character slot is in use',
+  )
+  expect(inactive.textContent).toContain(
+    'Membership (last known): Unknown. Not observed yet',
+  )
+  expect(inactive.textContent).not.toContain('(Primary)')
+  expect(screen.getByText(/1 of 1 Character slot in use/)).toBeTruthy()
+})
+
+it('shows a slot reassignment deadline only when the Character has one', async () => {
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = z
+    .looseObject({ characters: z.array(z.record(z.string(), z.unknown())) })
+    .parse(listed.body)
+  const characters = body.characters.map((value, index) =>
+    index === 0
+      ? { ...value, reassignment_deadline_ms: 1_800_086_400_000 }
+      : value,
+  )
+  const view = renderCharacters(() =>
+    response({ ...listed, body: { ...body, characters } }),
+  )
+  await view.show()
+
+  const list = await screen.findByRole('list', { name: 'Characters' })
+  const [first, second] = within(list).getAllByRole('listitem')
+  expect(first?.textContent).toContain('Its slot can be reassigned after')
+  expect(second?.textContent).not.toContain('can be reassigned')
+})
+
+it('tells an Account with no Characters how to connect through RuneLite', async () => {
+  const view = renderCharacters(() =>
+    response(getFixture(charactersFixtures, 'empty')),
+  )
+  await view.show()
+
+  await screen.findByText(/No Characters are linked yet/)
+  expect(screen.getByText(/In RuneLite, connect the flip Plugin/)).toBeTruthy()
+  expect(screen.queryByRole('list', { name: 'Characters' })).toBeNull()
+})
+
+it('reports a failed Characters read and recovers on Retry', async () => {
+  let attempts = 0
+  const view = renderCharacters(() =>
+    ++attempts === 1
+      ? response({
+          status: 403,
+          body: { code: 'forbidden', detail: 'Not allowed.' },
+        })
+      : response(getFixture(charactersFixtures, 'listed')),
+  )
+  await view.show()
+
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Characters could not be refreshed.')
+  await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+  await screen.findByRole('list', { name: 'Characters' })
+  expect(screen.queryByText(/could not be refreshed/)).toBeNull()
+})
+
+it('keeps the last Characters on screen, labelled stale, when a refresh fails', async () => {
+  let attempts = 0
+  const view = renderCharacters(() =>
+    ++attempts === 1
+      ? response(getFixture(charactersFixtures, 'listed'))
+      : response({
+          status: 403,
+          body: { code: 'forbidden', detail: 'Not allowed.' },
+        }),
+  )
+  await view.show()
+  await screen.findByRole('list', { name: 'Characters' })
+
+  await view.session.queryClient.refetchQueries({
+    queryKey: ['personal'],
+    type: 'active',
+  })
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Last received')
+  expect(screen.getByRole('list', { name: 'Characters' })).toBeTruthy()
+})
+
+it('does not request Characters for an Account that is not verified yet', async () => {
+  const view = renderCharacters(
+    () => response(getFixture(charactersFixtures, 'listed')),
+    'me_pending',
+  )
+  await view.show()
+
+  await screen.findByText(/Verify your email to see the Characters/)
+  expect(view.fetcher).not.toHaveBeenCalledWith(
+    '/api/characters',
+    expect.anything(),
+  )
 })

@@ -84,9 +84,9 @@ export async function pluginRequest(deviceName: string) {
   }
 }
 
-// Signed-in page approves the QA deployment's ready Plugin request, and the
-// returned function uploads Offers with that Plugin's bearer credential.
-export async function pluginUploads(page: Page, request: APIRequestContext) {
+// Signed-in page approves the QA deployment's ready Plugin request and
+// returns the Plugin's bearer credential.
+export async function pluginBearer(page: Page, request: APIRequestContext) {
   const ready = z
     .object({
       event: z.literal('ready'),
@@ -137,6 +137,13 @@ export async function pluginUploads(page: Page, request: APIRequestContext) {
   const { access_token } = z
     .object({ access_token: z.string() })
     .parse(await exchanged.json())
+  return access_token
+}
+
+// pluginUploads returns a function that uploads Offers with the approved
+// Plugin's bearer credential.
+export async function pluginUploads(page: Page, request: APIRequestContext) {
+  const access_token = await pluginBearer(page, request)
   return async (offers: unknown[]) => {
     const upload = await request.post('/api/offers', {
       headers: { Authorization: `Bearer ${access_token}` },
@@ -144,6 +151,25 @@ export async function pluginUploads(page: Page, request: APIRequestContext) {
     })
     expect(upload.status(), await upload.text()).toBe(200)
   }
+}
+
+// detectCharacter reports the logged-in ordinary-game Character the way the
+// Plugin does, with the account hash in its canonical string spelling.
+export async function detectCharacter(
+  request: APIRequestContext,
+  bearer: string,
+  detection: { hash: string; name: string; membership: 'member' | 'f2p' },
+) {
+  const detected = await request.post('/api/character-detections', {
+    headers: { Authorization: `Bearer ${bearer}` },
+    data: {
+      account_hash: detection.hash,
+      profile_type: 'standard',
+      display_name: detection.name,
+      membership: detection.membership,
+    },
+  })
+  expect(detected.status(), await detected.text()).toBe(200)
 }
 
 // completedOffer is one fully filled Offer in the Plugin's upload shape.

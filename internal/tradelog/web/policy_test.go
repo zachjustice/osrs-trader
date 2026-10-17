@@ -377,6 +377,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/auth/password/reset":         PolicyPublic,
 		"GET /api/sessions":                     PolicyBrowser,
 		"DELETE /api/sessions/{id}":             PolicyBrowser,
+		"GET /api/characters":                   PolicyVerifiedBrowser,
 		"GET /api/devices":                      PolicyBrowser,
 		"DELETE /api/devices/{id}":              PolicyBrowser,
 		"GET /login":                            PolicyPublic,
