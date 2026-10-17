@@ -3,7 +3,9 @@
     "status": 200,
     "body": {
       "characters": [],
+      "reassignment_cooldown_ms": 2592000000,
       "slot_capacity": 1,
+      "slots": [],
       "slots_assigned": 0
     }
   },
@@ -34,7 +36,18 @@
           "slot_kind": null
         }
       ],
+      "reassignment_cooldown_ms": 2592000000,
       "slot_capacity": 1,
+      "slots": [
+        {
+          "character_id": "character-main",
+          "cooldown_ends_at_ms": null,
+          "holder_label": "Zezima",
+          "kind": "free",
+          "last_character_id": "character-main",
+          "slot_id": "free-slot"
+        }
+      ],
       "slots_assigned": 1
     }
   }

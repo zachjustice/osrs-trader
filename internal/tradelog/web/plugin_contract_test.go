@@ -221,6 +221,15 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 			Membership: journal.MembershipUnknown, Access: journal.AccessNoCapacity,
 		},
 	}))
+	deadline := int64(1_789_865_000_000)
+	assertSameJSON(t, "character-detection-response-cooldown.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+		Outcome: journal.DetectionInactive,
+		Character: &journal.Character{
+			CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", DisplayName: "Alt Operator", LinkedAtMs: 1_787_273_000_000,
+			Membership: journal.MembershipF2P, MembershipObservedAtMs: &observed,
+			Access: journal.AccessCooldown, ReassignmentDeadlineMs: &deadline,
+		},
+	}))
 	assertSameJSON(t, "character-detection-response-confirmation.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome:          journal.DetectionConfirmationNeeded,
 		ConnectionHandle: auth.ConnectionHandle("BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY"),

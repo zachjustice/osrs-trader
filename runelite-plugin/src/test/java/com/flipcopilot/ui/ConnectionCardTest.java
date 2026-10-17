@@ -326,6 +326,12 @@ public class ConnectionCardTest
 		assertEquals("Unnamed character", inactive.character);
 		assertTrue(inactive.body, inactive.body.contains("no free Character slot"));
 		assertEquals("the Character changes no session control", List.of(Action.LOG_OUT), inactive.actions);
+
+		Content cooldown = ConnectionCard.describe(connected, detection("character-detection-response-cooldown.json"));
+		assertEquals("Alt Operator", cooldown.character);
+		assertTrue("the note names the deadline: " + cooldown.body,
+			cooldown.body.contains("reassignment cooldown until") && cooldown.body.contains("2026"));
+		assertEquals(List.of(Action.LOG_OUT), cooldown.actions);
 	}
 
 	@Test

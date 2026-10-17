@@ -1,4 +1,5 @@
-// Package journaltest lays down fresh, empty journal files for tests.
+// Package journaltest lays down fresh, empty journal files for tests, and
+// seeds the Character capacity no route or command can grant yet.
 //
 // Creating a journal runs the whole schema's DDL, which is expensive,
 // especially under the race detector. Fresh creates one per test binary and

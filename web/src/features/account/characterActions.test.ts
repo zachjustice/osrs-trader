@@ -1,7 +1,12 @@
 import { expect, it } from 'vitest'
 import { characterActions } from './characterActions'
 import { charactersSchema } from '../../infrastructure/schemas'
-import { charactersFixtures, getFixture } from '../../../tests/fixtures'
+import {
+  characterConnectionFixtures,
+  charactersFixtures,
+  getFixture,
+} from '../../../tests/fixtures'
+import { characterConnectionSchema } from '../../infrastructure/schemas'
 
 // The server-produced list: Zezima is the active Primary on the free slot and
 // an unnamed Character is Inactive with no capacity.
@@ -69,4 +74,48 @@ it('offers an open slot to a released Character, and a free replacement only whi
   expect(
     characterActions([released, purchased], purchased)[0]?.effect,
   ).toContain('its purchased slot opens')
+})
+
+it('names the purchased slot and previews the first switch deadline', () => {
+  const connection = characterConnectionSchema.parse(
+    getFixture(characterConnectionFixtures, 'pending-paid').body,
+  )
+  const paid = connection.slots.find((slot) => slot.kind === 'purchased')
+  if (!paid) throw new Error('Expected a purchased slot')
+  const third = {
+    ...alt,
+    character_id: 'character-third',
+    display_label: 'Third',
+  }
+  const slot = {
+    ...paid,
+    character_id: alt.character_id,
+    last_character_id: alt.character_id,
+  }
+  const actions = characterActions(
+    [main, alt, third],
+    third,
+    [slot],
+    connection.reassignment_cooldown_ms,
+    1800000000000,
+  )
+  const paidAction = actions.find((action) => action.kind === 'reassign')
+  expect(paidAction).toMatchObject({
+    kind: 'reassign',
+    slot_id: 'paid-slot',
+    replaces: alt.character_id,
+  })
+  expect(paidAction?.effect).toContain(
+    'A 30-day cooldown starts when you confirm and ends about',
+  )
+  expect(paidAction?.effect).toContain('Unnamed character becomes Inactive')
+  expect(
+    characterActions(
+      [main, alt, third],
+      third,
+      [{ ...slot, cooldown_ends_at_ms: 1800000000001 }],
+      connection.reassignment_cooldown_ms,
+      1800000000000,
+    ).some((action) => action.kind === 'reassign'),
+  ).toBe(false)
 })

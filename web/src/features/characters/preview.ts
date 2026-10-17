@@ -12,7 +12,26 @@ type Connection = NonNullable<
 
 // What confirming does: take the capacity outcome the server previewed, or
 // make the explicit free replacement it named a holder for.
-export type ConnectionChoice = 'outcome' | 'free_replace'
+export type ConnectionChoice = 'outcome' | 'free_replace' | `paid:${string}`
+export function paidChoice(slotID: string): ConnectionChoice {
+  return `paid:${slotID}`
+}
+
+export function paidSlotName(connection: Connection, slotID: string) {
+  const index = connection.slots
+    .filter((slot) => slot.kind === 'purchased')
+    .findIndex((slot) => slot.slot_id === slotID)
+  return `purchased slot ${index + 1}`
+}
+
+export function paidSlotChoices(connection: Connection, nowMs: number) {
+  return connection.slots.filter(
+    (slot) =>
+      slot.kind === 'purchased' &&
+      slot.last_character_id !== null &&
+      (slot.cooldown_ends_at_ms === null || slot.cooldown_ends_at_ms <= nowMs),
+  )
+}
 
 export function slots(connection: Connection) {
   return `${connection.slots_assigned} of ${connection.slot_capacity} Character ${connection.slot_capacity === 1 ? 'slot is' : 'slots are'} in use`
@@ -20,16 +39,30 @@ export function slots(connection: Connection) {
 
 // The choices a pending connection offers: a free replacement only when
 // confirming would leave the Character Inactive and another holds the free slot.
-export function connectionChoices(connection: Connection): ConnectionChoice[] {
-  return connection.outcome === 'inactive' && connection.free_slot_character
-    ? ['outcome', 'free_replace']
-    : ['outcome']
+export function connectionChoices(
+  connection: Connection,
+  nowMs: number,
+): ConnectionChoice[] {
+  const choices: ConnectionChoice[] = ['outcome']
+  if (connection.outcome === 'inactive' && connection.free_slot_character)
+    choices.push('free_replace')
+  for (const slot of paidSlotChoices(connection, nowMs))
+    choices.push(paidChoice(slot.slot_id))
+  return choices
 }
 
 export function connectionEffect(
   connection: Connection,
   choice: ConnectionChoice,
+  nowMs: number,
 ) {
+  if (choice.startsWith('paid:')) {
+    const slot = connection.slots.find(
+      (value) => value.slot_id === choice.slice(5),
+    )
+    if (slot)
+      return `It is linked and takes ${paidSlotName(connection, slot.slot_id)}. ${slot.holder_label ? `${slot.holder_label} becomes Inactive and keeps its link and trade history. ` : ''}A 30-day cooldown starts when you confirm and ends about ${new Date(nowMs + connection.reassignment_cooldown_ms).toLocaleString()} if you confirm now.`
+  }
   const holder = connection.free_slot_character
   if (choice === 'free_replace' && holder)
     return (

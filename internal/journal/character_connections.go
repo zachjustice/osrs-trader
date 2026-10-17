@@ -84,8 +84,9 @@ type CharacterConnection struct {
 	// set only while pending, when confirming would leave the Character
 	// Inactive and another Character holds the free slot.
 	FreeSlotHolder *Character
-	// SlotCapacity and SlotsAssigned are the Account's capacity now, as
-	// CharacterList reports it.
+	// Slots, SlotCapacity and SlotsAssigned are the Account's capacity now,
+	// as CharacterList reports it.
+	Slots         []CharacterSlot
 	SlotCapacity  int
 	SlotsAssigned int
 }
@@ -148,20 +149,26 @@ func (c *Characters) Connection(ctx context.Context, handle auth.ConnectionHandl
 // ConfirmConnection links the identity this Account's connection names and
 // applies capacity, in one immediate transaction:
 //
-//   - an open slot the Character may take without a reassignment -- the free
-//     slot, or a purchased slot no Character has held -- is assigned to it;
-//   - otherwise, with AssignFreeReplacement, it takes the free slot from the
-//     Character holding it, which becomes Inactive -- provided that is still
-//     expectedHolder, the holder the caller previewed, and ErrFreeSlotChanged
-//     with nothing linked otherwise;
-//   - otherwise the Character stays linked and Inactive.
+//   - with AssignOpenSlot, an open slot the Character may take without a
+//     reassignment is assigned to it, or it stays Inactive;
+//   - with AssignFreeReplacement, it takes the free slot from the
+//     Character holding it, which becomes Inactive;
+//   - with AssignReassignment, it takes the named purchased slot,
+//     ending any assignment on it and restarting its cooldown, and a slot in
+//     cooldown is a *CooldownError with nothing linked;
 //
-// Capacity is read inside the transaction, so of two confirmations racing for
-// the last slot exactly one is assigned. A connection already confirmed
-// answers its original outcome and writes nothing. A connection whose
-// identity is already linked some other way is a conflict, and an unknown,
-// foreign or expired one is unavailable. The Primary character never changes.
-func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.ConnectionHandle, choice AssignmentChoice, expectedHolder string, nowMs int64) (CharacterConnection, error) {
+// Either replacement first checks the slot's holder against the choice's
+// ExpectedHolder, the holder the caller previewed, and a different one is
+// ErrFreeSlotChanged or ErrSlotChanged with nothing linked. Capacity is read
+// inside the transaction, so of two confirmations racing for the last slot
+// exactly one is assigned. A connection already confirmed answers its
+// original outcome and writes nothing. A connection whose identity is
+// already linked some other way is a conflict, and an unknown, foreign or
+// expired one is unavailable. The Primary character never changes.
+func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.ConnectionHandle, choice CapacityChoice, nowMs int64) (CharacterConnection, error) {
+	if !choice.Valid() {
+		return CharacterConnection{}, fmt.Errorf("journal: unknown assignment choice %q", choice.Choice)
+	}
 	var out CharacterConnection
 	err := withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
 		row, err := loadConnection(ctx, conn, c.userID, handle, nowMs)
@@ -169,7 +176,7 @@ func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.Connecti
 			return err
 		}
 		if !row.characterID.Valid {
-			if err := confirmConnection(ctx, conn, c.userID, handle, row, choice, expectedHolder, nowMs); err != nil {
+			if err := confirmConnection(ctx, conn, c.userID, handle, row, choice, nowMs); err != nil {
 				return err
 			}
 		}
@@ -182,12 +189,10 @@ func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.Connecti
 	return out, nil
 }
 
-// confirmConnection links a pending connection's identity, assigns it an
-// eligible open slot when there is one or the free slot when the choice is a
-// free replacement, and records the outcome. An open slot that appeared since
-// the preview is taken without any replacement, so expectedHolder only guards
-// the replacement itself.
-func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, handle auth.ConnectionHandle, row connectionRow, choice AssignmentChoice, expectedHolder string, nowMs int64) error {
+// confirmConnection links a pending connection's identity and applies the
+// chosen capacity in the same transaction. An explicit slot choice remains
+// binding even if another slot opened after the preview.
+func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, handle auth.ConnectionHandle, row connectionRow, choice CapacityChoice, nowMs int64) error {
 	var linked bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM characters WHERE user_id = ? AND account_hash = ?)`,
 		string(userID), row.accountHash).Scan(&linked); err != nil {
@@ -214,24 +219,29 @@ func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, 
 		return err
 	}
 	outcome := ConnectionInactive
-	var slotID string
-	err = conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id = ?`+eligibleOpenSlot+`
-		ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id LIMIT 1`, string(userID)).Scan(&slotID)
-	switch {
-	case err == nil:
-		if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
-			return err
-		}
-		outcome = ConnectionAssigned
-	case errors.Is(err, sql.ErrNoRows):
-		if choice == AssignFreeReplacement {
-			if _, err := replaceOnFreeSlot(ctx, conn, userID, characterID.String(), expectedHolder, nowMs); err != nil {
+	switch choice.Choice {
+	case AssignOpenSlot:
+		var slotID string
+		err = conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id = ?`+eligibleOpenSlot+`
+			ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id LIMIT 1`, string(userID)).Scan(&slotID)
+		if err == nil {
+			if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
 				return err
 			}
 			outcome = ConnectionAssigned
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("journal: find an open character slot: %w", err)
 		}
-	default:
-		return fmt.Errorf("journal: find an open character slot: %w", err)
+	case AssignFreeReplacement:
+		if _, err := replaceOnFreeSlot(ctx, conn, userID, characterID.String(), choice.ExpectedHolder, nowMs); err != nil {
+			return err
+		}
+		outcome = ConnectionAssigned
+	case AssignReassignment:
+		if _, err := reassignSlot(ctx, conn, userID, characterID.String(), choice.SlotID, choice.ExpectedHolder, nowMs); err != nil {
+			return err
+		}
+		outcome = ConnectionAssigned
 	}
 	if _, err := conn.ExecContext(ctx, `UPDATE character_connections
 		SET confirmed_at_ms = ?, character_id = ?, outcome = ?
@@ -247,6 +257,7 @@ func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, 
 // purchased slot another Character held before needs that explicit choice,
 // so only the free slot or a never-held purchased slot qualifies.
 const eligibleOpenSlot = `
+	AND s.retired_at_ms IS NULL
 	AND NOT EXISTS (SELECT 1 FROM character_assignments a
 		WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL)
 	AND (s.kind = 'free' OR NOT EXISTS (SELECT 1 FROM character_assignments a
@@ -283,24 +294,20 @@ func readConnection(ctx context.Context, q rowQueryer, userID auth.UserID, handl
 	if err != nil {
 		return CharacterConnection{}, err
 	}
-	out := CharacterConnection{
-		DisplayName: row.displayName.String,
-		Membership:  CharacterMembership(row.membership),
-		ExpiresAtMs: row.expiresAtMs,
+	state, err := loadSlotState(ctx, q, userID, nowMs)
+	if err != nil {
+		return CharacterConnection{}, err
 	}
-	var linked, open bool
-	if err := q.QueryRowContext(ctx, `SELECT
-			(SELECT count(*) FROM character_slots WHERE user_id = ?1)
-				+ NOT EXISTS (SELECT 1 FROM character_slots WHERE user_id = ?1 AND kind = 'free'),
-			(SELECT count(*) FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL),
-			EXISTS (SELECT 1 FROM characters WHERE user_id = ?1 AND account_hash = ?2),
-			NOT EXISTS (SELECT 1 FROM character_slots WHERE user_id = ?1 AND kind = 'free')
-				OR EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = ?1`+eligibleOpenSlot+`)`,
-		string(userID), row.accountHash).Scan(&out.SlotCapacity, &out.SlotsAssigned, &linked, &open); err != nil {
-		return CharacterConnection{}, fmt.Errorf("journal: read character capacity: %w", err)
+	out := CharacterConnection{
+		DisplayName:   row.displayName.String,
+		Membership:    CharacterMembership(row.membership),
+		ExpiresAtMs:   row.expiresAtMs,
+		Slots:         state.slots,
+		SlotCapacity:  state.capacity(),
+		SlotsAssigned: state.assigned(),
 	}
 	if row.characterID.Valid {
-		found, err := queryCharacters(ctx, q, ` AND c.character_id = ?`, string(userID), row.characterID.String)
+		found, err := queryCharacters(ctx, q, state, ` AND c.character_id = ?`, string(userID), row.characterID.String)
 		if err != nil {
 			return CharacterConnection{}, err
 		}
@@ -312,22 +319,30 @@ func readConnection(ctx context.Context, q rowQueryer, userID auth.UserID, handl
 		out.Character = &found[0]
 		return out, nil
 	}
+	var linked bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM characters WHERE user_id = ? AND account_hash = ?)`,
+		string(userID), row.accountHash).Scan(&linked); err != nil {
+		return CharacterConnection{}, fmt.Errorf("journal: resolve character: %w", err)
+	}
 	if linked {
 		return CharacterConnection{}, ErrCharacterConnectionConflict
 	}
-	if open {
+	if state.openToNewCharacter() {
 		out.Outcome = ConnectionAssigned
 		return out, nil
 	}
 	out.Outcome = ConnectionInactive
-	holder, err := queryCharacters(ctx, q, ` AND c.character_id IN (SELECT a.character_id FROM character_assignments a
-		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-		WHERE a.user_id = c.user_id AND s.kind = 'free' AND a.ended_at_ms IS NULL)`, string(userID))
-	if err != nil {
-		return CharacterConnection{}, err
-	}
-	if len(holder) == 1 {
-		out.FreeSlotHolder = &holder[0]
+	for _, slot := range state.slots {
+		if slot.Kind != SlotFree || slot.CharacterID == "" {
+			continue
+		}
+		holder, err := queryCharacters(ctx, q, state, ` AND c.character_id = ?`, string(userID), slot.CharacterID)
+		if err != nil {
+			return CharacterConnection{}, err
+		}
+		if len(holder) == 1 {
+			out.FreeSlotHolder = &holder[0]
+		}
 	}
 	return out, nil
 }

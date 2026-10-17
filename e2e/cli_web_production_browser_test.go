@@ -14,8 +14,9 @@ import (
 )
 
 type qaEvent struct {
-	Event   string `json:"event"`
-	BaseURL string `json:"base_url"`
+	Event       string `json:"event"`
+	BaseURL     string `json:"base_url"`
+	JournalPath string `json:"journal_path"`
 }
 
 // TestProductionBrowserJourneysUseQAHTTPSDeployment runs each
@@ -57,17 +58,23 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build e2e/tools/qa: %v\n%s", err, output)
 	}
+	seedBin := filepath.Join(t.TempDir(), "seed-character-slot")
+	seedBuild := exec.Command("go", "build", "-o", seedBin, "./tools/seed-character-slot")
+	seedBuild.Dir = filepath.Join(root, "e2e")
+	if output, err := seedBuild.CombinedOutput(); err != nil {
+		t.Fatalf("build slot seed helper: %v\n%s", err, output)
+	}
 
 	for _, spec := range specs {
 		name := strings.TrimSuffix(filepath.Base(spec), ".production.pw.ts")
 		for _, project := range []string{"phone-390", "tablet-768", "desktop-1440"} {
 			t.Run(name+"/"+project, func(t *testing.T) {
 				t.Parallel()
-				baseURL, events, diagnostics := startQA(t, qaBin, root, flipBin)
+				baseURL, events, journalPath, diagnostics := startQA(t, qaBin, root, flipBin)
 				artifacts := filepath.Join(root, "web", "test-results", "production", name, project)
 				browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--project", project, "--output", artifacts, filepath.Base(spec))
 				browser.Dir = filepath.Join(root, "web")
-				browser.Env = withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events)
+				browser.Env = withEnv(withEnv(withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events), "FLIP_QA_JOURNAL", journalPath), "FLIP_QA_SEED_SLOT", seedBin)
 				if output, err := browser.CombinedOutput(); err != nil {
 					t.Fatalf("production %s/%s browser journey: %v\n%s\nQA diagnostics:\n%s", name, project, err, output, diagnostics.String())
 				}
@@ -78,7 +85,7 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 
 // startQA starts one launcher, waits for its ready event, and keeps copying
 // its event stream to a file until the launcher stops at cleanup.
-func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.Buffer) {
+func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, string, *bytes.Buffer) {
 	t.Helper()
 	events := filepath.Join(t.TempDir(), "qa-events.ndjson")
 	sink, err := os.Create(events)
@@ -95,7 +102,7 @@ func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.
 	if err := qa.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ready := make(chan string, 1)
+	ready := make(chan qaEvent, 1)
 	readErr := make(chan error, 1)
 	fail := func(err error) {
 		select {
@@ -122,7 +129,7 @@ func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.
 			}
 			if event.Event == "ready" && !announced {
 				announced = true
-				ready <- event.BaseURL
+				ready <- event
 			}
 		}
 		if !announced {
@@ -145,8 +152,8 @@ func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.
 	})
 
 	select {
-	case baseURL := <-ready:
-		return baseURL, events, diagnostics
+	case event := <-ready:
+		return event.BaseURL, events, event.JournalPath, diagnostics
 	case err := <-readErr:
 		if err == nil {
 			err = fmt.Errorf("QA exited before reporting ready")
@@ -155,7 +162,7 @@ func startQA(t *testing.T, qaBin, root, flipBin string) (string, string, *bytes.
 	case <-time.After(45 * time.Second):
 		t.Fatalf("e2e/tools/qa did not report ready\n%s", diagnostics.String())
 	}
-	return "", "", nil
+	return "", "", "", nil
 }
 
 func withEnv(env []string, name, value string) []string {

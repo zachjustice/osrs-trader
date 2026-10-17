@@ -180,7 +180,8 @@ func (j *Journal) PortfolioFor(ctx context.Context, owner PortfolioOwner) (*Port
 // a sentence for the operator; flagName is the caller's own spelling of the
 // flag.
 func (u *UserJournal) SelectCharacter(ctx context.Context, flagName, raw string) (*Portfolio, error) {
-	list, err := u.Characters().List(ctx)
+	// Only identities and labels are read, so access as of any time serves.
+	list, err := u.Characters().List(ctx, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,96 @@
+import { execFileSync } from 'node:child_process'
+import { expect, test } from '@playwright/test'
+import { z } from 'zod'
+import { detectCharacter, pluginBearer, registerVerified } from './qa'
+
+test('a purchased slot previews its first switch and shows the running cooldown', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(180_000)
+  await registerVerified(
+    page,
+    'paid-slot@example.com',
+    'paid slot browser journey password',
+  )
+  const me = z
+    .object({ user: z.object({ user_id: z.string() }) })
+    .parse(await (await page.request.get('/api/me')).json())
+  const journal = process.env.FLIP_QA_JOURNAL
+  const seed = process.env.FLIP_QA_SEED_SLOT
+  if (!journal || !seed) throw new Error('QA slot seed helper is unavailable')
+  execFileSync(seed, [journal, me.user.user_id, 'browser-paid-slot'])
+
+  const bearer = await pluginBearer(page, request)
+  await detectCharacter(request, bearer, {
+    hash: '4401',
+    name: 'Main',
+    membership: 'member',
+  })
+  const alt = await detectCharacter(request, bearer, {
+    hash: '4402',
+    name: 'Alt',
+    membership: 'member',
+  })
+  await page.goto(alt.website_path ?? '')
+  await expect(
+    page.getByRole('heading', { name: 'Confirm a Character' }),
+  ).toBeVisible()
+  await expect(page.getByRole('main')).toContainText(
+    'takes an open Character slot',
+  )
+  await page.getByRole('button', { name: 'Confirm Character' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Character confirmed' }),
+  ).toBeVisible()
+  await page.goto('/account')
+  const altRow = page
+    .getByRole('list', { name: 'Characters' })
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: 'Alt' }) })
+  await expect(altRow).toContainText(
+    'Active, using the purchased Character slot',
+  )
+  await expect(altRow).not.toContainText('Its slot can be reassigned after')
+
+  const third = await detectCharacter(request, bearer, {
+    hash: '4403',
+    name: 'Third',
+    membership: 'member',
+  })
+  await page.goto(third.website_path ?? '')
+  await page.getByRole('radio', { name: 'Reassign purchased slot 1' }).check()
+  const preview = page.getByRole('main')
+  await expect(preview).toContainText(
+    'Alt becomes Inactive and keeps its link and trade history.',
+  )
+  await expect(preview).toContainText(
+    'A 30-day cooldown starts when you confirm and ends about',
+  )
+  const sent = page.waitForRequest(
+    (req) => req.url().includes('/confirm') && req.method() === 'POST',
+  )
+  await page
+    .getByRole('button', { name: 'Confirm and reassign purchased slot 1' })
+    .click()
+  const requestBody = z
+    .object({ choice: z.string(), slot_id: z.string(), replaces: z.string() })
+    .parse((await sent).postDataJSON())
+  expect(requestBody).toMatchObject({
+    choice: 'reassign',
+    slot_id: 'browser-paid-slot',
+  })
+  expect(requestBody.replaces).toBeTruthy()
+  await expect(
+    page.getByRole('heading', { name: 'Character confirmed' }),
+  ).toBeVisible()
+  await page.goto('/account')
+  const thirdRow = page
+    .getByRole('list', { name: 'Characters' })
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: 'Third' }) })
+  await expect(thirdRow).toContainText(
+    'Active, using the purchased Character slot',
+  )
+  await expect(thirdRow).toContainText('Its slot can be reassigned after')
+})

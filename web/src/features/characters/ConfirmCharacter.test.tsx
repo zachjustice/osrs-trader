@@ -229,3 +229,29 @@ it('reads the connection again when the free slot changed before the replacement
   ).toHaveProperty('checked', true)
   expect(calls(fetcher, confirm)).toHaveLength(1)
 })
+
+it('previews the named purchased slot and sends that exact choice at confirmation', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-paid'],
+    [confirm]: ['confirmed-paid'],
+  })
+  await open(page, fetcher)
+  await screen.findByRole('form', { name: 'Confirm this Character' })
+  const option = screen.getByRole('radio', {
+    name: 'Reassign purchased slot 1',
+  })
+  await userEvent.setup().click(option)
+  expect(screen.getByRole('main').textContent).toContain(
+    'A 30-day cooldown starts when you confirm and ends about',
+  )
+  await userEvent.setup().click(
+    screen.getByRole('button', {
+      name: 'Confirm and reassign purchased slot 1',
+    }),
+  )
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  const [, init] = calls(fetcher, confirm)[0] ?? []
+  expect(init?.body).toBe(
+    '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-connected"}',
+  )
+})

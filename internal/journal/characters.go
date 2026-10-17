@@ -27,8 +27,12 @@ import (
 //   - primary_characters names at most one Primary character per Account.
 //   - character_slots is durable capacity. The free slot is created by the
 //     first link that needs it and never removed, and the partial unique
-//     index allows one per Account. 'purchased' slots exist in the schema
-//     only; nothing in this build grants one.
+//     index allows one per Account. Nothing in this build grants a
+//     'purchased' slot; the paid-access stage will. A purchased slot carries
+//     its own Reassignment cooldown in cooldown_ends_at_ms, and retired_at_ms
+//     takes it out of capacity without deleting it, so its identity, its
+//     assignment history and its clock are all still there when it is
+//     restored. The free slot never has either.
 //   - character_assignments keeps current and previous assignments; ended_at_ms
 //     closes one. The two partial unique indexes are the capacity invariant:
 //     at most one effective assignment per Character and one Character per
@@ -58,10 +62,12 @@ CREATE TABLE IF NOT EXISTS primary_characters (
 );
 
 CREATE TABLE IF NOT EXISTS character_slots (
-    slot_id       TEXT NOT NULL PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    kind          TEXT NOT NULL CHECK (kind IN ('free', 'purchased')),
-    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    slot_id             TEXT NOT NULL PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    kind                TEXT NOT NULL CHECK (kind IN ('free', 'purchased')),
+    created_at_ms       INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    cooldown_ends_at_ms INTEGER CHECK (cooldown_ends_at_ms IS NULL OR (kind = 'purchased' AND cooldown_ends_at_ms > created_at_ms)),
+    retired_at_ms       INTEGER CHECK (retired_at_ms IS NULL OR (kind = 'purchased' AND retired_at_ms >= created_at_ms)),
     UNIQUE (user_id, slot_id)
 );
 
@@ -149,10 +155,19 @@ const (
 	AccessActive CharacterAccess = "active"
 	// AccessNoCapacity: inactive, and every slot is assigned to another Character.
 	AccessNoCapacity CharacterAccess = "no_capacity"
-	// AccessUnassigned: inactive while capacity is free. An assignment that was
-	// released stays released until the Account holder chooses otherwise.
+	// AccessUnassigned: inactive while a slot it could take now is open. An
+	// assignment that was released stays released until the Account holder
+	// chooses otherwise.
 	AccessUnassigned CharacterAccess = "unassigned"
+	// AccessCooldown: inactive, and the only open slots are purchased slots
+	// another Character held last whose Reassignment cooldown still runs.
+	AccessCooldown CharacterAccess = "cooldown"
 )
+
+// ReassignmentCooldownMs is a purchased slot's Reassignment cooldown: a switch
+// to a Character other than its last holder starts it, and the slot refuses
+// another switch until it ends.
+const ReassignmentCooldownMs int64 = 30 * 24 * 60 * 60 * 1000
 
 // MaxCharacterDisplayNameRunes bounds an observed display name. OSRS names
 // are far shorter; the bound only keeps a label a label.
@@ -202,9 +217,36 @@ type Character struct {
 	Access                 CharacterAccess
 	// SlotKind is the kind of the slot assigned to the Character, "" when inactive.
 	SlotKind SlotKind
-	// ReassignmentDeadlineMs is when its slot may next be reassigned, nil while
-	// there is no wait. No slot kind carries a wait in this build.
+	// ReassignmentDeadlineMs is when a running Reassignment cooldown ends: the
+	// held slot's while active, and while AccessCooldown the earliest of the
+	// open slots it waits for. Nil otherwise.
 	ReassignmentDeadlineMs *int64
+}
+
+// CharacterSlot is one Character slot the Account can assign now; a retired
+// slot is not listed until it is restored.
+type CharacterSlot struct {
+	SlotID string
+	Kind   SlotKind
+	// CharacterID holds the slot now, "" while it is open.
+	CharacterID string
+	// HolderLabel is the current holder's display label, "" while open.
+	HolderLabel string
+	// LastCharacterID is the Character assigned the slot most recently, held
+	// now or released, "" for a slot never held. Taking the slot for any other
+	// Character is a reassignment.
+	LastCharacterID string
+	// CooldownEndsAtMs is when the slot's running Reassignment cooldown ends,
+	// nil while none runs.
+	CooldownEndsAtMs *int64
+}
+
+// Reassignable reports whether the slot may switch to characterID at nowMs:
+// always for the free slot and for the slot's own last holder, and otherwise
+// once no cooldown runs.
+func (s CharacterSlot) Reassignable(characterID string, nowMs int64) bool {
+	return s.Kind == SlotFree || s.LastCharacterID == "" || s.LastCharacterID == characterID ||
+		s.CooldownEndsAtMs == nil || *s.CooldownEndsAtMs <= nowMs
 }
 
 // NeutralCharacterLabel stands in for a display name until one is observed.
@@ -225,7 +267,9 @@ func (c Character) Label() string {
 // Character now.
 type CharacterList struct {
 	// Characters lists the Primary character first, then by link time.
-	Characters    []Character
+	Characters []Character
+	// Slots lists the free slot first, then purchased slots by creation.
+	Slots         []CharacterSlot
 	SlotCapacity  int
 	SlotsAssigned int
 }
@@ -282,28 +326,23 @@ func (c *Characters) HasAssignment(ctx context.Context, characterID string) (boo
 	return assigned, nil
 }
 
-// List returns every Character of this Account, with its slot capacity and
-// occupancy, from one snapshot.
-func (c *Characters) List(ctx context.Context) (CharacterList, error) {
+// List returns every Character of this Account, with its slots, capacity and
+// occupancy, from one snapshot. Access and cooldowns are as of nowMs.
+func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, error) {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return CharacterList{}, fmt.Errorf("journal: list characters: %w", err)
 	}
 	defer tx.Rollback()
-	characters, err := queryCharacters(ctx, tx,
-		` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(c.userID))
+	state, err := loadSlotState(ctx, tx, c.userID, nowMs)
 	if err != nil {
 		return CharacterList{}, err
 	}
-	list := CharacterList{Characters: characters}
-	if err := tx.QueryRowContext(ctx, `SELECT
-			(SELECT count(*) FROM character_slots WHERE user_id = ?1)
-				+ NOT EXISTS (SELECT 1 FROM character_slots WHERE user_id = ?1 AND kind = 'free'),
-			(SELECT count(*) FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL)`,
-		string(c.userID)).Scan(&list.SlotCapacity, &list.SlotsAssigned); err != nil {
-		return CharacterList{}, fmt.Errorf("journal: count character slots: %w", err)
+	characters, err := queryCharacters(ctx, tx, state, ` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(c.userID))
+	if err != nil {
+		return CharacterList{}, err
 	}
-	return list, nil
+	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(), SlotsAssigned: state.assigned()}, nil
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
@@ -358,7 +397,7 @@ func (c *Characters) Detect(ctx context.Context, d CharacterDetection) (Characte
 		default:
 			return fmt.Errorf("journal: resolve character: %w", err)
 		}
-		character, err := readCharacter(ctx, conn, c.userID, characterID)
+		character, err := readCharacter(ctx, conn, c.userID, characterID, d.NowMs)
 		if err != nil {
 			return err
 		}
@@ -452,23 +491,136 @@ type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// characterColumns projects Characters with their Primary flag, assigned slot
-// kind and whether the Account has capacity no Character holds. A free slot
-// not created yet counts as open capacity.
+// slotState is an Account's assignable slots at one moment: every slot except
+// retired ones, and whether the free slot exists yet. A free slot not created
+// yet counts as open capacity.
+type slotState struct {
+	slots      []CharacterSlot
+	freeExists bool
+	nowMs      int64
+}
+
+// loadSlotState reads the Account's assignable slots with their holders and
+// running cooldowns as of nowMs.
+func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs int64) (slotState, error) {
+	rows, err := q.QueryContext(ctx, `SELECT s.slot_id, s.kind,
+			(SELECT a.character_id FROM character_assignments a
+				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
+			(SELECT coalesce(c.display_name, ?3) FROM character_assignments a
+				JOIN characters c ON c.user_id = a.user_id AND c.character_id = a.character_id
+				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
+			`+lastSlotHolder+`,
+			CASE WHEN s.cooldown_ends_at_ms > ?2 THEN s.cooldown_ends_at_ms END
+		FROM character_slots s WHERE s.user_id = ?1 AND s.retired_at_ms IS NULL
+		ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id`, string(userID), nowMs, NeutralCharacterLabel)
+	if err != nil {
+		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
+	}
+	defer rows.Close()
+	out := slotState{nowMs: nowMs}
+	for rows.Next() {
+		var slot CharacterSlot
+		var kind string
+		var holder, holderLabel, last sql.NullString
+		var cooldown sql.NullInt64
+		if err := rows.Scan(&slot.SlotID, &kind, &holder, &holderLabel, &last, &cooldown); err != nil {
+			return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
+		}
+		slot.Kind = SlotKind(kind)
+		slot.CharacterID, slot.LastCharacterID = holder.String, last.String
+		slot.HolderLabel = holderLabel.String
+		if cooldown.Valid {
+			slot.CooldownEndsAtMs = &cooldown.Int64
+		}
+		out.freeExists = out.freeExists || slot.Kind == SlotFree
+		out.slots = append(out.slots, slot)
+	}
+	if err := rows.Err(); err != nil {
+		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
+	}
+	return out, nil
+}
+
+// capacity counts every slot the Account can assign, the free slot included
+// before it is created.
+func (c slotState) capacity() int {
+	if c.freeExists {
+		return len(c.slots)
+	}
+	return len(c.slots) + 1
+}
+
+func (c slotState) assigned() int {
+	n := 0
+	for _, s := range c.slots {
+		if s.CharacterID != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// openToNewCharacter reports whether a Character never assigned before could
+// take a slot now without a reassignment: the free slot, created or not, or
+// a purchased slot no Character has held.
+func (c slotState) openToNewCharacter() bool {
+	if !c.freeExists {
+		return true
+	}
+	for _, s := range c.slots {
+		if s.CharacterID == "" && (s.Kind == SlotFree || s.LastCharacterID == "") {
+			return true
+		}
+	}
+	return false
+}
+
+// heldBy is the slot characterID holds, if any.
+func (c slotState) heldBy(characterID string) (CharacterSlot, bool) {
+	for _, s := range c.slots {
+		if s.CharacterID == characterID {
+			return s, true
+		}
+	}
+	return CharacterSlot{}, false
+}
+
+// access is a Character's access and reassignment deadline. An inactive
+// Character is Unassigned while it could take some open slot now, in
+// Cooldown while every open slot waits on a cooldown (the deadline is the
+// earliest), and NoCapacity while no slot is open.
+func (c slotState) access(characterID string) (CharacterAccess, *int64) {
+	if slot, ok := c.heldBy(characterID); ok {
+		return AccessActive, slot.CooldownEndsAtMs
+	}
+	if !c.freeExists {
+		return AccessUnassigned, nil
+	}
+	var earliest *int64
+	for _, s := range c.slots {
+		switch {
+		case s.CharacterID != "":
+		case s.Reassignable(characterID, c.nowMs):
+			return AccessUnassigned, nil
+		case earliest == nil || *s.CooldownEndsAtMs < *earliest:
+			earliest = s.CooldownEndsAtMs
+		}
+	}
+	if earliest != nil {
+		return AccessCooldown, earliest
+	}
+	return AccessNoCapacity, nil
+}
+
+// characterColumns projects Characters with their Primary flag.
 const characterColumns = `SELECT c.character_id, c.display_name, c.membership, c.membership_observed_at_ms,
 		c.linked_at_ms,
-		EXISTS (SELECT 1 FROM primary_characters p WHERE p.user_id = c.user_id AND p.character_id = c.character_id),
-		(SELECT s.kind FROM character_assignments a
-			JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-			WHERE a.user_id = c.user_id AND a.character_id = c.character_id AND a.ended_at_ms IS NULL),
-		NOT EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id AND s.kind = 'free')
-			OR EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id
-				AND NOT EXISTS (SELECT 1 FROM character_assignments a
-					WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL))
+		EXISTS (SELECT 1 FROM primary_characters p WHERE p.user_id = c.user_id AND p.character_id = c.character_id)
 	FROM characters c WHERE c.user_id = ?`
 
-// queryCharacters runs characterColumns with extra conditions and order.
-func queryCharacters(ctx context.Context, q rowQuerier, suffix string, args ...any) ([]Character, error) {
+// queryCharacters runs characterColumns with extra conditions and order, and
+// gives each Character its access in state, the same Account's slots.
+func queryCharacters(ctx context.Context, q rowQuerier, state slotState, suffix string, args ...any) ([]Character, error) {
 	rows, err := q.QueryContext(ctx, characterColumns+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("journal: read characters: %w", err)
@@ -477,12 +629,10 @@ func queryCharacters(ctx context.Context, q rowQuerier, suffix string, args ...a
 	var out []Character
 	for rows.Next() {
 		var ch Character
-		var name, slotKind sql.NullString
+		var name sql.NullString
 		var observedAt sql.NullInt64
 		var membership string
-		var primary, openCapacity bool
-		if err := rows.Scan(&ch.CharacterID, &name, &membership, &observedAt, &ch.LinkedAtMs,
-			&primary, &slotKind, &openCapacity); err != nil {
+		if err := rows.Scan(&ch.CharacterID, &name, &membership, &observedAt, &ch.LinkedAtMs, &ch.Primary); err != nil {
 			return nil, fmt.Errorf("journal: read characters: %w", err)
 		}
 		ch.DisplayName = name.String
@@ -490,15 +640,9 @@ func queryCharacters(ctx context.Context, q rowQuerier, suffix string, args ...a
 		if observedAt.Valid {
 			ch.MembershipObservedAtMs = &observedAt.Int64
 		}
-		ch.Primary = primary
-		switch {
-		case slotKind.Valid:
-			ch.Access = AccessActive
-			ch.SlotKind = SlotKind(slotKind.String)
-		case openCapacity:
-			ch.Access = AccessUnassigned
-		default:
-			ch.Access = AccessNoCapacity
+		ch.Access, ch.ReassignmentDeadlineMs = state.access(ch.CharacterID)
+		if slot, ok := state.heldBy(ch.CharacterID); ok {
+			ch.SlotKind = slot.Kind
 		}
 		out = append(out, ch)
 	}
@@ -508,17 +652,31 @@ func queryCharacters(ctx context.Context, q rowQuerier, suffix string, args ...a
 	return out, nil
 }
 
-// readCharacter projects one Character with its Primary flag and access. A
-// Character without an assignment is AccessNoCapacity when every slot the
-// Account has, counting a free slot not created yet as open, is assigned to
-// another Character.
-func readCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (Character, error) {
-	found, err := queryCharacters(ctx, conn, ` AND c.character_id = ?`, string(userID), characterID)
+// readCharacter projects one Character with its Primary flag and its access
+// as of nowMs. A Character without an assignment is AccessNoCapacity when
+// every slot the Account has, counting a free slot not created yet as open,
+// is assigned to another Character.
+func readCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (Character, error) {
+	found, err := findCharacter(ctx, conn, userID, characterID, nowMs)
 	if err != nil {
 		return Character{}, err
 	}
-	if len(found) != 1 {
+	if found == nil {
 		return Character{}, fmt.Errorf("journal: read character: %w", sql.ErrNoRows)
 	}
-	return found[0], nil
+	return *found, nil
+}
+
+// findCharacter is one of the Account's Characters as of nowMs, nil when it
+// has none with that id.
+func findCharacter(ctx context.Context, q rowQuerier, userID auth.UserID, characterID string, nowMs int64) (*Character, error) {
+	state, err := loadSlotState(ctx, q, userID, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	found, err := queryCharacters(ctx, q, state, ` AND c.character_id = ?`, string(userID), characterID)
+	if err != nil || len(found) != 1 {
+		return nil, err
+	}
+	return &found[0], nil
 }

@@ -75,7 +75,7 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if method == http.MethodPost {
+		if method == http.MethodPost || method == http.MethodPut {
 			req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, client, proc.BaseURL))
 			req.Header.Set("Referer", proc.BaseURL+"/characters/confirm")
 		}
@@ -97,10 +97,13 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	// the fixture records fixed stand-ins.
 	stabilize := func(body string) string {
 		for member, value := range map[string]string{"linked_at_ms": "1800000000000",
-			"membership_observed_at_ms": "1800000600000", "expires_at_ms": "1800001800000"} {
+			"membership_observed_at_ms": "1800000600000", "expires_at_ms": "1800001800000",
+			"cooldown_ends_at_ms": "1802592000000", "reassignment_deadline_ms": "1802592000000"} {
 			body = regexp.MustCompile(`"`+member+`":\d+`).ReplaceAllString(body, `"`+member+`":`+value)
 		}
-		return regexp.MustCompile(`"character_id":"[^"]+"`).ReplaceAllString(body, `"character_id":"character-connected"`)
+		body = regexp.MustCompile(`"character_id":"[^"]+"`).ReplaceAllString(body, `"character_id":"character-connected"`)
+		body = regexp.MustCompile(`"last_character_id":"[^"]+"`).ReplaceAllString(body, `"last_character_id":"character-connected"`)
+		return regexp.MustCompile(`"slot_id":"[0-9a-f-]{36}"`).ReplaceAllString(body, `"slot_id":"free-slot"`)
 	}
 	record := func(name string, status int, body string, want int, fragments ...string) {
 		t.Helper()
@@ -161,6 +164,24 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	if got := detect("1003", "Bravo", "member"); got["outcome"] != "assigned" {
 		t.Errorf("detecting the confirmed Character = %v, want it assigned", got)
 	}
+	// Seed paid capacity in the disposable journal, then record the actual
+	// response the paid preview consumes.
+	db = harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
+		VALUES ('paid-slot', ?, 'purchased', 2)`, previewOwnerA); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	altID, _ := altCharacter["character_id"].(string)
+	status, body = send(owner, http.MethodPut, "/api/characters/"+altID+"/assignment", `{"choice":"assign"}`)
+	if status != http.StatusOK {
+		t.Fatalf("initial paid assignment = %d: %s", status, body)
+	}
+	status, body = read(owner, charlie)
+	record("pending-paid", status, body, http.StatusOK, `"slot_id":"paid-slot"`, `"last_character_id":"`+altID+`"`)
+	status, body = send(owner, http.MethodPost, "/api/character-connections/"+charlie+"/confirm",
+		`{"choice":"reassign","slot_id":"paid-slot","replaces":"`+altID+`"}`)
+	record("confirmed-paid", status, body, http.StatusOK, `"outcome":"assigned"`, `"reassignment_deadline_ms":`)
 
 	if status, _ := read(independentWebClient(t), alt); status != http.StatusUnauthorized {
 		t.Errorf("anonymous read = %d, want 401", status)

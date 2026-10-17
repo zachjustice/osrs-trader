@@ -82,6 +82,8 @@ func TestCharacterCapacityInvariantsHoldInTheSchema(t *testing.T) {
 			VALUES ('none', 'acct-a', -1, 'unknown', 3)`,
 		"a known membership without its observation time": `INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
 			VALUES ('m', 'acct-a', 1003, 'member', 3)`,
+		"a cooldown on the free slot": fmt.Sprintf(`UPDATE character_slots SET cooldown_ends_at_ms = 99 WHERE slot_id = '%s'`, free),
+		"retiring the free slot":      fmt.Sprintf(`UPDATE character_slots SET retired_at_ms = 99 WHERE slot_id = '%s'`, free),
 	}
 	for name, stmt := range refused {
 		t.Run(name, func(t *testing.T) {

@@ -19,6 +19,26 @@ var ErrNoCharacterCapacity = errors.New("journal: no open character slot")
 // caller never showed.
 var ErrFreeSlotChanged = errors.New("journal: the free slot's holder changed")
 
+// ErrSlotChanged: a reassignment's previewed holder no longer holds the named
+// slot, so committing would end an assignment the caller never showed.
+var ErrSlotChanged = errors.New("journal: the character slot's holder changed")
+
+// ErrSlotUnavailable: a reassignment names no purchased slot this Account can
+// assign now. An unknown slot, another Account's, the free slot and a retired
+// one are deliberately the same error.
+var ErrSlotUnavailable = errors.New("journal: no such purchased character slot")
+
+// CooldownError refuses switching a purchased slot to another Character
+// while its Reassignment cooldown runs. Nothing changed.
+type CooldownError struct {
+	// DeadlineMs is when the cooldown ends and the slot may switch again.
+	DeadlineMs int64
+}
+
+func (e *CooldownError) Error() string {
+	return fmt.Sprintf("journal: the character slot's reassignment cooldown runs until %d", e.DeadlineMs)
+}
+
 // AssignmentChoice is the explicit capacity choice an Account holder makes.
 type AssignmentChoice string
 
@@ -30,18 +50,42 @@ const (
 	// AssignFreeReplacement takes the free slot, ending whichever other
 	// Character holds it. The free slot has no cooldown.
 	AssignFreeReplacement AssignmentChoice = "free_replace"
+	// AssignReassignment takes one named purchased slot, ending whichever
+	// other Character holds it. Taking it from a last holder other than this
+	// Character switches it: refused while its cooldown runs, and otherwise
+	// the switch restarts the cooldown.
+	AssignReassignment AssignmentChoice = "reassign"
 )
 
+// CapacityChoice is one explicit capacity choice with what the caller
+// previewed for it.
+type CapacityChoice struct {
+	Choice AssignmentChoice
+	// SlotID names the slot a reassignment takes, and is "" for any other
+	// choice.
+	SlotID string
+	// ExpectedHolder is the Character the caller previewed holding the slot
+	// a free replacement or a reassignment takes, "" for an open slot. It is a
+	// precondition, never a target; AssignOpenSlot ignores it.
+	ExpectedHolder string
+}
+
 // Valid reports whether the choice is one the repository applies.
-func (c AssignmentChoice) Valid() bool {
-	return c == AssignOpenSlot || c == AssignFreeReplacement
+func (c CapacityChoice) Valid() bool {
+	switch c.Choice {
+	case AssignOpenSlot, AssignFreeReplacement:
+		return c.SlotID == ""
+	case AssignReassignment:
+		return c.SlotID != ""
+	}
+	return false
 }
 
 // AssignmentResult is a Character after an assignment change.
 type AssignmentResult struct {
 	Character Character
-	// ReplacedCharacterID is the Character a free replacement made Inactive,
-	// "" when nothing was replaced.
+	// ReplacedCharacterID is the Character a free replacement or a
+	// reassignment made Inactive, "" when nothing was replaced.
 	ReplacedCharacterID string
 }
 
@@ -50,32 +94,35 @@ type AssignmentResult struct {
 // last slot exactly one is assigned. A Character that already holds a slot is
 // answered as it stands, so a retry changes nothing. An unknown Character is
 // ErrCharacterNotFound; AssignOpenSlot without an eligible open slot is
-// ErrNoCharacterCapacity. AssignFreeReplacement takes expectedHolder, the
-// Character the caller previewed on the free slot ("" for an open slot), as a
-// precondition: another holder is ErrFreeSlotChanged and nothing changes.
-// AssignOpenSlot ignores it. The Primary character never changes.
-func (c *Characters) Assign(ctx context.Context, characterID string, choice AssignmentChoice, expectedHolder string, nowMs int64) (AssignmentResult, error) {
+// ErrNoCharacterCapacity. AssignFreeReplacement and AssignReassignment check
+// the slot's holder against the choice's ExpectedHolder first: another holder
+// is ErrFreeSlotChanged or ErrSlotChanged and nothing changes. A reassignment
+// of a slot in cooldown is a *CooldownError. The Primary character never
+// changes.
+func (c *Characters) Assign(ctx context.Context, characterID string, choice CapacityChoice, nowMs int64) (AssignmentResult, error) {
 	if !choice.Valid() {
-		return AssignmentResult{}, fmt.Errorf("journal: unknown assignment choice %q", choice)
+		return AssignmentResult{}, fmt.Errorf("journal: unknown assignment choice %q", choice.Choice)
 	}
 	var out AssignmentResult
 	err := withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
-		character, err := readOwnedCharacter(ctx, conn, c.userID, characterID)
+		character, err := readOwnedCharacter(ctx, conn, c.userID, characterID, nowMs)
 		if err != nil {
 			return err
 		}
 		if character.Access != AccessActive {
-			switch choice {
+			switch choice.Choice {
 			case AssignOpenSlot:
 				err = assignOpenSlot(ctx, conn, c.userID, characterID, nowMs)
 			case AssignFreeReplacement:
-				out.ReplacedCharacterID, err = replaceOnFreeSlot(ctx, conn, c.userID, characterID, expectedHolder, nowMs)
+				out.ReplacedCharacterID, err = replaceOnFreeSlot(ctx, conn, c.userID, characterID, choice.ExpectedHolder, nowMs)
+			case AssignReassignment:
+				out.ReplacedCharacterID, err = reassignSlot(ctx, conn, c.userID, characterID, choice.SlotID, choice.ExpectedHolder, nowMs)
 			}
 			if err != nil {
 				return err
 			}
 		}
-		out.Character, err = readCharacter(ctx, conn, c.userID, characterID)
+		out.Character, err = readCharacter(ctx, conn, c.userID, characterID, nowMs)
 		return err
 	})
 	if err != nil {
@@ -86,12 +133,13 @@ func (c *Characters) Assign(ctx context.Context, characterID string, choice Assi
 
 // Release ends a Character's assignment. Its link, its Portfolio and the
 // slot's ended assignment record stay, so the slot remembers its last holder
-// and any clock. Detection never restores a released assignment. Releasing a
+// and its cooldown: reconnecting the same Character later leaves the deadline
+// where it is. Detection never restores a released assignment. Releasing a
 // Character without one changes nothing.
 func (c *Characters) Release(ctx context.Context, characterID string, nowMs int64) (Character, error) {
 	var out Character
 	err := withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
-		if _, err := readOwnedCharacter(ctx, conn, c.userID, characterID); err != nil {
+		if _, err := readOwnedCharacter(ctx, conn, c.userID, characterID, nowMs); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms = max(?, assigned_at_ms)
@@ -100,7 +148,7 @@ func (c *Characters) Release(ctx context.Context, characterID string, nowMs int6
 			return fmt.Errorf("journal: release character: %w", err)
 		}
 		var err error
-		out, err = readCharacter(ctx, conn, c.userID, characterID)
+		out, err = readCharacter(ctx, conn, c.userID, characterID, nowMs)
 		return err
 	})
 	if err != nil {
@@ -113,8 +161,13 @@ func (c *Characters) Release(ctx context.Context, characterID string, nowMs int6
 // Nothing else changes: no assignment, and no view a client has open.
 func (c *Characters) SetPrimary(ctx context.Context, characterID string) error {
 	return withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
-		if _, err := readOwnedCharacter(ctx, conn, c.userID, characterID); err != nil {
-			return err
+		var owned bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM characters WHERE user_id = ? AND character_id = ?)`,
+			string(c.userID), characterID).Scan(&owned); err != nil {
+			return fmt.Errorf("journal: resolve character: %w", err)
+		}
+		if !owned {
+			return ErrCharacterNotFound
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO primary_characters (user_id, character_id) VALUES (?, ?)
 			ON CONFLICT (user_id) DO UPDATE SET character_id = excluded.character_id`,
@@ -127,15 +180,15 @@ func (c *Characters) SetPrimary(ctx context.Context, characterID string) error {
 
 // readOwnedCharacter is readCharacter with an unknown Character reported as
 // ErrCharacterNotFound.
-func readOwnedCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (Character, error) {
-	found, err := queryCharacters(ctx, conn, ` AND c.character_id = ?`, string(userID), characterID)
+func readOwnedCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (Character, error) {
+	found, err := findCharacter(ctx, conn, userID, characterID, nowMs)
 	if err != nil {
 		return Character{}, err
 	}
-	if len(found) != 1 {
+	if found == nil {
 		return Character{}, ErrCharacterNotFound
 	}
-	return found[0], nil
+	return *found, nil
 }
 
 // assignOpenSlot assigns the Character an open slot it may take without a
@@ -147,6 +200,7 @@ func assignOpenSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, cha
 	}
 	var slotID string
 	err := conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id = ?1
+		AND s.retired_at_ms IS NULL
 		AND NOT EXISTS (SELECT 1 FROM character_assignments a
 			WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL)
 		AND (s.kind = 'free' OR coalesce(`+lastSlotHolder+`, ?2) = ?2)
@@ -198,6 +252,54 @@ func replaceOnFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, 
 		return "", err
 	}
 	return replaced, nil
+}
+
+// reassignSlot assigns the Character the named purchased slot, ending the
+// assignment of any other Character on it, and returns the Character it
+// replaced, "" when the slot was open. The holder is checked against
+// expectedHolder before anything ends. Taking the slot from a last holder
+// other than this Character is a switch: refused with a *CooldownError while
+// the slot's cooldown runs, and otherwise it restarts that cooldown. Taking a
+// never-held slot, or reconnecting its last holder, leaves the clock alone.
+func reassignSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID, slotID, expectedHolder string, nowMs int64) (string, error) {
+	var cooldown sql.NullInt64
+	var holder, last sql.NullString
+	err := conn.QueryRowContext(ctx, `SELECT s.cooldown_ends_at_ms,
+			(SELECT a.character_id FROM character_assignments a
+				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
+			`+lastSlotHolder+`
+		FROM character_slots s
+		WHERE s.user_id = ? AND s.slot_id = ? AND s.kind = 'purchased' AND s.retired_at_ms IS NULL`,
+		string(userID), slotID).Scan(&cooldown, &holder, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrSlotUnavailable
+	}
+	if err != nil {
+		return "", fmt.Errorf("journal: read the character slot: %w", err)
+	}
+	if holder.String != expectedHolder {
+		return "", ErrSlotChanged
+	}
+	switching := last.Valid && last.String != characterID
+	if switching && cooldown.Valid && cooldown.Int64 > nowMs {
+		return "", &CooldownError{DeadlineMs: cooldown.Int64}
+	}
+	if holder.Valid {
+		if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms = max(?, assigned_at_ms)
+			WHERE user_id = ? AND slot_id = ? AND ended_at_ms IS NULL`, nowMs, string(userID), slotID); err != nil {
+			return "", fmt.Errorf("journal: end the character slot's assignment: %w", err)
+		}
+	}
+	if err := insertAssignment(ctx, conn, userID, slotID, characterID, nowMs); err != nil {
+		return "", err
+	}
+	if switching {
+		if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET cooldown_ends_at_ms = ?
+			WHERE user_id = ? AND slot_id = ?`, nowMs+ReassignmentCooldownMs, string(userID), slotID); err != nil {
+			return "", fmt.Errorf("journal: start the reassignment cooldown: %w", err)
+		}
+	}
+	return holder.String, nil
 }
 
 // insertAssignment records the Character's new effective assignment to slotID.

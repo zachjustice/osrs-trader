@@ -67,10 +67,10 @@ func linkInactive(t *testing.T, srv detectionServers, acct connectionAccount, ha
 }
 
 // byID indexes the Account's Character list.
-func byID(t *testing.T, c *authClient) (map[string]accountCharacterJSON, charactersResponse) {
+func byID(t *testing.T, c *authClient) (map[string]characterJSON, charactersResponse) {
 	t.Helper()
 	listed := listCharacters(t, c)
-	out := map[string]accountCharacterJSON{}
+	out := map[string]characterJSON{}
 	for _, ch := range listed.Characters {
 		out[ch.CharacterID] = ch
 	}

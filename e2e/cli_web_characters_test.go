@@ -31,7 +31,8 @@ func TestWebAccountListsItsCharacters(t *testing.T) {
 	// fixed stand-ins.
 	stabilize := func(body string) string {
 		body = regexp.MustCompile(`"linked_at_ms":\d+`).ReplaceAllString(body, `"linked_at_ms":1800000000000`)
-		return regexp.MustCompile(`"membership_observed_at_ms":\d+`).ReplaceAllString(body, `"membership_observed_at_ms":1800000600000`)
+		body = regexp.MustCompile(`"membership_observed_at_ms":\d+`).ReplaceAllString(body, `"membership_observed_at_ms":1800000600000`)
+		return regexp.MustCompile(`"slot_id":"[^"]+"`).ReplaceAllString(body, `"slot_id":"free-slot"`)
 	}
 
 	token := issuePluginBearer(t, proc, previewMailA, "")

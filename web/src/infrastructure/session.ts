@@ -596,13 +596,11 @@ export class Session {
       retry: retryRead,
     })
   }
-  // A free replacement is an explicit choice in the request, naming the
-  // previewed free-slot holder as a precondition; without it the Character
-  // takes an open slot or stays Inactive.
+  // A replacement names the slot and previewed holder as preconditions.
   async confirmCharacterConnection(
     handle: string,
     signal?: AbortSignal,
-    choice?: FreeReplacement,
+    choice?: ReplacementChoice,
   ): Promise<CharacterConnection> {
     const lease = this.capture()
     let confirmed: CharacterConnection
@@ -845,7 +843,13 @@ export class Session {
 // A free replacement names the Character previewed on the free slot; the
 // server refuses it if another holds the slot by then.
 export type FreeReplacement = { choice: 'free_replace'; replaces: string }
-export type AssignmentChoice = { choice: 'assign' } | FreeReplacement
+export type PaidReassignment = {
+  choice: 'reassign'
+  slot_id: string
+  replaces?: string
+}
+export type ReplacementChoice = FreeReplacement | PaidReassignment
+export type AssignmentChoice = { choice: 'assign' } | ReplacementChoice
 
 export function createSession(options: { fetcher?: typeof fetch } = {}) {
   return new Session(options.fetcher ?? browserFetch())

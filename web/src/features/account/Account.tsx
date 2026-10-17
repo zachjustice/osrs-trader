@@ -689,6 +689,8 @@ function characterStatus(character: AccountCharacter) {
     return `Active, using the ${character.slot_kind ?? 'assigned'} Character slot`
   if (character.access === 'unassigned')
     return 'Inactive, not assigned to a Character slot'
+  if (character.access === 'cooldown')
+    return 'Inactive, waiting for a purchased Character slot cooldown'
   return 'Inactive, every Character slot is in use'
 }
 
@@ -699,6 +701,12 @@ function characterFailure(error: unknown) {
     return 'Every Character slot is in use now. Release a Character or replace the one on the free slot first.'
   if (error instanceof ApiError && error.code === 'free_slot_changed')
     return 'The free slot changed since you reviewed it. Review the replacement again.'
+  if (error instanceof ApiError && error.code === 'slot_changed')
+    return 'The purchased slot changed since you reviewed it. Review the reassignment again.'
+  if (error instanceof ApiError && error.code === 'slot_unavailable')
+    return 'This purchased slot is unavailable. Reload your Characters to review its capacity.'
+  if (error instanceof ApiError && error.code === 'reassignment_cooldown')
+    return 'This purchased slot is in its reassignment cooldown. Reload your Characters to see its deadline.'
   if (error instanceof ApiError && error.code === 'not_found')
     return 'This Character is no longer available. Reload the page to see your Characters.'
   return safeMessage(error)
@@ -738,21 +746,45 @@ function Characters({
           choice: 'free_replace',
           replaces: action.replaces,
         })
+      case 'reassign':
+        return session.assignCharacter(id, {
+          choice: 'reassign',
+          slot_id: action.slot_id,
+          ...(action.replaces ? { replaces: action.replaces } : {}),
+        })
     }
   }
-  function choose(value: AccountCharacter, action: CharacterAction) {
+  function choose(
+    value: AccountCharacter,
+    action: CharacterAction,
+    nowMs: number,
+  ) {
+    const preview =
+      action.kind === 'reassign' && characters.data
+        ? (characterActions(
+            characters.data.characters,
+            value,
+            characters.data.slots,
+            characters.data.reassignment_cooldown_ms,
+            nowMs,
+          ).find(
+            (candidate) =>
+              candidate.kind === 'reassign' &&
+              candidate.slot_id === action.slot_id,
+          ) ?? action)
+        : action
     restoreFocus.current = null
     setFailure('')
     setSuccess('')
     setSelected({
-      id: `${value.character_id}:${action.kind}`,
-      target: action.question,
-      confirmation: `${action.label} confirmation`,
-      action: action.submit,
-      consequence: action.effect,
+      id: `${value.character_id}:${preview.kind}:${preview.kind === 'reassign' ? preview.slot_id : ''}`,
+      target: preview.question,
+      confirmation: `${preview.label} confirmation`,
+      action: preview.submit,
+      consequence: preview.effect,
       revoke: () =>
-        change(value, action).then(() => {
-          setSuccess(action.done)
+        change(value, preview).then(() => {
+          setSuccess(preview.done)
         }),
     })
   }
@@ -835,7 +867,9 @@ function Characters({
                       />
                       {value.reassignment_deadline_ms !== null && (
                         <p className="field-help">
-                          Its slot can be reassigned after{' '}
+                          {value.access === 'cooldown'
+                            ? 'An open purchased slot can be reassigned after '
+                            : 'Its slot can be reassigned after '}
                           <time
                             dateTime={new Date(
                               value.reassignment_deadline_ms,
@@ -875,11 +909,18 @@ function Characters({
                         {characterActions(
                           characters.data.characters,
                           value,
+                          characters.data.slots,
+                          characters.data.reassignment_cooldown_ms,
+                          characters.dataUpdatedAt,
                         ).map((action) => (
                           <Button
-                            key={action.kind}
+                            key={
+                              action.kind === 'reassign'
+                                ? action.slot_id
+                                : action.kind
+                            }
                             ref={(node) => {
-                              const id = `${value.character_id}:${action.kind}`
+                              const id = `${value.character_id}:${action.kind}:${action.kind === 'reassign' ? action.slot_id : ''}`
                               if (node && restoreFocus.current === id) {
                                 node.focus()
                                 restoreFocus.current = null
@@ -887,7 +928,7 @@ function Characters({
                             }}
                             variant="secondary"
                             disabled={pending}
-                            onClick={() => choose(value, action)}
+                            onClick={() => choose(value, action, Date.now())}
                           >
                             {action.label}
                           </Button>

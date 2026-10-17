@@ -69,6 +69,13 @@ free replacement, then replaces back, chooses the Primary character, releases a
 Character that RuneLite detects again without restoring it, and sees a stale
 assignment preview refused after another tab took the last slot.
 
+The purchased-slot journey seeds one slot in its disposable `tools/qa` journal
+through `tools/seed-character-slot`, built by the e2e driver. It confirms an
+initial assignment without a clock, then previews and confirms a named paid
+slot's first switch through the compiled HTTPS site and checks the deadline on
+Characters. `e2e/setup.sh` supplies the binary, page shells and Chromium used
+by this journey on a fresh checkout.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

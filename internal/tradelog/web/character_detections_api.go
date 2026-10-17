@@ -59,14 +59,20 @@ type CharacterDetectionRequestDoc struct {
 
 // characterJSON is the Character DTO. It never carries the external binding.
 type characterJSON struct {
-	CharacterID            string  `json:"character_id" binding:"required"`
-	DisplayLabel           string  `json:"display_label" binding:"required"`
-	IsPrimary              bool    `json:"is_primary" binding:"required"`
-	LinkedAtMs             int64   `json:"linked_at_ms" binding:"required"`
-	Membership             string  `json:"membership" binding:"required" enums:"member,f2p,unknown"`
-	MembershipObservedAtMs *int64  `json:"membership_observed_at_ms" binding:"required"`
-	Access                 string  `json:"access" binding:"required" enums:"active,no_capacity,unassigned"`
-	SlotKind               *string `json:"slot_kind" binding:"required" enums:"free,purchased"`
+	CharacterID            string `json:"character_id" binding:"required"`
+	DisplayLabel           string `json:"display_label" binding:"required"`
+	IsPrimary              bool   `json:"is_primary" binding:"required"`
+	LinkedAtMs             int64  `json:"linked_at_ms" binding:"required"`
+	Membership             string `json:"membership" binding:"required" enums:"member,f2p,unknown"`
+	MembershipObservedAtMs *int64 `json:"membership_observed_at_ms" binding:"required"`
+	// active; or inactive as unassigned (a slot it could take now is open),
+	// cooldown (every open slot waits on a Reassignment cooldown) or
+	// no_capacity (no slot is open).
+	Access   string  `json:"access" binding:"required" enums:"active,unassigned,cooldown,no_capacity"`
+	SlotKind *string `json:"slot_kind" binding:"required" enums:"free,purchased"`
+	// When a running Reassignment cooldown ends: the held slot's while active,
+	// the earliest open slot's while in cooldown; null otherwise.
+	ReassignmentDeadlineMs *int64 `json:"reassignment_deadline_ms" binding:"required"`
 }
 
 // characterDetectionResponse is the exact 200 body. Character is null exactly
@@ -81,7 +87,7 @@ type characterDetectionResponse struct {
 }
 
 // @Summary      Resolve the Character logged in to RuneLite
-// @Description  Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or "-0", and never the unavailable value "-1"; otherwise 422 invalid_account_hash), profile_type (only "standard"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character with an assignment is "assigned"; a linked Character without one is "inactive" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction ("assigned"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is "confirmation_needed": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and "unknown" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
+// @Description  Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or "-0", and never the unavailable value "-1"; otherwise 422 invalid_account_hash), profile_type (only "standard"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character with an assignment is "assigned"; a linked Character without one is "inactive" with its access state (unassigned, cooldown with the reassignment_deadline_ms it waits for, or no_capacity) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction ("assigned"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is "confirmation_needed": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and "unknown" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Accept       json
 // @Produce      json
@@ -229,6 +235,7 @@ func toCharacterJSON(c journal.Character) *characterJSON {
 		Membership:             string(c.Membership),
 		MembershipObservedAtMs: c.MembershipObservedAtMs,
 		Access:                 string(c.Access),
+		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
 	}
 	if c.SlotKind != "" {
 		kind := string(c.SlotKind)
