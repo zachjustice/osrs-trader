@@ -205,7 +205,7 @@ public class OfferObservationOutboxTest
 	}
 
 	@Test
-	public void unresolvedAndDeadLetterListsAreWrittenWhileTheRecorderHoldsTheLock() throws Exception
+	public void unresolvedAndDeadLetterListsAreWrittenWhileTheRecorderHoldsThePartitionLock() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox();
 		Path deadLetter = tmp.getRoot().toPath().resolve("partition").resolve("dead-letter.jsonl");
@@ -222,7 +222,7 @@ public class OfferObservationOutboxTest
 		ExecutorService delivery = Executors.newSingleThreadExecutor();
 		try
 		{
-			synchronized (OfferObservationOutbox.LOCK)
+			try (OfferObservationOutbox.PartitionLock held = OfferObservationOutbox.lock(deadLetter.getParent()))
 			{
 				Future<?> written = delivery.submit(() -> {
 					outbox.appendDeadLetters(deadLetter, letters);

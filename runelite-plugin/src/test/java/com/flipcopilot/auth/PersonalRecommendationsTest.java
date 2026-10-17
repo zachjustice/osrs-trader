@@ -791,7 +791,7 @@ public class PersonalRecommendationsTest
 		OfferTracker tracker = new OfferTracker(null, null);
 		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("cadence-evidence"));
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
-		tracker.characterLogin("Character A");
+		tracker.characterLogin(SessionHarness.CHARACTER);
 		setPluginField(plugin, "offerTracker", tracker);
 		setPluginField(plugin, "characterUnchecked", false);
 		counting.setDetectedCharacter(SessionHarness.CHARACTER);

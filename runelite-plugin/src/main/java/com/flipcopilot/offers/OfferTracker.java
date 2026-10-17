@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
@@ -26,19 +27,19 @@ import net.runelite.client.game.ItemManager;
 
 /**
  * Records the operator's Grand Exchange offers as Offer evidence for the
- * connected Account, Linked device and character. Tracks every offer across
+ * connected Account, Linked device and detected Character. Tracks every offer across
  * all 8 slots (not just Flip Copilot's own suggestions), matching what the
  * server's FIFO matching assumes: full account history.
  *
- * {@link PartitionedOfferEvidence} owns recording: one durable character
- * binding per Account, with a separate evidence partition per Linked device,
- * under a root the plugin names with
- * {@link #configureAuthenticated}. Nothing is recorded before a Plugin session
- * is connected, so with no Server address (or no connection) the tracker keeps
- * nothing and writes no file. Recording starts only after a connected session
- * and a genuine game login select the complete local partition, or when a
- * session connects while already in the game ({@link #connectedInGame}). That
- * start, and nothing else (not a world hop, a delivery or a repeated
+ * {@link PartitionedOfferEvidence} owns recording: a separate evidence
+ * partition per Account, Linked device and app Character, under a root the
+ * plugin names with {@link #configureAuthenticated}. Nothing is recorded
+ * before a Plugin session is connected and detection has resolved the
+ * Character in the game, so with no Server address, no connection or an
+ * unlinked Character the tracker keeps nothing and writes no file. Recording
+ * starts when the plugin hands that Character to {@link #connectedInGame},
+ * after a login's detection or a Connect made in the game. That start, and
+ * nothing else (not a world hop, a delivery or a repeated
  * authentication result for the same identity), starts a bounded delivery and
  * then a {@link SlotReader} read, and each slot records live evidence once
  * {@link SlotReconciliation} has reconciled it. A mid-game start replays each
@@ -77,13 +78,10 @@ public class OfferTracker
 	private volatile PartitionedOfferEvidence authenticatedEvidence;
 	private volatile String[] connectedPartition;
 	private volatile String[] recordingPartition;
-	// True from the character login the connected Account's binding refused until
-	// anything that ends that login (a game logout, a disconnect, another identity).
-	// The Sidebar and every personal request read it from other threads.
-	private volatile boolean characterMismatch;
-	// Only a completed, successful binding check permits personal traffic.
+	// Recording opened the detected Character's partition for the connected
+	// identity; only then does personal traffic go out for it.
 	private volatile boolean characterVerified;
-	// A busy Account lock is temporary; the Plugin retries while this login is current.
+	// Another process held the legacy-move lock; the Plugin retries while this login is current.
 	private volatile boolean bindingBusy;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
@@ -110,7 +108,6 @@ public class OfferTracker
 		connectedPartition = null;
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
 		characterVerified = false;
-		characterMismatch = false;
 		bindingBusy = false;
 		heldBuyPrices = Map.of();
 	}
@@ -163,8 +160,8 @@ public class OfferTracker
 	 * The EDT publishes only the verified connected identity; disk I/O stays on
 	 * the client thread. A newly connected identity starts delivering its own
 	 * partition at once, logged in to the game or not. True only for a newly
-	 * connected identity: recording waits for {@link #characterLogin}, which
-	 * the caller must make itself when the game is already logged in.
+	 * connected identity: recording waits for {@link #connectedInGame}, which
+	 * the caller makes once detection names the Character in the game.
 	 */
 	public boolean connected(String origin, String userId, String deviceId)
 	{
@@ -175,7 +172,6 @@ public class OfferTracker
 			return false;
 		}
 		recordingPartition = null;
-		characterMismatch = false;
 		characterVerified = false;
 		bindingBusy = false;
 		connectedPartition = new String[]{origin, userId, deviceId};
@@ -185,15 +181,16 @@ public class OfferTracker
 	}
 
 	/**
-	 * Client thread. A Connect made while already in the game, which no login
-	 * transition follows: starts recording as {@link #characterLogin} does,
-	 * then replays each slot's latest live callback since the login or hop
-	 * into its reconciliation. A slot with none (after a hop, or a Plugin
-	 * enabled mid-session) stays uninitialized until its next callback, so the
-	 * Connect does not make all eight available. Does nothing while a login is
-	 * already recording, so a repeated Connect never restarts recording.
+	 * Client thread. Detection has named {@code character} for the login in the
+	 * game, which may be a few ticks old or have been made before a Connect:
+	 * starts recording as {@link #characterLogin} does, then replays each
+	 * slot's latest live callback since the login or hop into its
+	 * reconciliation. A slot with none (after a hop, or a Plugin enabled
+	 * mid-session) stays uninitialized until its next callback, so this does
+	 * not make all eight available. Does nothing while a login is already
+	 * recording, so a repeated Connect or detection never restarts recording.
 	 */
-	public void connectedInGame(String character)
+	public void connectedInGame(DetectedCharacter character)
 	{
 		if (isRecording())
 		{
@@ -221,23 +218,22 @@ public class OfferTracker
 	{
 		connectedPartition = null;
 		recordingPartition = null;
-		characterMismatch = false;
 		characterVerified = false;
 		bindingBusy = false;
 		cancelSlotRead();
 	}
 
 	/**
-	 * Called only for a real game login, never for a world hop (and by
-	 * {@link #connectedInGame}). The slots the client holds at this moment are
-	 * loading placeholders, so none is read: each slot is initialized by its
-	 * first live callback.
+	 * Starts recording {@code character}'s partition for the login in the game
+	 * (called through {@link #connectedInGame}, and directly by tests that
+	 * deliver every callback afterwards). The slots the client holds at this
+	 * moment are loading placeholders, so none is read: each slot is
+	 * initialized by a live callback.
 	 */
-	public void characterLogin(String character)
+	public void characterLogin(DetectedCharacter character)
 	{
 		cancelSlotRead();
 		reconciliation = null;
-		characterMismatch = false;
 		characterVerified = false;
 		bindingBusy = false;
 		if (authenticatedEvidence == null || connectedPartition == null)
@@ -260,11 +256,7 @@ public class OfferTracker
 			}
 			else
 			{
-				// Nothing of this login is recorded, and nothing recorded under
-				// the refused partition stays in memory for the Sidebar.
-				characterMismatch = authenticatedEvidence.mismatch();
-				log.info("Authenticated Offer evidence not started: character known={}, mismatch={}",
-					character != null && !character.trim().isEmpty(), characterMismatch);
+				log.info("Authenticated Offer evidence not started: no detected Character");
 				refreshHoldings();
 			}
 		}
@@ -280,6 +272,7 @@ public class OfferTracker
 			log.warn("Failed to bind authenticated Offer evidence: {}", e.toString());
 			authenticatedEvidence.logout();
 			recordingPartition = null;
+			refreshHoldings();
 		}
 	}
 
@@ -371,7 +364,6 @@ public class OfferTracker
 		cancelSlotRead();
 		reconciliation = null;
 		recordingPartition = null;
-		characterMismatch = false;
 		characterVerified = false;
 		bindingBusy = false;
 		authenticatedEvidence.logout();
@@ -401,24 +393,13 @@ public class OfferTracker
 		}
 	}
 
-	/**
-	 * True while the character in the game is not the one the connected Account
-	 * records on this installation: the login was refused, so nothing of it is
-	 * recorded and the plugin makes no personal request. Cleared by a game logout,
-	 * a disconnect or a newly connected identity. Safe to call from any thread.
-	 */
-	public boolean characterMismatch()
-	{
-		return characterMismatch;
-	}
-
-	/** A binding check succeeded for the currently connected identity. */
+	/** Recording opened the detected Character's partition for the currently connected identity. */
 	public boolean characterVerified()
 	{
 		return characterVerified;
 	}
 
-	/** True when the Account marker lock was busy during this login. */
+	/** True when another process held the legacy-move lock during this login's start. */
 	public boolean bindingBusy()
 	{
 		return bindingBusy;

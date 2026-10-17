@@ -321,10 +321,13 @@ public class CharacterDetectionLoginTest
 		after.keySet().removeIf(path -> path.startsWith("authenticated"));
 		before.keySet().removeIf(path -> path.startsWith("authenticated"));
 		assertEquals("the credential, device hint and saved connection are untouched", before, after);
-		for (String content : files(temp.getRoot().toPath()).values())
+		for (Map.Entry<String, String> file : files(temp.getRoot().toPath()).entrySet())
 		{
-			assertFalse("no file holds the account hash", content.contains(String.valueOf(HASH)));
-			assertFalse("no file holds a current Character", content.contains("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93"));
+			assertFalse("no file holds the account hash", file.getValue().contains(String.valueOf(HASH)));
+			// Recorded evidence keeps the Character it was recorded for; nothing
+			// about the connection names a current one.
+			assertTrue("no connection file holds a current Character", file.getKey().startsWith("authenticated")
+				|| !file.getValue().contains("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93"));
 		}
 		assertEquals(connected.accountId(), h.session.view().accountId());
 		assertEquals(connected.deviceId(), h.session.view().deviceId());

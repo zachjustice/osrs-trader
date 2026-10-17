@@ -445,7 +445,7 @@ public class FlipApiClientTest
 	{
 		CountDownLatch done = new CountDownLatch(1);
 		Result result = new Result();
-		apiClient.pushOfferObservations(credential(), CHARACTER, batch, new FlipApiClient.PushOfferObservationsCallback()
+		apiClient.pushOfferObservations(credential(), CHARACTER.characterId(), batch, new FlipApiClient.PushOfferObservationsCallback()
 		{
 			@Override
 			public void onSuccess(OfferObservation.BatchResponse response)

@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -45,6 +46,10 @@ public class OfferTrackerTest
 	@Rule
 	public TemporaryFolder tmp = new TemporaryFolder();
 
+	/** Two Characters of one Account, as detection names them. */
+	private static final DetectedCharacter A = new DetectedCharacter("character-a", "account:1001");
+	private static final DetectedCharacter B = new DetectedCharacter("character-b", "account:2002");
+
 	private OfferTracker tracker;
 
 	@Before
@@ -75,7 +80,7 @@ public class OfferTrackerTest
 	 * then arrive live: {@code live[slot]}, or EMPTY past its end. The
 	 * reconciliation scenarios themselves are in LoginReconciliationTest.
 	 */
-	private static void login(OfferTracker tracker, String character, GrandExchangeOffer... live)
+	private static void login(OfferTracker tracker, DetectedCharacter character, GrandExchangeOffer... live)
 	{
 		emptyServer(tracker);
 		tracker.characterLogin(character);
@@ -115,7 +120,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
@@ -156,7 +161,7 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
 		assertNull(tracker.heldBuyPrice(554));
 
@@ -187,11 +192,11 @@ public class OfferTrackerTest
 		assertFalse(tracker.isRecording());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		assertFalse("connected but not yet in the game", tracker.isRecording());
-		login(tracker, "Character A");
+		login(tracker, A);
 		assertTrue(tracker.isRecording());
 		tracker.characterLogout();
 		assertFalse(tracker.isRecording());
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.disconnected();
 		assertFalse(tracker.isRecording());
 	}
@@ -224,7 +229,7 @@ public class OfferTrackerTest
 		tracker.connected("https://example.com", "account-a", "device-a");
 		emptyServer(tracker);
 
-		tracker.connectedInGame("Character A");
+		tracker.connectedInGame(A);
 		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10));
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath());
@@ -246,7 +251,7 @@ public class OfferTrackerTest
 		tracker.connected("https://example.com", "account-a", "device-a");
 		emptyServer(tracker);
 
-		tracker.connectedInGame("Character A");
+		tracker.connectedInGame(A);
 		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
 
 		assertTrue(new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath()).isEmpty());
@@ -257,12 +262,12 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			throw new AssertionError("a recording login must not be reconciled again");
 		});
 
-		tracker.connectedInGame("Character A");
+		tracker.connectedInGame(A);
 
 		assertTrue(tracker.isRecording());
 	}
@@ -272,7 +277,7 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
 		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 555, 7, 20, 20), false);
 
@@ -292,67 +297,41 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void connectedRecorderStopsAtLogoutAndRejectsDifferentCharacter() throws Exception
+	public void anotherCharacterRecordsIntoItsOwnPartitionAndNothingIsRecordedBetweenLogins() throws Exception
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path path = tracker.authenticatedOutboxPath();
+		Path first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
-		login(tracker, "Character B");
+		login(tracker, B);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
-		assertEquals(1, new OfferObservationOutbox().readAll(path).size());
-		assertTrue(tracker.characterMismatch());
+		Path second = tracker.authenticatedOutboxPath();
+
+		assertTrue(tracker.characterVerified());
+		assertFalse(first.equals(second));
+		List<OfferObservationOutbox.PendingEvent> aEvents = new OfferObservationOutbox().readAll(first);
+		List<OfferObservationOutbox.PendingEvent> bEvents = new OfferObservationOutbox().readAll(second);
+		assertEquals(1, aEvents.size());
+		assertEquals(554, aEvents.get(0).parent.itemId);
+		assertEquals("character-a", aEvents.get(0).characterId);
+		assertEquals(1, bEvents.size());
+		assertEquals(555, bEvents.get(0).parent.itemId);
+		assertEquals("character-b", bEvents.get(0).characterId);
 	}
 
 	@Test
-	public void aMismatchEndsWithTheGameLogoutADisconnectOrAnotherIdentity() throws Exception
-	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
-		tracker.configureAuthenticated(root);
-		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
-		tracker.characterLogout();
-		assertFalse(tracker.characterMismatch());
-
-		login(tracker, "Character B");
-		assertTrue(tracker.characterMismatch());
-		assertFalse(tracker.isRecording());
-		// A renewal of the same identity is not a new one: the pause stays.
-		assertFalse(tracker.connected("https://example.com", "account-a", "device-a"));
-		assertTrue(tracker.characterMismatch());
-
-		// Logging out of the Account leaves nothing to be unlinked from.
-		tracker.disconnected();
-		assertFalse(tracker.characterMismatch());
-
-		// Another Account has no binding here yet, so the character binds to it.
-		assertTrue(tracker.connected("https://example.com", "account-b", "device-b"));
-		login(tracker, "Character B");
-		assertFalse(tracker.characterMismatch());
-		assertTrue(tracker.isRecording());
-
-		// The Account bound to the other character pauses it again, until the next game logout.
-		tracker.disconnected();
-		assertTrue(tracker.connected("https://example.com", "account-a", "device-a"));
-		login(tracker, "Character B");
-		assertTrue(tracker.characterMismatch());
-		tracker.characterLogout();
-		assertFalse(tracker.characterMismatch());
-	}
-
-	@Test
-	public void aMismatchedLoginHoldsNoPriceFromTheBoundCharacter() throws Exception
+	public void anotherCharactersLoginHoldsNoPriceFromTheFirst() throws Exception
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A", offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		login(tracker, A, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
 		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
 
 		tracker.characterLogout();
-		login(tracker, "Character B");
+		login(tracker, B);
 
 		assertNull(tracker.heldBuyPrice(554));
 	}
@@ -380,51 +359,35 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void aUsernameBoundStoreMismatchesTheAccountHashIdentityAndIsLeftIntact() throws Exception
+	public void aLoginDetectionHasNotNamedBindsNothing() throws Exception
 	{
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		// Before the account-hash change the character key was the username.
-		login(tracker, "Character A");
-		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
-		tracker.characterLogout();
-		List<OfferObservationOutbox.PendingEvent> before = new OfferObservationOutbox().readAll(outbox);
-		java.util.Map<String, String> store = storeContents(root);
-		assertEquals(List.of("posted"), kinds(before));
 
-		// The same Account and device now name the character by account hash.
-		OfferTracker updated = restartedTracker(root);
-		login(updated, "account:42", offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
-		updated.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10), false);
+		tracker.connectedInGame(null);
 
-		assertTrue("a different character key is a mismatch", updated.characterMismatch());
-		assertFalse("and records nothing", updated.isRecording());
-		assertEquals("the old evidence and the binding are untouched; nothing is migrated, relabeled or added",
-			store, storeContents(root));
-		assertEquals(before.size(), new OfferObservationOutbox().readAll(outbox).size());
-
-		// The old key still owns its partition; the mismatch is not sticky.
-		updated.characterLogout();
-		login(updated, "Character A", offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
-		assertFalse(updated.characterMismatch());
-		assertTrue(updated.isRecording());
+		assertFalse(tracker.isRecording());
+		assertFalse(tracker.characterVerified());
+		assertTrue("no Character, no partition files", !Files.exists(root) || storeContents(root).isEmpty());
 	}
 
 	@Test
-	public void aLoginWithNeitherAnAccountHashNorAUsernameBindsNothingAndIsNotAMismatch() throws Exception
+	public void aCharacterPartitionMarkedForAnotherRecordingKeyIsRefusedAndLeftIntact() throws Exception
 	{
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.characterLogout();
+		java.util.Map<String, String> store = storeContents(root);
 
-		tracker.characterLogin("");
-		tracker.characterLogin(null);
+		login(tracker, new DetectedCharacter(A.characterId(), "account:9999"));
 
 		assertFalse(tracker.isRecording());
-		assertFalse(tracker.characterMismatch());
-		assertTrue("no character, no partition files", !Files.exists(root) || storeContents(root).isEmpty());
+		assertFalse(tracker.characterVerified());
+		assertEquals("nothing is merged into or rewritten in the other key's partition", store, storeContents(root));
 	}
 
 	@Test
@@ -433,7 +396,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://EXAMPLE.com:443/", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -443,7 +406,7 @@ public class OfferTrackerTest
 		OfferTracker restarted = new OfferTracker(null, null);
 		restarted.configureAuthenticated(root);
 		restarted.connected("https://example.com", "account-a", "device-a");
-		login(restarted, "character a", offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		login(restarted, A, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
 		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
@@ -462,7 +425,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -471,7 +434,7 @@ public class OfferTrackerTest
 		OfferTracker restarted = new OfferTracker(null, null);
 		restarted.configureAuthenticated(root);
 		restarted.connected("https://example.com", "account-a", "device-a");
-		login(restarted, "Character A", offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		login(restarted, A, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
 		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 1, 10), false);
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
@@ -487,7 +450,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String oldUuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -495,7 +458,7 @@ public class OfferTrackerTest
 		OfferTracker restarted = new OfferTracker(null, null);
 		restarted.configureAuthenticated(root);
 		restarted.connected("https://example.com", "account-a", "device-a");
-		login(restarted, "Character A");
+		login(restarted, A);
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
 		assertEquals(List.of("posted", "departed"), kinds(events));
 		assertEquals(oldUuid, events.get(1).parent.uuid);
@@ -520,7 +483,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String oldUuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -528,7 +491,7 @@ public class OfferTrackerTest
 		OfferTracker restarted = new OfferTracker(null, null);
 		restarted.configureAuthenticated(root);
 		restarted.connected("https://example.com", "account-a", "device-a");
-		login(restarted, "Character A", offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 20));
+		login(restarted, A, offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 20));
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
 		assertEquals(List.of("posted", "departed", "snapshot"), kinds(events));
@@ -548,7 +511,7 @@ public class OfferTrackerTest
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -556,7 +519,7 @@ public class OfferTrackerTest
 		OfferTracker restarted = new OfferTracker(null, null);
 		restarted.configureAuthenticated(root);
 		restarted.connected("https://example.com", "account-a", "device-a");
-		login(restarted, "Character A", offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
+		login(restarted, A, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
 		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10), false);
 
@@ -572,7 +535,7 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		Path outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
@@ -594,10 +557,10 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.characterLogout();
 		tracker.setSlotReader(null);
-		tracker.characterLogin("Character A");
+		tracker.characterLogin(A);
 		for (int slot = 0; slot < 7; slot++)
 		{
 			tracker.handleOfferChange(slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
@@ -616,7 +579,7 @@ public class OfferTrackerTest
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 20), false);
@@ -644,12 +607,12 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		assertFalse(Files.exists(root));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		Path first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		tracker.connected("https://example.com", "account-b", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
 		Path second = tracker.authenticatedOutboxPath();
 
@@ -659,18 +622,18 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void oneAccountKeepsSeparateDeviceEvidenceButOneCharacterBinding() throws Exception
+	public void oneAccountKeepsSeparateDeviceEvidenceAndSeveralCharactersPerDevice() throws Exception
 	{
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		assertTrue(tracker.characterVerified());
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		Path first = tracker.authenticatedOutboxPath();
 
 		tracker.connected("https://example.com", "account-a", "device-b");
-		login(tracker, "Character A");
+		login(tracker, A);
 		assertTrue(tracker.characterVerified());
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
 		Path second = tracker.authenticatedOutboxPath();
@@ -678,16 +641,26 @@ public class OfferTrackerTest
 		assertTrue(Files.exists(first));
 		assertTrue(Files.exists(second));
 
-		tracker.connected("https://example.com", "account-a", "device-c");
-		login(tracker, "Character B");
-		assertFalse(tracker.isRecording());
-		assertFalse(tracker.characterVerified());
-		assertTrue(tracker.characterMismatch());
-		assertNull(PartitionedOfferEvidence.select(root, "https://example.com", "account-a", "device-c"));
+		tracker.characterLogout();
+		login(tracker, B);
+		assertTrue(tracker.isRecording());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 556, 5, 0, 10), false);
+
+		assertEquals(List.of("character-a"), characterIds(PartitionedOfferEvidence.selectAll(root,
+			"https://example.com", "account-a", "device-a")));
+		assertEquals(List.of("character-a", "character-b"), characterIds(PartitionedOfferEvidence.selectAll(root,
+			"https://example.com", "account-a", "device-b")));
+		assertEquals(List.of(), characterIds(PartitionedOfferEvidence.selectAll(root,
+			"https://example.com", "account-a", "device-c")));
+	}
+
+	private static List<String> characterIds(List<PartitionedOfferEvidence.Partition> partitions)
+	{
+		return partitions.stream().map(partition -> partition.characterId).collect(java.util.stream.Collectors.toList());
 	}
 
 	@Test
-	public void concurrentClientsBindOnlyOneCharacterToAnAccount() throws Exception
+	public void concurrentClientsOpenTheirOwnCharactersPartitionsOnOneDevice() throws Exception
 	{
 		ExecutorService clients = Executors.newFixedThreadPool(2);
 		try
@@ -698,18 +671,18 @@ public class OfferTrackerTest
 				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root, id -> "");
 				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root, id -> "");
 				first.connected("https://example.com", "account-a", "device-a");
-				second.connected("https://example.com", "account-a", "device-b");
+				second.connected("https://example.com", "account-a", "device-a");
 				CountDownLatch ready = new CountDownLatch(2);
 				CountDownLatch start = new CountDownLatch(1);
 				Future<Boolean> a = clients.submit(() -> {
 					ready.countDown();
 					start.await();
-					return loginOrBusy(first, "Character A");
+					return loginOrBusy(first, A);
 				});
 				Future<Boolean> b = clients.submit(() -> {
 					ready.countDown();
 					start.await();
-					return loginOrBusy(second, "Character B");
+					return loginOrBusy(second, B);
 				});
 				assertTrue(ready.await(5, TimeUnit.SECONDS));
 				start.countDown();
@@ -718,19 +691,15 @@ public class OfferTrackerTest
 				// A nonblocking loser retries after both first attempts have released the lock.
 				if (boundA == null)
 				{
-					boundA = first.login("Character A");
+					boundA = first.login(A);
 				}
 				if (boundB == null)
 				{
-					boundB = second.login("Character B");
+					boundB = second.login(B);
 				}
-				assertTrue("exactly one character may bind the Account", boundA ^ boundB);
-				assertTrue("the other client's login is a mismatch", boundA ? second.mismatch() : first.mismatch());
-				try (java.util.stream.Stream<Path> files = Files.walk(root))
-				{
-					assertEquals("only the winner has a device marker", 1, files.filter(path ->
-						path.getFileName().toString().equals("character-binding.json")).count());
-				}
+				assertTrue("each Character opens its own partition", boundA && boundB);
+				assertEquals(List.of("character-a", "character-b"), characterIds(PartitionedOfferEvidence.selectAll(
+					root, "https://example.com", "account-a", "device-a")));
 			}
 		}
 		finally
@@ -739,7 +708,7 @@ public class OfferTrackerTest
 		}
 	}
 
-	private static Boolean loginOrBusy(PartitionedOfferEvidence evidence, String character) throws IOException
+	private static Boolean loginOrBusy(PartitionedOfferEvidence evidence, DetectedCharacter character) throws IOException
 	{
 		try
 		{
@@ -749,24 +718,6 @@ public class OfferTrackerTest
 		{
 			return null;
 		}
-	}
-
-	@Test
-	public void firstAccountMarkerRejectsConflictingOlderDeviceMarker() throws Exception
-	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
-		tracker.configureAuthenticated(root);
-		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
-		try (java.util.stream.Stream<Path> files = Files.walk(root))
-		{
-			Files.delete(files.filter(path -> path.getFileName().toString().equals("account-character-binding.json"))
-				.findFirst().orElseThrow(AssertionError::new));
-		}
-		tracker.connected("https://example.com", "account-a", "device-b");
-		login(tracker, "Character B");
-		assertFalse(tracker.characterVerified());
-		assertTrue(tracker.characterMismatch());
 	}
 
 	/**
@@ -793,7 +744,7 @@ public class OfferTrackerTest
 
 		tracker.configureAuthenticated(data.resolve("authenticated"));
 		tracker.connected("https://example.com", "account-a", "device-a");
-		login(tracker, "Character A");
+		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
 		tracker.characterLogout();
@@ -819,10 +770,9 @@ public class OfferTrackerTest
 	public void anUnconfiguredTrackerRecordsNothing()
 	{
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		tracker.characterLogin("Character A");
+		tracker.characterLogin(A);
 		tracker.characterLogout();
 		assertFalse(tracker.isRecording());
-		assertFalse(tracker.characterMismatch());
 		assertNull(tracker.heldBuyPrice(554));
 	}
 
