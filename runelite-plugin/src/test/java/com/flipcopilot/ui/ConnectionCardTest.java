@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.auth.PluginIdentity.AccountStatus;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionView.Outcome;
@@ -13,6 +14,10 @@ import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.ui.ConnectionCard.Action;
 import com.flipcopilot.ui.ConnectionCard.Content;
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -285,6 +290,86 @@ public class ConnectionCardTest
 				}
 			}
 		}
+	}
+
+	@Test
+	public void aConnectedCardNamesTheAccountTheDeviceAndTheAssignedCharacter() throws Exception
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		Content content = ConnectionCard.describe(connected, detection("character-detection-response.json"));
+		assertEquals("Op", content.account);
+		assertEquals("6f1c1a3e", content.device);
+		assertEquals("Zezima", content.character);
+		assertNull("usable access asks nothing of the operator", content.body);
+
+		ConnectionCard card = new ConnectionCard();
+		card.show(connected);
+		assertFalse("no Character is named before the server answers", texts(card).contains("Character"));
+		card.showCharacter(detection("character-detection-response.json"));
+		assertTrue(texts(card).toString(), texts(card).containsAll(List.of("Op", "6f1c1a3e", "Character", "Zezima")));
+		card.showCharacter(null);
+		assertFalse(texts(card).contains("Character"));
+	}
+
+	@Test
+	public void anUnlinkedCharacterSaysConfirmationIsNeededAndAnInactiveOneWhy() throws Exception
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		Content confirmation = ConnectionCard.describe(connected,
+			detection("character-detection-response-confirmation.json"));
+		assertEquals("Not linked", confirmation.character);
+		assertTrue(confirmation.body, confirmation.body.contains("Confirm this character on the website"));
+
+		Content inactive = ConnectionCard.describe(connected, detection("character-detection-response-inactive.json"));
+		assertEquals("Unnamed character", inactive.character);
+		assertTrue(inactive.body, inactive.body.contains("no free Character slot"));
+		assertEquals("the Character changes no session control", List.of(Action.LOG_OUT), inactive.actions);
+	}
+
+	@Test
+	public void aCharacterIsNamedOnlyBesideTheConnectedAccount() throws Exception
+	{
+		CharacterDetection assigned = detection("character-detection-response.json");
+		for (Phase phase : Phase.values())
+		{
+			if (phase == Phase.CONNECTED || phase == Phase.INVALID_ORIGIN)
+			{
+				continue;
+			}
+			Content content = ConnectionCard.describe(
+				SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE), assigned);
+			assertNull(phase.toString(), content.character);
+		}
+	}
+
+	private static CharacterDetection detection(String fixture) throws IOException
+	{
+		try (InputStream in = ConnectionCardTest.class.getResourceAsStream("/contract/" + fixture))
+		{
+			return new Gson().fromJson(new String(in.readAllBytes(), StandardCharsets.UTF_8), CharacterDetection.class);
+		}
+	}
+
+	/** Every visible label's text on the card, HTML stripped. */
+	private static List<String> texts(java.awt.Container container)
+	{
+		List<String> out = new java.util.ArrayList<>();
+		for (java.awt.Component child : container.getComponents())
+		{
+			if (!child.isVisible())
+			{
+				continue;
+			}
+			if (child instanceof JLabel)
+			{
+				out.add(((JLabel) child).getText().replaceAll("<[^>]*>", ""));
+			}
+			else if (child instanceof java.awt.Container)
+			{
+				out.addAll(texts((java.awt.Container) child));
+			}
+		}
+		return out;
 	}
 
 	@Test

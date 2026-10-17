@@ -1,5 +1,35 @@
 basePath: /
 definitions:
+  web.CharacterDetectionRequestDoc:
+    properties:
+      account_hash:
+        description: |-
+          The canonical decimal spelling of RuneLite's account hash: a signed
+          64-bit integer other than -1, as a JSON string.
+        example: "7364519283746501928"
+        type: string
+      display_name:
+        description: The observed display name, or null when none is readable yet.
+        example: Zezima
+        type: string
+      membership:
+        description: 'The settled membership signal: "member", "f2p" or "unknown".'
+        enum:
+        - member
+        - f2p
+        - unknown
+        example: member
+        type: string
+      profile_type:
+        description: RuneLite's profile type; only "standard" is accepted.
+        example: standard
+        type: string
+    required:
+    - account_hash
+    - display_name
+    - membership
+    - profile_type
+    type: object
   web.DayDoc:
     properties:
       date:
@@ -994,6 +1024,62 @@ definitions:
     required:
     - current_password
     - new_password
+    type: object
+  web.characterDetectionResponse:
+    properties:
+      character:
+        $ref: '#/definitions/web.characterJSON'
+      outcome:
+        enum:
+        - assigned
+        - inactive
+        - confirmation_needed
+        type: string
+      website_path:
+        type: string
+    required:
+    - character
+    - outcome
+    - website_path
+    type: object
+  web.characterJSON:
+    properties:
+      access:
+        enum:
+        - active
+        - no_capacity
+        - unassigned
+        type: string
+      character_id:
+        type: string
+      display_label:
+        type: string
+      is_primary:
+        type: boolean
+      linked_at_ms:
+        type: integer
+      membership:
+        enum:
+        - member
+        - f2p
+        - unknown
+        type: string
+      membership_observed_at_ms:
+        type: integer
+      slot_kind:
+        enum:
+        - free
+        - purchased
+        type: string
+    required:
+    - access
+    - character_id
+    - display_label
+    - is_primary
+    - linked_at_ms
+    - membership
+    - membership_observed_at_ms
+    - slot_kind
     type: object
   web.clientErrorFrameDoc:
     properties:
@@ -2270,6 +2356,74 @@ paths:
         for Plugin credentials
       tags:
       - auth
+  /api/character-detections:
+    post:
+      consumes:
+      - application/json
+      description: 'Plugin bearer only: a live Plugin session for a verified, active
+        Account, with any scope (like GET /api/me it resolves the caller and needs
+        no capability). A Browser session is 401. No query parameters. Content-Type
+        must be application/json. The body is exactly account_hash (the canonical
+        decimal spelling of RuneLite''s account hash as a JSON string: a signed 64-bit
+        integer, no leading zeros, plus sign, whitespace or "-0", and never the unavailable
+        value "-1"; otherwise 422 invalid_account_hash), profile_type (only "standard";
+        otherwise 422 unsupported_profile_type), display_name (the observed name or
+        null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character
+        with an assignment is "assigned"; a linked Character without one is "inactive"
+        with its access state and a website_path, and no assignment changes; an unlinked
+        identity on an Account with no Characters is linked, made the Primary character
+        and assigned the free slot in one transaction ("assigned"), and a retry returns
+        the same Character; an unlinked identity on an Account that already has Characters
+        is "confirmation_needed", with a website_path, and nothing is written. Of
+        two different first detections racing, exactly one connects and the other
+        needs confirmation. A detection refreshes the display name and membership;
+        a null name and "unknown" membership keep what is stored, and a rename keeps
+        the Character and its assignment. The account hash never appears in a response.
+        Requests are limited per Account to 30 per minute (burst 10); a limited request
+        is a 429 with Retry-After. Every response is Cache-Control: no-store.'
+      parameters:
+      - description: Detection
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.CharacterDetectionRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.characterDetectionResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - PluginBearer: []
+      summary: Resolve the Character logged in to RuneLite
+      tags:
+      - characters
   /api/client-errors:
     post:
       consumes:

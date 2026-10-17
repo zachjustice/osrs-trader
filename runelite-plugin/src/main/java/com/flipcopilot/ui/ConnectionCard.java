@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.auth.PluginIdentity;
 import com.flipcopilot.auth.SessionView;
 import java.awt.BorderLayout;
@@ -10,6 +11,7 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.util.Collections;
 import java.util.List;
+import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -20,9 +22,11 @@ import javax.swing.JTextField;
 
 /**
  * The Sidebar's Plugin-session card: which Account and Linked device this
- * installation feeds, and the one control that moves it on (Connect, Cancel,
- * Reconnect, a device choice, or Check again). With no server-origin setting
- * it says so and offers nothing to press.
+ * installation feeds, which Character the server resolved the logged-in game
+ * character to (or that it needs confirmation on the website), and the one
+ * control that moves it on (Connect, Cancel, Reconnect, a device choice, or
+ * Check again). With no server-origin setting it says so and offers nothing
+ * to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
  * asks the session to talk to the server or the Browser. Its text is short
@@ -78,23 +82,74 @@ public final class ConnectionCard extends JPanel
 		final String body;
 		final String account;
 		final String device;
+		/** The Character row's text; null hides the row. */
+		final String character;
 		final String copyableUrl;
 		final List<Action> actions;
 
 		Content(boolean visible, String title, String body, String account, String device, String copyableUrl,
 			List<Action> actions)
 		{
+			this(visible, title, body, account, device, null, copyableUrl, actions);
+		}
+
+		Content(boolean visible, String title, String body, String account, String device, String character,
+			String copyableUrl, List<Action> actions)
+		{
 			this.visible = visible;
 			this.title = title;
 			this.body = body;
 			this.account = account;
 			this.device = device;
+			this.character = character;
 			this.copyableUrl = copyableUrl;
 			this.actions = actions;
 		}
 	}
 
 	static Content describe(SessionView view)
+	{
+		return describe(view, null);
+	}
+
+	/**
+	 * {@code view}, plus the server's answer for the logged-in Character while
+	 * connected. A Character is named only beside the Account it was resolved
+	 * in, so any other phase leaves it out.
+	 */
+	static Content describe(SessionView view, @Nullable CharacterDetection detection)
+	{
+		Content content = describeSession(view);
+		if (view.phase() != SessionView.Phase.CONNECTED || detection == null)
+		{
+			return content;
+		}
+		CharacterDetection.Character character = detection.character();
+		String note = characterNote(detection);
+		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
+		return new Content(content.visible, content.title, body, content.account, content.device,
+			character == null ? "Not linked" : character.displayLabel(), content.copyableUrl, content.actions);
+	}
+
+	/** What the Account holder must do on the website for this Character, or null when nothing. */
+	@Nullable
+	private static String characterNote(CharacterDetection detection)
+	{
+		switch (detection.outcome())
+		{
+			case CharacterDetection.CONFIRMATION_NEEDED:
+				return "Your Account has a Character already. Confirm this character on the website to link it.";
+			case CharacterDetection.INACTIVE:
+				CharacterDetection.Character character = detection.character();
+				return character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
+					? "This character has no free Character slot. Manage your Characters on the website."
+					: "This character is not assigned to a Character slot. Manage your Characters on the website.";
+			default:
+				return null;
+		}
+	}
+
+	private static Content describeSession(SessionView view)
 	{
 		switch (view.phase())
 		{
@@ -237,11 +292,16 @@ public final class ConnectionCard extends JPanel
 	private final StatRow account = StatRow.of("Account", "The plugin works for this website Account.");
 	private final StatRow device = StatRow.of("Device",
 		"The server knows this RuneLite by this device ID. The plugin shows the first part of the ID only.");
+	private final StatRow characterRow = StatRow.of("Character",
+		"The plugin works for this game character. The server links the first character you log in with to your Account.");
 	private final JTextField url = new JTextField();
 	private final JButton copy;
 	private final JPanel urlRow = new JPanel(new BorderLayout(4, 0));
 	private final JPanel buttons = new JPanel();
 	private Actions actions;
+	private SessionView view;
+	@Nullable
+	private CharacterDetection detection;
 
 	public ConnectionCard()
 	{
@@ -279,6 +339,7 @@ public final class ConnectionCard extends JPanel
 		add(Box.createVerticalStrut(4));
 		add(account);
 		add(device);
+		add(characterRow);
 		add(holder(urlRow));
 		add(Box.createVerticalStrut(6));
 		add(holder(buttons));
@@ -294,7 +355,23 @@ public final class ConnectionCard extends JPanel
 	/** Draws {@code view}. EDT only. */
 	public void show(SessionView view)
 	{
-		Content content = describe(view);
+		this.view = view;
+		render();
+	}
+
+	/** Names the logged-in Character the server resolved, or none. EDT only. */
+	public void showCharacter(@Nullable CharacterDetection detection)
+	{
+		this.detection = detection;
+		if (view != null)
+		{
+			render();
+		}
+	}
+
+	private void render()
+	{
+		Content content = describe(view, detection);
 		setVisible(content.visible);
 		if (!content.visible)
 		{
@@ -308,10 +385,13 @@ public final class ConnectionCard extends JPanel
 		device.setVisible(content.device != null);
 		if (content.account != null)
 		{
-			String name = content.account.length() > MAX_NAME_CHARS
-				? content.account.substring(0, MAX_NAME_CHARS - 1) + "…" : content.account;
-			account.set(html(name));
+			account.set(html(clipped(content.account)));
 			device.set(html(content.device));
+		}
+		characterRow.setVisible(content.character != null);
+		if (content.character != null)
+		{
+			characterRow.set(html(clipped(content.character)));
 		}
 		urlRow.setVisible(content.copyableUrl != null);
 		url.setText(content.copyableUrl == null ? "" : content.copyableUrl);
@@ -361,6 +441,11 @@ public final class ConnectionCard extends JPanel
 				actions.logout();
 				break;
 		}
+	}
+
+	private static String clipped(String name)
+	{
+		return name.length() > MAX_NAME_CHARS ? name.substring(0, MAX_NAME_CHARS - 1) + "…" : name;
 	}
 
 	/** Server-supplied text is escaped, so a display name can never become Swing HTML. */

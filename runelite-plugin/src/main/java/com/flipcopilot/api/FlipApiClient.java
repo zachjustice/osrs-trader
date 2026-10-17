@@ -252,6 +252,19 @@ public class FlipApiClient
 			this::parseDecisionAck, callback::onSuccess, callback::onFailure);
 	}
 
+	/**
+	 * POST /api/character-detections: resolves the logged-in Character inside
+	 * the bearer's Account. Any live Plugin session may call it; no scope is
+	 * needed. {@code display_name} is sent as null when no name is readable,
+	 * which the strict server requires rather than an omitted member.
+	 */
+	public void detectCharacter(PluginCredential credential, CharacterDetectionRequest request,
+		CharacterDetectionCallback callback)
+	{
+		callAuthenticated(credential, "/api/character-detections", gson.newBuilder().serializeNulls().create().toJson(request),
+			this::parseCharacterDetection, callback::onSuccess, callback::onFailure);
+	}
+
 	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
 		Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
 	{
@@ -890,6 +903,48 @@ public class FlipApiClient
 		return parsed;
 	}
 
+	private CharacterDetection parseCharacterDetection(String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid character detection response");
+		requireString(response, "outcome");
+		requireNullableString(response, "website_path");
+		String outcome = response.get("outcome").getAsString();
+		JsonElement character = required(response, "character");
+		boolean confirmation = CharacterDetection.CONFIRMATION_NEEDED.equals(outcome);
+		if (!confirmation && !CharacterDetection.ASSIGNED.equals(outcome) && !CharacterDetection.INACTIVE.equals(outcome))
+		{
+			throw malformed("Invalid outcome");
+		}
+		if (confirmation != character.isJsonNull() || (!character.isJsonNull() && !character.isJsonObject()))
+		{
+			throw malformed("Invalid character");
+		}
+		if (!character.isJsonNull())
+		{
+			JsonObject c = character.getAsJsonObject();
+			requireString(c, "character_id");
+			requireString(c, "display_label");
+			requireBoolean(c, "is_primary");
+			requireLong(c, "linked_at_ms");
+			requireString(c, "membership");
+			requireNullableLong(c, "membership_observed_at_ms");
+			requireString(c, "access");
+			requireNullableString(c, "slot_kind");
+		}
+		CharacterDetection parsed = gson.fromJson(body, CharacterDetection.class);
+		if (parsed == null || (parsed.websitePath() != null && !sameOriginPath(parsed.websitePath())))
+		{
+			throw malformed("Invalid website_path");
+		}
+		return parsed;
+	}
+
+	/** A path on the connected origin: never absolute, protocol-relative or backslashed. */
+	private static boolean sameOriginPath(String path)
+	{
+		return path.startsWith("/") && !path.startsWith("//") && path.indexOf('\\') < 0;
+	}
+
 	private static TransportException malformed(String message)
 	{
 		return new TransportException(TransportException.Kind.MALFORMED_RESPONSE, 200, -1, message);
@@ -947,6 +1002,13 @@ public class FlipApiClient
 	public interface FlipStatsCallback
 	{
 		void onSuccess(FlipStats flipStats);
+
+		void onFailure(IOException e);
+	}
+
+	public interface CharacterDetectionCallback
+	{
+		void onSuccess(CharacterDetection detection);
 
 		void onFailure(IOException e);
 	}

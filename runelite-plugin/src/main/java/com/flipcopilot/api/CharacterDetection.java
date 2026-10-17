@@ -1,0 +1,90 @@
+package com.flipcopilot.api;
+
+import com.google.gson.annotations.SerializedName;
+import javax.annotation.Nullable;
+
+/**
+ * The 200 body of POST /api/character-detections: what the server resolved
+ * the logged-in Character to inside the bearer's Account. {@code character} is
+ * null exactly when confirmation is needed; {@code website_path} is null
+ * exactly when access is usable, and is a path on the connected origin, never
+ * an absolute URL.
+ */
+public final class CharacterDetection
+{
+	public static final String ASSIGNED = "assigned";
+	public static final String INACTIVE = "inactive";
+	public static final String CONFIRMATION_NEEDED = "confirmation_needed";
+	/** An inactive Character's access when every Character slot is assigned to another Character. */
+	public static final String NO_CAPACITY = "no_capacity";
+
+	private String outcome;
+	@Nullable
+	private Character character;
+	@SerializedName("website_path")
+	@Nullable
+	private String websitePath;
+
+	public String outcome()
+	{
+		return outcome;
+	}
+
+	@Nullable
+	public Character character()
+	{
+		return character;
+	}
+
+	@Nullable
+	public String websitePath()
+	{
+		return websitePath;
+	}
+
+	/** The linked Character. It carries no account hash. */
+	public static final class Character
+	{
+		@SerializedName("character_id")
+		private String characterId;
+		@SerializedName("display_label")
+		private String displayLabel;
+		@SerializedName("is_primary")
+		private boolean primary;
+		@SerializedName("linked_at_ms")
+		private long linkedAtMs;
+		private String membership;
+		@SerializedName("membership_observed_at_ms")
+		@Nullable
+		private Long membershipObservedAtMs;
+		private String access;
+		@SerializedName("slot_kind")
+		@Nullable
+		private String slotKind;
+
+		public String characterId()
+		{
+			return characterId;
+		}
+
+		public String displayLabel()
+		{
+			return displayLabel;
+		}
+
+		public boolean primary()
+		{
+			return primary;
+		}
+
+		public String access()
+		{
+			return access;
+		}
+
+		public String membership()
+		{
+			return membership;
+		}
+	}
+}

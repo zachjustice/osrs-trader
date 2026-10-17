@@ -183,3 +183,39 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		Code:   "idempotency_key_reused",
 	})
 }
+
+func TestPluginContractCharacterDetectionRequestDecodes(t *testing.T) {
+	d, code, detail := decodeCharacterDetection([]byte(pluginContractFixture(t, "character-detection-request.json")))
+	if detail != "" {
+		t.Fatalf("strict decoder refused the plugin's body: %s %s", code, detail)
+	}
+	want, err := journal.ParseAccountHash("7364519283746501928")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.AccountHash != want || d.DisplayName != "Zezima" || d.Membership != journal.MembershipMember {
+		t.Errorf("decoded %+v", d)
+	}
+}
+
+func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
+	observed := int64(1_787_273_010_000)
+	assertSameJSON(t, "character-detection-response.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+		Outcome: journal.DetectionAssigned,
+		Character: &journal.Character{
+			CharacterID: "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", DisplayName: "Zezima", Primary: true,
+			LinkedAtMs: 1_787_273_000_000, Membership: journal.MembershipMember, MembershipObservedAtMs: &observed,
+			Access: journal.AccessActive, SlotKind: journal.SlotFree,
+		},
+	}))
+	assertSameJSON(t, "character-detection-response-inactive.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+		Outcome: journal.DetectionInactive,
+		Character: &journal.Character{
+			CharacterID: "8a4e2c6f-0d3b-4f1e-a5c7-2b9d6e8f1a04", LinkedAtMs: 1_787_273_000_000,
+			Membership: journal.MembershipUnknown, Access: journal.AccessNoCapacity,
+		},
+	}))
+	assertSameJSON(t, "character-detection-response-confirmation.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+		Outcome: journal.DetectionConfirmationNeeded,
+	}))
+}

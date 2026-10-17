@@ -59,6 +59,10 @@ so no caller can leave half an invariant behind.
 - **Offer uploads** merge, pair duplicates and link accepted Decisions under one
   `BEGIN IMMEDIATE`, so a concurrent upload from another device cannot
   interleave.
+- **The first Character link** creates the link, makes it the Primary character
+  and assigns the free slot under one `BEGIN IMMEDIATE`, so two RuneLite windows
+  detecting different Characters at once connect exactly one; the other needs
+  confirmation.
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

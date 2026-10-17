@@ -680,8 +680,9 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 // TestPluginRoutesDocumentThePluginBearerRequirement is
 // TestBrowserRoutesDocumentTheBrowserSessionRequirement's counterpart for
 // issue #93's bearer scheme: every PolicyPlugin route (the fixed-scope
-// offer-upload routes) and PolicyBrowserOrPlugin's GET /api/me (any scope)
-// must document a PluginBearer requirement, and no other route may -- a
+// offer-upload routes), PolicyBrowserOrPlugin's GET /api/me (any scope) and
+// PolicyPluginSession's Character detection must document a PluginBearer
+// requirement, and no other route may -- a
 // route the policy registry does not check a bearer token for must not
 // promise a generated client that it accepts one.
 func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
@@ -694,7 +695,8 @@ func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
 		if !ok {
 			continue
 		}
-		bearerChecked := policy == PolicyPlugin || policy == PolicyBrowserOrPlugin || policy == PolicyBrowserOrPluginScope
+		bearerChecked := policy == PolicyPlugin || policy == PolicyBrowserOrPlugin || policy == PolicyBrowserOrPluginScope ||
+			policy == PolicyPluginSession
 		secured, documented := documentsSecurityScheme(spec, method, path, "PluginBearer")
 		switch {
 		case bearerChecked && !documented:

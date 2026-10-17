@@ -34,8 +34,9 @@
 //
 // # Account repository and Portfolio repository
 //
-// UserJournal is the Account repository: identity edits, Linked devices and
-// Personal preferences for one Account. The trading record that Account owns
+// UserJournal is the Account repository: identity edits, Linked devices,
+// Personal preferences and Characters (links, the Primary character, Character
+// slots and assignments; see characters.go) for one Account. The trading record that Account owns
 // (Offers and Offer Observations, Holdings, Recommendations and Suggestions,
 // Decisions, overrides, notified fills and history evidence) is a separate
 // Portfolio repository, obtainable only as UserJournal.Portfolio. No Portfolio
@@ -191,7 +192,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 20
+const SchemaVersion = 21
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -1163,6 +1164,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 		{"plugin session", pluginSessionSchema},
 		{"plugin authorization", pluginAuthorizationSchema},
 		{"preferences", preferencesSchema},
+		{"character", characterSchema},
 	} {
 		if _, err := conn.ExecContext(ctx, part.sql); err != nil {
 			return fmt.Errorf("journal: apply %s schema: %w", part.name, err)

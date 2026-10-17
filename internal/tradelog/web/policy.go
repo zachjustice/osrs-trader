@@ -86,6 +86,16 @@ const (
 	// Browser branch only (csrfUnlessPlugin).
 	PolicyBrowserOrPluginScope
 
+	// PolicyPluginSession requires a live Plugin session for a verified, active
+	// Account and nothing else: no Browser alternative and no capability scope.
+	// Like GET /api/me it resolves who is calling (the Account and Linked
+	// device) rather than authorizing a capability, so any live Plugin session
+	// passes whatever its scope. A missing, malformed or ineligible bearer is
+	// 401, a Browser cookie included. The Account check repeats what
+	// journal.PluginCredentials.Authenticate already enforces, so the policy
+	// does not depend on that query alone.
+	PolicyPluginSession
+
 	// PolicyAdmin requires a verified, active Browser session with the current
 	// administrator role and returns API-style JSON denials.
 	PolicyAdmin
@@ -112,6 +122,8 @@ func (p RoutePolicy) String() string {
 		return "BrowserOrPlugin"
 	case PolicyBrowserOrPluginScope:
 		return "BrowserOrPluginScope"
+	case PolicyPluginSession:
+		return "PluginSession"
 	case PolicyAdmin:
 		return "Admin"
 	case PolicyAdminPage:
@@ -323,6 +335,17 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyPluginSession:
+			principal, info, ok := s.authorizePlugin(w, r, "")
+			if !ok {
+				return
+			}
+			if !isVerifiedActive(principal) {
+				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+					"A valid Plugin bearer token is required.")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPluginAuth(r.Context(), principal, info)))
 		case PolicyBrowserOrPluginScope:
 			requiredScope, valid := s.pluginScopes[pattern]
 			if !valid || !validPluginRouteScope(requiredScope) {
@@ -428,7 +451,8 @@ const pluginBearerPrefix = "Bearer "
 // (journal.PluginCredentials.Authenticate -- see that method's doc comment
 // for exactly what it rechecks), and -- only once a Principal would be
 // constructed -- compares its canonical scope against requiredScope. An
-// empty requiredScope (GET /api/me) means "any live Plugin session", not
+// empty requiredScope (GET /api/me, POST /api/character-detections) means
+// "any live Plugin session", not
 // "no scope required" -- there is nothing further to check once
 // Authenticate itself has succeeded.
 //
