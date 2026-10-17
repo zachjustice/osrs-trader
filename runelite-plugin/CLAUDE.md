@@ -457,7 +457,10 @@ Rules a change must keep:
   other refusal or a malformed answer (including a `website_path` off the
   connected origin) is not retried.
 - The Connection card names the Character only while `CONNECTED`; an
-  unlinked one reads "Not linked" and says to confirm it on the website.
+  unlinked one reads "Not linked", says to confirm it on the website and offers
+  Confirm on website. That opens the answer's `website_path`, which carries
+  the pending connection's handle, on the connected origin only: a path that
+  resolves elsewhere opens nothing.
 - An answer naming a Character points this window's `FlipApiClient` at it
   (`DetectedCharacter`, in memory only); a new observation, the login screen
   or a new binding clears it before anything else. Every Portfolio request

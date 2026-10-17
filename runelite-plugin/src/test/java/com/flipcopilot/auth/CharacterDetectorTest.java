@@ -44,6 +44,8 @@ public class CharacterDetectorTest
 {
 	private static final String DETECT = "/api/character-detections";
 	private static final long HASH = 7364519283746501928L;
+	/** The pending connection character-detection-response-confirmation.json names. */
+	private static final String CONNECTION_HANDLE = "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY";
 
 	@Rule
 	public final TemporaryFolder temp = new TemporaryFolder();
@@ -160,7 +162,8 @@ public class CharacterDetectorTest
 		awaitShown(c -> c != NONE);
 		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
 		assertNull(last().character());
-		assertEquals("/account", last().websitePath());
+		assertEquals(CONNECTION_HANDLE, last().connectionHandle());
+		assertEquals("/characters/confirm?connection=" + CONNECTION_HANDLE, last().websitePath());
 	}
 
 	@Test
@@ -214,11 +217,19 @@ public class CharacterDetectorTest
 
 		// A website action must stay on the connected origin.
 		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")
-			.replace("\"/account\"", "\"https://elsewhere.example/account\"")));
+			.replace("\"/characters/", "\"https://elsewhere.example/characters/")));
 		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
 		h.untilRequested(DETECT, 2);
 		settleFor(Duration.ofMillis(300));
 		assertTrue("an off-origin website action names nothing: " + shown, shown.stream().allMatch(c -> c == NONE));
+
+		// A confirmation names the pending connection it asks about.
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")
+			.replace("\"" + CONNECTION_HANDLE + "\",", "null,")));
+		detector.observe(new CharacterDetectionRequest(2003, "Other", CharacterDetectionRequest.UNKNOWN));
+		h.untilRequested(DETECT, 3);
+		settleFor(Duration.ofMillis(300));
+		assertTrue("a confirmation without its connection names nothing: " + shown, shown.stream().allMatch(c -> c == NONE));
 	}
 
 	@Test

@@ -10,5 +10,6 @@
     "access": "active",
     "slot_kind": "free"
   },
+  "connection_handle": null,
   "website_path": null
 }

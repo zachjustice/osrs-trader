@@ -163,6 +163,23 @@ export const charactersSchema = z.object({
   slots_assigned: z.number().int().safe().nonnegative(),
 })
 export type AccountCharacter = z.infer<typeof characterSchema>
+// A connection names its Character with the detection DTO, which has no
+// reassignment deadline. character is null exactly while pending.
+export const characterConnectionSchema = z
+  .object({
+    status: z.enum(['pending', 'confirmed']),
+    display_label: z.string().min(1),
+    membership: z.enum(['member', 'f2p', 'unknown']),
+    outcome: z.enum(['assigned', 'inactive']),
+    character: characterSchema
+      .extend({ reassignment_deadline_ms: z.undefined().optional() })
+      .nullable(),
+    slot_capacity: z.number().int().safe().nonnegative(),
+    slots_assigned: z.number().int().safe().nonnegative(),
+    expires_at_ms: z.number().int().safe(),
+  })
+  .refine((value) => (value.status === 'confirmed') === !!value.character)
+export type CharacterConnection = z.infer<typeof characterConnectionSchema>
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

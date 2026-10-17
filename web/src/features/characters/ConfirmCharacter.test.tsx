@@ -1,0 +1,167 @@
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { createAppRouter } from '../../app/router'
+import { SessionProvider } from '../../app/runtime'
+import { createSession } from '../../infrastructure/session'
+import {
+  pendingPluginContext,
+  rememberConnection,
+} from '../../infrastructure/navigation'
+import {
+  characterConnectionFixtures,
+  getFixture,
+  response,
+  sessionFixtures,
+} from '../../../tests/fixtures'
+
+const handle = 'BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY'
+const read = '/api/character-connections/' + handle
+const confirm = read + '/confirm'
+const page = '/characters/confirm?connection=' + handle
+
+beforeEach(() => window.localStorage.clear())
+
+// The Account's server, answering the connection routes from the named
+// server-produced fixtures in order; the last one repeats.
+function server(
+  identity: 'me' | 'me_anonymous' | 'me_pending',
+  answers: Record<string, string[]>,
+) {
+  let me = identity
+  return vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, me)))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/auth/login') {
+      me = 'me'
+      return Promise.resolve(response(getFixture(sessionFixtures, 'login')))
+    }
+    const queue = typeof path === 'string' ? answers[path] : undefined
+    const name = queue && (queue.length > 1 ? queue.shift() : queue[0])
+    if (name)
+      return Promise.resolve(
+        response(getFixture(characterConnectionFixtures, name)),
+      )
+    throw new Error('Unexpected request')
+  })
+}
+
+async function open(path: string, fetcher: typeof fetch) {
+  const session = createSession({ fetcher })
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({ initialEntries: [path] }),
+    loadDocument: (destination) => {
+      throw new Error('Unexpected document load ' + destination)
+    },
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { level: 1 })
+  return router
+}
+
+function calls(fetcher: ReturnType<typeof server>, path: string) {
+  return fetcher.mock.calls.filter(([called]) => called === path)
+}
+
+it('carries the connection through sign-in, previews an Inactive link and confirms it once', async () => {
+  const fetcher = server('me_anonymous', {
+    [read]: ['pending-inactive'],
+    [confirm]: ['confirmed-inactive'],
+  })
+  const router = await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(router.state.location.search).toEqual({ return_to: page })
+  expect(pendingPluginContext()).toBe(page)
+
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Email address'), 'ledger@example.com')
+  await user.type(screen.getByLabelText('Password', { exact: true }), 'secret')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  await screen.findByRole('form', { name: 'Confirm this Character' })
+  expect(router.state.location.href).toBe(page)
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain('Alt')
+  expect(main.textContent).toContain('Free-to-play')
+  expect(main.textContent).toContain(
+    'stays Inactive: 1 of 1 Character slot is in use',
+  )
+  expect(calls(fetcher, confirm)).toHaveLength(0)
+
+  const form = screen.getByRole('form', { name: 'Confirm this Character' })
+  fireEvent.submit(form)
+  fireEvent.submit(form)
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(calls(fetcher, confirm)).toHaveLength(1)
+  const [, init] = calls(fetcher, confirm)[0] ?? []
+  expect(init?.method).toBe('POST')
+  expect(init?.body).toBeNull()
+  expect(new Headers(init?.headers).get('X-CSRF-Token')).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toBe(
+    'Alt is linked to your Account and Inactive.',
+  )
+  expect(main.textContent).toContain('Its trades are still recorded.')
+  expect(pendingPluginContext()).toBeNull()
+})
+
+it('previews the open slot and reports the assigned Character', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-assigned'],
+    [confirm]: ['confirmed-assigned'],
+  })
+  await open(page, fetcher)
+  await screen.findByText(/takes an open Character slot/)
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Confirm Character' }))
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(screen.getByRole('status').textContent).toBe(
+    'Unnamed character is linked to your Account and active.',
+  )
+})
+
+it('explains an unavailable confirmation and stops resuming it after sign-in', async () => {
+  rememberConnection(handle)
+  const fetcher = server('me', { [read]: ['unavailable'] })
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Confirmation unavailable' })
+  expect(screen.getByRole('alert').textContent).toContain(
+    'expired or was started for another Account',
+  )
+  expect(screen.queryByRole('button', { name: 'Confirm Character' })).toBeNull()
+  expect(pendingPluginContext()).toBeNull()
+})
+
+it('shows a Character linked meanwhile instead of a failed confirmation', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-inactive'],
+    [confirm]: ['conflict'],
+  })
+  await open(page, fetcher)
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: 'Confirm Character' }))
+  await screen.findByRole('heading', { name: 'Character already linked' })
+  expect(
+    screen
+      .getByRole('link', { name: 'View your Characters' })
+      .getAttribute('href'),
+  ).toBe('/account#characters')
+})
+
+it('asks a pending Account to verify before reading the connection', async () => {
+  const fetcher = server('me_pending', {})
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Verify your email' })
+  expect(calls(fetcher, read)).toHaveLength(0)
+  expect(pendingPluginContext()).toBe(page)
+})

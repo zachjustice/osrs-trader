@@ -1,5 +1,6 @@
 {
   "outcome": "confirmation_needed",
   "character": null,
-  "website_path": "/account"
+  "connection_handle": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY",
+  "website_path": "/characters/confirm?connection=BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY"
 }

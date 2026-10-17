@@ -319,6 +319,8 @@ public class ConnectionCardTest
 			detection("character-detection-response-confirmation.json"));
 		assertEquals("Not linked", confirmation.character);
 		assertTrue(confirmation.body, confirmation.body.contains("Confirm this character on the website"));
+		assertEquals("the website action comes first and the session control stays",
+			List.of(Action.CONFIRM_CHARACTER, Action.LOG_OUT), confirmation.actions);
 
 		Content inactive = ConnectionCard.describe(connected, detection("character-detection-response-inactive.json"));
 		assertEquals("Unnamed character", inactive.character);

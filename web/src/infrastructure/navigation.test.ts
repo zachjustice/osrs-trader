@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   emailedToken,
-  forgetAuthorization,
-  pendingAuthorization,
+  forgetPluginContext,
+  pendingPluginContext,
   rememberAuthorization,
+  rememberConnection,
   rememberReturn,
   returnSearch,
   signInDestination,
@@ -49,20 +50,49 @@ it('retains an allowlisted destination from a server return with a query', () =>
 it('remembers the Plugin request a sign-in or registration return names and forgets it once decided', () => {
   window.localStorage.clear()
   rememberReturn('/authorize?request_id=opaque-274')
-  expect(pendingAuthorization()).toBe('/authorize?request_id=opaque-274')
+  expect(pendingPluginContext()).toBe('/authorize?request_id=opaque-274')
   expect(signInDestination(undefined)).toBe('/authorize?request_id=opaque-274')
-  forgetAuthorization('opaque-274')
-  expect(pendingAuthorization()).toBeNull()
+  forgetPluginContext('opaque-274')
+  expect(pendingPluginContext()).toBeNull()
   expect(signInDestination(undefined)).toBe('/history')
   rememberReturn('/authorize?request_id=opaque-274&redirect_uri=x')
   rememberReturn('/account')
-  expect(pendingAuthorization()).toBeNull()
+  expect(pendingPluginContext()).toBeNull()
+})
+it('carries a Character connection like a Plugin request and keeps earlier stored requests', () => {
+  window.localStorage.clear()
+  const page = '/characters/confirm?connection=opaque-307'
+  rememberReturn(page)
+  expect(pendingPluginContext()).toBe(page)
+  expect(signInDestination('/account')).toBe(page)
+  expect(returnSearch(page)).toBe(
+    '?return_to=%2Fcharacters%2Fconfirm%3Fconnection%3Dopaque-307',
+  )
+  forgetPluginContext('opaque-307')
+  expect(signInDestination(undefined)).toBe('/history')
+  for (const unsafe of [
+    '/characters/confirm',
+    '/characters/confirm?connection=a&connection=b',
+    '/characters/confirm?connection=bad%20handle',
+    '/characters/confirm?request_id=opaque-307',
+    '/authorize?connection=opaque-307',
+  ])
+    expect(signInDestination(unsafe)).toBe('/history')
+  rememberConnection('opaque-307')
+  rememberAuthorization('opaque-274')
+  expect(pendingPluginContext()).toBeNull()
+  window.localStorage.setItem(
+    'flip.authorizationRequests',
+    JSON.stringify([{ handle: 'stored-274', started: Date.now() }]),
+  )
+  expect(pendingPluginContext()).toBe('/authorize?request_id=stored-274')
+  window.localStorage.clear()
 })
 it('does not guess between several pending Plugin requests', () => {
   window.localStorage.clear()
   rememberAuthorization('first-274')
   rememberAuthorization('second-274')
-  expect(pendingAuthorization()).toBeNull()
+  expect(pendingPluginContext()).toBeNull()
   expect(signInDestination('/account')).toBe('/account')
   window.localStorage.clear()
 })

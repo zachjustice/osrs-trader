@@ -10,5 +10,6 @@
     "access": "no_capacity",
     "slot_kind": null
   },
+  "connection_handle": null,
   "website_path": "/account"
 }

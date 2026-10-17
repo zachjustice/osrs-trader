@@ -10,10 +10,12 @@ import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.api.TransportException;
+import com.flipcopilot.auth.BrowserLauncher;
 import com.flipcopilot.auth.LinkedDeviceHints;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.ServerOrigin;
+import com.flipcopilot.auth.SessionAuthorization;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.fill.ChatInput;
 import com.flipcopilot.fill.GeOfferConfirmer;
@@ -96,6 +98,7 @@ import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 
 @Slf4j
@@ -303,6 +306,9 @@ public class FlipCopilotPlugin extends Plugin
 	// Reports the logged-in Character to the connected Account and names the
 	// server's answer on the connection card; null until the session starts.
 	private CharacterDetector characterDetector;
+	// Opens the website pages the connection card offers, such as a
+	// Character's confirmation page.
+	private BrowserLauncher browserLauncher = BrowserLauncher.RUNELITE;
 	private SessionSlotReader slotReader;
 	// A validated login (or the plugin starting in the game) whose Character
 	// is not reported yet, and the ticks it has waited for a name. Client
@@ -757,6 +763,13 @@ public class FlipCopilotPlugin extends Plugin
 		startEvidenceDelivery();
 		startPersonalPortfolio();
 		startCharacterDetector();
+		installSessionActions();
+		pluginSession.configure(config.serverOrigin());
+	}
+
+	/** Connects the connection card's buttons to the Plugin session and the Browser. */
+	private void installSessionActions()
+	{
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -795,8 +808,36 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				session.logout();
 			}
+
+			@Override
+			public void openWebsite(String path)
+			{
+				openOnServer(session, path);
+			}
 		});
-		pluginSession.configure(config.serverOrigin());
+	}
+
+	/**
+	 * Opens {@code path} on the origin this RuneLite is connected to. The server
+	 * names only a path, and a path that resolves off that origin is not
+	 * opened, so an answer can never send the operator to another site.
+	 */
+	private void openOnServer(PluginSession session, String path)
+	{
+		SessionAuthorization auth = session.authorization();
+		HttpUrl url = auth == null ? null : auth.origin().url().resolve(path);
+		if (url == null || !auth.origin().sameOrigin(url))
+		{
+			return;
+		}
+		try
+		{
+			browserLauncher.open(url.toString());
+		}
+		catch (RuntimeException e)
+		{
+			log.warn("could not open the website: {}", e.getClass().getSimpleName());
+		}
 	}
 
 	/**

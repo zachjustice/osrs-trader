@@ -1152,6 +1152,146 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/character-connections/{handle}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Read a pending Character connection",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Connection handle",
+                        "name": "handle",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.characterConnectionResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/character-connections/{handle}/confirm": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. No query or body: the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Confirm a pending Character connection",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Connection handle",
+                        "name": "handle",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.characterConnectionResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/character-detections": {
             "post": {
                 "security": [
@@ -1159,7 +1299,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\", with a website_path, and nothing is written. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4901,16 +5041,84 @@ const docTemplate = `{
                 }
             }
         },
+        "web.characterConnectionResponse": {
+            "type": "object",
+            "required": [
+                "character",
+                "display_label",
+                "expires_at_ms",
+                "membership",
+                "outcome",
+                "slot_capacity",
+                "slots_assigned",
+                "status"
+            ],
+            "properties": {
+                "character": {
+                    "description": "The linked Character once confirmed; null while pending.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.characterJSON"
+                        }
+                    ]
+                },
+                "display_label": {
+                    "description": "The detected display name, or a neutral label when none was observed.",
+                    "type": "string"
+                },
+                "expires_at_ms": {
+                    "description": "When the connection stops being usable.",
+                    "type": "integer"
+                },
+                "membership": {
+                    "description": "The membership the game reported at detection.",
+                    "type": "string",
+                    "enum": [
+                        "member",
+                        "f2p",
+                        "unknown"
+                    ]
+                },
+                "outcome": {
+                    "description": "While pending, what confirming now would do; once confirmed, what it did.",
+                    "type": "string",
+                    "enum": [
+                        "assigned",
+                        "inactive"
+                    ]
+                },
+                "slot_capacity": {
+                    "description": "The Account's slot capacity and occupancy now.",
+                    "type": "integer"
+                },
+                "slots_assigned": {
+                    "type": "integer"
+                },
+                "status": {
+                    "description": "pending until confirmed; a confirmed connection keeps answering with\nwhat its confirmation did.",
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "confirmed"
+                    ]
+                }
+            }
+        },
         "web.characterDetectionResponse": {
             "type": "object",
             "required": [
                 "character",
+                "connection_handle",
                 "outcome",
                 "website_path"
             ],
             "properties": {
                 "character": {
                     "$ref": "#/definitions/web.characterJSON"
+                },
+                "connection_handle": {
+                    "description": "The opaque handle of the pending connection the website confirms.",
+                    "type": "string"
                 },
                 "outcome": {
                     "type": "string",

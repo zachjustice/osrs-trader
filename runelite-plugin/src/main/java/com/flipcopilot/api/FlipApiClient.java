@@ -970,6 +970,7 @@ public class FlipApiClient
 	{
 		JsonObject response = responseObject(body, "Invalid character detection response");
 		requireString(response, "outcome");
+		requireNullableString(response, "connection_handle");
 		requireNullableString(response, "website_path");
 		String outcome = response.get("outcome").getAsString();
 		JsonElement character = required(response, "character");
@@ -981,6 +982,11 @@ public class FlipApiClient
 		if (confirmation != character.isJsonNull() || (!character.isJsonNull() && !character.isJsonObject()))
 		{
 			throw malformed("Invalid character");
+		}
+		if (confirmation == response.get("connection_handle").isJsonNull()
+			|| (confirmation && response.get("website_path").isJsonNull()))
+		{
+			throw malformed("Invalid connection");
 		}
 		if (!character.isJsonNull())
 		{

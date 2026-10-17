@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
@@ -70,6 +71,8 @@ public class CharacterDetectionLoginTest
 {
 	private static final String DETECT = "/api/character-detections";
 	private static final long HASH = 7364519283746501928L;
+	/** The pending connection character-detection-response-confirmation.json names. */
+	private static final String CONNECTION_HANDLE = "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY";
 
 	@Rule
 	public final TemporaryFolder temp = new TemporaryFolder();
@@ -145,10 +148,12 @@ public class CharacterDetectionLoginTest
 		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
+		set("browserLauncher", h.browser);
 		call("startPersonalRecommendations");
 		call("startPersonalQuotes");
 		call("startPersonalPortfolio");
 		call("startCharacterDetector");
+		call("installSessionActions");
 		flushEdt();
 	}
 
@@ -276,6 +281,32 @@ public class CharacterDetectionLoginTest
 	}
 
 	@Test
+	public void theConfirmationWebsiteActionOpensThatCharactersConfirmationOnTheConnectedOrigin() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Not linked") && buttons().contains("Confirm on website"));
+		int opened = h.browser.opened.size();
+
+		press("Confirm on website");
+		assertEquals("one press opens one page", opened + 1, h.browser.opened.size());
+		assertEquals(h.origin() + "/characters/confirm?connection=" + CONNECTION_HANDLE,
+			h.browser.opened.get(opened));
+
+		// The page keeps naming the detected Character; a new login replaces the action.
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response.json")));
+		fire(GameState.LOGIN_SCREEN);
+		accountHash.set(HASH + 1);
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Zezima"));
+		assertFalse("usable access offers no website action", buttons().contains("Confirm on website"));
+		assertEquals("nothing else was opened", opened + 1, h.browser.opened.size());
+	}
+
+	@Test
 	public void detectionLeavesTheSavedConnectionAndLinkedDeviceAsTheyWere() throws Exception
 	{
 		connect();
@@ -374,6 +405,66 @@ public class CharacterDetectionLoginTest
 			}
 		});
 		return texts;
+	}
+
+	/** The labels of the connection card's visible buttons. */
+	private List<String> buttons() throws Exception
+	{
+		List<String> labels = new ArrayList<>();
+		for (JButton button : cardButtons())
+		{
+			labels.add(button.getText());
+		}
+		return labels;
+	}
+
+	/** Presses the connection card's button labelled {@code label}, as the operator would. */
+	private void press(String label) throws Exception
+	{
+		for (JButton button : cardButtons())
+		{
+			if (button.getText().equals(label))
+			{
+				SwingUtilities.invokeAndWait(button::doClick);
+				return;
+			}
+		}
+		throw new AssertionError("no " + label + " button: " + buttons());
+	}
+
+	private List<JButton> cardButtons() throws Exception
+	{
+		List<JButton> found = new ArrayList<>();
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				collectButtons((Container) getFrom(panel, "connectionCard"), found);
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		return found;
+	}
+
+	private static void collectButtons(Container container, List<JButton> out)
+	{
+		for (Component child : container.getComponents())
+		{
+			if (!child.isVisible())
+			{
+				continue;
+			}
+			if (child instanceof JButton)
+			{
+				out.add((JButton) child);
+			}
+			else if (child instanceof Container)
+			{
+				collectButtons((Container) child, out);
+			}
+		}
 	}
 
 	private static void collect(Container container, List<String> out)

@@ -527,6 +527,10 @@ func (s *Server) routes() {
 	// The History page admits a pending Account so it can render verification
 	// guidance. Character Portfolio reads and writes still require verification.
 	s.registerPage("/history", PolicyBrowserPage)
+	// Where the Plugin sends the Account holder to confirm a detected
+	// Character. Like /history it admits a pending Account for verification
+	// guidance; the connection routes behind it are verified-only.
+	s.registerPage("/characters/confirm", PolicyBrowserPage)
 	// The Personal preferences page (issue #190). Like the workspace, its
 	// shell admits a pending Account, which the client shows verification
 	// guidance; GET and PUT /api/preferences stay verified-only.
@@ -611,6 +615,14 @@ func (s *Server) routes() {
 	// The Account's linked Characters (characters_api.go): a verified Browser
 	// reads only the Characters of its own Account, so a read needs no CSRF.
 	s.register("GET /api/characters", PolicyVerifiedBrowser, s.handleListCharacters)
+
+	// A pending connection (character_connections_api.go) is read and
+	// confirmed only by the verified Browser of the Account whose Plugin
+	// detected it; the handle is resolved inside that Account. Confirming
+	// links and may assign a slot, so it takes CSRF.
+	s.register("GET /api/character-connections/{handle}", PolicyVerifiedBrowser, s.handleCharacterConnection)
+	s.register("POST /api/character-connections/{handle}/confirm", PolicyVerifiedBrowser,
+		wrapHandlerFunc(s.csrf, s.handleConfirmCharacterConnection))
 
 	// Swagger is operational administration data, not a public API catalog.
 	// The UI entry points use page navigation semantics, while doc.json is a

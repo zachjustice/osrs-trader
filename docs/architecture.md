@@ -73,6 +73,10 @@ so no caller can leave half an invariant behind.
   and assigns the free slot under one `BEGIN IMMEDIATE`, so two RuneLite windows
   detecting different Characters at once connect exactly one; the other needs
   confirmation.
+- **Confirming a Character** links the identity its pending connection names
+  and reads capacity inside the same `BEGIN IMMEDIATE`, so two confirmations
+  racing for the last slot assign exactly one, and a retried confirmation finds
+  its recorded outcome instead of linking again.
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

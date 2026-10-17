@@ -9,6 +9,7 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -24,9 +25,9 @@ import javax.swing.JTextField;
  * The Sidebar's Plugin-session card: which Account and Linked device this
  * installation feeds, which Character the server resolved the logged-in game
  * character to (or that it needs confirmation on the website), and the one
- * control that moves it on (Connect, Cancel, Reconnect, a device choice, or
- * Check again). With no server-origin setting it says so and offers nothing
- * to press.
+ * control that moves it on (Connect, Cancel, Reconnect, a device choice,
+ * Check again, or opening the website to confirm the character). With no
+ * server-origin setting it says so and offers nothing to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
  * asks the session to talk to the server or the Browser. Its text is short
@@ -52,6 +53,9 @@ public final class ConnectionCard extends JPanel
 		void recheck();
 
 		void logout();
+
+		/** Opens {@code path}, a path the server named, on the connected origin in the Browser. */
+		void openWebsite(String path);
 	}
 
 	enum Action
@@ -62,7 +66,9 @@ public final class ConnectionCard extends JPanel
 		USE_NEW_DEVICE("Use new device", "Use the new device. Work you saved under the old device stays on this computer."),
 		KEEP_DEVICE("Keep old device", "Do not use the new device. Connect again later to try the old device."),
 		LOG_OUT("Log out", "Disconnect this RuneLite from your Account. Your saved work stays on this computer."),
-		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin.");
+		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin."),
+		CONFIRM_CHARACTER("Confirm on website",
+			"Open your Browser to confirm this character on the website. Then log in to the character again.");
 
 		final String label;
 		final String help;
@@ -127,8 +133,14 @@ public final class ConnectionCard extends JPanel
 		CharacterDetection.Character character = detection.character();
 		String note = characterNote(detection);
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
+		List<Action> actions = content.actions;
+		if (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome()) && detection.websitePath() != null)
+		{
+			actions = new ArrayList<>(List.of(Action.CONFIRM_CHARACTER));
+			actions.addAll(content.actions);
+		}
 		return new Content(content.visible, content.title, body, content.account, content.device,
-			character == null ? "Not linked" : character.displayLabel(), content.copyableUrl, content.actions);
+			character == null ? "Not linked" : character.displayLabel(), content.copyableUrl, actions);
 	}
 
 	/** What the Account holder must do on the website for this Character, or null when nothing. */
@@ -439,6 +451,13 @@ public final class ConnectionCard extends JPanel
 				break;
 			case LOG_OUT:
 				actions.logout();
+				break;
+			case CONFIRM_CHARACTER:
+				CharacterDetection shown = detection;
+				if (shown != null && shown.websitePath() != null)
+				{
+					actions.openWebsite(shown.websitePath());
+				}
 				break;
 		}
 	}

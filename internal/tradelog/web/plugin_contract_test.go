@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
@@ -221,6 +222,7 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 		},
 	}))
 	assertSameJSON(t, "character-detection-response-confirmation.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
-		Outcome: journal.DetectionConfirmationNeeded,
+		Outcome:          journal.DetectionConfirmationNeeded,
+		ConnectionHandle: auth.ConnectionHandle("BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY"),
 	}))
 }
