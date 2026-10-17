@@ -809,6 +809,7 @@ public class PersonalRecommendationsTest
 		tracker.characterLogin(SessionHarness.CHARACTER);
 		setPluginField(plugin, "offerTracker", tracker);
 		setPluginField(plugin, "characterUnchecked", false);
+		setPluginField(plugin, "loginEstablished", true);
 		counting.setDetectedCharacter(SessionHarness.CHARACTER);
 		setPluginField(plugin, "apiClient", counting);
 		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
@@ -832,6 +833,7 @@ public class PersonalRecommendationsTest
 				{
 					case "getGrandExchangeOffers": return slots;
 					case "getGameState": return GameState.LOGGED_IN;
+					case "getAccountHash": return 1234L;
 					case "getWorldType": return java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS);
 					case "getVarpValue": return 14;
 					default: return null;

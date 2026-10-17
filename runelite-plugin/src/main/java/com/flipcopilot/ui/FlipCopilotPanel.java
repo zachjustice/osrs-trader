@@ -7,6 +7,7 @@ import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.auth.SessionView;
+import com.flipcopilot.ui.ConnectionCard.Context;
 import com.flipcopilot.highlight.BreakEven;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -514,6 +515,26 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
 	}
 
+	public void showIdentificationPending()
+	{
+		showMessage("Identifying Character", "Log in to an ordinary world. Advice appears after this window reads your Character and game state.");
+	}
+
+	public void showUnsupportedMode()
+	{
+		showMessage("Unsupported game mode", "This mode has a separate economy. Log in on an ordinary world to use this Character's advice.");
+	}
+
+	public void showConfirmationNeeded()
+	{
+		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then log in again.");
+	}
+
+	public void showInactiveCharacter()
+	{
+		showMessage("Character access inactive", "Manage this Character's slot on the website. The Connection card explains its status.");
+	}
+
 	/**
 	 * Says the server refused to save a Decision. {@code reason} is one plain
 	 * sentence for the tooltip. Shown until {@link #clearDecisionNotice()}.
@@ -633,6 +654,13 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
 		connectionCard.showCharacter(detection);
+		revalidate();
+		repaint();
+	}
+
+	public void showGameContext(Context context)
+	{
+		connectionCard.showGameContext(context);
 		revalidate();
 		repaint();
 	}

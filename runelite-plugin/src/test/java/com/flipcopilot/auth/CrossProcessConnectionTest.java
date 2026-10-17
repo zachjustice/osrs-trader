@@ -211,6 +211,30 @@ public class CrossProcessConnectionTest
 		return dir.resolve(ConnectionStore.key(origin) + ".lock");
 	}
 
+	@Test
+	public void gameLogoutKeepsAWindowsConnectionAndDeviceSignOutEndsBothWindows() throws Exception
+	{
+		seed("shared-window", 1);
+		server.byDefault(OkHttpIdentityCheck.ME_PATH,
+			new Reply(200, SessionHarness.me("u-1", "Op", "active", DEVICE_A)));
+		Peer first = new Peer("game-window");
+		Peer second = new Peer("game-window");
+		assertEquals("GAME_LOGOUT_CONNECTED", first.line("GAME_LOGOUT"));
+		assertEquals("GAME_LOGOUT_CONNECTED", second.line("GAME_LOGOUT"));
+		assertNotNull(saved());
+
+		Peer signingOut = new Peer("logout");
+		signingOut.line("STARTED");
+		assertTrue(signingOut.line("LOGOUT").startsWith("LOGOUT DONE"));
+		first.proceed();
+		second.proceed();
+		assertEquals("SIGNED_OUT", first.line("SIGNED_OUT"));
+		assertEquals("SIGNED_OUT", second.line("SIGNED_OUT"));
+		assertNull(saved());
+		assertEquals(0, first.exit());
+		assertEquals(0, second.exit());
+	}
+
 	/** The lock file's identity (device and inode on POSIX); null where the platform has none. */
 	private Object lockIdentity() throws IOException
 	{

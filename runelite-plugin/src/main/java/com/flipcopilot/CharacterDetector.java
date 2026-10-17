@@ -30,7 +30,7 @@ import org.slf4j.LoggerFactory;
  * <b>What it holds.</b> Only the last observation and whether it was answered.
  * The credential, the Linked device and the Plugin session hold no current
  * Character: two RuneLite windows on one installation may each report their
- * own. The answered Character goes to this window's {@link FlipApiClient},
+ * own. An assigned Character goes to this window's {@link FlipApiClient},
  * which sends every Portfolio request under it; a new observation, logout or
  * binding clears it first, so nothing is sent under the previous login. The
  * request's {@code toString} omits the account hash, so nothing here can log
@@ -205,7 +205,7 @@ public final class CharacterDetector
 				return;
 			}
 			answered = true;
-			if (detection.character() != null)
+			if (CharacterDetection.ASSIGNED.equals(detection.outcome()) && detection.character() != null)
 			{
 				api.setDetectedCharacter(new DetectedCharacter(detection.character().characterId(), observed.recordingKey()));
 			}

@@ -201,11 +201,7 @@ public class FlipCopilotPluginTest
 		RuneLite.main(args);
 	}
 
-	// -- isNewLogin: plans/done/2026_08_22-recommendation-query-layer.md Change 3, "Clear
-	// [the skip set] at login... A world hop must NOT clear the skip list."
-	// isNewLogin is the shared test FlipCopilotPlugin.onGameStateChanged
-	// uses for both the Stats card's session start and the recommendations
-	// session reset, so covering it here covers both call sites at once. --
+	// -- isNewLogin keeps the Stats session range through a world hop. --
 
 	// -- inGame: a Connect made in one of these states gets no login
 	// transition afterwards, so recording has to start at the Connect. --
@@ -476,8 +472,7 @@ public class FlipCopilotPluginTest
 	 * A world hop is LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN. The final
 	 * leg's `previous` is HOPPING, since judgedState never keeps LOADING;
 	 * LOADING stays covered here as a defensive case. Neither matches
-	 * LOGIN_SCREEN/LOGGING_IN, so isNewLogin must say false for both, which
-	 * is what keeps a world hop from clearing the skip set.
+	 * LOGIN_SCREEN/LOGGING_IN, so isNewLogin must say false for both.
 	 */
 	@Test
 	public void worldHopIsNotANewLogin()
