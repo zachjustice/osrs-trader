@@ -52,6 +52,13 @@
       "detail": "This Character is already linked to your Account. Manage it under Characters in Account."
     }
   },
+  "free-slot-changed": {
+    "status": 409,
+    "body": {
+      "code": "free_slot_changed",
+      "detail": "The free slot changed since you reviewed it. Review the replacement again."
+    }
+  },
   "pending-assigned": {
     "status": 200,
     "body": {

@@ -16,6 +16,8 @@ import {
   response,
   sessionFixtures,
 } from '../../../tests/fixtures'
+import type { Fixture } from '../../../tests/fixtures'
+import { charactersSchema } from '../../infrastructure/schemas'
 
 function inputValue(element: HTMLElement) {
   if (!(element instanceof HTMLInputElement))
@@ -918,10 +920,12 @@ it('does not request Characters for an Account that is not verified yet', async 
 })
 
 // The Account's server for Character actions: the Characters list answers
-// from listed (then from after, once a change is committed), and each change
-// route answers its server-produced fixture.
-function renderCharacterActions(answers: Record<string, string>) {
-  const listed = getFixture(charactersFixtures, 'listed')
+// from lists in order, the last repeating (listed by default), and each
+// change route answers its server-produced fixture.
+function renderCharacterActions(
+  answers: Record<string, string>,
+  lists: Fixture[] = [getFixture(charactersFixtures, 'listed')],
+) {
   let committed = false
   const fetcher = vi.fn<typeof fetch>((path, init) => {
     if (path === '/api/me')
@@ -932,7 +936,10 @@ function renderCharacterActions(answers: Record<string, string>) {
       return Promise.resolve(
         response(getFixture(preferencesFixtures, 'preferences')),
       )
-    if (path === '/api/characters') return Promise.resolve(response(listed))
+    const list =
+      path === '/api/characters' &&
+      (lists.length > 1 ? lists.shift() : lists[0])
+    if (list) return Promise.resolve(response(list))
     const key = `${init?.method ?? 'GET'} ${typeof path === 'string' ? path : ''}`
     const name = answers[key]
     if (name) {
@@ -1007,7 +1014,7 @@ it('previews a free replacement before sending it, then sends the explicit choic
   )
   expect(
     sentBody(view.fetcher, '/api/characters/character-alt/assignment'),
-  ).toBe('{"choice":"free_replace"}')
+  ).toBe('{"choice":"free_replace","replaces":"character-main"}')
   expect(view.listReads()).toBeGreaterThan(reads)
   expect(screen.queryByRole('form', { name: /confirmation$/ })).toBeNull()
 })
@@ -1041,6 +1048,92 @@ it('keeps the preview open with the failure when the change is refused, and rest
   await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
   expect(document.activeElement?.textContent).toBe(
     'Replace Zezima with Unnamed character',
+  )
+})
+
+it('reads the Characters again when a change is refused, so the rows offer what the server now allows', async () => {
+  // This page last saw the free slot open; another tab has since put Zezima
+  // back on it.
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = charactersSchema.parse(listed.body)
+  const stale = {
+    ...listed,
+    body: {
+      ...body,
+      characters: body.characters.map((character) => ({
+        ...character,
+        access: 'unassigned',
+        slot_kind: null,
+      })),
+      slots_assigned: 0,
+    },
+  }
+  const view = renderCharacterActions(
+    { 'PUT /api/characters/character-alt/assignment': 'no-capacity' },
+    [stale, listed],
+  )
+  const user = userEvent.setup()
+  const list = await view.show()
+  const [, inactive] = within(list).getAllByRole('listitem')
+  if (!inactive) throw new Error('Expected two Characters.')
+  expect(
+    within(inactive).queryByRole('button', { name: /^Replace / }),
+  ).toBeNull()
+
+  await user.click(
+    within(inactive).getByRole('button', {
+      name: 'Assign Unnamed character a slot',
+    }),
+  )
+  const preview = screen.getByRole('form', {
+    name: 'Assign Unnamed character a slot confirmation',
+  })
+  await user.click(
+    within(preview).getByRole('button', { name: 'Assign Unnamed character' }),
+  )
+  expect((await within(preview).findByRole('alert')).textContent).toContain(
+    'Every Character slot is in use now.',
+  )
+  await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
+
+  const [, refreshed] = within(
+    screen.getByRole('list', { name: 'Characters' }),
+  ).getAllByRole('listitem')
+  if (!refreshed) throw new Error('Expected two Characters.')
+  expect(
+    within(refreshed).getByRole('button', {
+      name: 'Replace Zezima with Unnamed character',
+    }),
+  ).toBeTruthy()
+  expect(
+    within(refreshed).queryByRole('button', {
+      name: 'Assign Unnamed character a slot',
+    }),
+  ).toBeNull()
+  expect(view.listReads()).toBe(2)
+})
+
+it('asks for a fresh review when the free slot changed before the replacement committed', async () => {
+  const view = renderCharacterActions({
+    'PUT /api/characters/character-alt/assignment': 'free-slot-changed',
+  })
+  const user = userEvent.setup()
+  const list = await view.show()
+  const [, inactive] = within(list).getAllByRole('listitem')
+  if (!inactive) throw new Error('Expected two Characters.')
+  await user.click(
+    within(inactive).getByRole('button', {
+      name: 'Replace Zezima with Unnamed character',
+    }),
+  )
+  const preview = screen.getByRole('form', {
+    name: 'Replace Zezima with Unnamed character confirmation',
+  })
+  await user.click(
+    within(preview).getByRole('button', { name: 'Replace Zezima' }),
+  )
+  expect((await within(preview).findByRole('alert')).textContent).toContain(
+    'The free slot changed since you reviewed it.',
   )
 })
 

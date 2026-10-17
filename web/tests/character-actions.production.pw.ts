@@ -147,7 +147,7 @@ test('an Account holder free-replaces on confirmation, then replaces, chooses th
     )
   })
 
-  await test.step('a stale preview reports the slot another tab took, then the list recovers', async () => {
+  await test.step('a stale preview reports the slot another tab took, and the list shows it without a reload', async () => {
     const zezima = row(page, 'Zezima')
     await zezima.getByRole('button', { name: 'Assign Zezima a slot' }).click()
     const preview = page.getByRole('form', {
@@ -177,10 +177,15 @@ test('an Account holder free-replaces on confirmation, then replaces, chooses th
     )
     await fits(page)
     await preview.getByRole('button', { name: 'Cancel' }).click()
-    await page.reload()
     await expect(row(page, 'Alt Operator')).toContainText(
       'Active, using the free Character slot',
     )
+    await expect(
+      row(page, 'Zezima').getByRole('button', {
+        name: 'Replace Alt Operator with Zezima',
+        exact: true,
+      }),
+    ).toBeVisible()
     await act(
       page,
       row(page, 'Zezima'),

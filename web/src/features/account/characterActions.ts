@@ -10,9 +10,12 @@ export type CharacterActionKind =
   'primary' | 'assign' | 'free_replace' | 'release'
 
 // One choice the Characters area offers for a Character, with the effect it
-// previews before anything is sent.
-export type CharacterAction = {
-  kind: CharacterActionKind
+// previews before anything is sent. A free replacement carries the holder it
+// previews, which the request names so a changed slot is refused.
+export type CharacterAction = (
+  | { kind: Exclude<CharacterActionKind, 'free_replace'> }
+  | { kind: 'free_replace'; replaces: string }
+) & {
   // The button that opens the preview; it names the Character so each row's
   // controls are distinct.
   label: string
@@ -63,6 +66,7 @@ export function characterActions(
     if (holder)
       actions.push({
         kind: 'free_replace',
+        replaces: holder.character_id,
         label: `Replace ${holder.display_label} with ${name}`,
         question: `Replace ${holder.display_label} with ${name} on the free slot?`,
         effect: freeReplacementEffect(name, holder.display_label),

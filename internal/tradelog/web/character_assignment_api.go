@@ -27,6 +27,9 @@ type AssignmentRequestDoc struct {
 	// assign takes an open Character slot; free_replace takes the free slot
 	// from the Character holding it.
 	Choice string `json:"choice" binding:"required" enums:"assign,free_replace"`
+	// With free_replace only, and then required: the Character the caller
+	// previewed on the free slot. It is a precondition, never a target.
+	Replaces *string `json:"replaces,omitempty"`
 }
 
 // characterAssignmentResponse is the exact 200 body of both assignment routes.
@@ -53,7 +56,7 @@ func toAccountCharacterJSON(c journal.Character) accountCharacterJSON {
 }
 
 // @Summary      Assign a Character a slot
-// @Description  Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {"choice": "assign" | "free_replace"}; anything else is 422. "assign" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. "free_replace" takes the free slot, making whichever other Character holds it Inactive in the same transaction; the free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {"choice": "assign"} or {"choice": "free_replace", "replaces": string}; anything else is 422. "assign" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. "free_replace" takes the free slot, making the Character holding it Inactive in the same transaction; "replaces" is the Character id the caller previewed on the free slot, and when another holds it at commit the request is 409 free_slot_changed and nothing changes. The free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Accept       json
 // @Produce      json
@@ -81,17 +84,22 @@ func (s *Server) handlePutAssignment(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
 		return
 	}
-	const malformed = `Body must be exactly {"choice": "assign" | "free_replace"}.`
+	const malformed = `Body must be exactly {"choice": "assign"} or {"choice": "free_replace", "replaces": string}.`
 	var req AssignmentRequestDoc
 	if !decodeExactJSONObject(w, r, maxAssignmentBodyBytes, malformed, &req) {
 		return
 	}
 	choice := journal.AssignmentChoice(req.Choice)
-	if !choice.Valid() {
+	var replaces string
+	switch {
+	case choice == journal.AssignOpenSlot && req.Replaces == nil:
+	case choice == journal.AssignFreeReplacement && req.Replaces != nil && *req.Replaces != "":
+		replaces = *req.Replaces
+	default:
 		writeError(w, http.StatusUnprocessableEntity, malformed)
 		return
 	}
-	result, err := j.Characters().Assign(r.Context(), pf.CharacterID(), choice, nowMS())
+	result, err := j.Characters().Assign(r.Context(), pf.CharacterID(), choice, replaces, nowMS())
 	s.writeAssignment(w, result, err)
 }
 
@@ -181,6 +189,13 @@ func (s *Server) acceptAccountMutation(w http.ResponseWriter, r *http.Request, j
 	return true
 }
 
+// writeFreeSlotChanged refuses a free replacement whose previewed holder no
+// longer holds the free slot.
+func writeFreeSlotChanged(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusConflict, "free_slot_changed",
+		"The free slot changed since you reviewed it. Review the replacement again.")
+}
+
 func (s *Server) writeAssignment(w http.ResponseWriter, result journal.AssignmentResult, err error) {
 	switch {
 	case errors.Is(err, journal.ErrCharacterNotFound):
@@ -189,6 +204,9 @@ func (s *Server) writeAssignment(w http.ResponseWriter, result journal.Assignmen
 	case errors.Is(err, journal.ErrNoCharacterCapacity):
 		writeErrorCode(w, http.StatusConflict, "no_capacity",
 			"Every Character slot is in use. Release a Character or replace the one on the free slot.")
+		return
+	case errors.Is(err, journal.ErrFreeSlotChanged):
+		writeFreeSlotChanged(w)
 		return
 	case err != nil:
 		s.logger.Printf("flip web: change character assignment: %v", err)

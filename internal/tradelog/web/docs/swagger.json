@@ -1222,7 +1222,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. No query. The body is empty, or exactly {\"choice\": \"free_replace\"} (anything else is 422): the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown (\"assigned\"); otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. No query. The body is empty, or exactly {\"choice\": \"free_replace\", \"replaces\": string} (anything else is 422): the connection names the Character, and nothing in the request can name another -- \"replaces\" is the free_slot_character id the caller previewed, a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown (\"assigned\") -- unless another Character than \"replaces\" holds it, which is 409 free_slot_changed and links nothing; otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond free_slot_changed, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1439,7 +1439,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {\"choice\": \"assign\" | \"free_replace\"}; anything else is 422. \"assign\" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. \"free_replace\" takes the free slot, making whichever other Character holds it Inactive in the same transaction; the free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {\"choice\": \"assign\"} or {\"choice\": \"free_replace\", \"replaces\": string}; anything else is 422. \"assign\" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. \"free_replace\" takes the free slot, making the Character holding it Inactive in the same transaction; \"replaces\" is the Character id the caller previewed on the free slot, and when another holds it at commit the request is 409 free_slot_changed and nothing changes. The free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3802,6 +3802,10 @@
                         "assign",
                         "free_replace"
                     ]
+                },
+                "replaces": {
+                    "description": "With free_replace only, and then required: the Character the caller\npreviewed on the free slot. It is a precondition, never a target.",
+                    "type": "string"
                 }
             }
         },
@@ -3844,7 +3848,8 @@
         "web.ConfirmConnectionRequestDoc": {
             "type": "object",
             "required": [
-                "choice"
+                "choice",
+                "replaces"
             ],
             "properties": {
                 "choice": {
@@ -3852,6 +3857,10 @@
                     "enum": [
                         "free_replace"
                     ]
+                },
+                "replaces": {
+                    "description": "The free_slot_character the caller previewed. A precondition: another\nholder at commit is 409 free_slot_changed.",
+                    "type": "string"
                 }
             }
         },

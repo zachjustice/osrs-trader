@@ -25,6 +25,14 @@ func putAssignment(t *testing.T, c *authClient, characterID, choice string) *htt
 		map[string]string{"X-CSRF-Token": csrfFor(t, c), "Content-Type": "application/json"})
 }
 
+// freeReplace is a free replacement of the holder the caller previewed on the
+// free slot.
+func freeReplace(t *testing.T, c *authClient, characterID, holder string) *httptest.ResponseRecorder {
+	t.Helper()
+	return c.do(http.MethodPut, assignmentPath(characterID), []byte(`{"choice":"free_replace","replaces":"`+holder+`"}`),
+		map[string]string{"X-CSRF-Token": csrfFor(t, c), "Content-Type": "application/json"})
+}
+
 func releaseAssignment(t *testing.T, c *authClient, characterID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return c.do(http.MethodDelete, assignmentPath(characterID), nil, map[string]string{"X-CSRF-Token": csrfFor(t, c)})
@@ -79,7 +87,7 @@ func TestFreeReplacementSwapsTheFreeSlotInOneOperationWithoutACooldown(t *testin
 		t.Fatalf("assigning without capacity = %d %s, want 409 no_capacity", refused.Code, refused.Body.String())
 	}
 
-	replaced := assignmentOK(t, putAssignment(t, acct.browserB, alt.CharacterID, "free_replace"))
+	replaced := assignmentOK(t, freeReplace(t, acct.browserB, alt.CharacterID, acct.main.CharacterID))
 	if replaced.Character.CharacterID != alt.CharacterID || replaced.Character.Access != "active" ||
 		replaced.Character.SlotKind == nil || *replaced.Character.SlotKind != "free" ||
 		replaced.Character.ReassignmentDeadlineMs != nil {
@@ -94,12 +102,12 @@ func TestFreeReplacementSwapsTheFreeSlotInOneOperationWithoutACooldown(t *testin
 	}
 
 	// Replacing straight back is allowed at once: the free slot has no cooldown.
-	back := assignmentOK(t, putAssignment(t, acct.browserA, acct.main.CharacterID, "free_replace"))
+	back := assignmentOK(t, freeReplace(t, acct.browserA, acct.main.CharacterID, alt.CharacterID))
 	if back.Character.Access != "active" || back.ReplacedCharacterID == nil || *back.ReplacedCharacterID != alt.CharacterID {
 		t.Errorf("replacing back = %+v, want Main active again in place of Alt", back)
 	}
 	// A retry once the Character holds the slot changes nothing.
-	retry := assignmentOK(t, putAssignment(t, acct.browserB, acct.main.CharacterID, "free_replace"))
+	retry := assignmentOK(t, freeReplace(t, acct.browserB, acct.main.CharacterID, alt.CharacterID))
 	if retry.Character.Access != "active" || retry.ReplacedCharacterID != nil {
 		t.Errorf("a repeated replacement = %+v, want the Character as it stands and nothing replaced", retry)
 	}
@@ -279,6 +287,7 @@ func TestAssignmentRoutesResolveTheCharacterFirstAndNeedAVerifiedBrowserWithCSRF
 	acct := newConnectionAccount(t, srv, detectOwnerA, "assignment-policy@example.com")
 	other := newConnectionAccount(t, srv, detectOwnerB, "assignment-other@example.com")
 	alt := linkInactive(t, srv, acct, "2001", "Alt")
+	freeReplaceMain := `{"choice":"free_replace","replaces":"` + acct.main.CharacterID + `"}`
 	csrf := func() map[string]string {
 		return map[string]string{"X-CSRF-Token": csrfFor(t, acct.browserA), "Content-Type": "application/json"}
 	}
@@ -289,7 +298,7 @@ func TestAssignmentRoutesResolveTheCharacterFirstAndNeedAVerifiedBrowserWithCSRF
 		t.Fatalf("unknown Character = %d %s, want 404", notFound.Code, notFound.Body.String())
 	}
 	for name, rr := range map[string]*httptest.ResponseRecorder{
-		"foreign PUT":            acct.browserA.do(http.MethodPut, assignmentPath(other.main.CharacterID), []byte(`{"choice":"free_replace"}`), csrf()),
+		"foreign PUT":            acct.browserA.do(http.MethodPut, assignmentPath(other.main.CharacterID), []byte(`{"choice":"free_replace","replaces":"`+other.main.CharacterID+`"}`), csrf()),
 		"foreign malformed PUT":  acct.browserA.do(http.MethodPut, assignmentPath(other.main.CharacterID), []byte(`not json`), csrf()),
 		"unknown malformed PUT":  acct.browserA.do(http.MethodPut, assignmentPath(altCharacterID), []byte(`not json`), csrf()),
 		"foreign DELETE":         acct.browserA.do(http.MethodDelete, assignmentPath(other.main.CharacterID), nil, csrf()),
@@ -311,14 +320,18 @@ func TestAssignmentRoutesResolveTheCharacterFirstAndNeedAVerifiedBrowserWithCSRF
 		header map[string]string
 		want   int
 	}{
-		"PUT without CSRF":    {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"free_replace"}`, map[string]string{"Content-Type": "application/json"}, http.StatusForbidden},
-		"DELETE without CSRF": {http.MethodDelete, assignmentPath(acct.main.CharacterID), "", nil, http.StatusForbidden},
-		"unknown choice":      {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"reassign"}`, csrf(), http.StatusUnprocessableEntity},
-		"no choice":           {http.MethodPut, assignmentPath(alt.CharacterID), `{}`, csrf(), http.StatusUnprocessableEntity},
-		"extra field":         {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"assign","character_id":"x"}`, csrf(), http.StatusUnprocessableEntity},
-		"two values":          {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"assign"}{}`, csrf(), http.StatusUnprocessableEntity},
-		"query":               {http.MethodPut, assignmentPath(alt.CharacterID) + "?choice=assign", `{"choice":"free_replace"}`, csrf(), http.StatusUnprocessableEntity},
-		"DELETE with a body":  {http.MethodDelete, assignmentPath(acct.main.CharacterID), `{}`, csrf(), http.StatusUnprocessableEntity},
+		"PUT without CSRF":            {http.MethodPut, assignmentPath(alt.CharacterID), freeReplaceMain, map[string]string{"Content-Type": "application/json"}, http.StatusForbidden},
+		"DELETE without CSRF":         {http.MethodDelete, assignmentPath(acct.main.CharacterID), "", nil, http.StatusForbidden},
+		"unknown choice":              {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"reassign"}`, csrf(), http.StatusUnprocessableEntity},
+		"no choice":                   {http.MethodPut, assignmentPath(alt.CharacterID), `{}`, csrf(), http.StatusUnprocessableEntity},
+		"extra field":                 {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"assign","character_id":"x"}`, csrf(), http.StatusUnprocessableEntity},
+		"two values":                  {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"assign"}{}`, csrf(), http.StatusUnprocessableEntity},
+		"query":                       {http.MethodPut, assignmentPath(alt.CharacterID) + "?choice=assign", freeReplaceMain, csrf(), http.StatusUnprocessableEntity},
+		"replace naming no holder":    {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"free_replace"}`, csrf(), http.StatusUnprocessableEntity},
+		"replace naming an empty one": {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"free_replace","replaces":""}`, csrf(), http.StatusUnprocessableEntity},
+		"replace naming a number":     {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"free_replace","replaces":1}`, csrf(), http.StatusUnprocessableEntity},
+		"assign naming a holder":      {http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"assign","replaces":"` + acct.main.CharacterID + `"}`, csrf(), http.StatusUnprocessableEntity},
+		"DELETE with a body":          {http.MethodDelete, assignmentPath(acct.main.CharacterID), `{}`, csrf(), http.StatusUnprocessableEntity},
 	} {
 		var body []byte
 		if tc.body != "" {
@@ -333,7 +346,7 @@ func TestAssignmentRoutesResolveTheCharacterFirstAndNeedAVerifiedBrowserWithCSRF
 	seedCredential(t, srv.a.journalPath, "79797979-7979-4979-8979-797979797979", "assignment-pending@example.com", authTestPassword, "active", false)
 	pending := loginAs(t, srv.a, "assignment-pending@example.com")
 	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPut, assignmentPath(alt.CharacterID), `{"choice":"free_replace"}`},
+		{http.MethodPut, assignmentPath(alt.CharacterID), freeReplaceMain},
 		{http.MethodDelete, assignmentPath(acct.main.CharacterID), ""},
 		{http.MethodPut, "/api/me/primary-character", `{"character_id":"` + alt.CharacterID + `"}`},
 	} {
@@ -374,12 +387,14 @@ func TestConfirmingWithAFreeReplacementTakesTheFreeSlot(t *testing.T) {
 	headers := func() map[string]string {
 		return map[string]string{"X-CSRF-Token": csrfFor(t, acct.browserA), "Content-Type": "application/json"}
 	}
-	for _, body := range []string{`{"choice":"assign"}`, `{"choice":"free_replace","x":1}`, `{}`} {
+	replaceMain := `{"choice":"free_replace","replaces":"` + acct.main.CharacterID + `"}`
+	for _, body := range []string{`{"choice":"assign"}`, `{"choice":"free_replace"}`, `{"choice":"free_replace","replaces":""}`,
+		`{"choice":"free_replace","replaces":"` + acct.main.CharacterID + `","x":1}`, `{"replaces":"` + acct.main.CharacterID + `"}`, `{}`} {
 		if rr := acct.browserA.do(http.MethodPost, path, []byte(body), headers()); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("confirm body %s = %d, want 422", body, rr.Code)
 		}
 	}
-	rr := acct.browserA.do(http.MethodPost, path, []byte(`{"choice":"free_replace"}`), headers())
+	rr := acct.browserA.do(http.MethodPost, path, []byte(replaceMain), headers())
 	confirmed := connectionOK(t, rr)
 	if confirmed.Outcome != "assigned" || confirmed.Character.Access != "active" ||
 		*confirmed.Character.SlotKind != "free" || confirmed.FreeSlotCharacter != nil {
@@ -394,5 +409,48 @@ func TestConfirmingWithAFreeReplacementTakesTheFreeSlot(t *testing.T) {
 	}
 	if n := countAssignments(t, srv.a, acct.owner); n != 2 {
 		t.Errorf("assignment records = %d, want Main's ended one and Alt's", n)
+	}
+}
+
+func TestAFreeReplacementOfAHolderNoLongerOnTheFreeSlotChangesNothing(t *testing.T) {
+	srv := newDetectionServers(t)
+	acct := newConnectionAccount(t, srv, detectOwnerA, "stale-replace@example.com")
+	alt := linkInactive(t, srv, acct, "2001", "Alt")
+	bravo := linkInactive(t, srv, acct, "2002", "Bravo")
+	handle := pendingConnection(t, srv.a, acct.token, "2003", "Charlie", "f2p")
+	if preview := connectionOK(t, getConnection(acct.browserA, handle)); preview.FreeSlotCharacter == nil ||
+		preview.FreeSlotCharacter.CharacterID != acct.main.CharacterID {
+		t.Fatalf("preview = %+v, want Main named on the free slot", preview)
+	}
+
+	// Both previews named Main; another tab then puts Bravo on the free slot.
+	assignmentOK(t, freeReplace(t, acct.browserB, bravo.CharacterID, acct.main.CharacterID))
+	before := countAssignments(t, srv.a, acct.owner)
+	beforeChars := len(listCharacters(t, acct.browserA).Characters)
+
+	stale := freeReplace(t, acct.browserA, alt.CharacterID, acct.main.CharacterID)
+	confirm := acct.browserA.do(http.MethodPost, "/api/character-connections/"+handle+"/confirm",
+		[]byte(`{"choice":"free_replace","replaces":"`+acct.main.CharacterID+`"}`),
+		map[string]string{"X-CSRF-Token": csrfFor(t, acct.browserA), "Content-Type": "application/json"})
+	for name, rr := range map[string]*httptest.ResponseRecorder{"PUT assignment": stale, "confirm": confirm} {
+		if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "free_slot_changed" ||
+			rr.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("stale %s = %d %s, want 409 free_slot_changed", name, rr.Code, rr.Body.String())
+		}
+	}
+	chars, listed := byID(t, acct.browserA)
+	if chars[bravo.CharacterID].Access != "active" || chars[alt.CharacterID].Access != "no_capacity" ||
+		len(listed.Characters) != beforeChars || countAssignments(t, srv.a, acct.owner) != before {
+		t.Errorf("after the stale replacements: %+v, want Bravo still on the free slot and nothing linked or assigned", listed)
+	}
+	if got := connectionOK(t, getConnection(acct.browserA, handle)); got.Status != "pending" ||
+		got.FreeSlotCharacter == nil || got.FreeSlotCharacter.CharacterID != bravo.CharacterID {
+		t.Errorf("the connection after its refusal = %+v, want it pending and naming Bravo", got)
+	}
+
+	// Reviewed again, the replacement names the holder now on the slot.
+	if got := assignmentOK(t, freeReplace(t, acct.browserA, alt.CharacterID, bravo.CharacterID)); got.ReplacedCharacterID == nil ||
+		*got.ReplacedCharacterID != bravo.CharacterID {
+		t.Errorf("replacing the reviewed holder = %+v, want Bravo replaced", got)
 	}
 }

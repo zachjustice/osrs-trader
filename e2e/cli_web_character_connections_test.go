@@ -9,7 +9,8 @@ package e2e
 // A Plugin authorized by the real PKCE flow detects a second Character and is
 // handed a pending connection; the owner's verified Browser reads and
 // confirms it, as Inactive while the free slot is held and as assigned once
-// it is open. Another Account, an anonymous caller and the Plugin bearer are
+// it is open. A free replacement naming a holder no longer on the free slot
+// links nothing. Another Account, an anonymous caller and the Plugin bearer are
 // all refused, and neither the account hash nor a handle reaches a response
 // body or the process output.
 
@@ -65,11 +66,14 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 		return client
 	}
 	var bodies []string
-	send := func(client *http.Client, method, path string) (int, string) {
+	send := func(client *http.Client, method, path, body string) (int, string) {
 		t.Helper()
-		req, err := http.NewRequest(method, proc.BaseURL+path, nil)
+		req, err := http.NewRequest(method, proc.BaseURL+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		if method == http.MethodPost {
 			req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, client, proc.BaseURL))
@@ -79,15 +83,15 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
-		body := readAndClose(t, resp)
-		bodies = append(bodies, body)
-		return resp.StatusCode, body
+		answer := readAndClose(t, resp)
+		bodies = append(bodies, answer)
+		return resp.StatusCode, answer
 	}
 	read := func(client *http.Client, handle string) (int, string) {
-		return send(client, http.MethodGet, "/api/character-connections/"+handle)
+		return send(client, http.MethodGet, "/api/character-connections/"+handle, "")
 	}
 	confirm := func(client *http.Client, handle string) (int, string) {
-		return send(client, http.MethodPost, "/api/character-connections/"+handle+"/confirm")
+		return send(client, http.MethodPost, "/api/character-connections/"+handle+"/confirm", "")
 	}
 	// Link and expiry times differ on every run, and so do Character ids, so
 	// the fixture records fixed stand-ins.
@@ -130,6 +134,17 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	}
 	status, body = read(owner, again)
 	record("conflict", status, body, http.StatusConflict, `"connection_conflict"`)
+
+	// A free replacement previewed against a holder no longer on the free
+	// slot, here Inactive Alt, links nothing.
+	altCharacter, _ := decodeContractObject(t, "confirmed Alt", []byte(confirmed))["character"].(map[string]any)
+	charlie := pending("1004", "Charlie", "member")
+	status, body = send(owner, http.MethodPost, "/api/character-connections/"+charlie+"/confirm",
+		`{"choice":"free_replace","replaces":"`+altCharacter["character_id"].(string)+`"}`)
+	record("free-slot-changed", status, body, http.StatusConflict, `"code":"free_slot_changed"`)
+	if status, body := read(owner, charlie); status != http.StatusOK || !strings.Contains(body, `"status":"pending"`) {
+		t.Errorf("the refused connection = %d %s, want it still pending", status, body)
+	}
 
 	// With the free slot released, the next confirmed Character takes it.
 	db := harness.OpenJournalDB(t, w.JournalPath())

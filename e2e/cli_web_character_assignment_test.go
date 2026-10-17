@@ -7,8 +7,9 @@ package e2e
 //	cd e2e && go test . -run TestWebAccountHolderReleasesReplacesAndChoosesThePrimaryCharacter -update
 //
 // The owner's verified Browser free-replaces the active Character with an
-// Inactive one, releases it again, reassigns it, and chooses the Primary
-// character, which moves no assignment. A released Character stays released
+// Inactive one -- refused while it names a holder no longer on the free
+// slot -- releases it again, reassigns it, and chooses the Primary character,
+// which moves no assignment. A released Character stays released
 // when the Plugin detects it again. Another Account's Character answers the
 // same 404 as an unknown one, and the Plugin bearer reaches none of it.
 
@@ -106,7 +107,10 @@ func TestWebAccountHolderReleasesReplacesAndChoosesThePrimaryCharacter(t *testin
 
 	status, body := send(owner, http.MethodPut, assignment(alt), `{"choice":"assign"}`)
 	record("no-capacity", status, body, http.StatusConflict, `"code":"no_capacity"`)
-	status, body = send(owner, http.MethodPut, assignment(alt), `{"choice":"free_replace"}`)
+	// A preview whose free-slot holder is no longer there replaces nothing.
+	status, body = send(owner, http.MethodPut, assignment(alt), `{"choice":"free_replace","replaces":"`+foreign+`"}`)
+	record("free-slot-changed", status, body, http.StatusConflict, `"code":"free_slot_changed"`)
+	status, body = send(owner, http.MethodPut, assignment(alt), `{"choice":"free_replace","replaces":"`+main+`"}`)
 	record("free-replaced", status, body, http.StatusOK, `"access":"active"`, `"slot_kind":"free"`,
 		`"replaced_character_id":"`+main+`"`, `"reassignment_deadline_ms":null`)
 	status, body = send(owner, http.MethodDelete, assignment(alt), "")
@@ -124,7 +128,7 @@ func TestWebAccountHolderReleasesReplacesAndChoosesThePrimaryCharacter(t *testin
 	record("primary", status, body, http.StatusOK, `"character_id":"`+alt+`"`)
 	status, body = send(owner, http.MethodPut, "/api/me/primary-character", `{"character_id":"`+foreign+`"}`)
 	record("not-found", status, body, http.StatusNotFound, `"code":"not_found"`)
-	if status, unknown := send(owner, http.MethodPut, assignment(foreign), `{"choice":"free_replace"}`); status != http.StatusNotFound || unknown != body {
+	if status, unknown := send(owner, http.MethodPut, assignment(foreign), `{"choice":"free_replace","replaces":"`+main+`"}`); status != http.StatusNotFound || unknown != body {
 		t.Errorf("another Account's Character = %d %s, want the same 404 %s", status, unknown, body)
 	}
 

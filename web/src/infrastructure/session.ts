@@ -596,12 +596,13 @@ export class Session {
       retry: retryRead,
     })
   }
-  // A free replacement is an explicit choice in the request; without it the
-  // Character takes an open slot or stays Inactive.
+  // A free replacement is an explicit choice in the request, naming the
+  // previewed free-slot holder as a precondition; without it the Character
+  // takes an open slot or stays Inactive.
   async confirmCharacterConnection(
     handle: string,
     signal?: AbortSignal,
-    choice?: 'free_replace',
+    choice?: FreeReplacement,
   ): Promise<CharacterConnection> {
     const lease = this.capture()
     let confirmed: CharacterConnection
@@ -612,7 +613,7 @@ export class Session {
         lease,
         {
           method: 'POST',
-          body: choice ? { choice } : undefined,
+          body: choice,
           personal: true,
           signal,
         },
@@ -634,13 +635,13 @@ export class Session {
   }
   async assignCharacter(
     characterId: string,
-    choice: 'assign' | 'free_replace',
+    choice: AssignmentChoice,
     signal?: AbortSignal,
   ) {
     return this.changeCharacters(
       characterAssignmentPath(characterId),
       characterAssignmentSchema,
-      { method: 'PUT', body: { choice } },
+      { method: 'PUT', body: choice },
       signal,
     )
   }
@@ -663,7 +664,9 @@ export class Session {
     )
   }
   // Every Character change answers the request it was made for, then
-  // refreshes the Characters list for that Account generation.
+  // refreshes the Characters list for that Account generation. A refusal
+  // refreshes it too: the server answered from state another tab may have
+  // changed, and the next choice is offered from this list.
   private async changeCharacters<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -671,11 +674,24 @@ export class Session {
     signal?: AbortSignal,
   ): Promise<T> {
     const lease = this.capture()
-    const changed = await this.http.request(path, schema, lease, {
-      ...request,
-      personal: true,
-      signal,
-    })
+    let changed: T
+    try {
+      changed = await this.http.request(path, schema, lease, {
+        ...request,
+        personal: true,
+        signal,
+      })
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status > 0 &&
+        this.isCurrent(lease)
+      )
+        await this.queryClient.invalidateQueries({
+          queryKey: ['personal', lease.generation, 'characters'],
+        })
+      throw error
+    }
     this.http.assertCurrent(lease, signal)
     await this.queryClient.invalidateQueries({
       queryKey: ['personal', lease.generation, 'characters'],
@@ -826,6 +842,11 @@ export class Session {
     return destination
   }
 }
+// A free replacement names the Character previewed on the free slot; the
+// server refuses it if another holds the slot by then.
+export type FreeReplacement = { choice: 'free_replace'; replaces: string }
+export type AssignmentChoice = { choice: 'assign' } | FreeReplacement
+
 export function createSession(options: { fetcher?: typeof fetch } = {}) {
   return new Session(options.fetcher ?? browserFetch())
 }

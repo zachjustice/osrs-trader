@@ -182,7 +182,9 @@ function Confirmation({
             .confirmCharacterConnection(
               handle,
               signal,
-              chosen === 'free_replace' ? 'free_replace' : undefined,
+              chosen === 'free_replace' && holder
+                ? { choice: 'free_replace', replaces: holder.character_id }
+                : undefined,
             )
             .then(
               () => {
@@ -199,6 +201,19 @@ function Confirmation({
                   return
                 }
                 setAttempt((value) => value + 1)
+                // Another Character took the free slot since this preview:
+                // show who holds it now and let the choice be made again.
+                if (
+                  error instanceof ApiError &&
+                  error.code === 'free_slot_changed'
+                ) {
+                  setChoice('outcome')
+                  refetch()
+                  setFailure(
+                    'The free slot changed since you reviewed it. Review the replacement again.',
+                  )
+                  return
+                }
                 setFailure(safeMessage(error))
               },
             )

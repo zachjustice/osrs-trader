@@ -33,6 +33,13 @@
       "replaced_character_id": "character-main"
     }
   },
+  "free-slot-changed": {
+    "status": 409,
+    "body": {
+      "code": "free_slot_changed",
+      "detail": "The free slot changed since you reviewed it. Review the replacement again."
+    }
+  },
   "no-capacity": {
     "status": 409,
     "body": {

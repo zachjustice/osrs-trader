@@ -196,5 +196,36 @@ it('offers an explicit free replacement without capacity, previews it, and sends
   )
   await screen.findByRole('heading', { name: 'Character confirmed' })
   const [, init] = calls(fetcher, confirm)[0] ?? []
-  expect(init?.body).toBe('{"choice":"free_replace"}')
+  expect(init?.body).toBe(
+    '{"choice":"free_replace","replaces":"character-connected"}',
+  )
+})
+
+it('reads the connection again when the free slot changed before the replacement committed', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-inactive'],
+    [confirm]: ['free-slot-changed'],
+  })
+  await open(page, fetcher)
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('radio', {
+      name: 'Replace Zezima on the free slot',
+    }),
+  )
+  const reads = calls(fetcher, read).length
+
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm and replace Zezima' }),
+  )
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    'The free slot changed since you reviewed it.',
+  )
+  expect(calls(fetcher, read).length).toBeGreaterThan(reads)
+  expect(
+    screen.getByRole('radio', {
+      name: 'Link it as Inactive, and keep Zezima on the free slot',
+    }),
+  ).toHaveProperty('checked', true)
+  expect(calls(fetcher, confirm)).toHaveLength(1)
 })

@@ -697,6 +697,8 @@ function characterStatus(character: AccountCharacter) {
 function characterFailure(error: unknown) {
   if (error instanceof ApiError && error.code === 'no_capacity')
     return 'Every Character slot is in use now. Release a Character or replace the one on the free slot first.'
+  if (error instanceof ApiError && error.code === 'free_slot_changed')
+    return 'The free slot changed since you reviewed it. Review the replacement again.'
   if (error instanceof ApiError && error.code === 'not_found')
     return 'This Character is no longer available. Reload the page to see your Characters.'
   return safeMessage(error)
@@ -729,8 +731,13 @@ function Characters({
         return session.releaseCharacter(id)
       case 'primary':
         return session.choosePrimaryCharacter(id)
-      default:
-        return session.assignCharacter(id, action.kind)
+      case 'assign':
+        return session.assignCharacter(id, { choice: 'assign' })
+      case 'free_replace':
+        return session.assignCharacter(id, {
+          choice: 'free_replace',
+          replaces: action.replaces,
+        })
     }
   }
   function choose(value: AccountCharacter, action: CharacterAction) {

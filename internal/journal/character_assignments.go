@@ -14,6 +14,11 @@ import (
 // reassignment is open.
 var ErrNoCharacterCapacity = errors.New("journal: no open character slot")
 
+// ErrFreeSlotChanged: a free replacement's previewed holder no longer holds
+// the free slot, so committing would make a Character Inactive that the
+// caller never showed.
+var ErrFreeSlotChanged = errors.New("journal: the free slot's holder changed")
+
 // AssignmentChoice is the explicit capacity choice an Account holder makes.
 type AssignmentChoice string
 
@@ -45,8 +50,11 @@ type AssignmentResult struct {
 // last slot exactly one is assigned. A Character that already holds a slot is
 // answered as it stands, so a retry changes nothing. An unknown Character is
 // ErrCharacterNotFound; AssignOpenSlot without an eligible open slot is
-// ErrNoCharacterCapacity. The Primary character never changes.
-func (c *Characters) Assign(ctx context.Context, characterID string, choice AssignmentChoice, nowMs int64) (AssignmentResult, error) {
+// ErrNoCharacterCapacity. AssignFreeReplacement takes expectedHolder, the
+// Character the caller previewed on the free slot ("" for an open slot), as a
+// precondition: another holder is ErrFreeSlotChanged and nothing changes.
+// AssignOpenSlot ignores it. The Primary character never changes.
+func (c *Characters) Assign(ctx context.Context, characterID string, choice AssignmentChoice, expectedHolder string, nowMs int64) (AssignmentResult, error) {
 	if !choice.Valid() {
 		return AssignmentResult{}, fmt.Errorf("journal: unknown assignment choice %q", choice)
 	}
@@ -61,7 +69,7 @@ func (c *Characters) Assign(ctx context.Context, characterID string, choice Assi
 			case AssignOpenSlot:
 				err = assignOpenSlot(ctx, conn, c.userID, characterID, nowMs)
 			case AssignFreeReplacement:
-				out.ReplacedCharacterID, err = replaceOnFreeSlot(ctx, conn, c.userID, characterID, nowMs)
+				out.ReplacedCharacterID, err = replaceOnFreeSlot(ctx, conn, c.userID, characterID, expectedHolder, nowMs)
 			}
 			if err != nil {
 				return err
@@ -161,11 +169,23 @@ const lastSlotHolder = `(SELECT a.character_id FROM character_assignments a
 
 // replaceOnFreeSlot ends the free slot's current assignment, if another
 // Character holds it, and assigns the slot to this Character. It returns the
-// Character it replaced, "" when the slot was open.
-func replaceOnFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (string, error) {
+// Character it replaced, "" when the slot was open. The holder is checked
+// against expectedHolder before anything ends, so a preview made stale by
+// another tab is ErrFreeSlotChanged rather than a replacement of a Character
+// the caller never saw.
+func replaceOnFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID, expectedHolder string, nowMs int64) (string, error) {
 	slotID, err := freeSlot(ctx, conn, userID, nowMs)
 	if err != nil {
 		return "", err
+	}
+	var holder string
+	err = conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments
+		WHERE user_id = ? AND slot_id = ? AND ended_at_ms IS NULL`, string(userID), slotID).Scan(&holder)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("journal: read the free slot's holder: %w", err)
+	}
+	if holder != expectedHolder {
+		return "", ErrFreeSlotChanged
 	}
 	var replaced string
 	err = conn.QueryRowContext(ctx, `UPDATE character_assignments SET ended_at_ms = max(?, assigned_at_ms)
