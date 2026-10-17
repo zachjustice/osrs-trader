@@ -277,7 +277,7 @@ func TestOfferUploadsShareTheDeviceAndAccountBudgets(t *testing.T) {
 	s := secureTestServer(t)
 	_, token, other := uploadFixture(t, s, "88888888-8888-4888-8888-888888888888", "budget@example.com")
 
-	// Burst 4 per device, shared with the observation route.
+	// The per-device burst is shared with the observation route.
 	for i := 0; i < 2; i++ {
 		if rr := uploadAsPlugin(s, token, parentUploadBody()); rr.Code != http.StatusOK {
 			t.Fatalf("upload %d = %d: %s", i, rr.Code, rr.Body.String())
@@ -291,9 +291,14 @@ func TestOfferUploadsShareTheDeviceAndAccountBudgets(t *testing.T) {
 			t.Fatalf("observation upload %d = %d: %s", i, rr.Code, rr.Body.String())
 		}
 	}
+	for i := 4; i < uploadDeviceLimiterConfig.Burst; i++ {
+		if rr := uploadAsPlugin(s, token, parentUploadBody()); rr.Code != http.StatusOK {
+			t.Fatalf("upload %d = %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
 	rr := uploadAsPlugin(s, token, parentUploadBody())
 	if rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
-		t.Fatalf("fifth upload = %d Retry-After=%q, want 429 with Retry-After", rr.Code, rr.Header().Get("Retry-After"))
+		t.Fatalf("upload past burst = %d Retry-After=%q, want 429 with Retry-After", rr.Code, rr.Header().Get("Retry-After"))
 	}
 	rr = httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations"), []byte(obs), token))

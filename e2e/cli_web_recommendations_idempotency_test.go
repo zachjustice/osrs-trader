@@ -194,7 +194,7 @@ func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.
 	token := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "recommendations:read"})
 	var first string
 	var firstKey string
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 24; i++ {
 		key := newIdempotencyKey(t)
 		call := recommendationsCall{client: a, baseURL: proc.BaseURL, body: fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":1}`, i+1), key: key}
 		if i%3 == 1 {
@@ -204,7 +204,7 @@ func TestWebRecommendationAllowanceSharedByAccountAndRetriesBypassIt(t *testing.
 		}
 		status, raw, _ := call.send(t)
 		if status != http.StatusOK {
-			t.Fatalf("request %d = %d %s, want burst of 10", i+1, status, raw)
+			t.Fatalf("request %d = %d %s, want burst of 24", i+1, status, raw)
 		}
 		if i == 0 {
 			first, firstKey = raw, key

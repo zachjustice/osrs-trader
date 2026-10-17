@@ -253,7 +253,7 @@
   "quote_rate_limited": {
     "status": 429,
     "headers": {
-      "Retry-After": "2"
+      "Retry-After": "1"
     },
     "body": {
       "code": "rate_limited",

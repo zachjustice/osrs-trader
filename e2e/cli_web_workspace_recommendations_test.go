@@ -380,7 +380,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		t.Errorf("Quotes saved %d Recommendations and %d Suggestions", after-recs, afterSuggestions-suggestions)
 	}
 	// An on-demand evaluation (Nature rune is outside the Snapshot) spends the
-	// Account's allowance, 30 a minute with a burst of 10: spend the stale
+	// Account's allowance, 90 a minute with a burst of 30: spend the stale
 	// Account's.
 	for attempt := 0; ; attempt++ {
 		status, raw, header := getQuoteAs(t, stale, proc.BaseURL, quoteNature, workspaceQuoteQuery)

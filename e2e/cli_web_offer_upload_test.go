@@ -225,7 +225,7 @@ func TestWebOfferUploadValidationWritesNothing(t *testing.T) {
 		"1001 parents":     {e2eParentUploadBody(many...), 422},
 		"over 1 MiB":       {e2eParentUploadBody(e2eParent("x", "BUYING", 0, map[string]any{"item_name": strings.Repeat("y", 1<<20)})), 413},
 	} {
-		// The per-device budget (burst 4) is not under test: rotate devices.
+		// The per-device budget is not under test: rotate devices.
 		fresh := devices[1+sent/4]
 		sent++
 		if status, body, _ := postOffersAsPlugin(t, proc, fresh, tc.body); status != tc.status {
@@ -316,12 +316,14 @@ func TestWebOfferUploadBudgetsAnswer429WithRetryAfter(t *testing.T) {
 	token := issuePluginBearer(t, proc, previewMailA, "")
 	other := issuePluginBearer(t, proc, previewMailA, "")
 
-	for i := 0; i < 4; i++ {
+	// The device burst of 12 fits several Characters' uploads from one
+	// RuneLite installation; extra Characters never add to it.
+	for i := 0; i < 12; i++ {
 		mustUploadParents(t, proc, token, e2eParent("budget", "BUYING", int64(i)))
 	}
 	status, body, header := postOffersAsPlugin(t, proc, token, e2eParentUploadBody())
 	if status != http.StatusTooManyRequests || header.Get("Retry-After") == "" {
-		t.Fatalf("fifth upload from one device = %d Retry-After=%q: %s", status, header.Get("Retry-After"), body)
+		t.Fatalf("thirteenth upload from one device = %d Retry-After=%q: %s", status, header.Get("Retry-After"), body)
 	}
 	// A second device on the same Account still has its own budget.
 	mustUploadParents(t, proc, other, e2eParent("budget", "BUYING", 9))

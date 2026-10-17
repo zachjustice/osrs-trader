@@ -437,7 +437,7 @@ func TestHistorySnapshotCursorsBindSelectionAndReadTime(t *testing.T) {
 		t.Errorf("cursor after an upload = %d, want 409", rr.Code)
 	}
 
-	future := s.makeHistoryCursor(first.SnapshotID, "completed_at", "desc", historyPageSize, now+4*3600*1000)
+	future := s.makeHistoryCursor(characterOf(testOwnerID), first.SnapshotID, "completed_at", "desc", historyPageSize, now+4*3600*1000)
 	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal&cursor=")+url.QueryEscape(*future), testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor read after the clock = %d, want 409", rr.Code)
 	}
