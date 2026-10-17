@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import javax.inject.Inject;
 import okhttp3.Call;
@@ -47,6 +48,16 @@ public class FlipApiClient
 	private final OkHttpClient authenticatedClient;
 	private final Gson gson;
 	private volatile DetectedCharacter detected;
+	private final Set<Call> personalReads = ConcurrentHashMap.newKeySet();
+
+	/** Stop transport work for a retired game context; callers still reject a response that raced cancellation. */
+	public void cancelPendingPersonalReads()
+	{
+		for (Call call : personalReads)
+		{
+			call.cancel();
+		}
+	}
 
 	/**
 	 * The Character every later Portfolio request is sent under, until
@@ -364,17 +375,26 @@ public class FlipApiClient
 		{
 			builder.post(RequestBody.create(MediaType.get("application/json; charset=utf-8"), jsonBody));
 		}
-		authenticatedClient.newCall(builder.build()).enqueue(new Callback()
+		boolean personalRead = jsonBody == null || path.endsWith("/recommendations")
+			|| path.equals("/api/character-detections");
+		Call pending = authenticatedClient.newCall(builder.build());
+		if (personalRead)
+		{
+			personalReads.add(pending);
+		}
+		pending.enqueue(new Callback()
 		{
 			@Override
 			public void onFailure(Call call, IOException e)
 			{
+				personalReads.remove(call);
 				fail.accept(e);
 			}
 
 			@Override
 			public void onResponse(Call call, Response response)
 			{
+				personalReads.remove(call);
 				try (Response r = response; ResponseBody responseBody = r.body())
 				{
 					if (!r.isSuccessful())

@@ -72,7 +72,7 @@ public final class ConnectionCard extends JPanel
 		CANCEL("Cancel", "Stop this connection attempt."),
 		USE_NEW_DEVICE("Use new device", "Use the new device. Work you saved under the old device stays on this computer."),
 		KEEP_DEVICE("Keep old device", "Do not use the new device. Connect again later to try the old device."),
-		LOG_OUT("Log out", "Disconnect this RuneLite from your Account. Your saved work stays on this computer."),
+		LOG_OUT("Sign out on this device", "Sign out every RuneLite window on this installation. Your saved work stays on this computer."),
 		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin."),
 		CONFIRM_CHARACTER("Confirm on website",
 			"Open your Browser to confirm this character on the website. Then log in to the character again.");
@@ -85,6 +85,13 @@ public final class ConnectionCard extends JPanel
 			this.label = label;
 			this.help = help;
 		}
+	}
+
+	public enum Context
+	{
+		IDENTIFICATION_PENDING,
+		UNSUPPORTED_MODE,
+		RESOLVED
 	}
 
 	/** What the card shows for one snapshot. Plain text; the card escapes it. */
@@ -132,8 +139,26 @@ public final class ConnectionCard extends JPanel
 	 */
 	static Content describe(SessionView view, @Nullable CharacterDetection detection)
 	{
+		return describe(view, detection, Context.RESOLVED);
+	}
+
+	static Content describe(SessionView view, @Nullable CharacterDetection detection, Context context)
+	{
 		Content content = describeSession(view);
-		if (view.phase() != SessionView.Phase.CONNECTED || detection == null)
+		if (view.phase() != SessionView.Phase.CONNECTED)
+		{
+			return content;
+		}
+		if (context != Context.RESOLVED)
+		{
+			String note = context == Context.UNSUPPORTED_MODE
+				? "This game mode has a separate economy. Log in on an ordinary world to see advice."
+				: "Log in to an ordinary world and wait while this window identifies its Character.";
+			return new Content(content.visible, content.title, note, content.account, content.device,
+				context == Context.UNSUPPORTED_MODE ? "Unsupported mode" : "Identifying", content.copyableUrl,
+				content.actions);
+		}
+		if (detection == null)
 		{
 			return content;
 		}
@@ -323,7 +348,7 @@ public final class ConnectionCard extends JPanel
 	private final JLabel title = new JLabel();
 	private final JLabel body = new JLabel();
 	private final StatRow account = StatRow.of("Account", "The plugin works for this website Account.");
-	private final StatRow device = StatRow.of("Device",
+	private final StatRow device = StatRow.of("Linked device",
 		"The server knows this RuneLite by this device ID. The plugin shows the first part of the ID only.");
 	private final StatRow characterRow = StatRow.of("Character",
 		"The plugin works for this game character. The server links the first character you log in with to your Account.");
@@ -335,6 +360,7 @@ public final class ConnectionCard extends JPanel
 	private SessionView view;
 	@Nullable
 	private CharacterDetection detection;
+	private Context context = Context.RESOLVED;
 
 	public ConnectionCard()
 	{
@@ -396,6 +422,23 @@ public final class ConnectionCard extends JPanel
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
 		this.detection = detection;
+		if (detection != null)
+		{
+			context = Context.RESOLVED;
+		}
+		if (view != null)
+		{
+			render();
+		}
+	}
+
+	public void showGameContext(Context context)
+	{
+		this.context = context;
+		if (context != Context.RESOLVED)
+		{
+			detection = null;
+		}
 		if (view != null)
 		{
 			render();
@@ -404,7 +447,7 @@ public final class ConnectionCard extends JPanel
 
 	private void render()
 	{
-		Content content = describe(view, detection);
+		Content content = describe(view, detection, context);
 		setVisible(content.visible);
 		if (!content.visible)
 		{

@@ -1,14 +1,32 @@
 package com.flipcopilot.auth;
 
+import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.fill.GeSearchSuggestion;
+import com.flipcopilot.highlight.LastBuyPriceCache;
+import com.flipcopilot.highlight.QuoteCache;
+import com.flipcopilot.offers.OfferTracker;
+import com.flipcopilot.ui.FlipCopilotPanel;
+import com.google.gson.Gson;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import javax.swing.SwingUtilities;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.events.GameStateChanged;
+import net.runelite.client.callback.ClientThread;
 import okhttp3.OkHttpClient;
 
 /**
@@ -96,6 +114,9 @@ public final class ConnectionPeer
 		BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
 		switch (command)
 		{
+			case "game-window":
+				gameWindow(Paths.get(args[0]), origin, in);
+				break;
 			case "resume":
 				say("STARTED");
 				say(describe(connections.resume(origin)));
@@ -127,6 +148,76 @@ public final class ConnectionPeer
 		}
 		// OkHttp's threads would keep the JVM alive for another minute.
 		System.exit(0);
+	}
+
+	private static void gameWindow(Path connections, ServerOrigin origin, BufferedReader in) throws Exception
+	{
+		ScheduledExecutorService work = Executors.newSingleThreadScheduledExecutor();
+		LinkedDeviceHints hints = new LinkedDeviceHints(new LinkedDeviceHints.Storage()
+		{
+			@Override public String get(String key) { return null; }
+			@Override public void set(String key, String value) { }
+			@Override public void unset(String key) { }
+		});
+		PluginSession session = new PluginSession(new OkHttpClient(), work, Runnable::run, hints,
+			connections, "Window", view -> { });
+		session.configure(origin.toString());
+		long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+		while (session.view().phase() != SessionView.Phase.CONNECTED && System.nanoTime() < deadline)
+		{
+			Thread.sleep(10);
+		}
+		if (session.view().phase() != SessionView.Phase.CONNECTED)
+		{
+			throw new AssertionError("window could not resume: " + session.view().phase());
+		}
+
+		Client client = (Client) Proxy.newProxyInstance(ConnectionPeer.class.getClassLoader(), new Class<?>[] {Client.class},
+			(proxy, method, args) -> {
+				if ("getGameState".equals(method.getName())) return GameState.LOGIN_SCREEN;
+				return null;
+			});
+		ClientThread clientThread = new ClientThread()
+		{
+			@Override public void invokeLater(Runnable runnable) { runnable.run(); }
+		};
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		set(plugin, "client", client);
+		set(plugin, "clientThread", clientThread);
+		set(plugin, "pluginSession", session);
+		set(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		set(plugin, "lastGameState", GameState.LOGGED_IN);
+		set(plugin, "gameSessionValidated", true);
+		set(plugin, "apiClient", new FlipApiClient(null, new Gson()));
+		set(plugin, "offerTracker", new OfferTracker(client, null));
+		set(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
+		set(plugin, "lastBuyPriceCache", new LastBuyPriceCache());
+		set(plugin, "quoteCache", new QuoteCache(null));
+		set(plugin, "geSearchSuggestion", new GeSearchSuggestion(client, clientThread));
+		GameStateChanged logout = new GameStateChanged();
+		logout.setGameState(GameState.LOGIN_SCREEN);
+		plugin.onGameStateChanged(logout);
+		SwingUtilities.invokeAndWait(() -> { });
+		if (session.authorization() == null)
+		{
+			throw new AssertionError("game logout ended the app connection");
+		}
+		say("GAME_LOGOUT_CONNECTED");
+		in.readLine();
+		if (session.authorization() != null)
+		{
+			throw new AssertionError("device sign-out left this window connected");
+		}
+		say("SIGNED_OUT");
+		session.shutdown();
+		work.shutdownNow();
+	}
+
+	private static void set(Object target, String field, Object value) throws ReflectiveOperationException
+	{
+		Field declared = target.getClass().getDeclaredField(field);
+		declared.setAccessible(true);
+		declared.set(target, value);
 	}
 
 	/** {@code RESUME <kind> [<failure>] [<access credential>]}; test credentials are not secrets. */

@@ -306,9 +306,31 @@ public class ConnectionCardTest
 		card.show(connected);
 		assertFalse("no Character is named before the server answers", texts(card).contains("Character"));
 		card.showCharacter(detection("character-detection-response.json"));
-		assertTrue(texts(card).toString(), texts(card).containsAll(List.of("Op", "6f1c1a3e", "Character", "Zezima")));
+		assertTrue(texts(card).toString(), texts(card).containsAll(List.of("Op", "Linked device", "6f1c1a3e", "Character", "Zezima")));
 		card.showCharacter(null);
 		assertFalse(texts(card).contains("Character"));
+	}
+
+	@Test
+	public void pendingAndUnsupportedGameContextsKeepTheAccountAndDeviceVisible()
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		Content pending = ConnectionCard.describe(connected, null, ConnectionCard.Context.IDENTIFICATION_PENDING);
+		assertEquals("Op", pending.account);
+		assertEquals("6f1c1a3e", pending.device);
+		assertEquals("Identifying", pending.character);
+		assertTrue(pending.body.contains("Log in"));
+
+		Content unsupported = ConnectionCard.describe(connected, null, ConnectionCard.Context.UNSUPPORTED_MODE);
+		assertEquals("Unsupported mode", unsupported.character);
+		assertTrue(unsupported.body.contains("ordinary world"));
+		assertEquals(List.of(Action.LOG_OUT), unsupported.actions);
+	}
+
+	@Test
+	public void deviceSignOutActionIsExplicit()
+	{
+		assertEquals("Sign out on this device", Action.LOG_OUT.label);
 	}
 
 	@Test

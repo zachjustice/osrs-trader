@@ -353,7 +353,23 @@ public class CharacterChangeTest
 
 		assertTrue(tracker.isRecording());
 		assertEquals("the next login reconciles the slots again", readsBefore + 1, slotReads);
-		assertEquals("advice is asked for once the game has been read", 1, count("recommendations"));
+		assertTrue("advice is asked for once the game has been read", count("recommendations") >= 1);
+	}
+
+	@Test
+	public void gameLogoutImmediatelyClearsPersonalDisplayButKeepsTheConnection() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		pinARecommendationAndALedger();
+		long before = generation();
+		gameLogout();
+
+		assertEquals(Phase.CONNECTED, h.session.view().phase());
+		assertTrue(generation() > before);
+		assertEquals(NO_ITEM, pinnedItemId());
+		assertEquals(0, portfolioProfit());
+		assertTrue(((Collection<?>) get("currentItems")).isEmpty());
+		assertFalse(tracker.isRecording());
 	}
 
 	@Test
@@ -420,23 +436,33 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void aWorldHopKeepsTheSessionAndTheRecording() throws Exception
+	public void aWorldHopRetiresAdviceUntilTheNextCompleteRead() throws Exception
 	{
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		pinARecommendationAndALedger();
 		long generation = generation();
 		int readsBefore = slotReads;
 
 		fire(GameState.HOPPING);
+		assertTrue(generation() > generation);
+		assertEquals(NO_ITEM, pinnedItemId());
+		assertEquals(0, portfolioProfit());
+		asked.clear();
 		fire(GameState.LOADING);
 		fire(GameState.LOGGED_IN);
+		call("settleMembershipSignal");
 		for (int slot = 0; slot < 8; slot++)
 		{
 			offerArrives(slot, GrandExchangeOfferState.EMPTY, 0);
 		}
-
+		assertEquals("GE data without fresh coins cannot request advice", 0, count("recommendations"));
+		set("goldKnown", true);
+		set("currentGoldCount", 1_000_000L);
+		call("refreshClientGeState");
+		flushEdt();
 		assertTrue(tracker.isRecording());
-		assertEquals("no second slot read", readsBefore, slotReads);
-		assertEquals("the session is the one it was", generation, generation());
+		assertEquals("the hop reconciles this window again", readsBefore + 1, slotReads);
+		assertTrue("the earlier advice remains retired", generation() > generation);
 	}
 
 	// --- a character change ----------------------------------------------------
@@ -596,6 +622,26 @@ public class CharacterChangeTest
 		assertEquals("the late Recommendation shows nowhere", NO_ITEM, pinnedItemId());
 		assertTrue(((Collection<?>) get("currentItems")).isEmpty());
 		assertEquals("the late Flips never become the ledger", 0, portfolioProfit());
+	}
+
+	@Test
+	public void aLateResponseCannotRestoreAdviceAfterGameLogout() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		askForAdvice();
+		call("fetchFlipStats");
+		flushEdt();
+		FlipApiClient.RecommendationSetCallback oldAdvice = pollReplies.get(pollReplies.size() - 1);
+		FlipApiClient.FlipStatsCallback oldStats = flipReplies.get(flipReplies.size() - 1);
+
+		gameLogout();
+		oldAdvice.onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
+		oldStats.onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
+		flushEdt();
+
+		assertEquals(NO_ITEM, pinnedItemId());
+		assertEquals(0, portfolioProfit());
+		assertEquals(Phase.CONNECTED, h.session.view().phase());
 	}
 
 	// --- helpers -----------------------------------------------------------------

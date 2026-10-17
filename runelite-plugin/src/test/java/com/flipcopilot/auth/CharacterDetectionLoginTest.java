@@ -17,6 +17,7 @@ import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.offers.OfferTracker;
+import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -143,7 +145,19 @@ public class CharacterDetectionLoginTest
 		};
 		tracker = new OfferTracker(client, null);
 		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("authenticated"));
-		tracker.setSlotReader((origin, userId, deviceId, listener) -> () -> { });
+		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
+			OfferObservation.SlotsResponse response = new OfferObservation.SlotsResponse();
+			response.slots = new ArrayList<>();
+			for (int slot = 0; slot < 8; slot++)
+			{
+				OfferObservation.SlotOccupancy occupancy = new OfferObservation.SlotOccupancy();
+				occupancy.slot = slot;
+				occupancy.offers = new ArrayList<>();
+				response.slots.add(occupancy);
+			}
+			listener.onSlots(response);
+			return () -> { };
+		});
 
 		panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
 		plugin = new FlipCopilotPlugin();
@@ -180,7 +194,10 @@ public class CharacterDetectionLoginTest
 	public void aStandardLoginReportsTheCharacterAndTheCardNamesAccountDeviceAndCharacter() throws Exception
 	{
 		connect();
+		assertEquals("Identifying Character", sidebarTitle());
 		logIn();
+		set("goldKnown", true);
+		set("currentGoldCount", 1_000_000L);
 		tick();
 		h.untilRequested(DETECT, 1);
 		awaitCard(() -> card().contains("Zezima"));
@@ -193,12 +210,13 @@ public class CharacterDetectionLoginTest
 		List<String> card = card();
 		assertTrue(card.toString(), card.containsAll(List.of("Op Alpha", SessionHarness.DEVICE_A.substring(0, 8),
 			"Character", "Zezima")));
+		assertEquals("Nothing worth a slot", sidebarTitle());
 
 		tick();
 		hop();
 		tick();
 		settleFor(Duration.ofMillis(200));
-		assertEquals("one report per login: later ticks and a world hop send nothing", 1,
+		assertEquals("the world hop resolves this window again", 2,
 			h.server.requests(DETECT).size());
 	}
 
@@ -241,7 +259,9 @@ public class CharacterDetectionLoginTest
 		tick();
 		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
 		settleFor(Duration.ofMillis(100));
-		assertEquals("the hop did not report transient F2P", 1, h.server.requests(DETECT).size());
+		h.untilRequested(DETECT, 2);
+		JsonObject afterHop = new JsonParser().parse(h.server.requests(DETECT).get(1).body).getAsJsonObject();
+		assertEquals("the hop did not report transient F2P", "member", afterHop.get("membership").getAsString());
 	}
 
 	@Test
@@ -326,7 +346,7 @@ public class CharacterDetectionLoginTest
 		tick();
 		settleFor(Duration.ofMillis(200));
 		assertEquals(0, h.server.requests(DETECT).size());
-		assertFalse(card().contains("Character"));
+		assertTrue(card().toString(), card().contains("Identifying"));
 	}
 
 	@Test
@@ -340,6 +360,7 @@ public class CharacterDetectionLoginTest
 			worldTypes.set(unsupported);
 			logIn();
 			tick();
+			assertTrue(card().toString(), card().contains("Unsupported mode"));
 			fire(GameState.LOGIN_SCREEN);
 		}
 		worldTypes.set(EnumSet.of(WorldType.MEMBERS));
@@ -348,7 +369,55 @@ public class CharacterDetectionLoginTest
 		tick();
 		settleFor(Duration.ofMillis(200));
 		assertEquals(0, h.server.requests(DETECT).size());
-		assertFalse(card().contains("Character"));
+		assertTrue(card().toString(), card().contains("Identifying"));
+	}
+
+	@Test
+	public void enteringUnsupportedModeRetiresOnlyThisWindowsGameContext() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		worldTypes.set(EnumSet.of(WorldType.DEADMAN, WorldType.MEMBERS));
+		tick();
+		assertEquals(Phase.CONNECTED, h.session.view().phase());
+		assertTrue(card().toString(), card().contains("Unsupported mode"));
+		assertEquals("Unsupported game mode", sidebarTitle());
+		assertFalse(tracker.isRecording());
+		assertEquals(1, h.server.requests(DETECT).size());
+
+		worldTypes.set(EnumSet.of(WorldType.MEMBERS));
+		tick();
+		h.untilRequested(DETECT, 2);
+		assertEquals("the ordinary Character is resolved again", HASH,
+			new JsonParser().parse(h.server.requests(DETECT).get(1).body)
+				.getAsJsonObject().get("account_hash").getAsLong());
+	}
+
+	@Test
+	public void aDetectionHeldByTheServerCannotRestoreTheLoggedOutCharacter() throws Exception
+	{
+		Reply slow = new Reply(200, fixture("character-detection-response.json"));
+		slow.hold = new CountDownLatch(1);
+		h.server.script(DETECT, slow);
+		try
+		{
+			connect();
+			logIn();
+			tick();
+			h.untilRequested(DETECT, 1);
+			fire(GameState.LOGIN_SCREEN);
+			assertEquals(Phase.CONNECTED, h.session.view().phase());
+			assertTrue(card().toString(), card().contains("Identifying"));
+		}
+		finally
+		{
+			slow.hold.countDown();
+		}
+		settleFor(Duration.ofMillis(100));
+		assertTrue(card().toString(), card().contains("Identifying"));
+		assertFalse(tracker.isRecording());
 	}
 
 	@Test
@@ -360,10 +429,31 @@ public class CharacterDetectionLoginTest
 		tick();
 		awaitCard(() -> card().contains("Not linked"));
 		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("Confirm this character on the website")));
+		assertEquals("Confirm Character", sidebarTitle());
 
 		fire(GameState.LOGIN_SCREEN);
-		awaitCard(() -> !card().contains("Character"));
+		awaitCard(() -> card().contains("Identifying"));
 		assertTrue("the Account and device stay", card().contains("Op Alpha"));
+	}
+
+	@Test
+	public void inactiveAndCooldownCharactersExplainWhyAdviceIsUnavailable() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Unnamed character"));
+		assertEquals("Character access inactive", sidebarTitle());
+		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("no free Character slot")));
+
+		fire(GameState.LOGIN_SCREEN);
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-cooldown.json")));
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Alt Operator"));
+		assertEquals("Character access inactive", sidebarTitle());
+		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("reassignment cooldown")));
 	}
 
 	@Test
@@ -419,6 +509,31 @@ public class CharacterDetectionLoginTest
 		assertEquals(connected.deviceId(), h.session.view().deviceId());
 	}
 
+	@Test
+	public void anotherAccountNeverSeesThePreviousAccountsCharacterOnItsCard() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Zezima"));
+		SessionView other = SessionViews.bound(Phase.CONNECTED, "Other",
+			PluginIdentity.AccountStatus.ACTIVE, SessionHarness.DEVICE_B, null);
+		Method onView = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
+		onView.setAccessible(true);
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				onView.invoke(plugin, other);
+			}
+			catch (ReflectiveOperationException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		assertTrue(card().toString(), card().contains("Other"));
+		assertFalse(card().toString(), card().contains("Zezima"));
+	}
+
 	// --- helpers --------------------------------------------------------------
 
 	private void connect() throws Exception
@@ -444,8 +559,8 @@ public class CharacterDetectionLoginTest
 	private void tick() throws Exception
 	{
 		call("settleMembershipSignal");
-		call("detectCharacterIfPending");
 		call("refreshClientGeState");
+		call("detectCharacterIfPending");
 		flushEdt();
 	}
 
@@ -704,6 +819,12 @@ public class CharacterDetectionLoginTest
 		Field field = FlipCopilotPlugin.class.getDeclaredField(name);
 		field.setAccessible(true);
 		field.set(plugin, value);
+	}
+
+	private String sidebarTitle() throws Exception
+	{
+		flushEdt();
+		return ((JLabel) getFrom(panel, "messageTitle")).getText();
 	}
 
 	private static Object getFrom(Object target, String name) throws Exception
