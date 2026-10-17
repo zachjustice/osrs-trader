@@ -60,6 +60,7 @@ type quoteRequest struct {
 // quoteResponse is the exact 200 body. Every field is always present;
 // nullable ones appear as null.
 type quoteResponse struct {
+	CharacterID        string           `json:"character_id,omitempty" binding:"required"`
 	UserID             auth.UserID      `json:"user_id" binding:"required"`
 	ScoreGeneratedAtMs int64            `json:"score_generated_at_ms" binding:"required"`
 	ItemID             int64            `json:"item_id" binding:"required"`
@@ -85,11 +86,12 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        item_id  path   int  true  "Item id (positive integer)"
 // @Param        horizon  query  int  true  "Trade-horizon tier in minutes (one of the configured trade_horizon_minutes); never defaulted"
 // @Param        gold     query  int  true  "Spendable gold, 0 through 9007199254740991"
@@ -99,12 +101,12 @@ type quoteResponse struct {
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
-// @Failure      404  {object}  errorBody  "unknown item id"
+// @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
 // @Failure      503  {object}  errorBody  "no usable Market Snapshot for the Horizon, or the item cannot be evaluated right now"
-// @Router       /api/quote/{item_id} [get]
+// @Router       /api/characters/{character_id}/quote/{item_id} [get]
 func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	j, pf, ok := s.ownedPortfolio(w, r, "could not quote the item")
@@ -217,7 +219,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 
 	response := quoteResponse{
-		UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
+		CharacterID: pf.CharacterID(), UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
 		ItemID: ev.Item.ID, Name: ev.Item.Name,
 		Rejected: personal.Rejected(), InstaBuy: ev.LatestHigh, InstaSell: ev.LatestLow,
 		LastBuyPrice: lastBuy, LastSellPrice: lastSell,

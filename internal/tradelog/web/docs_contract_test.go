@@ -87,12 +87,12 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if _, ok := properties["decision_id"]; !ok {
 		t.Fatal("DecisionRequestDoc is missing decision_id")
 	}
-	observationPath, ok := paths["/api/offer-observations"].(map[string]any)
+	observationPath, ok := paths["/api/characters/{character_id}/offer-observations"].(map[string]any)
 	if !ok {
-		t.Fatal("swagger paths are missing POST /api/offer-observations")
+		t.Fatal("swagger paths are missing POST /api/characters/{character_id}/offer-observations")
 	}
 	if _, ok := observationPath["post"]; !ok {
-		t.Fatal("/api/offer-observations is missing its POST operation")
+		t.Fatal("/api/characters/{character_id}/offer-observations is missing its POST operation")
 	}
 	definitions := checkedIn.(map[string]any)["definitions"].(map[string]any)
 	requestSchema, ok := definitions["web.OfferObservationBatchRequestDoc"].(map[string]any)
@@ -141,9 +141,9 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			t.Error("qty_filled must not be required: a departed Observation may omit it")
 		}
 	}
-	slotsPath, ok := paths["/api/slots"].(map[string]any)
+	slotsPath, ok := paths["/api/characters/{character_id}/slots"].(map[string]any)
 	if !ok || slotsPath["get"] == nil {
-		t.Fatal("swagger paths are missing GET /api/slots")
+		t.Fatal("swagger paths are missing GET /api/characters/{character_id}/slots")
 	}
 	slotsProperties := definitions["web.SlotsResponseDoc"].(map[string]any)["properties"].(map[string]any)["slots"].(map[string]any)
 	if slotsProperties["minItems"] != float64(8) || slotsProperties["maxItems"] != float64(8) {
@@ -323,17 +323,17 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.
-	offersPath, ok := paths["/api/offers"].(map[string]any)
+	offersPath, ok := paths["/api/characters/{character_id}/offers"].(map[string]any)
 	if !ok || offersPath["get"] == nil {
-		t.Fatal("swagger paths are missing GET /api/offers")
+		t.Fatal("swagger paths are missing GET /api/characters/{character_id}/offers")
 	}
-	lastBuyPath, ok := paths["/api/last-buy/{item_id}"].(map[string]any)
+	lastBuyPath, ok := paths["/api/characters/{character_id}/last-buy/{item_id}"].(map[string]any)
 	if !ok || lastBuyPath["get"] == nil {
-		t.Fatal("swagger paths are missing GET /api/last-buy/{item_id}")
+		t.Fatal("swagger paths are missing GET /api/characters/{character_id}/last-buy/{item_id}")
 	}
-	overridePath, ok := paths["/api/overrides/{uuid}"].(map[string]any)
+	overridePath, ok := paths["/api/characters/{character_id}/overrides/{uuid}"].(map[string]any)
 	if !ok || overridePath["put"] == nil {
-		t.Fatal("swagger paths are missing PUT /api/overrides/{uuid}")
+		t.Fatal("swagger paths are missing PUT /api/characters/{character_id}/overrides/{uuid}")
 	}
 	// SecureHandler can reject each operation before dispatch with a 400 for
 	// malformed forwarding/origin information or conflicting credentials.
@@ -342,9 +342,9 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		name string
 		doc  any
 	}{
-		{"GET /api/offers", offersPath["get"]},
-		{"GET /api/last-buy/{item_id}", lastBuyPath["get"]},
-		{"PUT /api/overrides/{uuid}", overridePath["put"]},
+		{"GET /api/characters/{character_id}/offers", offersPath["get"]},
+		{"GET /api/characters/{character_id}/last-buy/{item_id}", lastBuyPath["get"]},
+		{"PUT /api/characters/{character_id}/overrides/{uuid}", overridePath["put"]},
 	} {
 		doc, ok := operation.doc.(map[string]any)
 		if !ok {
@@ -360,7 +360,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	}
 	offerSchema, ok := definitions["web.OfferDoc"].(map[string]any)
 	if !ok {
-		t.Fatal("swagger definitions are missing the Offer type served by GET /api/offers")
+		t.Fatal("swagger definitions are missing the Offer type served by GET /api/characters/{character_id}/offers")
 	}
 	offerProperties := offerSchema["properties"].(map[string]any)
 	wantOfferProperties := []string{
@@ -391,7 +391,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		}
 	}
 	if !sawCSRFHeader {
-		t.Error("PUT /api/overrides/{uuid} does not document its X-CSRF-Token header parameter")
+		t.Error("PUT /api/characters/{character_id}/overrides/{uuid} does not document its X-CSRF-Token header parameter")
 	}
 
 	// The PKCE code exchange (issue #92): the form grammar, the exact closed
@@ -651,7 +651,8 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 
 	// undocumented collects cookie-authenticated JSON API patterns the spec
 	// does not describe at all. Page and Swagger-serving policies are excluded
-	// above by design, so the legitimate set is empty.
+	// above by design, so the legitimate set is only the unscoped aliases of
+	// Portfolio routes, which are documented under their Character.
 	var undocumented []string
 	for pattern, policy := range s.policies {
 		method, path, ok := strings.Cut(pattern, " ")
@@ -672,7 +673,7 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	}
 
 	slices.Sort(undocumented)
-	if want := []string{}; !slices.Equal(undocumented, want) {
+	if want := unscopedPortfolioAliases(s, undocumented); !slices.Equal(undocumented, want) {
 		t.Errorf("cookie-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
 	}
 }
@@ -709,9 +710,29 @@ func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
 	}
 
 	slices.Sort(undocumented)
-	if want := []string{}; !slices.Equal(undocumented, want) {
+	if want := unscopedPortfolioAliases(s, undocumented); !slices.Equal(undocumented, want) {
 		t.Errorf("Plugin-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, pluginBearerRegenerateHint)
 	}
+}
+
+// unscopedPortfolioAliases keeps the patterns of candidates that are the
+// unscoped spelling of a registered Character route with the same policy and
+// Plugin scope: the only routes the spec leaves out.
+func unscopedPortfolioAliases(s *Server, candidates []string) []string {
+	aliases := []string{}
+	for _, pattern := range candidates {
+		method, path, _ := strings.Cut(pattern, " ")
+		rest, ok := strings.CutPrefix(path, "/api/")
+		if !ok {
+			continue
+		}
+		scoped := method + " /api/characters/{character_id}/" + rest
+		policy, registered := s.policies[scoped]
+		if registered && policy == s.policies[pattern] && s.pluginScopes[scoped] == s.pluginScopes[pattern] {
+			aliases = append(aliases, pattern)
+		}
+	}
+	return aliases
 }
 
 // TestOfferDocMirrorsTheServedOfferShape closes the one gap the generated
@@ -737,7 +758,7 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 	}
 	served, documented := jsonTags(offerJSON{}), jsonTags(OfferDoc{})
 	if !slices.Equal(served, documented) {
-		t.Errorf("OfferDoc fields = %v, but GET /api/offers serializes %v;\n"+
+		t.Errorf("OfferDoc fields = %v, but GET /api/characters/{character_id}/offers serializes %v;\n"+
 			"the documentation type must mirror offerJSON exactly, then regenerate with go generate ./cmd/flip",
 			documented, served)
 	}
@@ -755,7 +776,7 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 }
 
 // TestRecommendationsDocMatchesTheServedContract pins issue #158's documented
-// request and response against what POST /api/recommendations accepts and
+// request and response against what POST /api/characters/{character_id}/recommendations accepts and
 // sends, plus issue #159's required Idempotency-Key, 409 and 429: the documented body members are exactly the ones the strict decoder
 // accepts (gold and slots required), and the documented response schemas
 // name exactly the served structs' fields, every one required.
@@ -788,13 +809,13 @@ func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
 		return names
 	}
 
-	operation, ok := spec["paths"].(map[string]any)["/api/recommendations"].(map[string]any)["post"].(map[string]any)
+	operation, ok := spec["paths"].(map[string]any)["/api/characters/{character_id}/recommendations"].(map[string]any)["post"].(map[string]any)
 	if !ok {
-		t.Fatal("swagger paths are missing POST /api/recommendations")
+		t.Fatal("swagger paths are missing POST /api/characters/{character_id}/recommendations")
 	}
 	for _, status := range []string{"200", "400", "401", "403", "409", "413", "422", "429", "500", "503"} {
 		if _, ok := operation["responses"].(map[string]any)[status]; !ok {
-			t.Errorf("POST /api/recommendations documents no %s response", status)
+			t.Errorf("POST /api/characters/{character_id}/recommendations documents no %s response", status)
 		}
 	}
 	// Issue #159: the Idempotency-Key header is documented and required.
@@ -806,7 +827,7 @@ func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
 		}
 	}
 	if !documentedKey {
-		t.Errorf("POST /api/recommendations does not document a required %s header", idempotencyKeyHeader)
+		t.Errorf("POST /api/characters/{character_id}/recommendations does not document a required %s header", idempotencyKeyHeader)
 	}
 
 	props, required := propertyNames("web.RecommendationRequestDoc")

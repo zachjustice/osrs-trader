@@ -62,6 +62,19 @@ type authClient struct {
 	s          *Server
 	cookies    map[string]*http.Cookie
 	remoteAddr string
+	// owner is the Account loginAs signed in, "" for a client that never
+	// signed in through it.
+	owner auth.UserID
+}
+
+// char is a Portfolio route under the seeded Character (seedCharacter) of the
+// Account this client signed in as.
+func (c *authClient) char(suffix string) string {
+	c.t.Helper()
+	if c.owner == "" {
+		c.t.Fatal("authClient.char: this client did not sign in through loginAs")
+	}
+	return charPath(c.owner, suffix)
 }
 
 // authClientSeq gives each authClient a distinct fake client address, so

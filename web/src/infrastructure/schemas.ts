@@ -41,6 +41,7 @@ export const preferencesSchema = z.object({
 export type Preferences = z.infer<typeof preferencesSchema>
 export const historyRanges = ['24h', '7d', '30d', 'all', 'custom'] as const
 export const historySchema = z.object({
+  character_id: z.string().min(1),
   start_ms: z.number().int().safe().nullable(),
   end_ms: z.number().int().safe(),
   timezone: z.string().min(1),

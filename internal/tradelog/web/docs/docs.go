@@ -1282,6 +1282,1256 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/characters/{character_id}/decisions": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action (\"accept\" or \"skip\"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {\"recorded\":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {\"recorded\":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "decisions"
+                ],
+                "summary": "Record a Decision against a returned Suggestion",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
+                        "name": "X-CSRF-Token",
+                        "in": "header"
+                    },
+                    {
+                        "description": "Decision",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.DecisionRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.decisionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character, or no Suggestion with that recommendation_id and item_id for this Account",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "the decision_id already recorded a different payload for this Account (code decision_id_reused); nothing is written",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "more than 60 requests per minute for this Account; Retry-After gives the whole seconds to wait",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/flips": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "flips"
+                ],
+                "summary": "List the caller's realized Flips",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exact item name",
+                        "name": "item",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.SummaryResultDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/history": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "flips"
+                ],
+                "summary": "Read one owned History snapshot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "24h",
+                            "7d",
+                            "30d",
+                            "all",
+                            "custom"
+                        ],
+                        "type": "string",
+                        "description": "Date range, default 7d",
+                        "name": "range",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Inclusive first local date (YYYY-MM-DD), only and required with range=custom",
+                        "name": "start_date",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Inclusive last local date (YYYY-MM-DD), only and required with range=custom",
+                        "name": "end_date",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Exact Grand Exchange item ID",
+                        "name": "item_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Case-insensitive partial item name, 1-100 characters after trimming",
+                        "name": "query",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "completed_at",
+                            "item_name",
+                            "matched_qty",
+                            "profit"
+                        ],
+                        "type": "string",
+                        "description": "Sort column; requires direction",
+                        "name": "sort",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "asc",
+                            "desc"
+                        ],
+                        "type": "string",
+                        "description": "Sort direction; requires sort",
+                        "name": "direction",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor, sent with the same selection, sort, and direction",
+                        "name": "cursor",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.HistoryResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/last-buy/{item_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Get the caller's last recorded buy price for an item",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Item id (positive integer)",
+                        "name": "item_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.LastBuyDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/offer-observations": {
+            "post": {
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offers.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Durably acknowledge an Offer Observation batch",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Observation batch",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.OfferObservationBatchRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.OfferObservationBatchResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/offers": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. No query parameters or body. Returns the Character's ge_offers rows as offers, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; ` + "`" + `spent` + "`" + ` is the stored observation, including zero and null.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "List the caller's GE offers",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.OffersResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Merge normalized Parent Offers",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Normalized Parent Offers",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.OfferUploadRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.PushOffersResultDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/overrides/{uuid}": {
+            "put": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser, requires X-CSRF-Token. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Nonempty Offer UUID path, no query parameters, body exactly {\"override\": \"not_flip\" | \"force_flip\" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Set or clear a flip-classification override on the caller's offer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Offer uuid",
+                        "name": "uuid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "override: \\",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.SetOverrideRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.SetOverrideResultDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character, or missing or foreign-owned offer (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/quote/{item_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "quote"
+                ],
+                "summary": "Quote one item for the caller",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Item id (positive integer)",
+                        "name": "item_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Trade-horizon tier in minutes (one of the configured trade_horizon_minutes); never defaulted",
+                        "name": "horizon",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Spendable gold, 0 through 9007199254740991",
+                        "name": "gold",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Free Slots, 0 through 8",
+                        "name": "slots",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "URL-encoded complete active Offer JSON array; [] for none",
+                        "name": "active_offers",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.quoteResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character, or unknown item id",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "no usable Market Snapshot for the Horizon, or the item cannot be evaluated right now",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/recommendations": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommendations"
+                ],
+                "summary": "Create personal Recommendations",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
+                        "name": "X-CSRF-Token",
+                        "in": "header"
+                    },
+                    {
+                        "description": "live inputs",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.RecommendationRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.recommendationResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/slots": {
+            "get": {
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope trades:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. No query parameters or body. Returns exactly eight entries ordered by slot 0 through 7, each listing the authenticated Account's Offers that occupy it as normalized Parents: those with that slot that have not departed and are not duplicates, oldest-established first. A terminal Offer that has not departed still occupies its slot. An empty ` + "`" + `offers` + "`" + ` list is an empty slot; more than one entry means departure evidence is missing, which the reading device can report with a ` + "`" + `departed` + "`" + ` Observation on POST /api/offer-observations.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Read Slot occupancy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.SlotsResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/timeseries": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "flips"
+                ],
+                "summary": "Get the caller's daily flip profit and non-flip cashflow",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "IANA time zone name the days are read in, e.g. America/New_York (not an offset, not Local)",
+                        "name": "tz",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.TimeseriesDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/top-items": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "flips"
+                ],
+                "summary": "Rank the caller's items by realized flip results",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque id of one of the caller's Characters",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.TopItemsDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown or foreign Character (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/client-errors": {
             "post": {
                 "description": "Public relay from the web client to hosted error reporting. The body is closed: kind is render, uncaught or unhandled-rejection; route is a registered page path or \"unmatched\"; type is one of a fixed set of error names; frames are at most 30 positions in the application's own /assets/*.js bundles, innermost first. No message, URL, query, user, header, storage or console value is accepted, and any unlisted member is refused. The server adds its release and environment and forwards asynchronously; the answer never depends on the provider. A deployment without reporting validates and discards. Requests carrying a cookie or Authorization header, a query string, or a non-JSON body are refused. Budgeted per client address.",
@@ -1333,108 +2583,6 @@ const docTemplate = `{
                     },
                     "429": {
                         "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/decisions": {
-            "post": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action (\"accept\" or \"skip\"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {\"recorded\":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {\"recorded\":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "decisions"
-                ],
-                "summary": "Record a Decision against a returned Suggestion",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
-                        "name": "X-CSRF-Token",
-                        "in": "header"
-                    },
-                    {
-                        "description": "Decision",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.DecisionRequestDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.decisionResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "404": {
-                        "description": "no Suggestion with that recommendation_id and item_id for this Account",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "409": {
-                        "description": "the decision_id already recorded a different payload for this Account (code decision_id_reused); nothing is written",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "more than 60 requests per minute for this Account; Retry-After gives the whole seconds to wait",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1555,273 +2703,6 @@ const docTemplate = `{
                     },
                     "429": {
                         "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/flips": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "flips"
-                ],
-                "summary": "List the caller's realized Flips",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Exact item name",
-                        "name": "item",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "start_ms",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "end_ms",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.SummaryResultDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/history": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "flips"
-                ],
-                "summary": "Read one owned History snapshot",
-                "parameters": [
-                    {
-                        "enum": [
-                            "24h",
-                            "7d",
-                            "30d",
-                            "all",
-                            "custom"
-                        ],
-                        "type": "string",
-                        "description": "Date range, default 7d",
-                        "name": "range",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Inclusive first local date (YYYY-MM-DD), only and required with range=custom",
-                        "name": "start_date",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Inclusive last local date (YYYY-MM-DD), only and required with range=custom",
-                        "name": "end_date",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Exact Grand Exchange item ID",
-                        "name": "item_id",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Case-insensitive partial item name, 1-100 characters after trimming",
-                        "name": "query",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "completed_at",
-                            "item_name",
-                            "matched_qty",
-                            "profit"
-                        ],
-                        "type": "string",
-                        "description": "Sort column; requires direction",
-                        "name": "sort",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "asc",
-                            "desc"
-                        ],
-                        "type": "string",
-                        "description": "Sort direction; requires sort",
-                        "name": "direction",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Opaque cursor from next_cursor, sent with the same selection, sort, and direction",
-                        "name": "cursor",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.HistoryResponseDoc"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/last-buy/{item_id}": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Get the caller's last recorded buy price for an item",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Item id (positive integer)",
-                        "name": "item_id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.LastBuyDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -2206,313 +3087,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/offer-observations": {
-            "post": {
-                "security": [
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Plugin bearer, scope offers:write. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offers.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Durably acknowledge an Offer Observation batch",
-                "parameters": [
-                    {
-                        "description": "Observation batch",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.OfferObservationBatchRequestDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.OfferObservationBatchResponseDoc"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/offers": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser. No query parameters or body. Returns only the authenticated Account's own ge_offers rows, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; ` + "`" + `spent` + "`" + ` is the stored observation, including zero and null.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "List the caller's GE offers",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/web.OfferDoc"
-                            }
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            },
-            "post": {
-                "security": [
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Plugin bearer, scope offers:write. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Merge normalized Parent Offers",
-                "parameters": [
-                    {
-                        "description": "Normalized Parent Offers",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.OfferUploadRequestDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.PushOffersResultDoc"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/overrides/{uuid}": {
-            "put": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser, requires X-CSRF-Token. Nonempty Offer UUID path, no query parameters, body exactly {\"override\": \"not_flip\" | \"force_flip\" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Set or clear a flip-classification override on the caller's offer",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Offer uuid",
-                        "name": "uuid",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "token issued by GET /api/auth/csrf",
-                        "name": "X-CSRF-Token",
-                        "in": "header",
-                        "required": true
-                    },
-                    {
-                        "description": "override: \\",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.SetOverrideRequestDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.SetOverrideResultDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "404": {
-                        "description": "missing or foreign-owned offer (indistinguishable)",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
         "/api/preferences": {
             "get": {
                 "security": [
@@ -2663,228 +3237,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/quote/{item_id}": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "quote"
-                ],
-                "summary": "Quote one item for the caller",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Item id (positive integer)",
-                        "name": "item_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Trade-horizon tier in minutes (one of the configured trade_horizon_minutes); never defaulted",
-                        "name": "horizon",
-                        "in": "query",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Spendable gold, 0 through 9007199254740991",
-                        "name": "gold",
-                        "in": "query",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Free Slots, 0 through 8",
-                        "name": "slots",
-                        "in": "query",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "URL-encoded complete active Offer JSON array; [] for none",
-                        "name": "active_offers",
-                        "in": "query",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.quoteResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "404": {
-                        "description": "unknown item id",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "no usable Market Snapshot for the Horizon, or the item cannot be evaluated right now",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/recommendations": {
-            "post": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "recommendations"
-                ],
-                "summary": "Create personal Recommendations",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422",
-                        "name": "Idempotency-Key",
-                        "in": "header",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
-                        "name": "X-CSRF-Token",
-                        "in": "header"
-                    },
-                    {
-                        "description": "live inputs",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.RecommendationRequestDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.recommendationResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
         "/api/sessions": {
             "get": {
                 "security": [
@@ -3011,55 +3363,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/slots": {
-            "get": {
-                "security": [
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Plugin bearer, scope trades:read. No query parameters or body. Returns exactly eight entries ordered by slot 0 through 7, each listing the authenticated Account's Offers that occupy it as normalized Parents: those with that slot that have not departed and are not duplicates, oldest-established first. A terminal Offer that has not departed still occupies its slot. An empty ` + "`" + `offers` + "`" + ` list is an empty slot; more than one entry means departure evidence is missing, which the reading device can report with a ` + "`" + `departed` + "`" + ` Observation on POST /api/offer-observations.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Read Slot occupancy",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.SlotsResponseDoc"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
         "/api/tax-config": {
             "get": {
                 "produces": [
@@ -3074,157 +3377,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.TaxConfigDoc"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/timeseries": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "flips"
-                ],
-                "summary": "Get the caller's daily flip profit and non-flip cashflow",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "start_ms",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "end_ms",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "IANA time zone name the days are read in, e.g. America/New_York (not an offset, not Local)",
-                        "name": "tz",
-                        "in": "query",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.TimeseriesDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/top-items": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "flips"
-                ],
-                "summary": "Rank the caller's items by realized flip results",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "start_ms",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
-                        "name": "end_ms",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.TopItemsDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -3529,6 +3681,7 @@ const docTemplate = `{
             "required": [
                 "bucket_interval",
                 "buckets",
+                "character_id",
                 "completeness",
                 "direction",
                 "end_ms",
@@ -3559,6 +3712,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/web.HistoryBucketDoc"
                     }
+                },
+                "character_id": {
+                    "type": "string"
                 },
                 "completeness": {
                     "$ref": "#/definitions/web.historyCompleteness"
@@ -3664,10 +3820,14 @@ const docTemplate = `{
         "web.LastBuyDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "item_id",
                 "last_buy_price"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "item_id": {
                     "type": "integer"
                 },
@@ -3859,6 +4019,7 @@ const docTemplate = `{
             "required": [
                 "acknowledged_event_ids",
                 "batch_id",
+                "character_id",
                 "rejected_events",
                 "unresolved_events"
             ],
@@ -3870,6 +4031,9 @@ const docTemplate = `{
                     }
                 },
                 "batch_id": {
+                    "type": "string"
+                },
+                "character_id": {
                     "type": "string"
                 },
                 "rejected_events": {
@@ -3959,6 +4123,24 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/web.ParentDoc"
+                    }
+                }
+            }
+        },
+        "web.OffersResponseDoc": {
+            "type": "object",
+            "required": [
+                "character_id",
+                "offers"
+            ],
+            "properties": {
+                "character_id": {
+                    "type": "string"
+                },
+                "offers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.OfferDoc"
                     }
                 }
             }
@@ -4161,9 +4343,15 @@ const docTemplate = `{
         },
         "web.PushOffersResultDoc": {
             "type": "object",
+            "required": [
+                "character_id"
+            ],
             "properties": {
                 "accepted": {
                     "type": "integer"
+                },
+                "character_id": {
+                    "type": "string"
                 },
                 "unresolved": {
                     "type": "integer"
@@ -4308,10 +4496,14 @@ const docTemplate = `{
         "web.SetOverrideResultDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "override",
                 "uuid"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "override": {
                     "type": "string",
                     "enum": [
@@ -4348,9 +4540,13 @@ const docTemplate = `{
         "web.SlotsResponseDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "slots"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "slots": {
                     "type": "array",
                     "maxItems": 8,
@@ -4364,10 +4560,14 @@ const docTemplate = `{
         "web.SummaryResultDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "items",
                 "totals"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -4402,11 +4602,15 @@ const docTemplate = `{
         "web.TimeseriesDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "days",
                 "unrecognized_income",
                 "unrecognized_spend"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "days": {
                     "type": "array",
                     "items": {
@@ -4469,9 +4673,13 @@ const docTemplate = `{
         "web.TopItemsDoc": {
             "type": "object",
             "required": [
+                "character_id",
                 "items"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -4857,9 +5065,13 @@ const docTemplate = `{
         "web.decisionResponse": {
             "type": "object",
             "required": [
+                "character_id",
                 "recorded"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "recorded": {
                     "type": "boolean"
                 }
@@ -4990,6 +5202,7 @@ const docTemplate = `{
             "required": [
                 "buy",
                 "capacity_reasons",
+                "character_id",
                 "e_profit",
                 "full_qty",
                 "insta_buy",
@@ -5021,6 +5234,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/web.capacityReason"
                     }
+                },
+                "character_id": {
+                    "type": "string"
                 },
                 "e_profit": {
                     "type": "number",
@@ -5165,6 +5381,7 @@ const docTemplate = `{
         "web.recommendationResponse": {
             "type": "object",
             "required": [
+                "character_id",
                 "horizon_minutes",
                 "items",
                 "open_offers",
@@ -5177,6 +5394,9 @@ const docTemplate = `{
                 "user_id"
             ],
             "properties": {
+                "character_id": {
+                    "type": "string"
+                },
                 "horizon_minutes": {
                     "type": "integer"
                 },

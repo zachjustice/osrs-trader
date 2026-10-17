@@ -38,6 +38,9 @@ func seedPreferencesWorkdir(t *testing.T) *harness.Workdir {
 	seedLoginFixture(t, w, prefsUserA, prefsEmailA, "active", true)
 	seedLoginFixture(t, w, prefsUserB, prefsEmailB, "active", true)
 	seedLoginFixture(t, w, prefsUserP, prefsEmailP, "pending", false)
+	for _, owner := range []string{prefsUserA, prefsUserB, prefsUserP} {
+		w.SeedCharacter(t, owner)
+	}
 	w.SeedPreferences(t, []harness.Preferences{
 		{
 			UserID: prefsUserA, Version: 4, DefaultHorizonMinutes: 240, Members: true,

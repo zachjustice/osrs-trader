@@ -5,6 +5,7 @@ import type { HistorySnapshot } from '../../infrastructure/session'
 import { ProfitChart } from './ProfitChart'
 
 const snapshot = {
+  character_id: 'character-main',
   start_ms: 1_704_067_200_000,
   end_ms: 1_704_412_800_000,
   timezone: 'UTC',

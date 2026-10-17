@@ -39,19 +39,19 @@ type personalOperation struct {
 
 var personalOperations = []personalOperation{
 	{
-		method: "post", path: "/api/recommendations", scope: journal.PluginScopeRecommendationsRead,
+		method: "post", path: "/api/characters/{character_id}/recommendations", scope: journal.PluginScopeRecommendationsRead,
 		csrf: true, idempotencyKey: true, success: "web.recommendationResponse",
-		statuses:  []string{"200", "400", "401", "403", "409", "413", "422", "429", "500", "503"},
+		statuses:  []string{"200", "400", "401", "403", "404", "409", "413", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
 	{
-		method: "get", path: "/api/quote/{item_id}", scope: journal.PluginScopeRecommendationsRead,
+		method: "get", path: "/api/characters/{character_id}/quote/{item_id}", scope: journal.PluginScopeRecommendationsRead,
 		success:   "web.quoteResponse",
 		statuses:  []string{"200", "400", "401", "403", "404", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
 	{
-		method: "post", path: "/api/decisions", scope: journal.PluginScopeDecisionsWrite,
+		method: "post", path: "/api/characters/{character_id}/decisions", scope: journal.PluginScopeDecisionsWrite,
 		csrf: true, success: "web.decisionResponse",
 		statuses:  []string{"200", "400", "401", "403", "404", "409", "413", "422", "429", "500"},
 		scopeNote: "insufficient_scope",
@@ -143,7 +143,7 @@ func TestPersonalOperationsDocumentCredentialAlternativesAndScopes(t *testing.T)
 		case want.idempotencyKey && (!hasKey || key["required"] != true || key["type"] != "string"):
 			t.Errorf("%s must document a required string Idempotency-Key header, got %v", pattern, key)
 		case !want.idempotencyKey && hasKey:
-			t.Errorf("%s documents an Idempotency-Key header; only POST /api/recommendations is keyed by header", pattern)
+			t.Errorf("%s documents an Idempotency-Key header; only POST /api/characters/{character_id}/recommendations is keyed by header", pattern)
 		}
 	}
 }
@@ -179,22 +179,23 @@ func TestPersonalRequestsAreDocumentedAsStrict(t *testing.T) {
 	definitions := spec["definitions"].(map[string]any)
 
 	// The Quote's request is its query: horizon, gold and slots, each
-	// required, plus the path's item id, and nothing else.
-	quote := specOperation(t, spec, "get", "/api/quote/{item_id}")
+	// required, plus the path's Character and item id, and nothing else.
+	quote := specOperation(t, spec, "get", "/api/characters/{character_id}/quote/{item_id}")
 	got := specParameters(quote)
 	var names []string
 	for name, param := range got {
 		names = append(names, name)
-		if name != "query:active_offers" && param["type"] != "integer" || param["required"] != true {
+		stringValued := name == "query:active_offers" || name == "path:character_id"
+		if !stringValued && param["type"] != "integer" || param["required"] != true {
 			t.Errorf("Quote parameter %s = %v, want a required integer", name, param)
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"path:item_id", "query:active_offers", "query:gold", "query:horizon", "query:slots"}; !slices.Equal(names, want) {
+	if want := []string{"path:character_id", "path:item_id", "query:active_offers", "query:gold", "query:horizon", "query:slots"}; !slices.Equal(names, want) {
 		t.Errorf("Quote parameters = %v, want exactly %v (no defaults, no optional member)", names, want)
 	}
 	if _, hasBody := quote["consumes"]; hasBody {
-		t.Error("GET /api/quote/{item_id} documents a request body")
+		t.Error("GET /api/characters/{character_id}/quote/{item_id} documents a request body")
 	}
 
 	// The Decision's body is exactly eight required members; the decision
@@ -276,9 +277,9 @@ func TestPersonalResponseSchemasAreExact(t *testing.T) {
 func TestSwaggerHasNoRetiredRecommendationContract(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 
-	methods := spec["paths"].(map[string]any)["/api/recommendations"].(map[string]any)
+	methods := spec["paths"].(map[string]any)["/api/characters/{character_id}/recommendations"].(map[string]any)
 	if len(methods) != 1 || methods["post"] == nil {
-		t.Errorf("/api/recommendations documents %v, want only post", keys(methods))
+		t.Errorf("/api/characters/{character_id}/recommendations documents %v, want only post", keys(methods))
 	}
 
 	retired := map[string]bool{
@@ -318,11 +319,13 @@ func TestSwaggerHasNoRetiredRecommendationContract(t *testing.T) {
 		}
 	}
 
-	// The registry agrees: no GET /api/recommendations is registered for the
+	// The registry agrees: no GET recommendation route is registered for the
 	// authenticated server.
 	s := newTestServer(t, nil, nil)
-	if _, registered := s.policies["GET /api/recommendations"]; registered {
-		t.Error("GET /api/recommendations is registered on the authenticated surface")
+	for _, pattern := range []string{"GET /api/characters/{character_id}/recommendations", "GET /api/recommendations"} {
+		if _, registered := s.policies[pattern]; registered {
+			t.Errorf("%s is registered on the authenticated surface", pattern)
+		}
 	}
 }
 

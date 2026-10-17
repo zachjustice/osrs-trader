@@ -115,19 +115,49 @@ func (u *UserJournal) UserID() auth.UserID { return u.userID }
 // Offers and Offer Observations, Holdings, Recommendations and Suggestions,
 // Decisions, overrides, notified fills and history evidence.
 //
-// It is obtainable only from an owned Account repository (UserJournal.Portfolio)
-// and no method takes an owner or Portfolio identifier, so the way a
-// Portfolio is derived from its Account is decided in that one constructor
-// rather than at every consumer.
+// It is obtainable only from an owned Account repository (UserJournal.Portfolio
+// and UserJournal.CharacterPortfolio) and no method takes an owner or
+// Portfolio identifier, so the way a Portfolio is derived from its Account is
+// decided in those constructors rather than at every consumer.
 type Portfolio struct {
 	j      *Journal
 	userID auth.UserID
+	// characterID is the owned Character this Portfolio was resolved for, ""
+	// when it was obtained for the Account as a whole.
+	characterID string
 }
+
+// ErrCharacterNotFound is CharacterPortfolio's refusal for a Character this
+// Account does not own. An unknown id and another Account's Character are the
+// same error, so a caller cannot tell them apart.
+var ErrCharacterNotFound = errors.New("journal: no such character in this account")
 
 // Portfolio returns the Portfolio repository this Account owns.
 func (u *UserJournal) Portfolio() *Portfolio {
 	return &Portfolio{j: u.j, userID: u.userID}
 }
+
+// CharacterPortfolio resolves one Character this Account owns and returns its
+// Portfolio, or ErrCharacterNotFound. The records are still stored for the
+// Account: an Account has at most one Character while only its first
+// detection links one, so that Character's Portfolio is the Account's.
+func (u *UserJournal) CharacterPortfolio(ctx context.Context, characterID string) (*Portfolio, error) {
+	var found string
+	err := u.j.db.QueryRowContext(ctx,
+		`SELECT character_id FROM characters WHERE user_id = ? AND character_id = ?`,
+		string(u.userID), characterID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCharacterNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: resolve character: %w", err)
+	}
+	return &Portfolio{j: u.j, userID: u.userID, characterID: found}, nil
+}
+
+// CharacterID is the Character this Portfolio was resolved for, "" when it
+// was obtained for the Account as a whole.
+func (u *Portfolio) CharacterID() string { return u.characterID }
 
 // -- shared plumbing --------------------------------------------------------
 

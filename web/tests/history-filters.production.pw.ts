@@ -2,7 +2,12 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { z } from 'zod'
-import { completedOffer, pluginUploads, registerVerified } from './qa'
+import {
+  completedOffer,
+  pluginUploads,
+  primaryCharacterPath,
+  registerVerified,
+} from './qa'
 import { chartPoint } from './chart-point'
 
 // The browser runs in Honolulu while the Account saves Kolkata, so every
@@ -70,6 +75,7 @@ test('History filters dates in the Account calendar and searches only owned item
   const law = { id: 563, name: 'Law rune' }
   const cannonball = { id: 2, name: 'Cannonball' }
   const upload = await pluginUploads(page, request)
+  const historyPath = await primaryCharacterPath(page, '/history')
   await upload([
     completedOffer('fire-buy', fire, true, 100, 3, now - 40 * day),
     completedOffer('fire-recent', fire, false, 150, 1, now - 3_600_000),
@@ -91,7 +97,7 @@ test('History filters dates in the Account calendar and searches only owned item
   })
   const today = kolkataDate(now)
   const seven = history.parse(
-    await (await page.request.get('/api/history')).json(),
+    await (await page.request.get(historyPath)).json(),
   )
   expect(seven).toMatchObject({
     timezone: zone,
@@ -213,7 +219,7 @@ test('History filters dates in the Account calendar and searches only owned item
   const custom = history.parse(
     await (
       await page.request.get(
-        `/api/history?range=custom&start_date=${olderDate}&end_date=${olderDate}`,
+        `${historyPath}?range=custom&start_date=${olderDate}&end_date=${olderDate}`,
       )
     ).json(),
   )
@@ -252,7 +258,7 @@ test('History filters dates in the Account calendar and searches only owned item
   // A late answer for an earlier selection never stands in for the current
   // one, and a failed new selection shows no earlier totals.
   const slow = (url: URL) =>
-    url.pathname === '/api/history' && url.searchParams.get('range') === '30d'
+    url.pathname === historyPath && url.searchParams.get('range') === '30d'
   await page.route(slow, async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 1_500))
     await route.continue()
@@ -268,7 +274,7 @@ test('History filters dates in the Account calendar and searches only owned item
   await expectProfit(page, '+202')
   let failing = true
   const ball = (url: URL) =>
-    url.pathname === '/api/history' && url.searchParams.get('query') === 'ball'
+    url.pathname === historyPath && url.searchParams.get('query') === 'ball'
   await page.route(ball, async (route) => {
     if (failing)
       await route.fulfill({

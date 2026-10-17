@@ -416,9 +416,22 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/offer-observations":          PolicyPlugin,
 		"GET /api/slots":                        PolicyPlugin,
 		"POST /api/character-detections":        PolicyPluginSession,
-		"GET /swagger/doc.json":                 PolicyAdmin,
-		"GET /swagger/index.html":               PolicyAdminPage,
-		"GET /swagger/":                         PolicyAdminPage,
+		"GET /api/characters/{character_id}/last-buy/{item_id}":  PolicyBrowserOrPluginScope,
+		"GET /api/characters/{character_id}/offers":              PolicyVerifiedBrowser,
+		"PUT /api/characters/{character_id}/overrides/{uuid}":    PolicyVerifiedBrowser,
+		"GET /api/characters/{character_id}/flips":               PolicyBrowserOrPluginScope,
+		"GET /api/characters/{character_id}/history":             PolicyVerifiedBrowser,
+		"GET /api/characters/{character_id}/timeseries":          PolicyVerifiedBrowser,
+		"GET /api/characters/{character_id}/top-items":           PolicyVerifiedBrowser,
+		"GET /api/characters/{character_id}/quote/{item_id}":     PolicyBrowserOrPluginScope,
+		"POST /api/characters/{character_id}/decisions":          PolicyBrowserOrPluginScope,
+		"POST /api/characters/{character_id}/recommendations":    PolicyBrowserOrPluginScope,
+		"POST /api/characters/{character_id}/offers":             PolicyPlugin,
+		"POST /api/characters/{character_id}/offer-observations": PolicyPlugin,
+		"GET /api/characters/{character_id}/slots":               PolicyPlugin,
+		"GET /swagger/doc.json":                                  PolicyAdmin,
+		"GET /swagger/index.html":                                PolicyAdminPage,
+		"GET /swagger/":                                          PolicyAdminPage,
 	}
 	if len(s.policies) != len(want) {
 		t.Errorf("registered %d routes, want %d: %v", len(s.policies), len(want), s.policies)
@@ -431,6 +444,22 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		}
 		if got != wantPolicy {
 			t.Errorf("route %q policy = %v, want %v", pattern, got, wantPolicy)
+		}
+	}
+	// A Character route needs exactly the Plugin scope its unscoped route
+	// does: reaching a Character is never a capability.
+	for pattern, scope := range map[string]string{
+		"GET /api/characters/{character_id}/last-buy/{item_id}":  journal.PluginScopeTradesRead,
+		"GET /api/characters/{character_id}/flips":               journal.PluginScopeTradesRead,
+		"GET /api/characters/{character_id}/slots":               journal.PluginScopeTradesRead,
+		"GET /api/characters/{character_id}/quote/{item_id}":     journal.PluginScopeRecommendationsRead,
+		"POST /api/characters/{character_id}/recommendations":    journal.PluginScopeRecommendationsRead,
+		"POST /api/characters/{character_id}/decisions":          journal.PluginScopeDecisionsWrite,
+		"POST /api/characters/{character_id}/offers":             journal.PluginScopeOffersWrite,
+		"POST /api/characters/{character_id}/offer-observations": journal.PluginScopeOffersWrite,
+	} {
+		if got := s.pluginScopes[pattern]; got != scope {
+			t.Errorf("route %q Plugin scope = %q, want %q", pattern, got, scope)
 		}
 	}
 	// Explicitly gone, not merely reclassified: AC7 requires these removed
@@ -483,7 +512,7 @@ func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t 
 	})
 
 	t.Run("plugin route has two bearer values", func(t *testing.T) {
-		req := pluginRequest(http.MethodPost, "/api/offers", []byte(`[]`), token)
+		req := pluginRequest(http.MethodPost, bearerChar(token, "/offers"), []byte(`[]`), token)
 		req.Header.Add("Authorization", "Bearer invalid-second-value")
 
 		rr := httptest.NewRecorder()
@@ -507,32 +536,42 @@ func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t 
 // Both must look identical from outside, which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/api/offers"},
-		{http.MethodGet, "/api/flips"},
-		{http.MethodGet, "/api/timeseries"},
-		{http.MethodGet, "/api/top-items"},
-		{http.MethodGet, "/api/last-buy/1"},
+	routes := []struct{ method, path string }{
 		{http.MethodGet, "/api/auth/authorize/preview?request_id=11111111-1111-4111-8111-111111111111"},
 		{http.MethodPost, "/api/auth/authorize/approve"},
 		{http.MethodPost, "/api/auth/authorize/deny"},
-		{http.MethodPut, "/api/overrides/some-uuid"},
-		{http.MethodGet, "/api/quote/561"},
-		{http.MethodPost, "/api/offers"},
-		{http.MethodPost, "/api/offer-observations"},
-		{http.MethodGet, "/api/slots"},
 		{http.MethodPost, "/api/character-detections"},
 		{http.MethodGet, "/api/preferences"},
 		{http.MethodPut, "/api/preferences"},
-		{http.MethodPost, "/api/decisions"},
-		{http.MethodPost, "/api/recommendations"},
 		{http.MethodGet, "/api/me"},
 		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/some-id"},
 		{http.MethodPost, "/api/me/sign-out-everywhere"},
 		{http.MethodGet, "/swagger/doc.json"},
+	}
+	// Every Portfolio route, under a Character that exists and unscoped: the
+	// credential is checked before the Character is ever resolved.
+	for _, route := range []struct{ method, suffix string }{
+		{http.MethodGet, "/offers"},
+		{http.MethodGet, "/flips"},
+		{http.MethodGet, "/timeseries"},
+		{http.MethodGet, "/top-items"},
+		{http.MethodGet, "/history"},
+		{http.MethodGet, "/last-buy/1"},
+		{http.MethodPut, "/overrides/some-uuid"},
+		{http.MethodGet, "/quote/561"},
+		{http.MethodPost, "/offers"},
+		{http.MethodPost, "/offer-observations"},
+		{http.MethodGet, "/slots"},
+		{http.MethodPost, "/decisions"},
+		{http.MethodPost, "/recommendations"},
 	} {
+		routes = append(routes,
+			struct{ method, path string }{route.method, charPath(testOwnerID, route.suffix)},
+			struct{ method, path string }{route.method, "/api" + route.suffix})
+	}
+	for _, tc := range routes {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			s.SecureHandler().ServeHTTP(rr, secureRequest(tc.method, tc.path))
@@ -590,9 +629,9 @@ func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/offers"))
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, charPath(testOwnerID, "/offers")))
 	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("GET /api/offers (denied) Cache-Control = %q, want %q", got, "no-store")
+		t.Errorf("GET offers (denied) Cache-Control = %q, want %q", got, "no-store")
 	}
 
 	rr = httptest.NewRecorder()

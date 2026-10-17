@@ -55,6 +55,7 @@ type DevicesResponseDoc struct {
 // LastBuyDoc documents GET /api/last-buy/{item_id}'s exact response: the
 // echoed item id and a nullable price, and nothing else.
 type LastBuyDoc struct {
+	CharacterID  string `json:"character_id" binding:"required"`
 	ItemID       int64  `json:"item_id" binding:"required"`
 	LastBuyPrice *int64 `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
 }
@@ -83,10 +84,18 @@ type OfferDoc struct {
 	Override      *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
+// OffersResponseDoc documents GET /api/characters/{character_id}/offers's
+// exact response: the Character and its ledger rows, [] when there are none.
+type OffersResponseDoc struct {
+	CharacterID string     `json:"character_id" binding:"required"`
+	Offers      []OfferDoc `json:"offers" binding:"required"`
+}
+
 // PushOffersResultDoc documents POST /api/offers's response.
 type PushOffersResultDoc struct {
-	Accepted   int `json:"accepted"`
-	Unresolved int `json:"unresolved"`
+	CharacterID string `json:"character_id" binding:"required"`
+	Accepted    int    `json:"accepted"`
+	Unresolved  int    `json:"unresolved"`
 }
 
 // ParentDoc documents one normalized Parent Offer in POST /api/offers.
@@ -147,7 +156,8 @@ type SlotOccupancyDoc struct {
 // SlotsResponseDoc documents GET /api/slots's response: exactly eight
 // entries, ordered slot 0 through 7.
 type SlotsResponseDoc struct {
-	Slots []SlotOccupancyDoc `json:"slots" binding:"required,min=8,max=8"`
+	CharacterID string             `json:"character_id" binding:"required"`
+	Slots       []SlotOccupancyDoc `json:"slots" binding:"required,min=8,max=8"`
 }
 
 // OfferObservationBatchRequestDoc documents POST /api/offer-observations's
@@ -178,6 +188,7 @@ type RejectedObservationDoc struct {
 // OfferObservationBatchResponseDoc is the durable acknowledgement, returned
 // only after commit, in input order and one result per event_id.
 type OfferObservationBatchResponseDoc struct {
+	CharacterID          string                     `json:"character_id" binding:"required"`
 	BatchID              string                     `json:"batch_id" binding:"required"`
 	AcknowledgedEventIDs []string                   `json:"acknowledged_event_ids" binding:"required"`
 	UnresolvedEvents     []UnresolvedObservationDoc `json:"unresolved_events" binding:"required"`
@@ -218,8 +229,9 @@ type SetOverrideRequestDoc struct {
 // SetOverrideResultDoc documents PUT /api/overrides/{uuid}'s exact response:
 // the target uuid and the accepted nullable override.
 type SetOverrideResultDoc struct {
-	UUID     string  `json:"uuid" binding:"required"`
-	Override *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
+	CharacterID string  `json:"character_id" binding:"required"`
+	UUID        string  `json:"uuid" binding:"required"`
+	Override    *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
 // MatchedLotDoc is api.md step 03's Lot: matching.MatchedLot's actual wire
@@ -285,6 +297,7 @@ type HistoryBucketDoc struct {
 }
 
 type HistoryResponseDoc struct {
+	CharacterID    string              `json:"character_id" binding:"required"`
 	StartMs        *int64              `json:"start_ms" binding:"required" extensions:"x-nullable"`
 	EndMs          int64               `json:"end_ms" binding:"required"`
 	Timezone       string              `json:"timezone" binding:"required"`
@@ -328,8 +341,9 @@ type TotalsDoc struct {
 // SummaryResultDoc mirrors matching.SummaryResult, GET /api/flips's exact
 // response, with the corrected nested MatchedLot shape.
 type SummaryResultDoc struct {
-	Items  []ItemSummaryDoc `json:"items" binding:"required"`
-	Totals TotalsDoc        `json:"totals" binding:"required"`
+	CharacterID string           `json:"character_id" binding:"required"`
+	Items       []ItemSummaryDoc `json:"items" binding:"required"`
+	Totals      TotalsDoc        `json:"totals" binding:"required"`
 }
 
 // DayDoc is api.md step 03's Day, mirroring matching.Day: one calendar day
@@ -344,6 +358,7 @@ type DayDoc struct {
 // TimeseriesDoc mirrors matching.Timeseries, GET /api/timeseries's exact
 // response. The two unrecognized totals are all-history and never dated.
 type TimeseriesDoc struct {
+	CharacterID        string   `json:"character_id" binding:"required"`
 	Days               []DayDoc `json:"days" binding:"required"`
 	UnrecognizedIncome int64    `json:"unrecognized_income" binding:"required"`
 	UnrecognizedSpend  int64    `json:"unrecognized_spend" binding:"required"`
@@ -351,7 +366,8 @@ type TimeseriesDoc struct {
 
 // TopItemsDoc documents GET /api/top-items's exact response.
 type TopItemsDoc struct {
-	Items []TopItemDoc `json:"items" binding:"required"`
+	CharacterID string       `json:"character_id" binding:"required"`
+	Items       []TopItemDoc `json:"items" binding:"required"`
 }
 
 // TopItemDoc is api.md step 03's TopItem (Totals plus item_id, item_name and

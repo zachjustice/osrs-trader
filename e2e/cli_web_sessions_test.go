@@ -67,6 +67,7 @@ func e2eLoginClient(t *testing.T, client *http.Client, baseURL, email, password 
 	if err != nil {
 		t.Fatalf("POST /api/auth/login: %v", err)
 	}
+	noteLoginOwner(client, resp)
 	return resp
 }
 

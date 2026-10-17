@@ -5,6 +5,7 @@ import {
   completedOffer,
   mailedLink,
   pluginUploads,
+  primaryCharacterPath,
   registerVerified,
 } from './qa'
 
@@ -22,6 +23,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
 
   const now = Date.now()
   const upload = await pluginUploads(page, request)
+  const historyPath = await primaryCharacterPath(page, '/history')
   const fire = { id: 1, name: 'Fire rune' }
   const parent = (
     uuid: string,
@@ -61,7 +63,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     ),
     parent('history-vial-sell', false, 300, 4, now - 30 * 60_000, vial),
   ])
-  const api = await page.request.get('/api/history')
+  const api = await page.request.get(historyPath)
   expect(api.status()).toBe(200)
   const snapshot = z
     .object({
@@ -75,7 +77,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
   expect(snapshot.buckets.at(-1)?.cumulative_profit).toBe(487)
   expect(snapshot.next_cursor).toBeTruthy()
   let mode: 'loading' | 'success' | 'failure' = 'loading'
-  await page.route('**/api/history**', async (route) => {
+  await page.route('**' + historyPath + '**', async (route) => {
     if (mode === 'loading')
       await new Promise((resolve) => setTimeout(resolve, 700))
     if (mode === 'failure')
@@ -162,7 +164,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     parent('history-extra-sell', false, 13, 1, now - 1),
   ])
   const invalidated = await page.request.get(
-    '/api/history?cursor=' + encodeURIComponent(snapshot.next_cursor ?? ''),
+    historyPath + '?cursor=' + encodeURIComponent(snapshot.next_cursor ?? ''),
   )
   expect(invalidated.status()).toBe(409)
   expect(await invalidated.json()).toMatchObject({

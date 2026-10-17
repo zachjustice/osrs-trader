@@ -11,12 +11,50 @@ import {
   resendFixtures,
   preferencesFixtures,
   accountSessionsFixtures,
+  charactersFixtures,
+  historySnapshotFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
 import { preferencesSchema, sessionsSchema } from './schemas'
 import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
+
+it('reads History through the Primary Character selected from the Account list', async () => {
+  const fetcher = vi.fn<typeof fetch>((input) => {
+    if (input === '/api/me') return Promise.resolve(fixture('me'))
+    if (input === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
+    if (
+      typeof input === 'string' &&
+      input.startsWith('/api/characters/character-main/history?')
+    ) {
+      const recorded = getFixture(historySnapshotFixtures, 'history')
+      return Promise.resolve(
+        response({
+          ...recorded,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(recorded.body),
+            character_id: 'character-main',
+          },
+        }),
+      )
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const snapshot = await session.queryClient.fetchQuery(
+    session.historyOptions(
+      { range: '7d', startDate: '', endDate: '', itemId: null, query: '' },
+      { sort: 'completed_at', direction: 'desc' },
+    ),
+  )
+  expect(snapshot.character_id).toBe('character-main')
+  expect(fetcher.mock.calls.map(([path]) => path)).toContain(
+    '/api/characters/character-main/history?range=7d&sort=completed_at&direction=desc',
+  )
+})
 function server() {
   let identity = 'me'
   const fetcher = vi.fn<typeof fetch>((input) => {

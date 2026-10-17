@@ -75,6 +75,7 @@ type quoteReply struct {
 // quoteAllAtOnce sends one Quote per item from client, all at once.
 func quoteAllAtOnce(t *testing.T, client *http.Client, baseURL string, items []int64, query string) []quoteReply {
 	t.Helper()
+	path := ownCharacterPath(t, client, "/quote/")
 	replies := make([]quoteReply, len(items))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -83,7 +84,7 @@ func quoteAllAtOnce(t *testing.T, client *http.Client, baseURL string, items []i
 		go func() {
 			defer wg.Done()
 			<-start
-			req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/quote/%d?%s", baseURL, item, query), nil)
+			req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s%s%d?%s", baseURL, path, item, query), nil)
 			if err != nil {
 				replies[i] = quoteReply{raw: err.Error()}
 				return

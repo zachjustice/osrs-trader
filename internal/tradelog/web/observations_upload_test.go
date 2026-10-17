@@ -49,7 +49,7 @@ func observationBatchBody(batchID string, parents []map[string]any, observations
 
 func postObservationsAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offer-observations", []byte(body), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations"), []byte(body), token))
 	return rr
 }
 
@@ -60,8 +60,11 @@ func mustPostObservations(t *testing.T, s *Server, token, body string) observati
 		t.Fatalf("observation batch = %d: %s", rr.Code, rr.Body.String())
 	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil || len(raw) != 4 {
-		t.Fatalf("response %s (%v), want exactly four members", rr.Body.String(), err)
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil || len(raw) != 5 {
+		t.Fatalf("response %s (%v), want exactly five members", rr.Body.String(), err)
+	}
+	if want, _ := json.Marshal(strings.TrimPrefix(bearerChar(token, ""), "/api/characters/")); string(raw["character_id"]) != string(want) {
+		t.Fatalf("character_id = %s, want the path's %s", raw["character_id"], want)
 	}
 	for _, field := range []string{"acknowledged_event_ids", "unresolved_events", "rejected_events"} {
 		if !strings.HasPrefix(string(raw[field]), "[") {
@@ -130,7 +133,7 @@ func TestObservationBatchRejectsMalformedEnvelopesWithNoWrites(t *testing.T) {
 	}
 	resetUploadBudgets(s)
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offer-observations?user_id=x", []byte(valid), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations?user_id=x"), []byte(valid), token))
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query string: status = %d, want 422", rr.Code)
 	}

@@ -8,6 +8,7 @@
   "flips": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 950,
@@ -106,6 +107,7 @@
   "flips_after_override": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 1000,
@@ -176,6 +178,7 @@
   "flips_empty": {
     "status": 200,
     "body": {
+      "character_id": "392c83db-7dde-550f-83ec-b71f61df6f38",
       "items": [],
       "totals": {
         "buy_cost": 0,
@@ -189,6 +192,7 @@
   "flips_item": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 950,
@@ -231,6 +235,7 @@
   "flips_range": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 950,
@@ -665,6 +670,7 @@
   "override_set": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "override": "not_flip",
       "uuid": "views-fire-sell"
     }
@@ -672,6 +678,7 @@
   "timeseries": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "days": [
         {
           "date": "2026-03-07",
@@ -711,6 +718,7 @@
   "timeseries_after_override": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "days": [
         {
           "date": "2026-03-06",
@@ -756,6 +764,7 @@
   "timeseries_empty": {
     "status": 200,
     "body": {
+      "character_id": "392c83db-7dde-550f-83ec-b71f61df6f38",
       "days": [],
       "unrecognized_income": 0,
       "unrecognized_spend": 0
@@ -764,6 +773,7 @@
   "timeseries_range": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "days": [
         {
           "date": "2026-03-07",
@@ -798,6 +808,7 @@
   "top_items": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 950,
@@ -838,6 +849,7 @@
   "top_items_after_override": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 1000,
@@ -867,12 +879,14 @@
   "top_items_empty": {
     "status": 200,
     "body": {
+      "character_id": "392c83db-7dde-550f-83ec-b71f61df6f38",
       "items": []
     }
   },
   "top_items_range": {
     "status": 200,
     "body": {
+      "character_id": "73dd2bd7-c157-5839-aee5-de69fc25170a",
       "items": [
         {
           "buy_cost": 950,

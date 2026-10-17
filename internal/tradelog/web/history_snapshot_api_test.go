@@ -67,7 +67,7 @@ type snapshotRead struct {
 // seedDisplayZone gives owner the saved display timezone History reads.
 func seedDisplayZone(t *testing.T, s *Server, owner auth.UserID, zone string) {
 	t.Helper()
-	seedAccount(t, s.journalPath, owner)
+	seedCharacter(t, s.journalPath, owner)
 	display, _ := json.Marshal(map[string]string{"theme": "dark", "timezone": zone})
 	if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO user_preferences
 		(user_id, version, default_horizon_minutes, members, blacklist_ids_json,
@@ -84,7 +84,7 @@ func freezeNow(t *testing.T, ms int64) {
 
 func readSnapshot(t *testing.T, s *Server, owner auth.UserID, query string) snapshotRead {
 	t.Helper()
-	rr := historyGet(t, s, "/api/history"+query, owner)
+	rr := historyGet(t, s, charPath(owner, "/history")+query, owner)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/history%s = %d: %s", query, rr.Code, rr.Body.String())
 	}
@@ -366,7 +366,7 @@ func TestHistorySnapshotGrammar(t *testing.T) {
 		"item_id=1", "item_id=2147483647", "query=fire", "query=%20Fire%20", "item_id=2&query=a",
 		"query=" + strings.Repeat("é", 100),
 	} {
-		if rr := historyGet(t, s, "/api/history?"+query, testOwnerID); rr.Code != http.StatusOK {
+		if rr := historyGet(t, s, charPath(testOwnerID, "/history?")+query, testOwnerID); rr.Code != http.StatusOK {
 			t.Errorf("GET ?%s = %d: %s", query, rr.Code, rr.Body.String())
 		}
 	}
@@ -385,7 +385,7 @@ func TestHistorySnapshotGrammar(t *testing.T) {
 		"query=", "query=%20%20", "query=" + strings.Repeat("a", 101), "query=%FF",
 		"sort=profit", "direction=asc", "owner=other", "user_id=" + string(secondOwnerID), "%zz",
 	} {
-		rr := historyGet(t, s, "/api/history?"+query, testOwnerID)
+		rr := historyGet(t, s, charPath(testOwnerID, "/history?")+query, testOwnerID)
 		if rr.Code != http.StatusUnprocessableEntity || decode[errorBody](t, rr.Body.Bytes()).Code != "invalid_fields" {
 			t.Errorf("GET ?%s = %d: %s, want 422 invalid_fields", query, rr.Code, rr.Body.String())
 		}
@@ -422,23 +422,23 @@ func TestHistorySnapshotCursorsBindSelectionAndReadTime(t *testing.T) {
 	}
 
 	for _, changed := range []string{"?range=24h&query=coa", "?range=24h", "?range=7d&query=coal", "?range=24h&query=coal&item_id=7"} {
-		rr := historyGet(t, s, "/api/history"+changed+cursor, testOwnerID)
+		rr := historyGet(t, s, charPath(testOwnerID, "/history")+changed+cursor, testOwnerID)
 		if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "snapshot_invalidated" {
 			t.Errorf("cursor under changed selection %q = %d: %s", changed, rr.Code, rr.Body.String())
 		}
 	}
 	seedDisplayZone(t, s, testOwnerID, "Asia/Tokyo")
-	if rr := historyGet(t, s, "/api/history?range=24h&query=coal"+cursor, testOwnerID); rr.Code != http.StatusConflict {
+	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal")+cursor, testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor after a timezone change = %d, want 409", rr.Code)
 	}
 	seedDisplayZone(t, s, testOwnerID, "UTC")
 	seedOffers(t, s, flipPair("late", 7, "Coal", now-7200*1000, now-60*1000, 100, 90)...)
-	if rr := historyGet(t, s, "/api/history?range=24h&query=coal"+cursor, testOwnerID); rr.Code != http.StatusConflict {
+	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal")+cursor, testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor after an upload = %d, want 409", rr.Code)
 	}
 
 	future := s.makeHistoryCursor(first.SnapshotID, "completed_at", "desc", historyPageSize, now+4*3600*1000)
-	if rr := historyGet(t, s, "/api/history?range=24h&query=coal&cursor="+url.QueryEscape(*future), testOwnerID); rr.Code != http.StatusConflict {
+	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal&cursor=")+url.QueryEscape(*future), testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor read after the clock = %d, want 409", rr.Code)
 	}
 }

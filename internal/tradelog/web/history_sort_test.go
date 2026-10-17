@@ -59,7 +59,7 @@ func historySortServer(t *testing.T, owners ...auth.UserID) *Server {
 	setNowMs(t, historySortNow.UnixMilli())
 	s := newTestServer(t, nil, nil)
 	for _, owner := range owners {
-		seedAccount(t, s.journalPath, owner)
+		seedCharacter(t, s.journalPath, owner)
 		seedPreferences(t, s.journalPath, owner, 0, "[]", `{"theme":"dark","timezone":"UTC"}`)
 	}
 	return s
@@ -94,7 +94,7 @@ func seedSortableHistory(t *testing.T, s *Server, owner auth.UserID) {
 
 func readSortedHistory(t *testing.T, s *Server, owner auth.UserID, query string) (int, sortedHistory, errorBody) {
 	t.Helper()
-	path := "/api/history"
+	path := charPath(owner, "/history")
 	if query != "" {
 		path += "?" + query
 	}
@@ -209,7 +209,7 @@ func TestHistorySortGrammarFollowsAuthentication(t *testing.T) {
 	s := historySortServer(t, testOwnerID)
 	for _, query := range []string{"?sort=bogus", "?direction=up&%zz"} {
 		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/history"+query, nil))
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, charPath(testOwnerID, "/history")+query, nil))
 		if rr.Code != http.StatusUnauthorized {
 			t.Errorf("anonymous GET /api/history%s = %d, want 401", query, rr.Code)
 		}

@@ -22,7 +22,7 @@ func twoServers(t *testing.T) (*Server, *Server) {
 	t.Helper()
 	dir := t.TempDir()
 	journalPath := dir + "/journal.db"
-	seedAccount(t, journalPath, secondOwnerID)
+	seedCharacter(t, journalPath, secondOwnerID)
 	build := func() *Server {
 		return mustNewServer(t, Config{
 			JournalPath: journalPath,
@@ -113,7 +113,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		{"alice", testOwnerID, 1_940, 1_000},
 		{"bob", secondOwnerID, 780, 10_000},
 	} {
-		got := getOwnedJSON[flipSummary](t, alice, "/api/flips", tc.owner)
+		got := getOwnedJSON[flipSummary](t, alice, charPath(tc.owner, "/flips"), tc.owner)
 		if len(got.Items) != 1 || len(got.Items[0].Lots) != 1 {
 			t.Fatalf("%s: flips = %+v, want exactly one item with one lot", tc.name, got)
 		}
@@ -136,10 +136,12 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		{"alice", testOwnerID, map[string]int64{"buy-1": 100, "sell-1": 300, "held-1": 50}},
 		{"bob", secondOwnerID, map[string]int64{"buy-1": 1_000, "sell-1": 1_100, "held-1": 500}},
 	} {
-		rows := getOwnedJSON[[]struct {
-			UUID  string `json:"uuid"`
-			Price int64  `json:"price"`
-		}](t, alice, "/api/offers", tc.owner)
+		rows := getOwnedJSON[struct {
+			Offers []struct {
+				UUID  string `json:"uuid"`
+				Price int64  `json:"price"`
+			} `json:"offers"`
+		}](t, alice, charPath(tc.owner, "/offers"), tc.owner).Offers
 		if len(rows) != 3 {
 			t.Fatalf("%s: offer history has %d rows, want 3: %+v", tc.name, len(rows), rows)
 		}
@@ -160,7 +162,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		{"alice", testOwnerID, 100},
 		{"bob", secondOwnerID, 1_000},
 	} {
-		got := getOwnedJSON[map[string]any](t, alice, "/api/last-buy/1", tc.owner)
+		got := getOwnedJSON[map[string]any](t, alice, charPath(tc.owner, "/last-buy/1"), tc.owner)
 		if got["last_buy_price"] != tc.want {
 			t.Errorf("%s: last_buy_price = %v, want its own %v", tc.name, got["last_buy_price"], tc.want)
 		}
@@ -189,7 +191,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 				NonFlipIncome int64 `json:"non_flip_income"`
 				NonFlipSpend  int64 `json:"non_flip_spend"`
 			} `json:"days"`
-		}](t, alice, "/api/timeseries?tz=America/New_York", tc.owner)
+		}](t, alice, charPath(tc.owner, "/timeseries?tz=America/New_York"), tc.owner)
 
 		var spend, income, flipProfit int64
 		for _, day := range ts.Days {
@@ -225,25 +227,27 @@ func TestOverridesCannotReachAnotherPortfolio(t *testing.T) {
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
 
-	rr := ownedCSRFRequest(t, alice, http.MethodPut, "/api/overrides/buy-1",
+	rr := ownedCSRFRequest(t, alice, http.MethodPut, charPath(testOwnerID, "/overrides/buy-1"),
 		[]byte(`{"override":"not_flip"}`), testOwnerID)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("alice PUT override = %d, body=%s", rr.Code, rr.Body.String())
 	}
 
 	// Alice's lot is gone; bob's is untouched.
-	if got := getOwnedJSON[flipSummary](t, alice, "/api/flips", testOwnerID); got.Totals.LotCount != 0 {
+	if got := getOwnedJSON[flipSummary](t, alice, charPath(testOwnerID, "/flips"), testOwnerID); got.Totals.LotCount != 0 {
 		t.Errorf("alice still has %d lots after excluding her buy: %+v", got.Totals.LotCount, got.Totals)
 	}
-	if got := getOwnedJSON[flipSummary](t, alice, "/api/flips", secondOwnerID); got.Totals.LotCount != 1 || got.Totals.Profit != 1_940 {
+	if got := getOwnedJSON[flipSummary](t, alice, charPath(secondOwnerID, "/flips"), secondOwnerID); got.Totals.LotCount != 1 || got.Totals.Profit != 1_940 {
 		t.Errorf("bob's flip changed when alice set HER override: %+v", got.Totals)
 	}
 
 	// Bob's own ledger reports no override on that uuid.
-	rows := getOwnedJSON[[]struct {
-		UUID     string  `json:"uuid"`
-		Override *string `json:"override"`
-	}](t, bob, "/api/offers", secondOwnerID)
+	rows := getOwnedJSON[struct {
+		Offers []struct {
+			UUID     string  `json:"uuid"`
+			Override *string `json:"override"`
+		} `json:"offers"`
+	}](t, bob, charPath(secondOwnerID, "/offers"), secondOwnerID).Offers
 	for _, row := range rows {
 		if row.Override != nil {
 			t.Errorf("bob's offer %s carries override %q from alice", row.UUID, *row.Override)
@@ -262,7 +266,7 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 		offerRecord("alice-only", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
 	)
 
-	rr := ownedCSRFRequest(t, bob, http.MethodPut, "/api/overrides/alice-only",
+	rr := ownedCSRFRequest(t, bob, http.MethodPut, charPath(secondOwnerID, "/overrides/alice-only"),
 		[]byte(`{"override":"not_flip"}`), secondOwnerID)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("bob PUT override on alice's uuid = %d, want 404\nbody: %s", rr.Code, rr.Body.String())

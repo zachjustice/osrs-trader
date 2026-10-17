@@ -223,6 +223,9 @@ func seedHistoryWorkdir(t *testing.T) *harness.Workdir {
 	seedLoginFixture(t, w, historyUserB, historyEmailB, "active", true)
 	seedLoginFixture(t, w, historyUserC, historyEmailC, "active", true)
 	seedLoginFixture(t, w, historyPending, historyEmailP, "pending", false)
+	for _, owner := range []string{historyUserA, historyUserB, historyUserC, historyPending} {
+		w.SeedCharacter(t, owner)
+	}
 	preferences := make([]harness.Preferences, 0, 4)
 	for _, owner := range []string{historyUserA, historyUserB, historyUserC, historyPending} {
 		preferences = append(preferences, harness.Preferences{UserID: owner, Version: 1, DefaultHorizonMinutes: 240, BlacklistIDsJSON: `[]`, DisplayJSON: `{"theme":"dark","timezone":"America/New_York"}`, NotificationsJSON: `{"fills":false,"sound":false}`, UpdatedAtMs: 1_700_000_000_000})
@@ -289,6 +292,16 @@ func historyLogin(t *testing.T, proc *harness.WebProcess, email string) *http.Cl
 // of them -- success or refusal -- must carry.
 func historyGet(t *testing.T, client *http.Client, baseURL, path string) (int, map[string]any, string) {
 	t.Helper()
+	for _, prefix := range []string{"/api/history", "/api/flips", "/api/timeseries", "/api/top-items"} {
+		if strings.HasPrefix(path, prefix) {
+			if _, signedIn := callerOwners.Load(client); signedIn {
+				path = ownCharacterPath(t, client, strings.TrimPrefix(path, "/api"))
+			} else {
+				path = harness.CharacterPath(historyUserA, strings.TrimPrefix(path, "/api"))
+			}
+			break
+		}
+	}
 	resp, raw := e2eGetJSON(t, client, baseURL, path)
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET %s Cache-Control = %q, want no-store", path, got)
@@ -308,6 +321,9 @@ func historyOK(t *testing.T, client *http.Client, baseURL, path string) map[stri
 	status, body, raw := historyGet(t, client, baseURL, path)
 	if status != http.StatusOK {
 		t.Fatalf("GET %s = %d, want 200: %s", path, status, raw)
+	}
+	if owner, ok := callerOwners.Load(client); ok && body["character_id"] != harness.CharacterOf(owner.(string)) {
+		t.Errorf("GET %s character_id = %v, want the caller's Character", path, body["character_id"])
 	}
 	return body
 }
@@ -412,7 +428,7 @@ var (
 // checking the exact shape of every object on the way.
 func flipsSummary(t *testing.T, label string, body map[string]any) []string {
 	t.Helper()
-	assertExactKeys(t, label, body, "items", "totals")
+	assertExactKeys(t, label, body, "character_id", "items", "totals")
 	assertExactKeys(t, label+" totals", body["totals"].(map[string]any), totalsKeys...)
 	var out []string
 	for _, item := range asList(t, label+" items", body["items"]) {
@@ -489,7 +505,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 
 	// -- /api/top-items -----------------------------------------------------
 	topA := historyOK(t, clientA, proc.BaseURL, "/api/top-items")
-	assertExactKeys(t, "A top-items", topA, "items")
+	assertExactKeys(t, "A top-items", topA, "character_id", "items")
 	wantTopA := []struct {
 		name             string
 		profit, roi, ppu float64
@@ -535,7 +551,7 @@ func TestWebHistoryServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	}
 	readDays := func(label string, body map[string]any) []day {
 		t.Helper()
-		assertExactKeys(t, label, body, "days", "unrecognized_income", "unrecognized_spend")
+		assertExactKeys(t, label, body, "character_id", "days", "unrecognized_income", "unrecognized_spend")
 		var out []day
 		for _, d := range asList(t, label+" days", body["days"]) {
 			assertExactKeys(t, label+" day", d, dayKeys...)

@@ -78,17 +78,19 @@ type offerJSON struct {
 }
 
 // @Summary      List the caller's GE offers
-// @Description  Verified Browser. No query parameters or body. Returns only the authenticated Account's own ge_offers rows, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; `spent` is the stored observation, including zero and null.
+// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. No query parameters or body. Returns the Character's ge_offers rows as offers, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; `spent` is the stored observation, including zero and null.
 // @Tags         offers
 // @Produce      json
 // @Security     BrowserSession
-// @Success      200  {array}   OfferDoc
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
+// @Success      200  {object}  OffersResponseDoc
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Router       /api/offers [get]
+// @Router       /api/characters/{character_id}/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 	_, pf, ok := s.ownedPortfolio(w, r, "could not read offers")
 	if !ok {
@@ -125,7 +127,18 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, out)
+	if pf.CharacterID() == "" {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, characterOffersResponse{CharacterID: pf.CharacterID(), Offers: out})
+}
+
+// characterOffersResponse is GET /api/characters/{character_id}/offers's
+// exact body: the Character the ledger belongs to and its rows.
+type characterOffersResponse struct {
+	CharacterID string      `json:"character_id"`
+	Offers      []offerJSON `json:"offers"`
 }
 
 // -- GET /api/last-buy/{item_id} ---------------------------------------------
@@ -133,24 +146,27 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 // lastBuyResponse is api.md step 03's exact body: the echoed item id and a
 // nullable price, nothing else.
 type lastBuyResponse struct {
+	CharacterID  string `json:"character_id,omitempty"`
 	ItemID       int64  `json:"item_id"`
 	LastBuyPrice *int64 `json:"last_buy_price"`
 }
 
 // @Summary      Get the caller's last recorded buy price for an item
-// @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.
 // @Tags         offers
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        item_id  path      int  true  "Item id (positive integer)"
 // @Success      200      {object}  LastBuyDoc
 // @Failure      400      {object}  errorBody
 // @Failure      401      {object}  errorBody
 // @Failure      403      {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422      {object}  errorBody
 // @Failure      500      {object}  errorBody
-// @Router       /api/last-buy/{item_id} [get]
+// @Router       /api/characters/{character_id}/last-buy/{item_id} [get]
 func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 	_, pf, ok := s.ownedPortfolio(w, r, "could not read the last buy price")
 	if !ok {
@@ -175,7 +191,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, lastBuyResponse{ItemID: itemID, LastBuyPrice: price})
+	writeJSON(w, http.StatusOK, lastBuyResponse{CharacterID: pf.CharacterID(), ItemID: itemID, LastBuyPrice: price})
 }
 
 // -- PUT /api/overrides/{uuid} ------------------------------------------------
@@ -218,8 +234,9 @@ func (r *setOverrideRequest) UnmarshalJSON(data []byte) error {
 // setOverrideResponse is api.md step 03's exact body: the target UUID and
 // the accepted nullable override, nothing else.
 type setOverrideResponse struct {
-	UUID     string  `json:"uuid"`
-	Override *string `json:"override"`
+	CharacterID string  `json:"character_id,omitempty"`
+	UUID        string  `json:"uuid"`
+	Override    *string `json:"override"`
 }
 
 // maxOverrideBodyBytes is a small per-route cap, exactly like
@@ -229,11 +246,12 @@ type setOverrideResponse struct {
 const maxOverrideBodyBytes = 4 << 10
 
 // @Summary      Set or clear a flip-classification override on the caller's offer
-// @Description  Verified Browser, requires X-CSRF-Token. Nonempty Offer UUID path, no query parameters, body exactly {"override": "not_flip" | "force_flip" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.
+// @Description  Verified Browser, requires X-CSRF-Token. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Nonempty Offer UUID path, no query parameters, body exactly {"override": "not_flip" | "force_flip" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.
 // @Tags         offers
 // @Accept       json
 // @Produce      json
 // @Security     BrowserSession
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        uuid          path      string                 true  "Offer uuid"
 // @Param        X-CSRF-Token  header    string                 true  "token issued by GET /api/auth/csrf"
 // @Param        body          body      SetOverrideRequestDoc  true  "override: \"not_flip\" | \"force_flip\" | null"
@@ -241,12 +259,12 @@ const maxOverrideBodyBytes = 4 << 10
 // @Failure      400   {object}  errorBody
 // @Failure      401   {object}  errorBody
 // @Failure      403   {object}  errorBody
-// @Failure      404   {object}  errorBody  "missing or foreign-owned offer (indistinguishable)"
+// @Failure      404   {object}  errorBody  "unknown or foreign Character, or missing or foreign-owned offer (indistinguishable)"
 // @Failure      413   {object}  errorBody
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Router       /api/overrides/{uuid} [put]
+// @Router       /api/characters/{character_id}/overrides/{uuid} [put]
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	j, pf, ok := s.ownedPortfolio(w, r, "could not update the override")
 	if !ok {
@@ -297,7 +315,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, setOverrideResponse{UUID: uuid, Override: override})
+	writeJSON(w, http.StatusOK, setOverrideResponse{CharacterID: pf.CharacterID(), UUID: uuid, Override: override})
 }
 
 // decodeOverrideBody reads and validates the one-field override body from an
@@ -386,17 +404,39 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 }
 
 // ownedPortfolio is the single place HTTP derives a Portfolio from the
-// caller: it resolves the owned Account via ownedJournal and returns it
-// together with that Account's Portfolio. Handlers keep the Account for
-// UserID(), rate-limit keys and Preferences(), and read trading records only
-// through the Portfolio, so how a Portfolio is built from the request changes
-// here and nowhere else.
+// caller: it resolves the owned Account via ownedJournal, then the Character
+// the path names inside that Account, and returns the Account together with
+// that Character's Portfolio. Handlers keep the Account for UserID(),
+// rate-limit keys and Preferences(), and read trading records only through
+// the Portfolio, so how a Portfolio is built from the request changes here and
+// nowhere else.
+//
+// Every handler calls it before reading its query, path records or body, so a
+// Character the Account does not own -- unknown, malformed or another
+// Account's -- gets one byte-identical 404 whatever else the request carried.
+// A pattern without {character_id} is an unscoped alias the current Plugin
+// still calls; it gets the Account's Portfolio, whose CharacterID is "", and
+// its responses omit character_id.
 func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, *journal.Portfolio, bool) {
 	j, ok := s.ownedJournal(w, r, failureDetail)
 	if !ok {
 		return nil, nil, false
 	}
-	return j, j.Portfolio(), true
+	characterID := r.PathValue("character_id")
+	if characterID == "" {
+		return j, j.Portfolio(), true
+	}
+	pf, err := j.CharacterPortfolio(r.Context(), characterID)
+	if errors.Is(err, journal.ErrCharacterNotFound) {
+		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
+		return nil, nil, false
+	}
+	if err != nil {
+		s.logger.Printf("flip web: resolve character: %v", err)
+		writeError(w, http.StatusInternalServerError, failureDetail)
+		return nil, nil, false
+	}
+	return j, pf, true
 }
 
 // isValidOverrideValue reports whether v is one of the override values the

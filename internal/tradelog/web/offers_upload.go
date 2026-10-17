@@ -56,8 +56,9 @@ func (r *offerUploadRequest) UnmarshalJSON(data []byte) error {
 
 // offerUploadResponse is the exact 200 body.
 type offerUploadResponse struct {
-	Accepted   int `json:"accepted"`
-	Unresolved int `json:"unresolved"`
+	CharacterID string `json:"character_id,omitempty"`
+	Accepted    int    `json:"accepted"`
+	Unresolved  int    `json:"unresolved"`
 }
 
 // parentDTO is one normalized Parent. UnmarshalJSON is the whole grammar:
@@ -221,20 +222,22 @@ func (s *Server) takeUploadBudget(w http.ResponseWriter, userID, deviceID string
 }
 
 // @Summary      Merge normalized Parent Offers
-// @Description  Plugin bearer, scope offers:write. Body exactly {"offers": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.
+// @Description  Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {"offers": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.
 // @Tags         offers
 // @Accept       json
 // @Produce      json
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        body  body      OfferUploadRequestDoc  true  "Normalized Parent Offers"
 // @Success      200   {object}  PushOffersResultDoc
 // @Failure      401   {object}  errorBody
 // @Failure      403   {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      413   {object}  errorBody
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Router       /api/offers [post]
+// @Router       /api/characters/{character_id}/offers [post]
 func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info pluginAuthInfo) {
 	j, pf, ok := s.ownedPortfolio(w, r, "could not store offers")
 	if !ok {
@@ -268,5 +271,5 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 	// Committed, with any accepted Decision's Offer link (MergeParents links
 	// in the same transaction). Everything below is best-effort follow-up that
 	// can never turn a stored upload into a failed response.
-	writeJSON(w, http.StatusOK, offerUploadResponse{Accepted: result.Accepted, Unresolved: result.Unresolved})
+	writeJSON(w, http.StatusOK, offerUploadResponse{CharacterID: pf.CharacterID(), Accepted: result.Accepted, Unresolved: result.Unresolved})
 }

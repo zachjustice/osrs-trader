@@ -30,7 +30,7 @@ func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
 		if slices.Contains(rec.ids(), int64(recWater)) == held {
 			t.Fatalf("held=%v, recommendations=%v", held, rec.ids())
 		}
-		statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, fmt.Sprintf("/api/quote/%d?%s", recWater, quoteOpen), token)
+		statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, ownCharacterPath(t, token, fmt.Sprintf("/quote/%d?%s", recWater, quoteOpen)), token)
 		q := decodeQuote(t, statusQ, rawQ, headersQ)
 		if q.Qty == nil || (*q.Qty == 0) != held || q.FullQty == nil {
 			t.Fatalf("held=%v, quote=%+v", held, q)
@@ -57,7 +57,7 @@ func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
 		t.Fatalf("live snapshot: %+v", rec)
 	}
 	liveQuery := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(live), "slots=8", "slots=6").Replace(quoteOpen)
-	statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, fmt.Sprintf("/api/quote/%d?%s", recArrow, liveQuery), tokens[1])
+	statusQ, rawQ, headersQ := getQuotePath(t, independentWebClient(t), proc.BaseURL, ownCharacterPath(t, tokens[1], fmt.Sprintf("/quote/%d?%s", recArrow, liveQuery)), tokens[1])
 	q := decodeQuote(t, statusQ, rawQ, headersQ)
 	if q.OpenOffers != 2 || q.RemainingSlots != 6 || q.Qty == nil || *q.Qty != 0 || !slices.Contains(q.CapacityReasons, "open_offer") {
 		t.Fatalf("active quote: %+v", q)

@@ -51,7 +51,7 @@ func TestPluginWithTradesReadReadsItsOwnLastBuyAndFlips(t *testing.T) {
 		{"B", tokenB, b, `"last_buy_price":1000`, `"sell_price":3000`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, path := range []string{"/api/last-buy/5", "/api/flips"} {
+			for _, path := range []string{tc.client.char("/last-buy/5"), tc.client.char("/flips")} {
 				plugin := getLedgerAsPlugin(s, tc.token, path)
 				browser := tc.client.do(http.MethodGet, path, nil, nil)
 				if plugin.Code != http.StatusOK || browser.Code != http.StatusOK {
@@ -67,10 +67,10 @@ func TestPluginWithTradesReadReadsItsOwnLastBuyAndFlips(t *testing.T) {
 					t.Errorf("%s: bearer response set cookies %v", path, c)
 				}
 			}
-			if body := getLedgerAsPlugin(s, tc.token, "/api/last-buy/5").Body.String(); !strings.Contains(body, tc.wantLastBuy) {
+			if body := getLedgerAsPlugin(s, tc.token, bearerChar(tc.token, "/last-buy/5")).Body.String(); !strings.Contains(body, tc.wantLastBuy) {
 				t.Errorf("last-buy = %s, want %s", body, tc.wantLastBuy)
 			}
-			flips := getLedgerAsPlugin(s, tc.token, "/api/flips").Body.String()
+			flips := getLedgerAsPlugin(s, tc.token, bearerChar(tc.token, "/flips")).Body.String()
 			if !strings.Contains(flips, tc.wantSellLine) {
 				t.Errorf("flips = %s, want %s", flips, tc.wantSellLine)
 			}
@@ -79,10 +79,10 @@ func TestPluginWithTradesReadReadsItsOwnLastBuyAndFlips(t *testing.T) {
 
 	// Overlapping item 1: each Account sees only its own price, and an item
 	// only the other Account sold is null.
-	if body := getLedgerAsPlugin(s, tokenA, "/api/last-buy/1").Body.String(); !strings.Contains(body, `"last_buy_price":100`) {
+	if body := getLedgerAsPlugin(s, tokenA, bearerChar(tokenA, "/last-buy/1")).Body.String(); !strings.Contains(body, `"last_buy_price":100`) {
 		t.Errorf("A item 1 = %s, want its own 100", body)
 	}
-	if body := getLedgerAsPlugin(s, tokenB, "/api/last-buy/1").Body.String(); !strings.Contains(body, `"last_buy_price":9000`) {
+	if body := getLedgerAsPlugin(s, tokenB, bearerChar(tokenB, "/last-buy/1")).Body.String(); !strings.Contains(body, `"last_buy_price":9000`) {
 		t.Errorf("B item 1 = %s, want its own 9000", body)
 	}
 	// A bearer request needs no CSRF token (none was sent above), and
@@ -92,7 +92,7 @@ func TestPluginWithTradesReadReadsItsOwnLastBuyAndFlips(t *testing.T) {
 func TestPluginLedgerRoutesRequireTradesRead(t *testing.T) {
 	s, a, _ := pluginLedgerServer(t)
 	token := issuePluginBearer(t, s, a, "recommendations:read offers:write decisions:write")
-	for _, path := range []string{"/api/last-buy/5", "/api/flips"} {
+	for _, path := range []string{a.char("/last-buy/5"), a.char("/flips")} {
 		rr := getLedgerAsPlugin(s, token, path)
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("%s = %d, want 403: %s", path, rr.Code, rr.Body.String())
@@ -113,7 +113,7 @@ func TestPluginLedgerRoutesRefuseBadCredentialsAndAmbiguity(t *testing.T) {
 	if !ok {
 		t.Fatal("no Browser session cookie after login")
 	}
-	for _, path := range []string{"/api/last-buy/5", "/api/flips"} {
+	for _, path := range []string{a.char("/last-buy/5"), a.char("/flips")} {
 		var unknownTokenBody []byte
 		for name, authorization := range map[string]string{
 			"missing":   "",

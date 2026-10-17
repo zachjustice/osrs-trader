@@ -64,6 +64,8 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, viewsUser, viewsEmail, "active", true)
 	seedLoginFixture(t, w, viewsOtherUser, viewsOtherEmail, "active", true)
+	w.SeedCharacter(t, viewsUser)
+	w.SeedCharacter(t, viewsOtherUser)
 
 	const imported = int64(1_772_000_000_123)
 	offer := func(uuid string, item int, name string, buy bool, price, qty int64, completed, posted, spent *int64) harness.GEOffer {
@@ -105,6 +107,12 @@ func TestWebHistoryViewsServeWhatThePageReliesOn(t *testing.T) {
 	const data = "application/json"
 	request := func(client *http.Client, method, path, csrf string, body []byte) (int, string) {
 		t.Helper()
+		for _, prefix := range []string{"/api/flips", "/api/timeseries", "/api/top-items", "/api/overrides/"} {
+			if strings.HasPrefix(path, prefix) {
+				path = ownCharacterPath(t, client, strings.TrimPrefix(path, "/api"))
+				break
+			}
+		}
 		status, header, raw := sessionShellRequest(t, client, method, proc.BaseURL+path, data, csrf, body)
 		if method == http.MethodGet && status == http.StatusOK && header.Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s Cache-Control = %q, want no-store", path, header.Get("Cache-Control"))

@@ -82,6 +82,7 @@ func e2eLogin(t *testing.T, proc *harness.WebProcess, email, password string) *h
 	if err != nil {
 		t.Fatalf("POST /api/auth/login: %v", err)
 	}
+	noteLoginOwner(proc.Client, resp)
 	return resp
 }
 

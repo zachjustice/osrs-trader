@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { z } from 'zod'
 import { completedOffer, pluginUploads, registerVerified } from './qa'
 
 // Two Accounts on one deployment. One Account change covers the isolation
@@ -58,16 +57,7 @@ test('History selections and items never cross an Account change', async ({
   await expect(
     page.getByText('None of your Flip items contain “fire”.'),
   ).toBeVisible()
-  const other = z
-    .object({
-      items: z.array(z.unknown()),
-      summary: z.object({ flip_count: z.number() }),
-    })
-    .parse(
-      await (
-        await page.request.get('/api/history?range=all&item_id=554')
-      ).json(),
-    )
-  expect(other).toEqual({ items: [], summary: other.summary })
-  expect(other.summary.flip_count).toBe(0)
+  const characters = await page.request.get('/api/characters')
+  expect(characters.status()).toBe(200)
+  expect(await characters.json()).toMatchObject({ characters: [] })
 })

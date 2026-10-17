@@ -217,6 +217,9 @@ func newRecFixture(t *testing.T) *recFixture {
 	seedRecPreferences(t, s.journalPath, recOwnerA, 2, 30, true, `[]`, 0, 0)
 	seedRecPreferences(t, s.journalPath, recOwnerB, 5, 120, false, fmt.Sprintf("[%d]", recBlacklisted), 0, 0.05)
 	seedRecPreferences(t, s.journalPath, recOwnerP, 1, 30, true, `[]`, 0, 0)
+	for _, owner := range []auth.UserID{recOwnerA, recOwnerB, recOwnerP} {
+		seedCharacter(t, s.journalPath, owner)
+	}
 	return &recFixture{s: s, market: market, nowMs: nowMs, logs: &logs,
 		a: loginAs(t, s, recEmailA), b: loginAs(t, s, recEmailB)}
 }
@@ -255,7 +258,7 @@ func postRecsKeyed(c *authClient, key, body string) *httptest.ResponseRecorder {
 	if key != "" {
 		headers[idempotencyKeyHeader] = key
 	}
-	return c.do(http.MethodPost, "/api/recommendations", []byte(body), headers)
+	return c.do(http.MethodPost, c.char("/recommendations"), []byte(body), headers)
 }
 
 func postRecsAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder {
@@ -263,7 +266,7 @@ func postRecsAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder 
 }
 
 func postRecsAsPluginKeyed(s *Server, token, key, body string) *httptest.ResponseRecorder {
-	req := pluginRequest(http.MethodPost, "/api/recommendations", []byte(body), token)
+	req := pluginRequest(http.MethodPost, bearerChar(token, "/recommendations"), []byte(body), token)
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		req.Header.Set(idempotencyKeyHeader, key)
@@ -400,17 +403,17 @@ func TestRecommendationsAdmitAVerifiedBrowserWithCSRFOrAScopedPlugin(t *testing.
 	before := countRows(t, f.s.journalPath, "recommendations")
 
 	anon := newAuthClient(t, f.s)
-	if rr := anon.do(http.MethodPost, "/api/recommendations", []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnauthorized {
+	if rr := anon.do(http.MethodPost, charPath(recOwnerA, "/recommendations"), []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous = %d, want 401: %s", rr.Code, rr.Body.String())
 	}
 	pending := loginAs(t, f.s, recEmailP)
 	if rr := postRecs(pending, body); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "email_verification_required") {
 		t.Errorf("pending = %d, want 403 email_verification_required: %s", rr.Code, rr.Body.String())
 	}
-	if rr := f.a.do(http.MethodPost, "/api/recommendations", []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusForbidden {
+	if rr := f.a.do(http.MethodPost, f.a.char("/recommendations"), []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusForbidden {
 		t.Errorf("Browser without CSRF = %d, want 403: %s", rr.Code, rr.Body.String())
 	}
-	if rr := f.a.do(http.MethodGet, "/api/recommendations", nil, nil); rr.Code != http.StatusUnauthorized {
+	if rr := f.a.do(http.MethodGet, f.a.char("/recommendations"), nil, nil); rr.Code != http.StatusUnauthorized {
 		t.Errorf("GET = %d, want the unregistered-route 401: %s", rr.Code, rr.Body.String())
 	}
 	if got := countRows(t, f.s.journalPath, "recommendations"); got != before {
@@ -431,7 +434,7 @@ func TestRecommendationsAdmitAVerifiedBrowserWithCSRFOrAScopedPlugin(t *testing.
 	if rr := postRecsAsPlugin(f.s, noScope, body); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "insufficient_scope") {
 		t.Errorf("Plugin without recommendations:read = %d, want 403 insufficient_scope: %s", rr.Code, rr.Body.String())
 	}
-	both := f.a.do(http.MethodPost, "/api/recommendations", []byte(body), map[string]string{
+	both := f.a.do(http.MethodPost, f.a.char("/recommendations"), []byte(body), map[string]string{
 		"Content-Type": "application/json", "Authorization": "Bearer " + read,
 	})
 	if both.Code != http.StatusBadRequest {
@@ -495,13 +498,13 @@ func TestRecommendationsRejectEveryInvalidBodyBeforeAnyWrite(t *testing.T) {
 			}
 		})
 	}
-	query := f.a.do(http.MethodPost, "/api/recommendations?gold=1", []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
+	query := f.a.do(http.MethodPost, f.a.char("/recommendations?gold=1"), []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
 		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "application/json", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if query.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query string = %d, want 422", query.Code)
 	}
-	form := f.a.do(http.MethodPost, "/api/recommendations", []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
+	form := f.a.do(http.MethodPost, f.a.char("/recommendations"), []byte(`{"active_offers":[],"gold":1,"slots":1}`), map[string]string{
 		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "text/plain", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if form.Code != http.StatusUnprocessableEntity {

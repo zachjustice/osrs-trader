@@ -66,6 +66,7 @@ type eventResult struct {
 
 // observationBatchResponse is the exact 200 body. Every array is non-null.
 type observationBatchResponse struct {
+	CharacterID          string        `json:"character_id,omitempty"`
 	BatchID              string        `json:"batch_id"`
 	AcknowledgedEventIDs []string      `json:"acknowledged_event_ids"`
 	UnresolvedEvents     []eventResult `json:"unresolved_events"`
@@ -238,20 +239,22 @@ func decodeObservationBatch(w http.ResponseWriter, r *http.Request) (batchID str
 }
 
 // @Summary      Durably acknowledge an Offer Observation batch
-// @Description  Plugin bearer, scope offers:write. Body exactly {"batch_id", "sent_at_ms", "offers": Parent[], "observations": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offers.
+// @Description  Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {"batch_id", "sent_at_ms", "offers": Parent[], "observations": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offers.
 // @Tags         offers
 // @Accept       json
 // @Produce      json
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        body  body      OfferObservationBatchRequestDoc  true  "Observation batch"
 // @Success      200   {object}  OfferObservationBatchResponseDoc
 // @Failure      401   {object}  errorBody
 // @Failure      403   {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      413   {object}  errorBody
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Router       /api/offer-observations [post]
+// @Router       /api/characters/{character_id}/offer-observations [post]
 func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request, info pluginAuthInfo) {
 	j, pf, ok := s.ownedPortfolio(w, r, "could not store offer observations")
 	if !ok {
@@ -285,6 +288,7 @@ func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request,
 	// Committed. Everything below is best-effort follow-up that can never
 	// turn a stored batch into a failed response.
 	resp := observationBatchResponse{
+		CharacterID:          pf.CharacterID(),
 		BatchID:              batchID,
 		AcknowledgedEventIDs: []string{},
 		UnresolvedEvents:     []eventResult{},

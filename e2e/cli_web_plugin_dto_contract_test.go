@@ -168,7 +168,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var status int
-		status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, body: string(request), bearer: token, key: newIdempotencyKey(t)}.send(t)
+		status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: "/api/recommendations", body: string(request), bearer: token, key: newIdempotencyKey(t)}.send(t)
 		if status == http.StatusOK {
 			break
 		}

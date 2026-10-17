@@ -23,7 +23,7 @@ type slotsBody struct {
 
 func getSlots(s *Server, token, query string, body []byte) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, "/api/slots"+query, body, token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, bearerChar(token, "/slots")+query, body, token))
 	return rr
 }
 
@@ -128,11 +128,11 @@ func TestSlotsRequiresTradesReadAndTakesNoQueryOrBody(t *testing.T) {
 		t.Errorf("a full-scope credential = %d, want 200", rr.Code)
 	}
 	// A Browser session has no route here: the slot read is Plugin-only.
-	if rr := client.do(http.MethodGet, "/api/slots", nil, nil); rr.Code == http.StatusOK {
+	if rr := client.do(http.MethodGet, client.char("/slots"), nil, nil); rr.Code == http.StatusOK {
 		t.Errorf("Browser GET /api/slots = 200, want denied")
 	}
 	rr := httptest.NewRecorder()
-	req := pluginRequest(http.MethodPost, "/api/slots", []byte(`{}`), readOnly)
+	req := pluginRequest(http.MethodPost, bearerChar(readOnly, "/slots"), []byte(`{}`), readOnly)
 	s.SecureHandler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusOK {
 		t.Errorf("POST /api/slots = 200")
