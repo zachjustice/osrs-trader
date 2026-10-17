@@ -42,6 +42,7 @@ const (
 // e2eQuote mirrors the documented 200 body; decoding refuses any other
 // member, and every nullable one is a pointer so null is distinguishable.
 type e2eQuote struct {
+	CharacterID        string   `json:"character_id"`
 	UserID             string   `json:"user_id"`
 	ScoreGeneratedAtMs int64    `json:"score_generated_at_ms"`
 	ItemID             int64    `json:"item_id"`
@@ -67,6 +68,7 @@ type e2eQuote struct {
 }
 
 var e2eQuoteKeys = []string{
+	"character_id",
 	"user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",
 	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons",
@@ -84,9 +86,10 @@ func (q e2eQuote) rejection() string {
 	return *q.Rejected
 }
 
+// getQuoteAs quotes item for the Character of the Account client is signed in to.
 func getQuoteAs(t *testing.T, client *http.Client, baseURL string, item int64, query string) (int, string, http.Header) {
 	t.Helper()
-	return getQuotePath(t, client, baseURL, fmt.Sprintf("/api/quote/%d?%s", item, query), "")
+	return getQuotePath(t, client, baseURL, ownCharacterPath(t, client, fmt.Sprintf("/quote/%d?%s", item, query)), "")
 }
 
 func getQuotePath(t *testing.T, client *http.Client, baseURL, path, bearer string) (int, string, http.Header) {
@@ -593,7 +596,7 @@ func TestWebQuoteAuthorization(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
 	waitForQuoteSnapshot(t, a, proc.BaseURL)
-	path := "/api/quote/555?" + quoteOpen
+	path := ownCharacterPath(t, a, "/quote/555?"+quoteOpen)
 	refused := func(name string, status int, raw string, wantStatus int, wantCode string) {
 		t.Helper()
 		if status != wantStatus || (wantCode != "" && !strings.Contains(raw, `"code":"`+wantCode+`"`)) {

@@ -9,13 +9,14 @@ import type { Session } from '../../infrastructure/session'
 import { historySchema } from '../../infrastructure/schemas'
 import {
   getFixture,
+  charactersFixtures,
   historySnapshotFixtures,
   response,
   sessionFixtures,
 } from '../../../tests/fixtures'
 import type { Fixture } from '../../../tests/fixtures'
 
-const base = '/api/history?range=7d&sort='
+const base = '/api/characters/character-main/history?range=7d&sort='
 function cursorOf(name: string) {
   return z
     .object({ next_cursor: z.string() })
@@ -37,21 +38,51 @@ function setup(
   overrides: Record<string, string> = {},
   changeFixture: (name: string, fixture: Fixture) => Fixture = (_, fixture) =>
     fixture,
+  characterFixture = 'listed',
 ) {
   const fixtures = { ...routes, ...overrides }
   const fetcher = vi.fn<typeof fetch>((input) => {
     const path = typeof input === 'string' ? input : ''
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/characters')
+      return Promise.resolve(
+        response(getFixture(charactersFixtures, characterFixture)),
+      )
     const name = fixtures[path]
     if (!name) throw new Error('Unexpected request ' + path)
+    const recorded = changeFixture(
+      name,
+      getFixture(historySnapshotFixtures, name),
+    )
     return Promise.resolve(
-      response(changeFixture(name, getFixture(historySnapshotFixtures, name))),
+      response({
+        ...recorded,
+        body:
+          recorded.status === 200
+            ? {
+                ...z.record(z.string(), z.unknown()).parse(recorded.body),
+                character_id: 'character-main',
+              }
+            : recorded.body,
+      }),
     )
   })
   const session = createSession({ fetcher })
   return { session, fetcher, fixtures }
 }
+
+it('keeps the empty History view when the Account has no Character yet', async () => {
+  const { session, fetcher } = setup({}, (_, fixture) => fixture, 'empty')
+  await session.resolveIdentity()
+  show(session)
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(
+    fetcher.mock.calls.some(
+      ([path]) => typeof path === 'string' && path.includes('/history?'),
+    ),
+  ).toBe(false)
+})
 function show(session: Session) {
   return render(
     <QueryClientProvider client={session.queryClient}>

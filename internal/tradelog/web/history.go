@@ -81,6 +81,7 @@ type historyItem struct {
 	ItemName string `json:"item_name"`
 }
 type historyResponse struct {
+	CharacterID    string              `json:"character_id,omitempty"`
 	StartMs        *int64              `json:"start_ms"`
 	EndMs          int64               `json:"end_ms"`
 	Timezone       string              `json:"timezone"`
@@ -405,10 +406,11 @@ func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel histor
 }
 
 // @Summary      Read one owned History snapshot
-// @Description  Verified Browser. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
+// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        range query string false "Date range, default 7d" Enums(24h, 7d, 30d, all, custom)
 // @Param        start_date query string false "Inclusive first local date (YYYY-MM-DD), only and required with range=custom"
 // @Param        end_date query string false "Inclusive last local date (YYYY-MM-DD), only and required with range=custom"
@@ -420,10 +422,11 @@ func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel histor
 // @Success      200 {object} HistoryResponseDoc
 // @Failure      401 {object} errorBody
 // @Failure      403 {object} errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      409 {object} errorBody
 // @Failure      422 {object} errorBody
 // @Failure      500 {object} errorBody
-// @Router       /api/history [get]
+// @Router       /api/characters/{character_id}/history [get]
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	j, pf, ok := s.ownedPortfolio(w, r, "could not read History")
 	if !ok {
@@ -518,7 +521,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	interval, edges := historyEdges(sel.Range, start, end, first, loc)
-	response := historyResponse{StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: request.Sort, Direction: request.Direction, GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
+	response := historyResponse{CharacterID: pf.CharacterID(), StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: request.Sort, Direction: request.Direction, GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
 	response.Summary.FlipCount = len(flips)
 	for i := 0; i+1 < len(edges); i++ {
 		response.Buckets = append(response.Buckets, historyBucket{StartMs: edges[i], EndMs: edges[i+1]})

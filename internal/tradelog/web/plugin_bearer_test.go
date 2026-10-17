@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -72,7 +73,23 @@ func issuePluginBearer(t *testing.T, s *Server, client *authClient, scope string
 	if rr.Code != http.StatusOK {
 		t.Fatalf("token exchange = %d: %s", rr.Code, rr.Body.String())
 	}
-	return decode[tokenResponse](t, rr.Body.Bytes()).AccessToken
+	token := decode[tokenResponse](t, rr.Body.Bytes()).AccessToken
+	bearerOwners.Store(token, client.owner)
+	return token
+}
+
+// bearerOwners maps every token issuePluginBearer minted to the Account
+// that approved it.
+var bearerOwners sync.Map
+
+// bearerChar is a Portfolio route under the seeded Character (seedCharacter)
+// of the Account that approved token. Any other token, an empty one included,
+// is refused before a Character is resolved, so it gets the test Account's.
+func bearerChar(token, suffix string) string {
+	if owner, ok := bearerOwners.Load(token); ok && owner.(auth.UserID) != "" {
+		return charPath(owner.(auth.UserID), suffix)
+	}
+	return charPath(testOwnerID, suffix)
 }
 
 // pluginRequest builds a bearer-authenticated request against SecureHandler,
@@ -96,7 +113,7 @@ func pushOffersAsPlugin(t *testing.T, s *Server, token string, uuid string) *htt
 	t.Helper()
 	payload := parentUploadBody(parentJSON(uuid, "BOUGHT", 100))
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offers", []byte(payload), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offers"), []byte(payload), token))
 	return rr
 }
 
@@ -112,7 +129,9 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 		bearerOwnerB = auth.UserID("d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2")
 	)
 	seedCredential(t, s.journalPath, bearerOwnerA, "bearer-a@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, bearerOwnerA)
 	seedCredential(t, s.journalPath, bearerOwnerB, "bearer-b@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, bearerOwnerB)
 	clientA := loginAs(t, s, "bearer-a@example.com")
 	clientB := loginAs(t, s, "bearer-b@example.com")
 	tokenA := issuePluginBearer(t, s, clientA, "")
@@ -125,11 +144,11 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 		t.Fatalf("B push = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	rowsA := decode[[]map[string]any](t, clientA.do(http.MethodGet, "/api/offers", nil, nil).Body.Bytes())
+	rowsA := decode[characterOffersBody](t, clientA.do(http.MethodGet, clientA.char("/offers"), nil, nil).Body.Bytes()).Offers
 	if len(rowsA) != 1 || rowsA[0]["uuid"] != "alice-offer" {
 		t.Errorf("A's ledger = %+v, want exactly one row uuid=alice-offer", rowsA)
 	}
-	rowsB := decode[[]map[string]any](t, clientB.do(http.MethodGet, "/api/offers", nil, nil).Body.Bytes())
+	rowsB := decode[characterOffersBody](t, clientB.do(http.MethodGet, clientB.char("/offers"), nil, nil).Body.Bytes()).Offers
 	if len(rowsB) != 1 || rowsB[0]["uuid"] != "bob-offer" {
 		t.Errorf("B's ledger = %+v, want exactly one row uuid=bob-offer", rowsB)
 	}
@@ -166,7 +185,7 @@ func TestPluginBearerRefusesMalformedUnknownAndMissingCredentialsUniformly(t *te
 	} {
 		t.Run(name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			req := pluginRequest(http.MethodPost, "/api/offers", []byte(`[]`), "")
+			req := pluginRequest(http.MethodPost, charPath(testOwnerID, "/offers"), []byte(`[]`), "")
 			if authorization != "" {
 				req.Header.Set("Authorization", authorization)
 			}
@@ -188,6 +207,7 @@ func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("e3e3e3e3-e3e3-4e3e-8e3e-e3e3e3e3e3e3")
 	seedCredential(t, s.journalPath, owner, "scoped@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client := loginAs(t, s, "scoped@example.com")
 	// Canonical subset preserving protocol order, deliberately omitting
 	// offers:write.
@@ -223,6 +243,7 @@ func TestPluginBearerRejectsMalformedStoredScopeOnTheNextRequest(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5")
 	seedCredential(t, s.journalPath, owner, "malformed-scope@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	token := issuePluginBearer(t, s, loginAs(t, s, "malformed-scope@example.com"), "")
 
 	db := openJournalFile(t, s.journalPath)
@@ -247,9 +268,10 @@ func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4")
 	seedCredential(t, s.journalPath, owner, "missing-scope@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	token := issuePluginBearer(t, s, loginAs(t, s, "missing-scope@example.com"), "")
 
-	delete(s.pluginScopes, "POST /api/offers")
+	delete(s.pluginScopes, "POST /api/characters/{character_id}/offers")
 	rr := pushOffersAsPlugin(t, s, token, "must-not-land")
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("scope-less Plugin route = %d, want 500 fail-closed response: %s", rr.Code, rr.Body.String())
@@ -277,6 +299,7 @@ func TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4")
 	seedCredential(t, s.journalPath, owner, "revoked@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client := loginAs(t, s, "revoked@example.com")
 	token := issuePluginBearer(t, s, client, "")
 
@@ -315,6 +338,7 @@ func TestPluginBearerRefusesCredentialFromADeactivatedAccountOnTheNextRequest(t 
 	s := secureTestServer(t)
 	const owner = auth.UserID("a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5")
 	seedCredential(t, s.journalPath, owner, "deactivated@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client := loginAs(t, s, "deactivated@example.com")
 	token := issuePluginBearer(t, s, client, "")
 
@@ -343,10 +367,11 @@ func TestPluginBearerCombinedWithCookieIsAmbiguous(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("b6b6b6b6-b6b6-4b6b-8b6b-b6b6b6b6b6b6")
 	seedCredential(t, s.journalPath, owner, "ambiguous@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client := loginAs(t, s, "ambiguous@example.com")
 	token := issuePluginBearer(t, s, client, "")
 
-	req := pluginRequest(http.MethodPost, "/api/offers", []byte(`[]`), token)
+	req := pluginRequest(http.MethodPost, bearerChar(token, "/offers"), []byte(`[]`), token)
 	cookie, ok := client.sessionCookie()
 	if !ok {
 		t.Fatal("no Browser session cookie after login")

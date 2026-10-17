@@ -41,29 +41,31 @@ const decisionsBodyMalformedDetail = "Body must be exactly one JSON object with 
 
 // decisionResponse is the exact 200 body.
 type decisionResponse struct {
-	Recorded bool `json:"recorded" binding:"required"`
+	CharacterID string `json:"character_id,omitempty" binding:"required"`
+	Recorded    bool   `json:"recorded" binding:"required"`
 }
 
 // @Summary      Record a Decision against a returned Suggestion
-// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action ("accept" or "skip"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {"recorded":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {"recorded":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action ("accept" or "skip"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {"recorded":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {"recorded":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.
 // @Tags         decisions
 // @Accept       json
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        X-CSRF-Token  header  string              false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
 // @Param        body          body    DecisionRequestDoc  true   "Decision"
 // @Success      200   {object}  decisionResponse
 // @Failure      400   {object}  errorBody
 // @Failure      401   {object}  errorBody
 // @Failure      403   {object}  errorBody
-// @Failure      404   {object}  errorBody  "no Suggestion with that recommendation_id and item_id for this Account"
+// @Failure      404   {object}  errorBody  "unknown or foreign Character, or no Suggestion with that recommendation_id and item_id for this Account"
 // @Failure      409   {object}  errorBody  "the decision_id already recorded a different payload for this Account (code decision_id_reused); nothing is written"
 // @Failure      413   {object}  errorBody
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody  "more than 60 requests per minute for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500   {object}  errorBody
-// @Router       /api/decisions [post]
+// @Router       /api/characters/{character_id}/decisions [post]
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	j, pf, ok := s.ownedPortfolio(w, r, "could not record decision")
@@ -116,7 +118,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		s.logRecommendationFailure("record decision", err)
 		writeError(w, http.StatusInternalServerError, "could not record decision")
 	default:
-		writeJSON(w, http.StatusOK, decisionResponse{Recorded: recorded})
+		writeJSON(w, http.StatusOK, decisionResponse{CharacterID: pf.CharacterID(), Recorded: recorded})
 	}
 }
 

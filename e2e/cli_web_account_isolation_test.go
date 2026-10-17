@@ -79,6 +79,7 @@ func TestWebAccountIsolation(t *testing.T) {
 		w.SeedUsers(t, []harness.User{{UserID: account.id, Email: account.email, DisplayName: account.name,
 			Status: account.status, Role: "user", CreatedAtMs: 1_700_000_000_000, UpdatedAtMs: 1_700_000_000_000}})
 		w.SeedPasswordCredential(t, account.id, loginFixtureHash, 1_700_000_000_000)
+		w.SeedCharacter(t, account.id)
 	}
 	w.SeedPreferences(t, []harness.Preferences{
 		{UserID: isolationUserA, Version: 3, DefaultHorizonMinutes: 240, Members: true, BlacklistIDsJSON: `[4151]`,
@@ -132,6 +133,12 @@ func TestWebAccountIsolation(t *testing.T) {
 	// mutation, and checks every personal answer is never stored.
 	call := func(client *http.Client, method, path string, body any) (int, string) {
 		t.Helper()
+		for _, prefix := range []string{"/api/offers", "/api/flips", "/api/timeseries", "/api/top-items", "/api/overrides/", "/api/quote/"} {
+			if strings.HasPrefix(path, prefix) {
+				path = ownCharacterPath(t, client, strings.TrimPrefix(path, "/api"))
+				break
+			}
+		}
 		var raw []byte
 		if body != nil {
 			raw, _ = json.Marshal(body)
@@ -178,6 +185,7 @@ func TestWebAccountIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		noteLoginOwner(client, resp)
 		got := readAndClose(t, resp)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("login %s = %d %s", email, resp.StatusCode, got)
@@ -319,7 +327,7 @@ func TestWebAccountIsolation(t *testing.T) {
 	foreign(bravo, http.MethodDelete, "/api/devices/"+realID("device-a"), nil)
 	foreign(alpha, http.MethodDelete, "/api/devices/"+realID("device-b"), nil)
 	decision := decisionPayload("isolation-foreign", runA.RecommendationID, runA.Items[0], "accept")
-	if status, body, _ := (recommendationsCall{client: bravo, baseURL: proc.BaseURL, path: "/api/decisions", body: decision}).send(t); status != http.StatusNotFound {
+	if status, body, _ := (recommendationsCall{client: bravo, baseURL: proc.BaseURL, path: ownCharacterPath(t, bravo, "/decisions"), body: decision}).send(t); status != http.StatusNotFound {
 		t.Errorf("B deciding A's Suggestion = %d %s, want 404", status, body)
 	}
 	status, body := call(alpha, http.MethodGet, "/api/offers", nil)

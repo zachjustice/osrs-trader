@@ -24,6 +24,7 @@ export function FilterBar({
   filters,
   search,
   snapshot,
+  empty = false,
   onFilters,
   onSearch,
   onClear,
@@ -31,6 +32,7 @@ export function FilterBar({
   filters: HistoryFilters
   search: string
   snapshot: HistorySnapshot | undefined
+  empty?: boolean
   onFilters: (filters: HistoryFilters, search?: string) => void
   onSearch: (search: string) => void
   onClear: () => void
@@ -149,7 +151,7 @@ export function FilterBar({
         <p id={id + '-search-help'} aria-live="polite">
           {!term
             ? 'Partial names work in any capitalization.'
-            : !snapshot
+            : !snapshot && !empty
               ? 'Your items appear once History loads.'
               : matches.length
                 ? `${matches.length} of your items ${matches.length === 1 ? 'matches' : 'match'}. Choose one, or search for every name containing “${term}”.`
@@ -237,6 +239,8 @@ export function FilterBar({
             </>
           ) : problem ? (
             'Choose a valid custom range to see results.'
+          ) : empty ? (
+            rangeLabels[filters.range]
           ) : (
             'Loading range…'
           )}

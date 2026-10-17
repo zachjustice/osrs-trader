@@ -144,13 +144,42 @@ export async function pluginBearer(page: Page, request: APIRequestContext) {
 // Plugin's bearer credential.
 export async function pluginUploads(page: Page, request: APIRequestContext) {
   const access_token = await pluginBearer(page, request)
+  await detectCharacter(request, access_token, {
+    hash: BigInt('0x' + randomBytes(7).toString('hex')).toString(),
+    name: 'History Operator',
+    membership: 'f2p',
+  })
+  const character = await primaryCharacterPath(page, '')
   return async (offers: unknown[]) => {
-    const upload = await request.post('/api/offers', {
+    const upload = await request.post(character + '/offers', {
       headers: { Authorization: `Bearer ${access_token}` },
       data: { offers },
     })
     expect(upload.status(), await upload.text()).toBe(200)
+    expect(
+      z.object({ character_id: z.string() }).parse(await upload.json())
+        .character_id,
+    ).toBe(character.split('/')[3])
   }
+}
+
+export async function primaryCharacterPath(page: Page, suffix: string) {
+  const listed = await page.request.get('/api/characters')
+  expect(listed.status()).toBe(200)
+  const { characters } = z
+    .object({
+      characters: z.array(
+        z.object({ character_id: z.string(), is_primary: z.boolean() }),
+      ),
+    })
+    .parse(await listed.json())
+  const primary = characters.find((character) => character.is_primary)
+  expect(primary).toBeDefined()
+  return (
+    '/api/characters/' +
+    encodeURIComponent(primary?.character_id ?? '') +
+    suffix
+  )
 }
 
 // detectCharacter reports the logged-in ordinary-game Character the way the

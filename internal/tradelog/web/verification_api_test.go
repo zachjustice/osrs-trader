@@ -522,7 +522,7 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 		!strings.Contains(body, `"email_verified":true`) {
 		t.Errorf("/api/me = %s, want an active, verified Account", body)
 	}
-	if rr := verified.do(http.MethodGet, "/api/offers", nil, nil); rr.Code != http.StatusOK {
+	if rr := verified.do(http.MethodGet, "/api/characters", nil, nil); rr.Code != http.StatusOK {
 		t.Errorf("a verified route after verifying = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }
@@ -544,10 +544,10 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 	if !ok {
 		t.Fatal("no session cookie after logging in")
 	}
-	denied := c.do(http.MethodGet, "/api/offers", nil, nil)
+	denied := c.do(http.MethodGet, "/api/characters", nil, nil)
 	if denied.Code != http.StatusForbidden ||
 		decode[errorBody](t, denied.Body.Bytes()).Code != "email_verification_required" {
-		t.Fatalf("a pending session's GET /api/offers = %d %s, want email_verification_required",
+		t.Fatalf("a pending session's GET /api/characters = %d %s, want email_verification_required",
 			denied.Code, denied.Body.String())
 	}
 	db := openJournalFile(t, s.journalPath)
@@ -579,8 +579,8 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 		t.Errorf("browser_sessions rows = %d, want the original %d: verification creates and revokes none",
 			sessionsAfter, sessionsBefore)
 	}
-	if rr := c.do(http.MethodGet, "/api/offers", nil, nil); rr.Code != http.StatusOK {
-		t.Errorf("the same session's GET /api/offers after verification = %d, want 200: %s",
+	if rr := c.do(http.MethodGet, "/api/characters", nil, nil); rr.Code != http.StatusOK {
+		t.Errorf("the same session's GET /api/characters after verification = %d, want 200: %s",
 			rr.Code, rr.Body.String())
 	}
 }

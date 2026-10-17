@@ -55,6 +55,7 @@
   "flips_a": {
     "status": 200,
     "body": {
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "items": [
         {
           "buy_cost": 4000,
@@ -97,6 +98,7 @@
   "flips_b": {
     "status": 200,
     "body": {
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "items": [
         {
           "buy_cost": 6000,
@@ -233,77 +235,83 @@
   },
   "offers_a": {
     "status": 200,
-    "body": [
-      {
-        "completed_at_ms": 1787255002000,
-        "imported_at_ms": 1787255002000,
-        "is_buy": true,
-        "item_id": 555,
-        "item_name": "Water rune",
-        "override": null,
-        "posted_at_ms": 1787255002000,
-        "price": 4,
-        "qty_filled": 1000,
-        "qty_total": 1000,
-        "slot": 0,
-        "spent": null,
-        "state": "BOUGHT",
-        "uuid": "alpha-water-buy"
-      },
-      {
-        "completed_at_ms": 1787255002000,
-        "imported_at_ms": 1787255002000,
-        "is_buy": false,
-        "item_id": 555,
-        "item_name": "Water rune",
-        "override": null,
-        "posted_at_ms": 1787255002000,
-        "price": 6,
-        "qty_filled": 1000,
-        "qty_total": 1000,
-        "slot": 0,
-        "spent": null,
-        "state": "SOLD",
-        "uuid": "alpha-water-sell"
-      }
-    ]
+    "body": {
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
+      "offers": [
+        {
+          "completed_at_ms": 1787255002000,
+          "imported_at_ms": 1787255002000,
+          "is_buy": true,
+          "item_id": 555,
+          "item_name": "Water rune",
+          "override": null,
+          "posted_at_ms": 1787255002000,
+          "price": 4,
+          "qty_filled": 1000,
+          "qty_total": 1000,
+          "slot": 0,
+          "spent": null,
+          "state": "BOUGHT",
+          "uuid": "alpha-water-buy"
+        },
+        {
+          "completed_at_ms": 1787255002000,
+          "imported_at_ms": 1787255002000,
+          "is_buy": false,
+          "item_id": 555,
+          "item_name": "Water rune",
+          "override": null,
+          "posted_at_ms": 1787255002000,
+          "price": 6,
+          "qty_filled": 1000,
+          "qty_total": 1000,
+          "slot": 0,
+          "spent": null,
+          "state": "SOLD",
+          "uuid": "alpha-water-sell"
+        }
+      ]
+    }
   },
   "offers_b": {
     "status": 200,
-    "body": [
-      {
-        "completed_at_ms": 1787255002000,
-        "imported_at_ms": 1787255002000,
-        "is_buy": true,
-        "item_id": 565,
-        "item_name": "Blood rune",
-        "override": null,
-        "posted_at_ms": 1787255002000,
-        "price": 300,
-        "qty_filled": 20,
-        "qty_total": 20,
-        "slot": 0,
-        "spent": null,
-        "state": "BOUGHT",
-        "uuid": "bravo-blood-buy"
-      },
-      {
-        "completed_at_ms": 1787255002000,
-        "imported_at_ms": 1787255002000,
-        "is_buy": false,
-        "item_id": 565,
-        "item_name": "Blood rune",
-        "override": null,
-        "posted_at_ms": 1787255002000,
-        "price": 340,
-        "qty_filled": 20,
-        "qty_total": 20,
-        "slot": 0,
-        "spent": null,
-        "state": "SOLD",
-        "uuid": "bravo-blood-sell"
-      }
-    ]
+    "body": {
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
+      "offers": [
+        {
+          "completed_at_ms": 1787255002000,
+          "imported_at_ms": 1787255002000,
+          "is_buy": true,
+          "item_id": 565,
+          "item_name": "Blood rune",
+          "override": null,
+          "posted_at_ms": 1787255002000,
+          "price": 300,
+          "qty_filled": 20,
+          "qty_total": 20,
+          "slot": 0,
+          "spent": null,
+          "state": "BOUGHT",
+          "uuid": "bravo-blood-buy"
+        },
+        {
+          "completed_at_ms": 1787255002000,
+          "imported_at_ms": 1787255002000,
+          "is_buy": false,
+          "item_id": 565,
+          "item_name": "Blood rune",
+          "override": null,
+          "posted_at_ms": 1787255002000,
+          "price": 340,
+          "qty_filled": 20,
+          "qty_total": 20,
+          "slot": 0,
+          "spent": null,
+          "state": "SOLD",
+          "uuid": "bravo-blood-sell"
+        }
+      ]
+    }
   },
   "password_pending": {
     "status": 204,
@@ -379,6 +387,7 @@
     "body": {
       "buy": 5,
       "capacity_reasons": [],
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "e_profit": 38773.24362599046,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -406,6 +415,7 @@
     "body": {
       "buy": 5,
       "capacity_reasons": [],
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "e_profit": 33334.0904053988,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -431,6 +441,7 @@
   "recommendation_a": {
     "status": 200,
     "body": {
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "horizon_minutes": 240,
       "items": [
         {
@@ -495,6 +506,7 @@
   "recommendation_b": {
     "status": 200,
     "body": {
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "horizon_minutes": 480,
       "items": [
         {
@@ -620,6 +632,7 @@
   "timeseries_a": {
     "status": 200,
     "body": {
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "days": [
         {
           "date": "2026-08-20",
@@ -635,6 +648,7 @@
   "timeseries_b": {
     "status": 200,
     "body": {
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "days": [
         {
           "date": "2026-08-20",
@@ -650,6 +664,7 @@
   "top_items_a": {
     "status": 200,
     "body": {
+      "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "items": [
         {
           "buy_cost": 4000,
@@ -668,6 +683,7 @@
   "top_items_b": {
     "status": 200,
     "body": {
+      "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "items": [
         {
           "buy_cost": 6000,

@@ -27,6 +27,10 @@ export function History({ session }: { session: AccountSession }) {
   const problem = customProblem(view.filters)
   const query = useQuery(session.historyOptions(view.filters, order, !problem))
   const snapshot = problem ? undefined : query.data
+  const unlinked =
+    query.isError &&
+    query.error instanceof ApiError &&
+    query.error.code === 'not_found'
   // Placeholder data keeps the same selection's totals while a new order
   // loads, but its rows belong to the previous order.
   const sorting = query.isPlaceholderData
@@ -141,6 +145,7 @@ export function History({ session }: { session: AccountSession }) {
           filters={view.filters}
           search={view.search}
           snapshot={snapshot}
+          empty={unlinked}
           onFilters={updateFilters}
           onSearch={(search) => {
             updateView({ search })
@@ -168,7 +173,7 @@ export function History({ session }: { session: AccountSession }) {
             />
           </div>
         )}
-        {query.isError && !snapshot && !problem && (
+        {query.isError && !snapshot && !problem && !unlinked && (
           <Notice tone="error">
             Couldn’t load History for this selection. {safeMessage(query.error)}{' '}
             <Button variant="secondary" onClick={refresh}>
@@ -176,7 +181,7 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {snapshot && snapshot.items.length === 0 && (
+        {(unlinked || (snapshot && snapshot.items.length === 0)) && (
           <div className="history-empty">
             <h2>Your first Flip starts here</h2>
             <p>

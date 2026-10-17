@@ -94,6 +94,9 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	seedLoginFixture(t, w, workspaceUser, workspaceEmail, "active", true)
 	seedLoginFixture(t, w, workspaceStaleUser, workspaceStaleEmail, "active", true)
 	seedLoginFixture(t, w, workspacePendingUser, workspacePendingEmail, "pending", false)
+	for _, owner := range []string{workspaceUser, workspaceStaleUser, workspacePendingUser} {
+		w.SeedCharacter(t, owner)
+	}
 	pref := func(id string, version int64, horizon int) harness.Preferences {
 		return harness.Preferences{
 			UserID: id, Version: version, DefaultHorizonMinutes: horizon, Members: true,

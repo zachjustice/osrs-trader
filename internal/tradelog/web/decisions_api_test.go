@@ -67,12 +67,12 @@ func jsonFloat(f float64) string {
 
 func postDecision(c *authClient, body string) *httptest.ResponseRecorder {
 	c.t.Helper()
-	return c.do(http.MethodPost, "/api/decisions", []byte(body),
+	return c.do(http.MethodPost, c.char("/decisions"), []byte(body),
 		map[string]string{"X-CSRF-Token": csrfFor(c.t, c), "Content-Type": "application/json"})
 }
 
 func postDecisionAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder {
-	req := pluginRequest(http.MethodPost, "/api/decisions", []byte(body), token)
+	req := pluginRequest(http.MethodPost, bearerChar(token, "/decisions"), []byte(body), token)
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, req)
@@ -284,11 +284,11 @@ func TestDecisionsRejectEveryMalformedBodyBeforeAnyWrite(t *testing.T) {
 			t.Errorf("%s = %d %s, want 422", name, rr.Code, rr.Body.String())
 		}
 	}
-	if rr := f.a.do(http.MethodPost, "/api/decisions?x=1", []byte(`{}`),
+	if rr := f.a.do(http.MethodPost, f.a.char("/decisions?x=1"), []byte(`{}`),
 		map[string]string{"X-CSRF-Token": csrfFor(t, f.a), "Content-Type": "application/json"}); rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query parameter = %d, want 422", rr.Code)
 	}
-	if rr := f.a.do(http.MethodPost, "/api/decisions", []byte(`{}`),
+	if rr := f.a.do(http.MethodPost, f.a.char("/decisions"), []byte(`{}`),
 		map[string]string{"X-CSRF-Token": csrfFor(t, f.a), "Content-Type": "text/plain"}); rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("non-JSON content type = %d, want 422", rr.Code)
 	}
@@ -306,13 +306,13 @@ func TestDecisionsAuthorizationBrowserCSRFAndPluginScopes(t *testing.T) {
 	body := decisionJSON("auth-1", f.recA.RecommendationID, f.shown, "accept")
 
 	anon := newAuthClient(t, f.s)
-	if rr := anon.do(http.MethodPost, "/api/decisions", []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnauthorized {
+	if rr := anon.do(http.MethodPost, charPath(recOwnerA, "/decisions"), []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous = %d, want 401", rr.Code)
 	}
 	if rr := postDecision(loginAs(t, f.s, recEmailP), body); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "email_verification_required") {
 		t.Errorf("pending = %d %s, want 403 email_verification_required", rr.Code, rr.Body.String())
 	}
-	if rr := f.a.do(http.MethodPost, "/api/decisions", []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusForbidden {
+	if rr := f.a.do(http.MethodPost, f.a.char("/decisions"), []byte(body), map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusForbidden {
 		t.Errorf("Browser without CSRF = %d, want 403: %s", rr.Code, rr.Body.String())
 	}
 	readOnly := issuePluginBearer(t, f.s, f.a, "recommendations:read")

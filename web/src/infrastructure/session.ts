@@ -45,6 +45,7 @@ export type HistoryFilters = {
 }
 type HistoryOrder = Pick<HistorySnapshot, 'sort' | 'direction'>
 function historyPath(
+  characterId: string,
   filters: HistoryFilters,
   { sort, direction }: HistoryOrder,
   cursor?: string,
@@ -59,7 +60,12 @@ function historyPath(
   params.set('sort', sort)
   params.set('direction', direction)
   if (cursor) params.set('cursor', cursor)
-  return '/api/history?' + params.toString()
+  return (
+    '/api/characters/' +
+    encodeURIComponent(characterId) +
+    '/history?' +
+    params.toString()
+  )
 }
 function historySelectionKey(filters: HistoryFilters) {
   const custom = filters.range === 'custom'
@@ -418,17 +424,22 @@ export class Session {
         sort,
         direction,
       ],
-      queryFn: ({ signal }) =>
-        this.read(
-          historyPath(filters, { sort, direction }),
+      queryFn: async ({ signal }) => {
+        const lease = this.captureGeneration(generation)
+        const characterId = await this.primaryCharacter(lease, signal)
+        const snapshot = await this.read(
+          historyPath(characterId, filters, { sort, direction }),
           historySchema,
-          this.captureGeneration(generation),
+          lease,
           signal,
-        ).then((snapshot) => {
-          if (!answersSelection(filters, snapshot))
-            throw new ApiError('malformed')
-          return snapshot
-        }),
+        )
+        if (
+          snapshot.character_id !== characterId ||
+          !answersSelection(filters, snapshot)
+        )
+          throw new ApiError('malformed')
+        return snapshot
+      },
       placeholderData: (previous) =>
         previous && answersSelection(filters, previous) ? previous : undefined,
       staleTime: 0,
@@ -455,22 +466,25 @@ export class Session {
         direction,
       ],
       initialPageParam: firstCursor,
-      queryFn: ({ pageParam, signal }) =>
-        this.read(
-          historyPath(filters, { sort, direction }, pageParam),
+      queryFn: async ({ pageParam, signal }) => {
+        const lease = this.captureGeneration(generation)
+        const characterId = await this.primaryCharacter(lease, signal)
+        const page = await this.read(
+          historyPath(characterId, filters, { sort, direction }, pageParam),
           historySchema,
-          this.captureGeneration(generation),
+          lease,
           signal,
-        ).then((page) => {
-          if (
-            page.snapshot_id !== snapshotId ||
-            !answersSelection(filters, page) ||
-            page.sort !== sort ||
-            page.direction !== direction
-          )
-            throw new ApiError('invalid', 409, 'snapshot_invalidated')
-          return page
-        }),
+        )
+        if (
+          page.character_id !== characterId ||
+          page.snapshot_id !== snapshotId ||
+          !answersSelection(filters, page) ||
+          page.sort !== sort ||
+          page.direction !== direction
+        )
+          throw new ApiError('invalid', 409, 'snapshot_invalidated')
+        return page
+      },
       getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
       enabled: false,
       staleTime: 0,
@@ -603,6 +617,17 @@ export class Session {
   ) {
     if (!this.state.user) return Promise.reject(new ApiError('unauthorized'))
     return this.http.request(path, schema, lease, { personal: true, signal })
+  }
+  private async primaryCharacter(lease: Lease, signal?: AbortSignal) {
+    const listed = await this.read(
+      '/api/characters',
+      charactersSchema,
+      lease,
+      signal,
+    )
+    const primary = listed.characters.find((character) => character.is_primary)
+    if (!primary) throw new ApiError('invalid', 404, 'not_found')
+    return primary.character_id
   }
   private captureGeneration(generation: number) {
     if (this.state.generation !== generation) throw new ApiError('cancelled')

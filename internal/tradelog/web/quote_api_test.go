@@ -20,28 +20,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // quoteKeys is the exact member set of a 200 body.
 var quoteKeys = []string{
-	"user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
+	"character_id", "user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",
 	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons",
 }
 
-func quotePath(item int64, query string) string {
-	return fmt.Sprintf("/api/quote/%d?%s", item, query)
+// quotePath is the Quote route of item under owner's Character.
+func quotePath(owner auth.UserID, item int64, query string) string {
+	return charPath(owner, fmt.Sprintf("/quote/%d?%s", item, query))
 }
 
 func getQuote(c *authClient, item int64, query string) *httptest.ResponseRecorder {
 	c.t.Helper()
-	return c.do(http.MethodGet, quotePath(item, query), nil, nil)
+	return c.do(http.MethodGet, quotePath(c.owner, item, query), nil, nil)
 }
 
 func getQuoteAsPlugin(s *Server, token string, item int64, query string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, quotePath(item, query), nil, token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, bearerChar(token, fmt.Sprintf("/quote/%d?%s", item, query)), nil, token))
 	return rr
 }
 
@@ -293,12 +295,12 @@ func TestQuoteAdmitsABrowserOrAScopedPluginOnly(t *testing.T) {
 	if rr := getQuoteAsPlugin(f.s, "not-a-token", recFree, query); rr.Code != http.StatusUnauthorized {
 		t.Errorf("malformed bearer = %d, want 401", rr.Code)
 	}
-	if rr := f.a.do(http.MethodGet, quotePath(recFree, query), nil, map[string]string{"Authorization": "Bearer " + read}); rr.Code != http.StatusBadRequest {
+	if rr := f.a.do(http.MethodGet, quotePath(recOwnerA, recFree, query), nil, map[string]string{"Authorization": "Bearer " + read}); rr.Code != http.StatusBadRequest {
 		t.Errorf("cookie and bearer = %d, want 400", rr.Code)
 	}
 
 	// The owner is the credential's, never the request's.
-	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recFree, "active_offers=[]&horizon=120&gold=1&slots=1"), nil,
+	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recOwnerB, recFree, "active_offers=[]&horizon=120&gold=1&slots=1"), nil,
 		map[string]string{"X-User-Id": string(recOwnerA)}))
 	if b.UserID != recOwnerB {
 		t.Errorf("X-User-Id selected %s", b.UserID)
@@ -309,37 +311,37 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 	f := newRecFixture(t)
 	// No tick: a 422 is decided before the snapshot is ever consulted.
 	for name, target := range map[string]string{
-		"zero item":          "/api/quote/0?active_offers=[]&horizon=30&gold=1&slots=1",
-		"negative item":      "/api/quote/-5?active_offers=[]&horizon=30&gold=1&slots=1",
-		"text item":          "/api/quote/nature?active_offers=[]&horizon=30&gold=1&slots=1",
-		"padded item":        "/api/quote/0561?active_offers=[]&horizon=30&gold=1&slots=1",
-		"fractional item":    "/api/quote/1.5?active_offers=[]&horizon=30&gold=1&slots=1",
-		"no query":           "/api/quote/101",
-		"missing horizon":    "/api/quote/101?gold=1&slots=1",
-		"missing gold":       "/api/quote/101?active_offers=[]&horizon=30&slots=1",
-		"missing slots":      "/api/quote/101?active_offers=[]&horizon=30&gold=1",
-		"repeated horizon":   "/api/quote/101?active_offers=[]&horizon=30&active_offers=[]&horizon=30&gold=1&slots=1",
-		"repeated gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=1&gold=1&slots=1",
-		"repeated slots":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&slots=1",
-		"unknown member":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&user_id=" + string(recOwnerB),
-		"device member":      "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&device_id=x",
-		"malformed escape":   "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=%zz",
-		"empty horizon":      "/api/quote/101?active_offers=[]&horizon=&gold=1&slots=1",
-		"unconfigured tier":  "/api/quote/101?active_offers=[]&horizon=60&gold=1&slots=1",
-		"text horizon":       "/api/quote/101?active_offers=[]&horizon=thirty&gold=1&slots=1",
-		"plus gold":          "/api/quote/101?active_offers=[]&horizon=30&gold=%2B1&slots=1",
-		"padded gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=01&slots=1",
-		"spaced gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=%201&slots=1",
-		"exponent gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=1e6&slots=1",
-		"fractional gold":    "/api/quote/101?active_offers=[]&horizon=30&gold=0.5&slots=1",
-		"negative gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=-1&slots=1",
-		"unsafe gold":        "/api/quote/101?active_offers=[]&horizon=30&gold=9007199254740992&slots=1",
-		"overflow gold":      "/api/quote/101?active_offers=[]&horizon=30&gold=99999999999999999999&slots=1",
-		"negative slots":     "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=-1",
-		"nine slots":         "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=9",
-		"fractional slots":   "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=1.5",
-		"empty slots":        "/api/quote/101?active_offers=[]&horizon=30&gold=1&slots=",
-		"semicolon separate": "/api/quote/101?active_offers=[]&horizon=30;gold=1&slots=1",
+		"zero item":          charPath(recOwnerA, "/quote/0?active_offers=[]&horizon=30&gold=1&slots=1"),
+		"negative item":      charPath(recOwnerA, "/quote/-5?active_offers=[]&horizon=30&gold=1&slots=1"),
+		"text item":          charPath(recOwnerA, "/quote/nature?active_offers=[]&horizon=30&gold=1&slots=1"),
+		"padded item":        charPath(recOwnerA, "/quote/0561?active_offers=[]&horizon=30&gold=1&slots=1"),
+		"fractional item":    charPath(recOwnerA, "/quote/1.5?active_offers=[]&horizon=30&gold=1&slots=1"),
+		"no query":           charPath(recOwnerA, "/quote/101"),
+		"missing horizon":    charPath(recOwnerA, "/quote/101?gold=1&slots=1"),
+		"missing gold":       charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&slots=1"),
+		"missing slots":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1"),
+		"repeated horizon":   charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&active_offers=[]&horizon=30&gold=1&slots=1"),
+		"repeated gold":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&gold=1&slots=1"),
+		"repeated slots":     charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&slots=1"),
+		"unknown member":     charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&user_id=") + string(recOwnerB),
+		"device member":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=1&device_id=x"),
+		"malformed escape":   charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=%zz"),
+		"empty horizon":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=&gold=1&slots=1"),
+		"unconfigured tier":  charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=60&gold=1&slots=1"),
+		"text horizon":       charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=thirty&gold=1&slots=1"),
+		"plus gold":          charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=%2B1&slots=1"),
+		"padded gold":        charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=01&slots=1"),
+		"spaced gold":        charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=%201&slots=1"),
+		"exponent gold":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1e6&slots=1"),
+		"fractional gold":    charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=0.5&slots=1"),
+		"negative gold":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=-1&slots=1"),
+		"unsafe gold":        charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=9007199254740992&slots=1"),
+		"overflow gold":      charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=99999999999999999999&slots=1"),
+		"negative slots":     charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=-1"),
+		"nine slots":         charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=9"),
+		"fractional slots":   charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots=1.5"),
+		"empty slots":        charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30&gold=1&slots="),
+		"semicolon separate": charPath(recOwnerA, "/quote/101?active_offers=[]&horizon=30;gold=1&slots=1"),
 	} {
 		if rr := f.a.do(http.MethodGet, target, nil, nil); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: GET %s = %d, want 422: %s", name, target, rr.Code, rr.Body.String())
@@ -347,7 +349,7 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 	}
 
 	// A request body is refused too, on a GET that otherwise validates.
-	if rr := f.a.do(http.MethodGet, quotePath(recFree, "active_offers=[]&horizon=30&gold=1&slots=1"), []byte(`{"active_offers":[],"gold":1}`),
+	if rr := f.a.do(http.MethodGet, quotePath(recOwnerA, recFree, "active_offers=[]&horizon=30&gold=1&slots=1"), []byte(`{"active_offers":[],"gold":1}`),
 		map[string]string{"Content-Type": "application/json"}); rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("GET with a body = %d, want 422: %s", rr.Code, rr.Body.String())
 	}

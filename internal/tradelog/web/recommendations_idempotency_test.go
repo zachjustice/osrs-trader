@@ -49,10 +49,10 @@ func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
 				if len(headers) == 1 {
 					hdr[idempotencyKeyHeader] = headers[0]
 				}
-				return c.do(http.MethodPost, "/api/recommendations", []byte(body), hdr)
+				return c.do(http.MethodPost, c.char("/recommendations"), []byte(body), hdr)
 			}
 			// Repeated headers need a raw request; a Plugin bearer has no CSRF.
-			req := pluginRequest(http.MethodPost, "/api/recommendations", []byte(body), token)
+			req := pluginRequest(http.MethodPost, bearerChar(token, "/recommendations"), []byte(body), token)
 			req.Header.Set("Content-Type", "application/json")
 			for _, v := range headers {
 				req.Header.Add(idempotencyKeyHeader, v)
@@ -174,7 +174,7 @@ func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
 		if req.horizon != nil {
 			tier = *req.horizon
 		}
-		return recommendationRequestHash(req, tier, version)
+		return recommendationRequestHash("", req, tier, version)
 	}
 	def := tiers[0]
 	base := hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4)
@@ -397,7 +397,7 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 			}
 			secondDone := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				secondDone <- second.do(http.MethodPost, "/api/recommendations", []byte(body),
+				secondDone <- second.do(http.MethodPost, second.char("/recommendations"), []byte(body),
 					map[string]string{"X-CSRF-Token": secondCSRF, "Content-Type": "application/json", idempotencyKeyHeader: key})
 			}()
 			// Keep the first transaction open long enough for the other server

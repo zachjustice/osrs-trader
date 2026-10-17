@@ -72,9 +72,9 @@ func TestLedgerSuccessesRefreshIdleExpiryWithoutExtendingAbsoluteDeadline(t *tes
 		path   string
 		body   []byte
 	}{
-		{"offers", http.MethodGet, "/api/offers", nil},
-		{"last buy", http.MethodGet, "/api/last-buy/1", nil},
-		{"override", http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`)},
+		{"offers", http.MethodGet, charPath(ledgerOwnerA, "/offers"), nil},
+		{"last buy", http.MethodGet, charPath(ledgerOwnerA, "/last-buy/1"), nil},
+		{"override", http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`)},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			s, client, _ := ledgerServer(t)
@@ -157,6 +157,10 @@ func loginAs(t *testing.T, s *Server, email string) *authClient {
 	if rr := c.postCSRF("/api/auth/login", loginBody(email, authTestPassword)); rr.Code != http.StatusOK {
 		t.Fatalf("login %s = %d: %s", email, rr.Code, rr.Body.String())
 	}
+	if err := openJournalFile(t, s.journalPath).QueryRow(
+		`SELECT user_id FROM users WHERE email_key = ?`, strings.ToLower(email)).Scan(&c.owner); err != nil {
+		t.Fatalf("resolve the Account %s signed in to: %v", email, err)
+	}
 	return c
 }
 
@@ -207,10 +211,11 @@ func seedLedgerFixtures(t *testing.T, s *Server) {
 
 // ledgerRows decodes GET /api/offers as raw maps, so the assertions below
 // can check the EXACT key set -- a typed struct would silently tolerate an
-// extra field (an ownership leak) or a renamed one.
-func ledgerRows(t *testing.T, c *authClient) []map[string]any {
+// extra field (an ownership leak) or a renamed one. The rows are owner's
+// Character's, and the body must name that Character.
+func ledgerRows(t *testing.T, c *authClient, owner auth.UserID) []map[string]any {
 	t.Helper()
-	rr := c.do(http.MethodGet, "/api/offers", nil, nil)
+	rr := c.do(http.MethodGet, charPath(owner, "/offers"), nil, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/offers = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -220,7 +225,17 @@ func ledgerRows(t *testing.T, c *authClient) []map[string]any {
 	if got := rr.Header().Get("Vary"); got != "Cookie, Authorization" {
 		t.Errorf("GET /api/offers Vary = %q, want %q", got, "Cookie, Authorization")
 	}
-	return decode[[]map[string]any](t, rr.Body.Bytes())
+	body := decode[characterOffersBody](t, rr.Body.Bytes())
+	if body.CharacterID != characterOf(owner) {
+		t.Errorf("GET offers character_id = %q, want the path's %q", body.CharacterID, characterOf(owner))
+	}
+	return body.Offers
+}
+
+// characterOffersBody is GET offers' envelope with its rows as raw maps.
+type characterOffersBody struct {
+	CharacterID string           `json:"character_id"`
+	Offers      []map[string]any `json:"offers"`
 }
 
 func rowByUUID(rows []map[string]any, uuid string) map[string]any {
@@ -241,9 +256,9 @@ var ledgerRoutes = []struct {
 	name, method, path string
 	body               []byte
 }{
-	{"list offers", http.MethodGet, "/api/offers", nil},
-	{"last buy", http.MethodGet, "/api/last-buy/1", nil},
-	{"set override", http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`)},
+	{"list offers", http.MethodGet, charPath(ledgerOwnerA, "/offers"), nil},
+	{"last buy", http.MethodGet, charPath(ledgerOwnerA, "/last-buy/1"), nil},
+	{"set override", http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`)},
 }
 
 // TestOwnedLedgerRefusesEverySessionThatIsNotVerifiedAndActive walks the
@@ -255,6 +270,7 @@ func TestOwnedLedgerRefusesEverySessionThatIsNotVerifiedAndActive(t *testing.T) 
 
 	pendingID := auth.UserID("c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3")
 	seedCredential(t, s.journalPath, pendingID, "ledger-pending@example.com", authTestPassword, "pending", false)
+	seedCharacter(t, s.journalPath, pendingID)
 	pending := loginAs(t, s, "ledger-pending@example.com")
 
 	revoked := loginAs(t, s, "ledger-a@example.com")
@@ -312,7 +328,7 @@ func TestOwnedLedgerRefusesEverySessionThatIsNotVerifiedAndActive(t *testing.T) 
 	}
 
 	// The refusals above wrote nothing: A's shared-1 still carries no override.
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Errorf("a refused request set an override: %v", row["override"])
 	}
 }
@@ -328,7 +344,7 @@ func TestVerifyingAnAccountUpgradesAccessOnTheNextRequest(t *testing.T) {
 	seedOffersFor(t, s, userID, offerRecord("mine-1", true, 100, 10, "BOUGHT", i64(1_000), 1, "Fire rune"))
 	c := loginAs(t, s, "upgrade@example.com")
 
-	if rr := c.do(http.MethodGet, "/api/offers", nil, nil); rr.Code != http.StatusForbidden {
+	if rr := c.do(http.MethodGet, charPath(userID, "/offers"), nil, nil); rr.Code != http.StatusForbidden {
 		t.Fatalf("pending GET /api/offers = %d, want 403: %s", rr.Code, rr.Body.String())
 	}
 
@@ -340,7 +356,7 @@ func TestVerifyingAnAccountUpgradesAccessOnTheNextRequest(t *testing.T) {
 		t.Fatalf("verify account: %v", err)
 	}
 
-	rows := ledgerRows(t, c)
+	rows := ledgerRows(t, c, userID)
 	if len(rows) != 1 || rows[0]["uuid"] != "mine-1" {
 		t.Errorf("after verification GET /api/offers = %+v, want the Account's own one row", rows)
 	}
@@ -372,6 +388,7 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		client    *authClient
+		owner     auth.UserID
 		wantUUIDs []string
 		// wantPrice/wantSpent are keyed by uuid. Both Accounts hold
 		// shared-1 and shared-2; only their numbers differ.
@@ -379,18 +396,18 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 		wantSpent map[string]any
 	}{
 		{
-			"owner A", a, []string{"a-only", "shared-1", "shared-2"},
+			"owner A", a, ledgerOwnerA, []string{"a-only", "shared-1", "shared-2"},
 			map[string]float64{"shared-1": 100, "shared-2": 300, "a-only": 111},
 			map[string]any{"shared-1": float64(950), "shared-2": float64(0), "a-only": nil},
 		},
 		{
-			"owner B", b, []string{"shared-1", "shared-2"},
+			"owner B", b, ledgerOwnerB, []string{"shared-1", "shared-2"},
 			map[string]float64{"shared-1": 9_000, "shared-2": 4_000},
 			map[string]any{"shared-1": float64(90_000), "shared-2": float64(16_000)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := ledgerRows(t, tc.client)
+			rows := ledgerRows(t, tc.client, tc.owner)
 			gotUUIDs := make([]string, 0, len(rows))
 			for _, row := range rows {
 				gotUUIDs = append(gotUUIDs, row["uuid"].(string))
@@ -428,7 +445,7 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 	// Millisecond timestamps, at their full magnitude: a seconds-granularity
 	// value (or one divided down on the way out) is three orders of
 	// magnitude smaller and fails this.
-	row := rowByUUID(ledgerRows(t, a), "shared-1")
+	row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1")
 	for key, want := range map[string]float64{
 		"completed_at_ms": 1_700_000_002_000,
 		"posted_at_ms":    1_700_000_001_000,
@@ -444,7 +461,7 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 
 	// Null columns are present as null, not omitted: a-only has no slot and
 	// no posted_at_ms.
-	aOnly := rowByUUID(ledgerRows(t, a), "a-only")
+	aOnly := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "a-only")
 	for _, key := range []string{"slot", "posted_at_ms", "spent", "override"} {
 		value, present := aOnly[key]
 		if !present || value != nil {
@@ -457,16 +474,18 @@ func TestOfferListIsEmptyArrayForAnAccountWithNoOffers(t *testing.T) {
 	s := secureTestServer(t)
 	userID := auth.UserID("e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5")
 	seedCredential(t, s.journalPath, userID, "empty@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, userID)
 	c := loginAs(t, s, "empty@example.com")
 
-	rr := c.do(http.MethodGet, "/api/offers", nil, nil)
+	rr := c.do(http.MethodGet, charPath(userID, "/offers"), nil, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/offers = %d: %s", rr.Code, rr.Body.String())
 	}
 	// Compared as raw text: `null` decodes into a nil Go slice just as
 	// happily as `[]` does, so only the bytes can tell them apart.
-	if got := rr.Body.String(); got != "[]\n" {
-		t.Errorf("empty ledger body = %q, want %q", got, "[]\n")
+	want := `{"character_id":"` + characterOf(userID) + `","offers":[]}` + "\n"
+	if got := rr.Body.String(); got != want {
+		t.Errorf("empty ledger body = %q, want %q", got, want)
 	}
 }
 
@@ -476,9 +495,9 @@ func TestOfferListRejectsQueryAndBody(t *testing.T) {
 		name, path string
 		body       []byte
 	}{
-		{"query parameter", "/api/offers?user_id=" + string(ledgerOwnerB), nil},
-		{"unlisted filter", "/api/offers?item=1", nil},
-		{"request body", "/api/offers", []byte(`{"user_id":"someone-else"}`)},
+		{"query parameter", charPath(ledgerOwnerA, "/offers?user_id=") + string(ledgerOwnerB), nil},
+		{"unlisted filter", charPath(ledgerOwnerA, "/offers?item=1"), nil},
+		{"request body", charPath(ledgerOwnerA, "/offers"), []byte(`{"user_id":"someone-else"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := a.do(http.MethodGet, tc.path, tc.body, nil)
@@ -497,20 +516,21 @@ func TestLastBuyPriceIsThisPortfoliosOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		client *authClient
+		owner  auth.UserID
 		itemID int
 		want   any
 	}{
 		// Item 1: A last paid 100 (its a-only buy is older), B paid 9000.
-		{"A item 1", a, 1, float64(100)},
-		{"B item 1", b, 1, float64(9_000)},
+		{"A item 1", a, ledgerOwnerA, 1, float64(100)},
+		{"B item 1", b, ledgerOwnerB, 1, float64(9_000)},
 		// Item 2: only ever SOLD in both Portfolios, so neither has a buy.
-		{"A item 2", a, 2, nil},
-		{"B item 2", b, 2, nil},
+		{"A item 2", a, ledgerOwnerA, 2, nil},
+		{"B item 2", b, ledgerOwnerB, 2, nil},
 		// An item nobody in this journal ever touched.
-		{"A unknown item", a, 99_999, nil},
+		{"A unknown item", a, ledgerOwnerA, 99_999, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := tc.client.do(http.MethodGet, "/api/last-buy/"+strconv.Itoa(tc.itemID), nil, nil)
+			rr := tc.client.do(http.MethodGet, charPath(tc.owner, "/last-buy/"+strconv.Itoa(tc.itemID)), nil, nil)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 			}
@@ -520,8 +540,11 @@ func TestLastBuyPriceIsThisPortfoliosOwn(t *testing.T) {
 				gotKeys = append(gotKeys, key)
 			}
 			slices.Sort(gotKeys)
-			if !slices.Equal(gotKeys, []string{"item_id", "last_buy_price"}) {
-				t.Errorf("keys = %v, want exactly [item_id last_buy_price]", gotKeys)
+			if !slices.Equal(gotKeys, []string{"character_id", "item_id", "last_buy_price"}) {
+				t.Errorf("keys = %v, want exactly [character_id item_id last_buy_price]", gotKeys)
+			}
+			if got["character_id"] != characterOf(tc.owner) {
+				t.Errorf("character_id = %v, want the path's %s", got["character_id"], characterOf(tc.owner))
 			}
 			if got["item_id"] != float64(tc.itemID) {
 				t.Errorf("item_id = %v, want the echoed %d", got["item_id"], tc.itemID)
@@ -541,10 +564,10 @@ func TestLastBuyPriceIsNullNotAnotherAccountsNumber(t *testing.T) {
 	seedOffersFor(t, server, ledgerOwnerB,
 		offerRecord("b-item-3", true, 777, 5, "BOUGHT", i64(1_700_000_020_000), 3, "Death rune"))
 
-	if got := decode[map[string]any](t, b.do(http.MethodGet, "/api/last-buy/3", nil, nil).Body.Bytes()); got["last_buy_price"] != float64(777) {
+	if got := decode[map[string]any](t, b.do(http.MethodGet, charPath(ledgerOwnerB, "/last-buy/3"), nil, nil).Body.Bytes()); got["last_buy_price"] != float64(777) {
 		t.Fatalf("B last_buy_price for item 3 = %v, want 777", got["last_buy_price"])
 	}
-	got := decode[map[string]any](t, a.do(http.MethodGet, "/api/last-buy/3", nil, nil).Body.Bytes())
+	got := decode[map[string]any](t, a.do(http.MethodGet, charPath(ledgerOwnerA, "/last-buy/3"), nil, nil).Body.Bytes())
 	if got["last_buy_price"] != nil {
 		t.Errorf("A last_buy_price for item 3 = %v, want null -- 777 is B's number", got["last_buy_price"])
 	}
@@ -556,12 +579,12 @@ func TestLastBuyRejectsInvalidPathQueryAndBody(t *testing.T) {
 		name, path string
 		body       []byte
 	}{
-		{"non-integer", "/api/last-buy/abc", nil},
-		{"zero", "/api/last-buy/0", nil},
-		{"negative", "/api/last-buy/-1", nil},
-		{"fractional", "/api/last-buy/1.5", nil},
-		{"query parameter", "/api/last-buy/1?user_id=" + string(ledgerOwnerB), nil},
-		{"request body", "/api/last-buy/1", []byte(`{"user_id":"someone-else"}`)},
+		{"non-integer", charPath(ledgerOwnerA, "/last-buy/abc"), nil},
+		{"zero", charPath(ledgerOwnerA, "/last-buy/0"), nil},
+		{"negative", charPath(ledgerOwnerA, "/last-buy/-1"), nil},
+		{"fractional", charPath(ledgerOwnerA, "/last-buy/1.5"), nil},
+		{"query parameter", charPath(ledgerOwnerA, "/last-buy/1?user_id=") + string(ledgerOwnerB), nil},
+		{"request body", charPath(ledgerOwnerA, "/last-buy/1"), []byte(`{"user_id":"someone-else"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := a.do(http.MethodGet, tc.path, tc.body, nil)
@@ -581,7 +604,7 @@ func TestLastBuyRejectsInvalidPathQueryAndBody(t *testing.T) {
 func TestOverrideMutatesOnlyTheCallersOwnOffer(t *testing.T) {
 	_, a, b := ledgerServer(t)
 
-	rr := a.putCSRF("/api/overrides/shared-1", []byte(`{"override":"not_flip"}`))
+	rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("A set override = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -591,14 +614,14 @@ func TestOverrideMutatesOnlyTheCallersOwnOffer(t *testing.T) {
 		gotKeys = append(gotKeys, key)
 	}
 	slices.Sort(gotKeys)
-	if !slices.Equal(gotKeys, []string{"override", "uuid"}) {
-		t.Errorf("response keys = %v, want exactly [override uuid]", gotKeys)
+	if !slices.Equal(gotKeys, []string{"character_id", "override", "uuid"}) {
+		t.Errorf("response keys = %v, want exactly [character_id override uuid]", gotKeys)
 	}
-	if got["uuid"] != "shared-1" || got["override"] != "not_flip" {
+	if got["character_id"] != characterOf(ledgerOwnerA) || got["uuid"] != "shared-1" || got["override"] != "not_flip" {
 		t.Errorf("response = %#v, want the target uuid and accepted override", got)
 	}
 
-	if rr := b.putCSRF("/api/overrides/shared-1", []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
+	if rr := b.putCSRF(charPath(ledgerOwnerB, "/overrides/shared-1"), []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
 		t.Fatalf("B set override on the same uuid = %d: %s", rr.Code, rr.Body.String())
 	}
 
@@ -606,13 +629,14 @@ func TestOverrideMutatesOnlyTheCallersOwnOffer(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		client       *authClient
+		owner        auth.UserID
 		wantShared1  any
 		wantOtherNil string
 	}{
-		{"A", a, "not_flip", "shared-2"},
-		{"B", b, "force_flip", "shared-2"},
+		{"A", a, ledgerOwnerA, "not_flip", "shared-2"},
+		{"B", b, ledgerOwnerB, "force_flip", "shared-2"},
 	} {
-		rows := ledgerRows(t, tc.client)
+		rows := ledgerRows(t, tc.client, tc.owner)
 		if row := rowByUUID(rows, "shared-1"); row["override"] != tc.wantShared1 {
 			t.Errorf("%s: shared-1 override = %#v, want %#v", tc.name, row["override"], tc.wantShared1)
 		}
@@ -622,15 +646,15 @@ func TestOverrideMutatesOnlyTheCallersOwnOffer(t *testing.T) {
 	}
 
 	// Clearing is equally private: A clears, B still reads force_flip.
-	if rr := a.putCSRF("/api/overrides/shared-1", []byte(`{"override":null}`)); rr.Code != http.StatusOK {
+	if rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":null}`)); rr.Code != http.StatusOK {
 		t.Fatalf("A clear override = %d: %s", rr.Code, rr.Body.String())
 	} else if got := decode[map[string]any](t, rr.Body.Bytes()); got["override"] != nil {
 		t.Errorf("clear response override = %#v, want null", got["override"])
 	}
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Errorf("A shared-1 override after clear = %#v, want null", row["override"])
 	}
-	if row := rowByUUID(ledgerRows(t, b), "shared-1"); row["override"] != "force_flip" {
+	if row := rowByUUID(ledgerRows(t, b, ledgerOwnerB), "shared-1"); row["override"] != "force_flip" {
 		t.Errorf("B shared-1 override = %#v, want its own force_flip after A cleared hers", row["override"])
 	}
 }
@@ -640,17 +664,17 @@ func TestOverrideMutatesOnlyTheCallersOwnOffer(t *testing.T) {
 // SAME file, with its own connection pool, reads the value back.
 func TestOverridePersistsAcrossRestart(t *testing.T) {
 	s, a, _ := ledgerServer(t)
-	if rr := a.putCSRF("/api/overrides/shared-2", []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
+	if rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-2"), []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
 		t.Fatalf("set override = %d: %s", rr.Code, rr.Body.String())
 	}
 
 	restarted := mustNewServer(t, Config{JournalPath: s.journalPath})
 	rr := httptest.NewRecorder()
-	restarted.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, ledgerOwnerA))
+	restarted.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(ledgerOwnerA, "/offers"), nil, ledgerOwnerA))
 	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /api/offers after restart = %d: %s", rr.Code, rr.Body.String())
+		t.Fatalf("GET offers after restart = %d: %s", rr.Code, rr.Body.String())
 	}
-	if row := rowByUUID(decode[[]map[string]any](t, rr.Body.Bytes()), "shared-2"); row["override"] != "force_flip" {
+	if row := rowByUUID(decode[characterOffersBody](t, rr.Body.Bytes()).Offers, "shared-2"); row["override"] != "force_flip" {
 		t.Errorf("override after restart = %#v, want the persisted force_flip", row["override"])
 	}
 }
@@ -675,8 +699,8 @@ func TestForeignAndMissingOverrideTargetsAreIndistinguishable(t *testing.T) {
 		{"oversized body", oversizedOverrideBody()},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
-			foreign := b.putCSRF("/api/overrides/a-only", probe.body)
-			missing := b.putCSRF("/api/overrides/never-existed", probe.body)
+			foreign := b.putCSRF(charPath(ledgerOwnerB, "/overrides/a-only"), probe.body)
+			missing := b.putCSRF(charPath(ledgerOwnerB, "/overrides/never-existed"), probe.body)
 			if foreign.Code != http.StatusNotFound || missing.Code != http.StatusNotFound {
 				t.Fatalf("foreign = %d %s; missing = %d %s; want 404 for both",
 					foreign.Code, foreign.Body.String(), missing.Code, missing.Body.String())
@@ -732,7 +756,7 @@ func oversizedOverrideBodyTrailingWhitespace() []byte {
 // trailing-value check) from routing, ownership and rate-limit concerns.
 func TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413(t *testing.T) {
 	body := oversizedOverrideBodyTrailingWhitespace()
-	req := httptest.NewRequest(http.MethodPut, "/api/overrides/x", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, charPath(testOwnerID, "/overrides/x"), bytes.NewReader(body))
 	rr := httptest.NewRecorder()
 	req.Body = http.MaxBytesReader(rr, req.Body, maxOverrideBodyBytes)
 
@@ -770,7 +794,7 @@ func TestOverrideBodyGrammarIsExact(t *testing.T) {
 		{"malformed JSON", []byte(`{"override":`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := a.putCSRF("/api/overrides/shared-1", tc.body)
+			rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), tc.body)
 			if rr.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("status = %d, want 422: %s", rr.Code, rr.Body.String())
 			}
@@ -781,7 +805,7 @@ func TestOverrideBodyGrammarIsExact(t *testing.T) {
 	}
 
 	// None of them changed anything.
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Errorf("an invalid body still set override = %#v", row["override"])
 	}
 }
@@ -789,33 +813,33 @@ func TestOverrideBodyGrammarIsExact(t *testing.T) {
 func TestOverrideRejectsQueryParametersAndOversizedBodies(t *testing.T) {
 	_, a, _ := ledgerServer(t)
 
-	rr := a.putCSRF("/api/overrides/shared-1?user_id="+string(ledgerOwnerB), []byte(`{"override":"not_flip"}`))
+	rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1?user_id=")+string(ledgerOwnerB), []byte(`{"override":"not_flip"}`))
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query parameter = %d, want 422: %s", rr.Code, rr.Body.String())
 	}
 
-	rr = a.putCSRF("/api/overrides/shared-1", oversizedOverrideBody())
+	rr = a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), oversizedOverrideBody())
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body = %d, want 413: %s", rr.Code, rr.Body.String())
 	}
 	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "payload_too_large" {
 		t.Errorf("code = %q, want payload_too_large", got)
 	}
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Errorf("a refused oversized body still wrote override = %#v", row["override"])
 	}
 
 	// A valid object followed by trailing whitespace that pushes the body
 	// past the cap must still be 413, not the 422 "trailing JSON value"
 	// grammar violation -- the cap, not the grammar, is why it's refused.
-	rr = a.putCSRF("/api/overrides/shared-1", oversizedOverrideBodyTrailingWhitespace())
+	rr = a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), oversizedOverrideBodyTrailingWhitespace())
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized trailing whitespace = %d, want 413: %s", rr.Code, rr.Body.String())
 	}
 	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "payload_too_large" {
 		t.Errorf("code = %q, want payload_too_large", got)
 	}
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Errorf("a refused oversized trailing whitespace still wrote override = %#v", row["override"])
 	}
 }
@@ -828,14 +852,14 @@ func TestOverrideRequiresCSRF(t *testing.T) {
 	s, a, _ := ledgerServer(t)
 
 	t.Run("no token", func(t *testing.T) {
-		rr := a.do(http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`), nil)
+		rr := a.do(http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`), nil)
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
 		}
 	})
 
 	t.Run("forged token", func(t *testing.T) {
-		rr := a.do(http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`),
+		rr := a.do(http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`),
 			map[string]string{"X-CSRF-Token": "not-a-real-token"})
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
@@ -845,7 +869,7 @@ func TestOverrideRequiresCSRF(t *testing.T) {
 	t.Run("token from an independent cookie jar", func(t *testing.T) {
 		attacker := newAuthClient(t, s)
 		stolen := attacker.csrfToken()
-		rr := a.do(http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`),
+		rr := a.do(http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`),
 			map[string]string{"X-CSRF-Token": stolen})
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
@@ -854,7 +878,7 @@ func TestOverrideRequiresCSRF(t *testing.T) {
 
 	t.Run("hostile origin", func(t *testing.T) {
 		token := a.csrfToken()
-		rr := a.do(http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`),
+		rr := a.do(http.MethodPut, charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`),
 			map[string]string{"X-CSRF-Token": token, "Origin": "https://attacker.example.net"})
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
@@ -862,10 +886,10 @@ func TestOverrideRequiresCSRF(t *testing.T) {
 	})
 
 	// A legitimate same-origin flow still succeeds, and nothing above wrote.
-	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+	if row := rowByUUID(ledgerRows(t, a, ledgerOwnerA), "shared-1"); row["override"] != nil {
 		t.Fatalf("a CSRF-refused request wrote override = %#v", row["override"])
 	}
-	if rr := a.putCSRF("/api/overrides/shared-1", []byte(`{"override":"not_flip"}`)); rr.Code != http.StatusOK {
+	if rr := a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`)); rr.Code != http.StatusOK {
 		t.Fatalf("legitimate same-origin flow = %d: %s", rr.Code, rr.Body.String())
 	}
 }
@@ -878,7 +902,7 @@ func TestOverrideIsRateLimitedPerAccount(t *testing.T) {
 
 	var last *httptest.ResponseRecorder
 	for i := 0; i < accountLimiterConfig.Burst+1; i++ {
-		last = a.putCSRF("/api/overrides/shared-1", []byte(`{"override":"not_flip"}`))
+		last = a.putCSRF(charPath(ledgerOwnerA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`))
 	}
 	if last.Code != http.StatusTooManyRequests {
 		t.Fatalf("request %d = %d, want 429: %s", accountLimiterConfig.Burst+1, last.Code, last.Body.String())
@@ -891,7 +915,7 @@ func TestOverrideIsRateLimitedPerAccount(t *testing.T) {
 	}
 
 	// The limiter is keyed by Account, so the other operator is unaffected.
-	if rr := b.putCSRF("/api/overrides/shared-1", []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
+	if rr := b.putCSRF(charPath(ledgerOwnerB, "/overrides/shared-1"), []byte(`{"override":"force_flip"}`)); rr.Code != http.StatusOK {
 		t.Errorf("B's write while A is limited = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }

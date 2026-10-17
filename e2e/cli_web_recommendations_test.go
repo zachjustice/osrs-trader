@@ -105,6 +105,7 @@ const (
 // e2eRecommendation mirrors the documented 200 body; decoding refuses any
 // other member.
 type e2eRecommendation struct {
+	CharacterID        string                  `json:"character_id"`
 	UserID             string                  `json:"user_id"`
 	RecommendationID   int64                   `json:"recommendation_id"`
 	ScoreGeneratedAtMs int64                   `json:"score_generated_at_ms"`
@@ -173,6 +174,7 @@ func seedRecommendationsWorkdir(t *testing.T) *harness.Workdir {
 		{recUserM, recEmailM, "active"}, {recUserAdmin, recEmailAdm, "active"}, {recUserP, recEmailP, "pending"},
 	} {
 		seedLoginFixture(t, w, u.id, u.email, u.status, u.status == "active")
+		w.SeedCharacter(t, u.id)
 	}
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	if _, err := db.Exec(`UPDATE users SET role = 'admin' WHERE user_id = ?`, recUserAdmin); err != nil {
@@ -208,9 +210,10 @@ func startRecommendationsWeb(t *testing.T, w *harness.Workdir, apiBase string) *
 	})
 }
 
-// recommendationsCall is one POST /api/recommendations: a Browser call when
-// bearer is "", otherwise a cookie-free Plugin call. csrf "" fetches a fresh
-// token, "-" sends none; key "" sends no Idempotency-Key.
+// recommendationsCall is one POST of Recommendations: a Browser call when
+// bearer is "", otherwise a cookie-free Plugin call. path "" is the
+// recommendations route of the caller's own Character. csrf "" fetches a
+// fresh token, "-" sends none; key "" sends no Idempotency-Key.
 type recommendationsCall struct {
 	client             *http.Client
 	baseURL, path      string
@@ -221,8 +224,10 @@ type recommendationsCall struct {
 func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 	t.Helper()
 	path := c.path
-	if path == "" {
-		path = "/api/recommendations"
+	if path == "" && c.bearer != "" {
+		path = ownCharacterPath(t, c.bearer, "/recommendations")
+	} else if path == "" {
+		path = ownCharacterPath(t, c.client, "/recommendations")
 	}
 	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, strings.NewReader(c.body))
 	if err != nil {
@@ -284,7 +289,7 @@ func postRecommendationsAs(t *testing.T, client *http.Client, baseURL, path, bod
 
 func postRecommendations(t *testing.T, client *http.Client, baseURL, body string) (int, string) {
 	t.Helper()
-	return postRecommendationsAs(t, client, baseURL, "/api/recommendations", body, "")
+	return postRecommendationsAs(t, client, baseURL, ownCharacterPath(t, client, "/recommendations"), body, "")
 }
 
 // postRecommendationsAsPlugin sends a cookie-free bearer POST under a fresh
@@ -647,7 +652,7 @@ func TestWebRecommendationsContract(t *testing.T) {
 	refused("owner in the query", status, raw, http.StatusUnprocessableEntity, "")
 
 	// A header naming another Account selects nothing.
-	req, _ = http.NewRequest(http.MethodPost, proc.BaseURL+"/api/recommendations", strings.NewReader(body))
+	req, _ = http.NewRequest(http.MethodPost, proc.BaseURL+ownCharacterPath(t, a, "/recommendations"), strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", newIdempotencyKey(t))
 	req.Header.Set("Referer", proc.BaseURL+"/")
@@ -689,16 +694,19 @@ func assertRecommendationShape(t *testing.T, raw string) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"horizon_minutes", "items", "open_offers", "preferences_version", "recommendation_id",
+	want := []string{"character_id", "horizon_minutes", "items", "open_offers", "preferences_version", "recommendation_id",
 		"remaining_gold", "remaining_slots", "requested_at_ms", "score_generated_at_ms", "user_id"}
 	if got := e2eSortedKeys(doc); !slices.Equal(got, want) {
 		t.Fatalf("response members = %v, want exactly %v", got, want)
+	}
+	if _, ok := doc["character_id"].(string); !ok {
+		t.Errorf("character_id = %#v, want a string", doc["character_id"])
 	}
 	if _, ok := doc["user_id"].(string); !ok {
 		t.Errorf("user_id = %#v, want a string", doc["user_id"])
 	}
 	for _, k := range want {
-		if k == "user_id" || k == "items" {
+		if k == "character_id" || k == "user_id" || k == "items" {
 			continue
 		}
 		n, ok := doc[k].(float64)
@@ -759,12 +767,12 @@ func assertRecommendationSwaggerParity(t *testing.T, docRaw, responseRaw string)
 	if err := json.Unmarshal([]byte(docRaw), &doc); err != nil {
 		t.Fatalf("decode Swagger document: %v", err)
 	}
-	if _, ok := doc.Paths["/api/recommendations"]["post"]; !ok {
-		t.Fatal("Swagger document has no POST /api/recommendations")
+	if _, ok := doc.Paths["/api/characters/{character_id}/recommendations"]["post"]; !ok {
+		t.Fatal("Swagger document has no POST /api/characters/{character_id}/recommendations")
 	}
-	for method := range doc.Paths["/api/recommendations"] {
+	for method := range doc.Paths["/api/characters/{character_id}/recommendations"] {
 		if method != "post" {
-			t.Errorf("Swagger documents %s /api/recommendations", method)
+			t.Errorf("Swagger documents %s /api/characters/{character_id}/recommendations", method)
 		}
 	}
 	var response map[string]any

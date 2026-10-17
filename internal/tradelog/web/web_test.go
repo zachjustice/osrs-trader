@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -64,6 +65,7 @@ const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
 func mustNewServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
 	seedAccount(t, cfg.JournalPath, testOwnerID)
+	seedCharacter(t, cfg.JournalPath, testOwnerID)
 	if cfg.Security.CSRFKey == nil {
 		cfg.Security.CSRFKey = testCSRFKey
 	}
@@ -94,6 +96,48 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(userID), email, email,
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
+	}
+}
+
+// characterOf is the Character seedCharacter links to owner. It is derived
+// from the Account, so two Accounts never share one, and a test can name it
+// before seeding.
+func characterOf(owner auth.UserID) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("character:"+string(owner))).String()
+}
+
+// charPath is a Portfolio route under owner's seeded Character: suffix is
+// what follows /api/characters/{character_id}, such as "/offers".
+func charPath(owner auth.UserID, suffix string) string {
+	return "/api/characters/" + characterOf(owner) + suffix
+}
+
+// seedCharacter links owner's one Character (characterOf) as its first
+// detection would, as the Primary character on the free slot, and tolerates
+// a journal it cannot open for the same reason seedAccount does. Seeding it
+// again is a no-op.
+func seedCharacter(t *testing.T, journalPath string, owner auth.UserID) {
+	t.Helper()
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		return
+	}
+	_ = j.Close()
+	seedAccount(t, journalPath, owner)
+	db := openJournalFile(t, journalPath)
+	character := characterOf(owner)
+	for _, stmt := range []string{
+		`INSERT OR IGNORE INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+			VALUES (?2, ?1, 1, 'Seeded', 'unknown', 1)`,
+		`INSERT OR IGNORE INTO primary_characters (user_id, character_id) VALUES (?1, ?2)`,
+		`INSERT OR IGNORE INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('free:' || ?1, ?1, 'free', 1)`,
+		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+			SELECT 'seeded:' || ?2, ?1, 'free:' || ?1, ?2, 1
+			WHERE NOT EXISTS (SELECT 1 FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL)`,
+	} {
+		if _, err := db.Exec(stmt, string(owner), character); err != nil {
+			t.Fatalf("seed character for %s: %v", owner, err)
+		}
 	}
 }
 
@@ -164,7 +208,7 @@ func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 // the server itself has no owner.
 func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journal.OfferRecord) {
 	t.Helper()
-	seedAccount(t, s.journalPath, owner)
+	seedCharacter(t, s.journalPath, owner)
 	raw, err := s.rawJournal()
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
@@ -305,14 +349,14 @@ func TestLastBuy(t *testing.T) {
 	)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/1", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/last-buy/1"), nil, testOwnerID))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	if got["last_buy_price"] != float64(200) {
 		t.Errorf("last_buy_price = %v, want 200 (most recent by completed_at_ms)", got["last_buy_price"])
 	}
 
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/999", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/last-buy/999"), nil, testOwnerID))
 	got = decode[map[string]any](t, rr.Body.Bytes())
 	if got["last_buy_price"] != nil {
 		t.Errorf("last_buy_price = %v, want null for an item never bought", got["last_buy_price"])
@@ -320,7 +364,7 @@ func TestLastBuy(t *testing.T) {
 
 	for _, raw := range []string{"abc", "0", "-1", "1.5", "01", "1abc", "%20"} {
 		rr = httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/"+raw, nil, testOwnerID))
+		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/last-buy/")+raw, nil, testOwnerID))
 		if rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("GET /api/last-buy/%q = %d, want 422 for a non-positive-integer path param: %s",
 				raw, rr.Code, rr.Body.String())
@@ -340,7 +384,7 @@ func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	journalPath := filepath.Join(dir, "journal.db")
 	// A real account and a real offer exist: the refusals below must come
 	// from having no owner/caller, not from having no data to serve.
-	seedAccount(t, journalPath, testOwnerID)
+	seedCharacter(t, journalPath, testOwnerID)
 
 	s := NewServer(Config{
 		JournalPath: journalPath,
@@ -349,12 +393,12 @@ func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/api/offers"},
-		{http.MethodGet, "/api/last-buy/1"},
-		{http.MethodPut, "/api/overrides/some-uuid"},
-		{http.MethodGet, "/api/flips"},
-		{http.MethodGet, "/api/timeseries"},
-		{http.MethodGet, "/api/top-items"},
+		{http.MethodGet, charPath(testOwnerID, "/offers")},
+		{http.MethodGet, charPath(testOwnerID, "/last-buy/1")},
+		{http.MethodPut, charPath(testOwnerID, "/overrides/some-uuid")},
+		{http.MethodGet, charPath(testOwnerID, "/flips")},
+		{http.MethodGet, charPath(testOwnerID, "/timeseries")},
+		{http.MethodGet, charPath(testOwnerID, "/top-items")},
 	} {
 		rr := httptest.NewRecorder()
 		var body []byte
@@ -397,7 +441,7 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 	seedOffers(t, s, offerRecord("owned-1", true, 100, 10, "BOUGHT", i64(1000), 1, "Fire rune"))
 
 	huge := append(bytes.Repeat([]byte(" "), maxOverrideBodyBytes+1024), []byte(`{"override":null}`)...)
-	rr := ownedCSRFRequest(t, s, http.MethodPut, "/api/overrides/owned-1", huge, testOwnerID)
+	rr := ownedCSRFRequest(t, s, http.MethodPut, charPath(testOwnerID, "/overrides/owned-1"), huge, testOwnerID)
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)
 	}
@@ -419,7 +463,7 @@ func TestFlipsFIFOAndTax(t *testing.T) {
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/flips"), nil, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -448,7 +492,7 @@ func TestFlipsFIFOAndTax(t *testing.T) {
 		want  int
 	}{{"item=Fire+rune", 1}, {"item=fire", 0}, {"item=Fire", 0}, {"item=1", 0}} {
 		rr = httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips?"+tc.query, nil, testOwnerID))
+		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/flips?")+tc.query, nil, testOwnerID))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d body=%s", tc.query, rr.Code, rr.Body.String())
 		}
@@ -473,7 +517,7 @@ func TestFlipsReflectsRealFillPrice(t *testing.T) {
 	seedOffers(t, s, buy, sell)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/flips"), nil, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -514,7 +558,7 @@ func TestTimeseriesUnrecognizedAllTime(t *testing.T) {
 	seedOffers(t, s, offerRecord("unk-sell", false, 500, 3, "SOLD", nil, 9, "Weird item"))
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/timeseries?start_ms=1&end_ms=2&tz=America/New_York", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/timeseries?start_ms=1&end_ms=2&tz=America/New_York"), nil, testOwnerID))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	wantNet := float64(500*3 - (500*2/100)*3)
 	if got["unrecognized_income"] != wantNet {
@@ -529,7 +573,7 @@ func TestTopItems(t *testing.T) {
 		offerRecord("t-sell-1", false, 200, 20, "SOLD", i64(1_500_000), 1, "Fire rune"),
 	)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/top-items", nil, testOwnerID))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, charPath(testOwnerID, "/top-items"), nil, testOwnerID))
 	got := decode[struct {
 		Items []struct {
 			ItemID  int      `json:"item_id"`
@@ -559,7 +603,7 @@ func TestOverrides(t *testing.T) {
 
 	set := func(uuid string, body any) (int, map[string]any) {
 		b, _ := json.Marshal(body)
-		rr := ownedCSRFRequest(t, s, http.MethodPut, "/api/overrides/"+uuid, b, testOwnerID)
+		rr := ownedCSRFRequest(t, s, http.MethodPut, charPath(testOwnerID, "/overrides/")+uuid, b, testOwnerID)
 		if rr.Code >= 300 {
 			return rr.Code, nil
 		}

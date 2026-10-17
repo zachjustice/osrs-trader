@@ -123,6 +123,7 @@
     "body": {
       "buy": 5,
       "capacity_reasons": [],
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "e_profit": 40938.515552916484,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -159,6 +160,7 @@
       "capacity_reasons": [
         "gold"
       ],
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "e_profit": 0,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -186,6 +188,7 @@
     "body": {
       "buy": null,
       "capacity_reasons": [],
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "e_profit": null,
       "full_qty": null,
       "insta_buy": 1888,
@@ -222,6 +225,7 @@
       "capacity_reasons": [
         "gold"
       ],
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "e_profit": 16.589409605072024,
       "full_qty": 49355,
       "insta_buy": 6,
@@ -259,6 +263,7 @@
     "body": {
       "buy": 2,
       "capacity_reasons": [],
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "e_profit": 16523.179653901363,
       "full_qty": 20215,
       "insta_buy": 3,
@@ -291,6 +296,7 @@
   "recommendations": {
     "status": 200,
     "body": {
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [
         {
@@ -371,6 +377,7 @@
   "recommendations_empty": {
     "status": 200,
     "body": {
+      "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [],
       "open_offers": 0,

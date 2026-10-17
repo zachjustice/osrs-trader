@@ -49,6 +49,8 @@ func seedLedgerWorkdir(t *testing.T) *harness.Workdir {
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerUserA, ledgerEmailA, "active", true)
 	seedLoginFixture(t, w, ledgerUserB, ledgerEmailB, "active", true)
+	w.SeedCharacter(t, ledgerUserA)
+	w.SeedCharacter(t, ledgerUserB)
 
 	w.SeedOffers(t, []harness.GEOffer{
 		// A: shared-1 filled below its typed price (spent 950 < 100*10),
@@ -132,13 +134,17 @@ func e2eGetJSON(t *testing.T, client *http.Client, baseURL, path string) (*http.
 	return resp, readAndClose(t, resp)
 }
 
+// e2eDecodeOffers reads a Character's ledger, which must name a Character.
 func e2eDecodeOffers(t *testing.T, raw string) []map[string]any {
 	t.Helper()
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+	var body struct {
+		CharacterID string           `json:"character_id"`
+		Offers      []map[string]any `json:"offers"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil || body.CharacterID == "" || body.Offers == nil {
 		t.Fatalf("decode offers: %v: %s", err, raw)
 	}
-	return rows
+	return body.Offers
 }
 
 func e2eOfferByUUID(rows []map[string]any, uuid string) map[string]any {
@@ -181,13 +187,14 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		client    *http.Client
+		owner     string
 		wantUUIDs []string
 		wantPrice map[string]float64
 		wantSpent map[string]any
 		wantOver  map[string]any
 	}{
 		{
-			"account A", clientA,
+			"account A", clientA, ledgerUserA,
 			[]string{"a-only", "shared-1", "shared-2"},
 			map[string]float64{"a-only": 111, "shared-1": 100, "shared-2": 300},
 			map[string]any{"a-only": nil, "shared-1": float64(950), "shared-2": float64(0)},
@@ -195,7 +202,7 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 			map[string]any{"a-only": nil, "shared-1": nil, "shared-2": nil},
 		},
 		{
-			"account B", clientB,
+			"account B", clientB, ledgerUserB,
 			[]string{"b-item-3", "shared-1", "shared-2"},
 			map[string]float64{"b-item-3": 777, "shared-1": 9_000, "shared-2": 4_000},
 			map[string]any{"b-item-3": nil, "shared-1": float64(90_000), "shared-2": float64(16_000)},
@@ -203,7 +210,7 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, raw := e2eGetJSON(t, tc.client, proc.BaseURL, "/api/offers")
+			resp, raw := e2eGetJSON(t, tc.client, proc.BaseURL, harness.CharacterPath(tc.owner, "/offers"))
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("GET /api/offers = %d: %s", resp.StatusCode, raw)
 			}
@@ -249,7 +256,7 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 	// Millisecond magnitudes, at A's own values: a seconds-granularity
 	// column (or one divided down on the way out) is three orders of
 	// magnitude smaller and fails this.
-	_, raw := e2eGetJSON(t, clientA, proc.BaseURL, "/api/offers")
+	_, raw := e2eGetJSON(t, clientA, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/offers"))
 	shared1 := e2eOfferByUUID(e2eDecodeOffers(t, raw), "shared-1")
 	for key, want := range map[string]float64{
 		"completed_at_ms": 1_700_000_002_000,
@@ -272,12 +279,12 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 		path   string
 		want   any
 	}{
-		{"A item 1", clientA, "/api/last-buy/1", float64(100)},
-		{"B item 1", clientB, "/api/last-buy/1", float64(9_000)},
-		{"A item 2 (only ever sold)", clientA, "/api/last-buy/2", nil},
-		{"A item 3 (B's alone)", clientA, "/api/last-buy/3", nil},
-		{"B item 3", clientB, "/api/last-buy/3", float64(777)},
-		{"A unknown item", clientA, "/api/last-buy/999999", nil},
+		{"A item 1", clientA, harness.CharacterPath(ledgerUserA, "/last-buy/1"), float64(100)},
+		{"B item 1", clientB, harness.CharacterPath(ledgerUserB, "/last-buy/1"), float64(9_000)},
+		{"A item 2 (only ever sold)", clientA, harness.CharacterPath(ledgerUserA, "/last-buy/2"), nil},
+		{"A item 3 (B's alone)", clientA, harness.CharacterPath(ledgerUserA, "/last-buy/3"), nil},
+		{"B item 3", clientB, harness.CharacterPath(ledgerUserB, "/last-buy/3"), float64(777)},
+		{"A unknown item", clientA, harness.CharacterPath(ledgerUserA, "/last-buy/999999"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, body := e2eGetJSON(t, tc.client, proc.BaseURL, tc.path)
@@ -288,8 +295,8 @@ func TestWebOfferLedgerServesOnlyTheAuthenticatedAccount(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &got); err != nil {
 				t.Fatalf("decode: %v: %s", err, body)
 			}
-			if keys := e2eSortedKeys(got); strings.Join(keys, ",") != "item_id,last_buy_price" {
-				t.Errorf("keys = %v, want exactly [item_id last_buy_price]", keys)
+			if keys := e2eSortedKeys(got); strings.Join(keys, ",") != "character_id,item_id,last_buy_price" {
+				t.Errorf("keys = %v, want exactly [character_id item_id last_buy_price]", keys)
 			}
 			if got["last_buy_price"] != tc.want {
 				t.Errorf("last_buy_price = %#v, want %#v", got["last_buy_price"], tc.want)
@@ -311,11 +318,11 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 	// nothing about whether the named item or offer exists.
 	anonymous := independentWebClient(t)
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/api/offers"},
-		{http.MethodGet, "/api/last-buy/1"},
-		{http.MethodGet, "/api/last-buy/999999"},
-		{http.MethodPut, "/api/overrides/shared-1"},
-		{http.MethodPut, "/api/overrides/never-existed"},
+		{http.MethodGet, harness.CharacterPath(ledgerUserA, "/offers")},
+		{http.MethodGet, harness.CharacterPath(ledgerUserA, "/last-buy/1")},
+		{http.MethodGet, harness.CharacterPath(ledgerUserA, "/last-buy/999999")},
+		{http.MethodPut, harness.CharacterPath(ledgerUserA, "/overrides/shared-1")},
+		{http.MethodPut, harness.CharacterPath(ledgerUserA, "/overrides/never-existed")},
 	} {
 		t.Run("anonymous "+tc.method+" "+tc.path, func(t *testing.T) {
 			req, err := http.NewRequest(tc.method, proc.BaseURL+tc.path, strings.NewReader(`{"override":null}`))
@@ -345,7 +352,7 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 	if resp := e2eLoginClient(t, pending, proc.BaseURL, "ledger-pending@example.com", loginFixturePassword); resp.StatusCode != http.StatusOK {
 		t.Fatalf("pending login = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	}
-	for _, path := range []string{"/api/offers", "/api/last-buy/1"} {
+	for _, path := range []string{harness.CharacterPath(ledgerUserA, "/offers"), harness.CharacterPath(ledgerUserA, "/last-buy/1")} {
 		resp, body := e2eGetJSON(t, pending, proc.BaseURL, path)
 		if resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("pending GET %s = %d, want 403: %s", path, resp.StatusCode, body)
@@ -354,7 +361,7 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 			t.Errorf("pending GET %s body = %s, want email_verification_required", path, body)
 		}
 	}
-	pendingPut := e2ePutJSON(t, pending, proc.BaseURL, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`))
+	pendingPut := e2ePutJSON(t, pending, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/overrides/shared-1"), []byte(`{"override":"not_flip"}`))
 	if body := readAndClose(t, pendingPut); pendingPut.StatusCode != http.StatusForbidden ||
 		!contains(body, `"code":"email_verification_required"`) {
 		t.Errorf("pending PUT override = %d %s, want 403 email_verification_required", pendingPut.StatusCode, body)
@@ -367,12 +374,12 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 		t.Fatalf("login A = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	}
 	for _, path := range []string{
-		"/api/offers?user_id=" + ledgerUserB,
-		"/api/offers?item=1",
-		"/api/last-buy/1?user_id=" + ledgerUserB,
-		"/api/last-buy/abc",
-		"/api/last-buy/0",
-		"/api/last-buy/-1",
+		harness.CharacterPath(ledgerUserA, "/offers?user_id=") + ledgerUserB,
+		harness.CharacterPath(ledgerUserA, "/offers?item=1"),
+		harness.CharacterPath(ledgerUserA, "/last-buy/1?user_id=") + ledgerUserB,
+		harness.CharacterPath(ledgerUserA, "/last-buy/abc"),
+		harness.CharacterPath(ledgerUserA, "/last-buy/0"),
+		harness.CharacterPath(ledgerUserA, "/last-buy/-1"),
 	} {
 		t.Run("invalid "+path, func(t *testing.T) {
 			resp, body := e2eGetJSON(t, clientA, proc.BaseURL, path)
@@ -383,7 +390,7 @@ func TestWebOfferLedgerRejectsInvalidAndUnauthenticatedInput(t *testing.T) {
 	}
 	// The rejected `user_id` query really did not select an owner: A's own
 	// ledger is unchanged and still has no shared-1 override.
-	_, raw := e2eGetJSON(t, clientA, proc.BaseURL, "/api/offers")
+	_, raw := e2eGetJSON(t, clientA, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/offers"))
 	if row := e2eOfferByUUID(e2eDecodeOffers(t, raw), "shared-1"); row["price"] != float64(100) || row["override"] != nil {
 		t.Errorf("A's shared-1 = %#v, want her own price 100 and no override", row)
 	}
@@ -410,7 +417,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 	}
 
 	// A sets force_flip on the uuid B already marked not_flip.
-	resp := e2ePutJSON(t, clientA, proc.BaseURL, "/api/overrides/shared-1", []byte(`{"override":"force_flip"}`))
+	resp := e2ePutJSON(t, clientA, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/overrides/shared-1"), []byte(`{"override":"force_flip"}`))
 	body := readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("A set override = %d: %s", resp.StatusCode, body)
@@ -419,16 +426,16 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &setResult); err != nil {
 		t.Fatalf("decode override result: %v: %s", err, body)
 	}
-	if keys := e2eSortedKeys(setResult); strings.Join(keys, ",") != "override,uuid" {
-		t.Errorf("override response keys = %v, want exactly [override uuid]", keys)
+	if keys := e2eSortedKeys(setResult); strings.Join(keys, ",") != "character_id,override,uuid" {
+		t.Errorf("override response keys = %v, want exactly [character_id override uuid]", keys)
 	}
-	if setResult["uuid"] != "shared-1" || setResult["override"] != "force_flip" {
+	if setResult["character_id"] != harness.CharacterOf(ledgerUserA) || setResult["uuid"] != "shared-1" || setResult["override"] != "force_flip" {
 		t.Errorf("override response = %#v, want the target uuid and accepted value", setResult)
 	}
 
-	assertOverride := func(label string, client *http.Client, uuid string, want any) {
+	assertOverride := func(label string, client *http.Client, owner, uuid string, want any) {
 		t.Helper()
-		_, raw := e2eGetJSON(t, client, proc.BaseURL, "/api/offers")
+		_, raw := e2eGetJSON(t, client, proc.BaseURL, harness.CharacterPath(owner, "/offers"))
 		row := e2eOfferByUUID(e2eDecodeOffers(t, raw), uuid)
 		if row == nil {
 			t.Fatalf("%s: %s absent from the ledger", label, uuid)
@@ -437,17 +444,17 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 			t.Errorf("%s: %s override = %#v, want %#v", label, uuid, row["override"], want)
 		}
 	}
-	assertOverride("A after her own write", clientA, "shared-1", "force_flip")
-	assertOverride("B after A's write", clientB, "shared-1", "not_flip")
+	assertOverride("A after her own write", clientA, ledgerUserA, "shared-1", "force_flip")
+	assertOverride("B after A's write", clientB, ledgerUserB, "shared-1", "not_flip")
 
 	// B clears its own. A's is untouched.
-	if resp := e2ePutJSON(t, clientB, proc.BaseURL, "/api/overrides/shared-1", []byte(`{"override":null}`)); resp.StatusCode != http.StatusOK {
+	if resp := e2ePutJSON(t, clientB, proc.BaseURL, harness.CharacterPath(ledgerUserB, "/overrides/shared-1"), []byte(`{"override":null}`)); resp.StatusCode != http.StatusOK {
 		t.Fatalf("B clear override = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	} else {
 		readAndClose(t, resp)
 	}
-	assertOverride("B after clearing", clientB, "shared-1", nil)
-	assertOverride("A after B cleared", clientA, "shared-1", "force_flip")
+	assertOverride("B after clearing", clientB, ledgerUserB, "shared-1", nil)
+	assertOverride("A after B cleared", clientA, ledgerUserA, "shared-1", "force_flip")
 
 	// A foreign-only uuid and a nonexistent one answer identically, for
 	// every probe -- including ones whose body is malformed, oversized, or
@@ -463,9 +470,9 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 		{"oversized body", oversized},
 	} {
 		t.Run("foreign vs missing: "+probe.name, func(t *testing.T) {
-			foreign := e2ePutJSON(t, clientB, proc.BaseURL, "/api/overrides/a-only", []byte(probe.body))
+			foreign := e2ePutJSON(t, clientB, proc.BaseURL, harness.CharacterPath(ledgerUserB, "/overrides/a-only"), []byte(probe.body))
 			foreignBody := readAndClose(t, foreign)
-			missing := e2ePutJSON(t, clientB, proc.BaseURL, "/api/overrides/never-existed", []byte(probe.body))
+			missing := e2ePutJSON(t, clientB, proc.BaseURL, harness.CharacterPath(ledgerUserB, "/overrides/never-existed"), []byte(probe.body))
 			missingBody := readAndClose(t, missing)
 			if foreign.StatusCode != http.StatusNotFound || missing.StatusCode != http.StatusNotFound {
 				t.Fatalf("foreign = %d %s; missing = %d %s; want 404 for both",
@@ -480,7 +487,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 		})
 	}
 	// A's own a-only row is still exactly as seeded.
-	assertOverride("A after B's probes", clientA, "a-only", nil)
+	assertOverride("A after B's probes", clientA, ledgerUserA, "a-only", nil)
 
 	// Body grammar, against a target A genuinely owns. Only then does
 	// validation run at all, and every wrong shape is 422 with no write.
@@ -496,7 +503,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 		{"malformed JSON", `{"override":`},
 	} {
 		t.Run("invalid body: "+tc.name, func(t *testing.T) {
-			resp := e2ePutJSON(t, clientA, proc.BaseURL, "/api/overrides/shared-2", []byte(tc.body))
+			resp := e2ePutJSON(t, clientA, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/overrides/shared-2"), []byte(tc.body))
 			body := readAndClose(t, resp)
 			if resp.StatusCode != http.StatusUnprocessableEntity {
 				t.Fatalf("status = %d, want 422: %s", resp.StatusCode, body)
@@ -506,20 +513,20 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 			}
 		})
 	}
-	assertOverride("A after invalid bodies", clientA, "shared-2", nil)
+	assertOverride("A after invalid bodies", clientA, ledgerUserA, "shared-2", nil)
 
 	// An oversized body against an OWNED target is 413 -- the cap, not the
 	// grammar, and not the 404 an unowned target would have produced first.
-	tooLarge := e2ePutJSON(t, clientA, proc.BaseURL, "/api/overrides/shared-2", []byte(oversized))
+	tooLarge := e2ePutJSON(t, clientA, proc.BaseURL, harness.CharacterPath(ledgerUserA, "/overrides/shared-2"), []byte(oversized))
 	if body := readAndClose(t, tooLarge); tooLarge.StatusCode != http.StatusRequestEntityTooLarge ||
 		!contains(body, `"code":"payload_too_large"`) {
 		t.Errorf("oversized body on an owned target = %d %s, want 413 payload_too_large", tooLarge.StatusCode, body)
 	}
-	assertOverride("A after an oversized body", clientA, "shared-2", nil)
+	assertOverride("A after an oversized body", clientA, ledgerUserA, "shared-2", nil)
 
 	// CSRF: no token, and a genuine token minted in an independent cookie
 	// jar (an attacker's own visit to /api/auth/csrf), both refused.
-	noToken, err := http.NewRequest(http.MethodPut, proc.BaseURL+"/api/overrides/shared-2",
+	noToken, err := http.NewRequest(http.MethodPut, proc.BaseURL+harness.CharacterPath(ledgerUserA, "/overrides/shared-2"),
 		strings.NewReader(`{"override":"not_flip"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -535,7 +542,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 
 	attacker := independentWebClient(t)
 	stolen := e2eCSRFToken(t, attacker, proc.BaseURL)
-	crossJar, err := http.NewRequest(http.MethodPut, proc.BaseURL+"/api/overrides/shared-2",
+	crossJar, err := http.NewRequest(http.MethodPut, proc.BaseURL+harness.CharacterPath(ledgerUserA, "/overrides/shared-2"),
 		strings.NewReader(`{"override":"not_flip"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +560,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 	}
 
 	// A hostile origin cannot mutate even with an otherwise valid token.
-	hostile, err := http.NewRequest(http.MethodPut, proc.BaseURL+"/api/overrides/shared-2",
+	hostile, err := http.NewRequest(http.MethodPut, proc.BaseURL+harness.CharacterPath(ledgerUserA, "/overrides/shared-2"),
 		strings.NewReader(`{"override":"not_flip"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -568,7 +575,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 	if body := readAndClose(t, hostileResp); hostileResp.StatusCode != http.StatusForbidden {
 		t.Errorf("PUT from a hostile origin = %d, want 403: %s", hostileResp.StatusCode, body)
 	}
-	assertOverride("A after every CSRF refusal", clientA, "shared-2", nil)
+	assertOverride("A after every CSRF refusal", clientA, ledgerUserA, "shared-2", nil)
 
 	// Durability: a NEW process over the SAME journal.db still reports A's
 	// force_flip and B's cleared row.
@@ -578,7 +585,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 	if resp := e2eLoginClient(t, restarted, proc2.BaseURL, ledgerEmailA, loginFixturePassword); resp.StatusCode != http.StatusOK {
 		t.Fatalf("login after restart = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	}
-	_, raw := e2eGetJSON(t, restarted, proc2.BaseURL, "/api/offers")
+	_, raw := e2eGetJSON(t, restarted, proc2.BaseURL, harness.CharacterPath(ledgerUserA, "/offers"))
 	if row := e2eOfferByUUID(e2eDecodeOffers(t, raw), "shared-1"); row["override"] != "force_flip" {
 		t.Errorf("A's override after restart = %#v, want the persisted force_flip", row["override"])
 	}

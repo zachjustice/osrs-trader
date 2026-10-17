@@ -116,6 +116,9 @@ func connectPluginFrom(t *testing.T, proc *harness.WebProcess, browser *http.Cli
 	if err := json.Unmarshal([]byte(tokenBody), &issued); err != nil {
 		t.Fatal(err)
 	}
+	if owner, ok := callerOwners.Load(browser); ok {
+		callerOwners.Store(issued.AccessToken, owner)
+	}
 	return issued
 }
 

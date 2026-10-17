@@ -24,6 +24,7 @@ func TestWebReadsNoServerLocalFileAndHasNoImportRoute(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	seedLoginFixture(t, w, ledgerUserA, ledgerEmailA, "active", true)
+	w.SeedCharacter(t, ledgerUserA)
 
 	history := harness.PluginJSON([]harness.TradeOffers{{
 		ItemID: 561, Name: "Nature rune",
@@ -50,7 +51,7 @@ func TestWebReadsNoServerLocalFileAndHasNoImportRoute(t *testing.T) {
 	}
 
 	// The history file would have produced an Offer had anything read it.
-	ledger, raw := e2eGetJSON(t, client, proc.BaseURL, "/api/offers")
+	ledger, raw := e2eGetJSON(t, client, proc.BaseURL, ownCharacterPath(t, client, "/offers"))
 	if ledger.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/offers = %d: %s", ledger.StatusCode, raw)
 	}

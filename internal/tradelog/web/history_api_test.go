@@ -26,7 +26,13 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
-var historyRoutes = []string{"/api/flips", "/api/timeseries", "/api/top-items"}
+// The three derived-history reads under the test Account's Character.
+var (
+	flipsRoute      = charPath(testOwnerID, "/flips")
+	timeseriesRoute = charPath(testOwnerID, "/timeseries")
+	topItemsRoute   = charPath(testOwnerID, "/top-items")
+	historyRoutes   = []string{flipsRoute, timeseriesRoute, topItemsRoute}
+)
 
 // historyGet drives one derived-history read as owner and returns the
 // recorder, whatever its status.
@@ -95,7 +101,7 @@ func TestHistoryReadsAuthenticateBeforeParsing(t *testing.T) {
 // withZone adds the one tz that /api/timeseries requires and the other two
 // routes refuse, so a query under test is judged on its own merits.
 func withZone(route, query string) string {
-	if route != "/api/timeseries" {
+	if route != timeseriesRoute {
 		return route + "?" + query
 	}
 	if query == "" {
@@ -132,7 +138,7 @@ func TestHistoryQueryGrammar(t *testing.T) {
 			// A valid but extreme range is still a valid query: the dense
 			// series may refuse it on size (TestHistoryTimeseriesBudget),
 			// never as malformed input.
-			oversized := route == "/api/timeseries" && rr.Code == http.StatusServiceUnavailable
+			oversized := route == timeseriesRoute && rr.Code == http.StatusServiceUnavailable
 			if rr.Code != http.StatusOK && !oversized {
 				t.Errorf("GET %s?%s = %d, want 200: %s", route, query, rr.Code, rr.Body.String())
 			}
@@ -157,23 +163,23 @@ func TestHistoryQueryGrammar(t *testing.T) {
 	}
 
 	// item belongs to /api/flips alone, and must name something.
-	for _, route := range []string{"/api/timeseries", "/api/top-items"} {
+	for _, route := range []string{timeseriesRoute, topItemsRoute} {
 		if rr := historyGet(t, s, withZone(route, "item=Fire+rune"), testOwnerID); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("GET %s?item= = %d, want 422", route, rr.Code)
 		}
 	}
 	// tz belongs to /api/timeseries alone: the other two never bucket by day.
-	for _, route := range []string{"/api/flips", "/api/top-items"} {
+	for _, route := range []string{flipsRoute, topItemsRoute} {
 		if rr := historyGet(t, s, route+"?tz=America/New_York", testOwnerID); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("GET %s?tz= = %d, want 422", route, rr.Code)
 		}
 	}
 	for _, query := range []string{"item=", "item=Fire+rune&item=Fire+rune"} {
-		if rr := historyGet(t, s, "/api/flips?"+query, testOwnerID); rr.Code != http.StatusUnprocessableEntity {
+		if rr := historyGet(t, s, charPath(testOwnerID, "/flips?")+query, testOwnerID); rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("GET /api/flips?%s = %d, want 422", query, rr.Code)
 		}
 	}
-	if rr := historyGet(t, s, "/api/flips?item=Fire+rune&start_ms=0&end_ms=3000", testOwnerID); rr.Code != http.StatusOK {
+	if rr := historyGet(t, s, charPath(testOwnerID, "/flips?item=Fire+rune&start_ms=0&end_ms=3000"), testOwnerID); rr.Code != http.StatusOK {
 		t.Errorf("GET /api/flips with every field = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }
@@ -185,9 +191,9 @@ func TestHistoryResponseShapes(t *testing.T) {
 
 	// An empty Portfolio.
 	for route, wantKeys := range map[string][]string{
-		"/api/flips":      {"items", "totals"},
-		"/api/timeseries": {"days", "unrecognized_income", "unrecognized_spend"},
-		"/api/top-items":  {"items"},
+		flipsRoute:      {"character_id", "items", "totals"},
+		timeseriesRoute: {"character_id", "days", "unrecognized_income", "unrecognized_spend"},
+		topItemsRoute:   {"character_id", "items"},
 	} {
 		rr := historyGet(t, s, withZone(route, ""), testOwnerID)
 		if rr.Code != http.StatusOK {
@@ -210,7 +216,7 @@ func TestHistoryResponseShapes(t *testing.T) {
 	seedOffers(t, s, free,
 		offerRecord("free-sell", false, 100, 5, "SOLD", i64(2_500_000), 7, "Bones"))
 
-	flips := decode[map[string]any](t, historyGet(t, s, "/api/flips", testOwnerID).Body.Bytes())
+	flips := decode[map[string]any](t, historyGet(t, s, charPath(testOwnerID, "/flips"), testOwnerID).Body.Bytes())
 	totals := flips["totals"].(map[string]any)
 	assertKeys(t, "totals", totals, "qty", "profit", "buy_cost", "tax", "lot_count")
 	items := flips["items"].([]any)
@@ -234,7 +240,7 @@ func TestHistoryResponseShapes(t *testing.T) {
 		}
 	}
 
-	top := decode[map[string]any](t, historyGet(t, s, "/api/top-items", testOwnerID).Body.Bytes())
+	top := decode[map[string]any](t, historyGet(t, s, charPath(testOwnerID, "/top-items"), testOwnerID).Body.Bytes())
 	topItem := top["items"].([]any)[0].(map[string]any)
 	assertKeys(t, "TopItem", topItem, "qty", "profit", "buy_cost", "tax", "lot_count", "item_id", "item_name", "roi", "profit_per_unit")
 	if topItem["roi"] != nil {
@@ -244,7 +250,7 @@ func TestHistoryResponseShapes(t *testing.T) {
 		t.Errorf("profit_per_unit = %#v, want 98", topItem["profit_per_unit"])
 	}
 
-	ts := decode[map[string]any](t, historyGet(t, s, "/api/timeseries?start_ms=0&end_ms=3000000&tz=America/New_York", testOwnerID).Body.Bytes())
+	ts := decode[map[string]any](t, historyGet(t, s, charPath(testOwnerID, "/timeseries?start_ms=0&end_ms=3000000&tz=America/New_York"), testOwnerID).Body.Bytes())
 	days := ts["days"].([]any)
 	if len(days) == 0 {
 		t.Fatalf("days = %v, want the dense series", days)
@@ -270,7 +276,7 @@ func TestHistoryTimeseriesRequiresAnIANAZone(t *testing.T) {
 		"tz=America/New_York&tz=America/New_York", "tz=America/New_York&tz=UTC", "tz=UTC&tz=Local",
 		"TZ=America/New_York", "timezone=America/New_York",
 	} {
-		rr := historyGet(t, s, "/api/timeseries?"+query, testOwnerID)
+		rr := historyGet(t, s, charPath(testOwnerID, "/timeseries?")+query, testOwnerID)
 		if rr.Code != http.StatusUnprocessableEntity {
 			t.Errorf("GET /api/timeseries?%s = %d, want 422: %s", query, rr.Code, rr.Body.String())
 			continue
@@ -280,7 +286,7 @@ func TestHistoryTimeseriesRequiresAnIANAZone(t *testing.T) {
 		}
 	}
 	for _, zone := range []string{"America/New_York", "Australia/Sydney", "UTC", "Asia/Kolkata"} {
-		if rr := historyGet(t, s, "/api/timeseries?tz="+zone, testOwnerID); rr.Code != http.StatusOK {
+		if rr := historyGet(t, s, charPath(testOwnerID, "/timeseries?tz=")+zone, testOwnerID); rr.Code != http.StatusOK {
 			t.Errorf("GET /api/timeseries?tz=%s = %d, want 200: %s", zone, rr.Code, rr.Body.String())
 		}
 	}
@@ -305,7 +311,7 @@ func TestHistoryTimeseriesDaysFollowTheRequestedZone(t *testing.T) {
 	}
 	profitDay := func(query string) string {
 		t.Helper()
-		got := getOwnedJSON[body](t, s, "/api/timeseries?"+query, testOwnerID)
+		got := getOwnedJSON[body](t, s, charPath(testOwnerID, "/timeseries?")+query, testOwnerID)
 		for _, d := range got.Days {
 			if d.FlipProfit != 0 {
 				return d.Date
@@ -325,11 +331,11 @@ func TestHistoryTimeseriesDaysFollowTheRequestedZone(t *testing.T) {
 	// A range of Sydney's days, sent with Sydney's tz, is those whole days;
 	// the same instants in New York begin the evening before.
 	start, end := sydneyMidnight-24*3_600_000*2, sydneyMidnight+25*3_600_000
-	sydney := getOwnedJSON[body](t, s, fmt.Sprintf("/api/timeseries?start_ms=%d&end_ms=%d&tz=Australia/Sydney", start, end), testOwnerID)
+	sydney := getOwnedJSON[body](t, s, fmt.Sprintf(charPath(testOwnerID, "/timeseries?start_ms=%d&end_ms=%d&tz=Australia/Sydney"), start, end), testOwnerID)
 	if dates := historyDays(sydney.Days); !slices.Equal(dates, []string{"2026-04-03", "2026-04-04", "2026-04-05"}) {
 		t.Errorf("Sydney days = %v, want 2026-04-03..2026-04-05", dates)
 	}
-	newYork := getOwnedJSON[body](t, s, fmt.Sprintf("/api/timeseries?start_ms=%d&end_ms=%d&tz=America/New_York", start, end), testOwnerID)
+	newYork := getOwnedJSON[body](t, s, fmt.Sprintf(charPath(testOwnerID, "/timeseries?start_ms=%d&end_ms=%d&tz=America/New_York"), start, end), testOwnerID)
 	if dates := historyDays(newYork.Days); !slices.Equal(dates, []string{"2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05"}) {
 		t.Errorf("New York days = %v, want 2026-04-02..2026-04-05", dates)
 	}
@@ -353,7 +359,7 @@ func TestHistoryTimeseriesBudget(t *testing.T) {
 		offerRecord("s", false, 300, 10, "SOLD", i64(2_000), 1, "Fire rune"),
 	)
 	for _, query := range []string{"start_ms=0&end_ms=9007199254740991", "start_ms=0", "start_ms=9007199254740990&end_ms=9007199254740991"} {
-		rr := historyGet(t, s, withZone("/api/timeseries", query), testOwnerID)
+		rr := historyGet(t, s, withZone(charPath(testOwnerID, "/timeseries"), query), testOwnerID)
 		if rr.Code != http.StatusServiceUnavailable {
 			t.Errorf("GET /api/timeseries?%s = %d, want 503: %s", query, rr.Code, rr.Body.String())
 			continue
@@ -362,7 +368,7 @@ func TestHistoryTimeseriesBudget(t *testing.T) {
 			t.Errorf("GET /api/timeseries?%s code = %q, want timeseries_too_large", query, code)
 		}
 	}
-	rr := historyGet(t, s, "/api/timeseries?start_ms=9007199254740991&end_ms=9007199254740991&tz=America/New_York", testOwnerID)
+	rr := historyGet(t, s, charPath(testOwnerID, "/timeseries?start_ms=9007199254740991&end_ms=9007199254740991&tz=America/New_York"), testOwnerID)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("equal far bounds = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -370,7 +376,7 @@ func TestHistoryTimeseriesBudget(t *testing.T) {
 		t.Errorf("equal far bounds days = %v, want []", days)
 	}
 	// The other reads have no dense presentation and so no budget.
-	for _, route := range []string{"/api/flips", "/api/top-items"} {
+	for _, route := range []string{flipsRoute, topItemsRoute} {
 		if rr := historyGet(t, s, route+"?start_ms=0&end_ms=9007199254740991", testOwnerID); rr.Code != http.StatusOK {
 			t.Errorf("GET %s over the widest range = %d, want 200", route, rr.Code)
 		}
@@ -428,12 +434,12 @@ func TestHistoryOwnershipPrecedesMatching(t *testing.T) {
 	// alice: her force_flip re-admits her unknown-completion buy at its
 	// posted time, so it pairs with her own later sell (one Nature rune lot:
 	// (80*2 - 1*2) - 50*2 = 58); her trap-buy never finds a sell.
-	aliceFlips := getOwnedJSON[flipsBody](t, alice, "/api/flips", testOwnerID)
+	aliceFlips := getOwnedJSON[flipsBody](t, alice, charPath(testOwnerID, "/flips"), testOwnerID)
 	if aliceFlips.Totals.LotCount != 1 || aliceFlips.Totals.Profit != 58 ||
 		aliceFlips.Items[0].Lots[0].BuyUUID != "shared-unknown" || aliceFlips.Items[0].Lots[0].SellUUID != "nat-sell" {
 		t.Errorf("alice flips = %+v, want only her own force_flipped Nature rune lot", aliceFlips)
 	}
-	aliceTS := getOwnedJSON[timeseriesBody](t, alice, "/api/timeseries?tz=America/New_York", testOwnerID)
+	aliceTS := getOwnedJSON[timeseriesBody](t, alice, charPath(testOwnerID, "/timeseries?tz=America/New_York"), testOwnerID)
 	var aliceSpend, aliceIncome, aliceProfit int64
 	for _, d := range aliceTS.Days {
 		aliceSpend += d.NonFlipSpend
@@ -448,11 +454,11 @@ func TestHistoryOwnershipPrecedesMatching(t *testing.T) {
 	// bob: no lot at all -- his sell has no buy of his own to consume, and
 	// his not_flip keeps his unknown-time buy out of matching; its 500*2 is
 	// unrecognized (never dated) spend, his sell dated non-flip income.
-	bobFlips := getOwnedJSON[flipsBody](t, alice, "/api/flips", secondOwnerID)
+	bobFlips := getOwnedJSON[flipsBody](t, alice, charPath(secondOwnerID, "/flips"), secondOwnerID)
 	if bobFlips.Totals.LotCount != 0 || len(bobFlips.Items) != 0 {
 		t.Errorf("bob flips = %+v, want no lots: the cross-Account pairing must not exist", bobFlips)
 	}
-	bobTS := getOwnedJSON[timeseriesBody](t, alice, "/api/timeseries?tz=America/New_York", secondOwnerID)
+	bobTS := getOwnedJSON[timeseriesBody](t, alice, charPath(secondOwnerID, "/timeseries?tz=America/New_York"), secondOwnerID)
 	var bobSpend, bobIncome int64
 	for _, d := range bobTS.Days {
 		bobSpend += d.NonFlipSpend
@@ -462,11 +468,11 @@ func TestHistoryOwnershipPrecedesMatching(t *testing.T) {
 		t.Errorf("bob timeseries = %+v, want 2940 dated income and 1000 unrecognized spend", bobTS)
 	}
 
-	aliceTop := getOwnedJSON[topItemsResponse](t, alice, "/api/top-items", testOwnerID)
+	aliceTop := getOwnedJSON[topItemsResponse](t, alice, charPath(testOwnerID, "/top-items"), testOwnerID)
 	if len(aliceTop.Items) != 1 || aliceTop.Items[0].ItemID != 2 || aliceTop.Items[0].Profit != 58 {
 		t.Errorf("alice top items = %+v, want only Nature rune at 58", aliceTop.Items)
 	}
-	if bobTop := getOwnedJSON[topItemsResponse](t, alice, "/api/top-items", secondOwnerID); len(bobTop.Items) != 0 {
+	if bobTop := getOwnedJSON[topItemsResponse](t, alice, charPath(secondOwnerID, "/top-items"), secondOwnerID); len(bobTop.Items) != 0 {
 		t.Errorf("bob top items = %+v, want []", bobTop.Items)
 	}
 }
@@ -481,14 +487,14 @@ func TestHistoryFiltersAfterFullHistoryMatching(t *testing.T) {
 		offerRecord("other", true, 5, 1, "BOUGHT", i64(1_500), 2, "Air rune"),
 		offerRecord("in-range-sell", false, 300, 10, "SOLD", i64(10_000), 1, "Fire rune"),
 	)
-	got := getOwnedJSON[flipSummary](t, s, "/api/flips?item=Fire+rune&start_ms=10000&end_ms=10001", testOwnerID)
+	got := getOwnedJSON[flipSummary](t, s, charPath(testOwnerID, "/flips?item=Fire+rune&start_ms=10000&end_ms=10001"), testOwnerID)
 	if got.Totals.LotCount != 1 || got.Totals.BuyCost != 1_000 || got.Items[0].Lots[0].BuyUUID != "old-buy" {
 		t.Errorf("flips = %+v, want the in-range sell priced from the buy at 1000ms", got)
 	}
 	// [start, end): the sell exactly at end_ms is outside, and equal bounds
 	// are empty.
 	for _, query := range []string{"start_ms=0&end_ms=10000", "start_ms=10000&end_ms=10000"} {
-		if got := getOwnedJSON[flipSummary](t, s, "/api/flips?"+query, testOwnerID); got.Totals.LotCount != 0 {
+		if got := getOwnedJSON[flipSummary](t, s, charPath(testOwnerID, "/flips?")+query, testOwnerID); got.Totals.LotCount != 0 {
 			t.Errorf("flips?%s = %+v, want no lots", query, got.Totals)
 		}
 	}
@@ -539,20 +545,20 @@ func TestHistoryOperationsDocumentTheServedContract(t *testing.T) {
 		statuses []string
 		success  string
 	}{
-		{"/api/flips", []string{"query:end_ms", "query:item", "query:start_ms"},
-			[]string{"200", "400", "401", "403", "422", "500"}, "#/definitions/web.SummaryResultDoc"},
-		{"/api/timeseries", []string{"query:end_ms", "query:start_ms", "query:tz"},
-			[]string{"200", "400", "401", "403", "422", "500", "503"}, "#/definitions/web.TimeseriesDoc"},
-		{"/api/top-items", []string{"query:end_ms", "query:start_ms"},
-			[]string{"200", "400", "401", "403", "422", "500"}, "#/definitions/web.TopItemsDoc"},
+		{"/api/characters/{character_id}/flips", []string{"path:character_id", "query:end_ms", "query:item", "query:start_ms"},
+			[]string{"200", "400", "401", "403", "404", "422", "500"}, "#/definitions/web.SummaryResultDoc"},
+		{"/api/characters/{character_id}/timeseries", []string{"path:character_id", "query:end_ms", "query:start_ms", "query:tz"},
+			[]string{"200", "400", "401", "403", "404", "422", "500", "503"}, "#/definitions/web.TimeseriesDoc"},
+		{"/api/characters/{character_id}/top-items", []string{"path:character_id", "query:end_ms", "query:start_ms"},
+			[]string{"200", "400", "401", "403", "404", "422", "500"}, "#/definitions/web.TopItemsDoc"},
 	} {
 		op := specOperation(t, spec, "get", want.path)
 		params := specParameters(op)
 		var names []string
 		for name, param := range params {
 			names = append(names, name)
-			if required := name == "query:tz"; (param["required"] == true) != required {
-				t.Errorf("GET %s parameter %s required = %v, want %v: only tz is required", want.path, name, param["required"], required)
+			if required := name == "query:tz" || name == "path:character_id"; (param["required"] == true) != required {
+				t.Errorf("GET %s parameter %s required = %v, want %v: only the Character and tz are required", want.path, name, param["required"], required)
 			}
 		}
 		sort.Strings(names)
@@ -574,7 +580,7 @@ func TestHistoryOperationsDocumentTheServedContract(t *testing.T) {
 			}
 		}
 	}
-	timeseries, _ := specOperation(t, spec, "get", "/api/timeseries")["description"].(string)
+	timeseries, _ := specOperation(t, spec, "get", "/api/characters/{character_id}/timeseries")["description"].(string)
 	for _, phrase := range []string{"10000 days", "timeseries_too_large", "year 9999"} {
 		if !strings.Contains(timeseries, phrase) {
 			t.Errorf("GET /api/timeseries description does not document the dense budget: missing %q", phrase)
@@ -586,24 +592,31 @@ func TestHistoryOperationsDocumentTheServedContract(t *testing.T) {
 // the JSON the handlers actually serialize -- including MatchedLot's custom
 // MarshalJSON, which its own struct tags do not describe.
 func TestHistoryDocsMirrorTheServedShapes(t *testing.T) {
-	jsonTags := func(v any) []string {
-		typ := reflect.TypeOf(v)
+	// An embedded struct's members are promoted into the wire object, in place.
+	var fieldTags func(typ reflect.Type) []string
+	fieldTags = func(typ reflect.Type) []string {
 		tags := make([]string, 0, typ.NumField())
 		for i := 0; i < typ.NumField(); i++ {
-			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			field := typ.Field(i)
+			if field.Anonymous {
+				tags = append(tags, fieldTags(field.Type)...)
+				continue
+			}
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			tags = append(tags, name)
 		}
 		return tags
 	}
+	jsonTags := func(v any) []string { return fieldTags(reflect.TypeOf(v)) }
 	for _, pair := range []struct {
 		name             string
 		served, document any
 	}{
 		{"Totals", matching.Totals{}, TotalsDoc{}},
 		{"ItemSummary", matching.ItemSummary{}, ItemSummaryDoc{}},
-		{"SummaryResult", matching.SummaryResult{}, SummaryResultDoc{}},
+		{"Flips", flipsResponse{}, SummaryResultDoc{}},
 		{"Day", matching.Day{}, DayDoc{}},
-		{"Timeseries", matching.Timeseries{}, TimeseriesDoc{}},
+		{"Timeseries", timeseriesResponse{}, TimeseriesDoc{}},
 		{"TopItem", matching.TopItem{}, TopItemDoc{}},
 		{"TopItems", topItemsResponse{}, TopItemsDoc{}},
 		{"History", historyResponse{}, HistoryResponseDoc{}},

@@ -188,36 +188,51 @@ func matchHistoryOffers(rows []journal.Offer, overrideMap map[string]string, tax
 }
 
 // ownedHistory is the shared front half of all three handlers: the
-// Principal, then the query, then the caller's matched history. It answers
-// the request itself on any failure.
-func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (historyQuery, matching.MatchResult, bool) {
+// Principal and its Character, then the query, then that Portfolio's matched
+// history. It answers the request itself on any failure.
+func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (*journal.Portfolio, historyQuery, matching.MatchResult, bool) {
 	const failure = "could not read trade history"
 	_, pf, ok := s.ownedPortfolio(w, r, failure)
 	if !ok {
-		return historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, matching.MatchResult{}, false
 	}
 	q, detail, ok := parseHistoryQuery(r, route, params)
 	if !ok {
 		writeError(w, http.StatusUnprocessableEntity, detail)
-		return historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, matching.MatchResult{}, false
 	}
 	result, err := s.matchOwnedHistory(pf)
 	if err != nil {
 		s.logger.Printf("flip web: read trade history: %v", err)
 		writeError(w, http.StatusInternalServerError, failure)
-		return historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, matching.MatchResult{}, false
 	}
-	return q, result, true
+	return pf, q, result, true
+}
+
+// flipsResponse is GET /api/flips's exact body: the Character the Flips
+// belong to and their summary.
+type flipsResponse struct {
+	CharacterID string `json:"character_id,omitempty"`
+	matching.SummaryResult
+}
+
+// timeseriesResponse is GET /api/timeseries's exact body: the Character the
+// series belongs to and the series.
+type timeseriesResponse struct {
+	CharacterID string `json:"character_id,omitempty"`
+	matching.Timeseries
 }
 
 // -- GET /api/flips -----------------------------------------------------
 
 // @Summary      List the caller's realized Flips
-// @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        item      query     string  false  "Exact item name"
 // @Param        start_ms  query     int     false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
 // @Param        end_ms    query     int     false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
@@ -225,26 +240,28 @@ func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route stri
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Router       /api/flips [get]
+// @Router       /api/characters/{character_id}/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/flips", historyParams{item: true})
+	pf, q, result, ok := s.ownedHistory(w, r, "GET /api/flips", historyParams{item: true})
 	if !ok {
 		return
 	}
 	lots := matching.FilterLots(result.Lots, q.item, q.startMs, q.endMs)
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, matching.Summarize(lots))
+	writeJSON(w, http.StatusOK, flipsResponse{CharacterID: pf.CharacterID(), SummaryResult: matching.Summarize(lots)})
 }
 
 // -- GET /api/timeseries -------------------------------------------------
 
 // @Summary      Get the caller's daily flip profit and non-flip cashflow
-// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Required tz is an IANA time zone name such as America/New_York, validated exactly like the Account's display.timezone (not an offset such as -04:00, and not Local); a missing, repeated or invalid tz is 422. The server keeps no zone of its own and no state between requests, so the client sends the zone it wants days read in. Days are calendar days in tz (YYYY-MM-DD), ascending and zero-filled, and a range crossing a daylight saving change places every midnight by the zone's rules (a 23- or 25-hour day is still one day): both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at midnight in tz adds no day, and equal bounds give no days at all); only start_ms fills through today in tz; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        start_ms  query     int     false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
 // @Param        end_ms    query     int     false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
 // @Param        tz        query     string  true   "IANA time zone name the days are read in, e.g. America/New_York (not an offset, not Local)"
@@ -252,12 +269,13 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
 // @Failure      503  {object}  errorBody  "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999"
-// @Router       /api/timeseries [get]
+// @Router       /api/characters/{character_id}/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/timeseries", historyParams{tz: true})
+	pf, q, result, ok := s.ownedHistory(w, r, "GET /api/timeseries", historyParams{tz: true})
 	if !ok {
 		return
 	}
@@ -274,7 +292,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, ts)
+	writeJSON(w, http.StatusOK, timeseriesResponse{CharacterID: pf.CharacterID(), Timeseries: ts})
 }
 
 // -- GET /api/top-items ---------------------------------------------------
@@ -282,29 +300,32 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 // topItemsResponse is api.md step 03's exact body: the ranked items and
 // nothing else.
 type topItemsResponse struct {
-	Items []matching.TopItem `json:"items"`
+	CharacterID string             `json:"character_id,omitempty"`
+	Items       []matching.TopItem `json:"items"`
 }
 
 // @Summary      Rank the caller's items by realized flip results
-// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        start_ms  query     int  false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
 // @Param        end_ms    query     int  false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
 // @Success      200  {object}  TopItemsDoc
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Router       /api/top-items [get]
+// @Router       /api/characters/{character_id}/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
-	q, result, ok := s.ownedHistory(w, r, "GET /api/top-items", historyParams{})
+	pf, q, result, ok := s.ownedHistory(w, r, "GET /api/top-items", historyParams{})
 	if !ok {
 		return
 	}
 	lots := matching.FilterLots(result.Lots, nil, q.startMs, q.endMs)
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, topItemsResponse{Items: matching.RankItems(lots)})
+	writeJSON(w, http.StatusOK, topItemsResponse{CharacterID: pf.CharacterID(), Items: matching.RankItems(lots)})
 }

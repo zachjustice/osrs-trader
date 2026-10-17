@@ -82,12 +82,14 @@ verifying; personal data needs `VerifiedBrowser`.
 - **Current state, every request.** Principals are reloaded from the journal
   on each request, so a revocation or status change applies on the next call.
   Nothing is trusted from a session or token's contents.
-- **Owner from the Principal.** Personal handlers reach rows only through
-  `journalForPrincipal`. An owned row is not an authorized request, so no path,
-  query, header, body field or config key names an owner.
-- **Authenticate, then parse.** A target is resolved inside the caller's
-  Portfolio before the body is decoded, so another Account's id and a missing
-  id get byte-identical responses.
+- **Owner from the Principal.** Personal handlers reach an Account only through
+  `journalForPrincipal`. Portfolio handlers resolve the path's Character inside
+  that Account before opening its Portfolio. A body, query, header or config key
+  cannot choose an Account or Character.
+- **Authenticate, then parse.** After credential policy checks, resolve the
+  Character inside the caller's Account and any path-addressed record inside
+  its Portfolio before decoding the body. Unknown and foreign Characters get
+  byte-identical 404 responses; owned records follow the same rule.
 - **Uniform failure.** Any outcome a caller could use to probe Account state
   collapses into one answer and costs the same rate-limit budget: one 422 for
   every unusable action token, one `invalid_grant`, one 401, and the same 202

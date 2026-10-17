@@ -93,6 +93,7 @@ type recommendationRequest struct {
 // recommendationResponse is the exact 200 body. Every field is always
 // present; nullable ones appear as null.
 type recommendationResponse struct {
+	CharacterID        string               `json:"character_id,omitempty" binding:"required"`
 	UserID             auth.UserID          `json:"user_id" binding:"required"`
 	RecommendationID   int64                `json:"recommendation_id" binding:"required"`
 	ScoreGeneratedAtMs int64                `json:"score_generated_at_ms" binding:"required"`
@@ -127,12 +128,13 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 10 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
+// @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
 // @Param        Idempotency-Key  header  string                    true   "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422"
 // @Param        X-CSRF-Token     header  string                    false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
 // @Param        body             body    RecommendationRequestDoc  true   "live inputs"
@@ -140,13 +142,14 @@ type recommendationItem struct {
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
 // @Failure      500  {object}  errorBody
 // @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)"
-// @Router       /api/recommendations [post]
+// @Router       /api/characters/{character_id}/recommendations [post]
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	requestedAtMs := nowMS()
@@ -202,7 +205,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	if req.horizon != nil {
 		tier = *req.horizon
 	}
-	hash := recommendationRequestHash(req, tier, stored.Version)
+	hash := recommendationRequestHash(pf.CharacterID(), req, tier, stored.Version)
 
 	// The callback runs only after BEGIN IMMEDIATE confirms that no process
 	// has committed this key. No snapshot or allowance is consulted for a
@@ -268,6 +271,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio last prices: %w", err)
 		}
 		response := recommendationResponse{
+			CharacterID:        pf.CharacterID(),
 			UserID:             j.UserID(),
 			ScoreGeneratedAtMs: snap.GeneratedAtMs(),
 			RequestedAtMs:      requestedAtMs,
@@ -333,10 +337,14 @@ func idempotencyKey(r *http.Request) (string, bool) {
 // resolved, so an omitted horizon_minutes and the saved default spelled out
 // are one request under one preferences version. Any change to gold, Slots,
 // active Offers, either exclusion set, the Horizon or the version is a different request.
+// The Character the path named is part of the request too, so a key first
+// answered for one route never replays bytes that name another Character; it
+// is omitted for an unscoped route, whose hashes are unchanged.
 // The format tag lets a later encoding change never collide with this one.
-func recommendationRequestHash(req recommendationRequest, tier int, preferencesVersion int64) string {
+func recommendationRequestHash(characterID string, req recommendationRequest, tier int, preferencesVersion int64) string {
 	canonical, err := json.Marshal(struct {
 		Format             string        `json:"format"`
+		CharacterID        string        `json:"character_id,omitempty"`
 		Gold               int64         `json:"gold"`
 		Slots              int           `json:"slots"`
 		Skip               []int64       `json:"skip"`
@@ -345,8 +353,8 @@ func recommendationRequestHash(req recommendationRequest, tier int, preferencesV
 		HorizonMinutes     int           `json:"horizon_minutes"`
 		PreferencesVersion int64         `json:"preferences_version"`
 	}{
-		Format: "recommendation-request/v2",
-		Gold:   req.gold, Slots: req.slots,
+		Format: "recommendation-request/v2", CharacterID: characterID,
+		Gold: req.gold, Slots: req.slots,
 		Skip: sortedIDs(req.skip), ActiveOffers: req.activeOffers, Holding: sortedIDs(req.holding),
 		HorizonMinutes: tier, PreferencesVersion: preferencesVersion,
 	})

@@ -53,7 +53,7 @@ func resetUploadBudgets(s *Server) {
 
 func uploadAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offers", []byte(body), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offers"), []byte(body), token))
 	return rr
 }
 
@@ -75,13 +75,14 @@ func mustUpload(t *testing.T, s *Server, token string, parents ...map[string]any
 func uploadFixture(t *testing.T, s *Server, owner auth.UserID, email string) (client *authClient, tokenA, tokenB string) {
 	t.Helper()
 	seedCredential(t, s.journalPath, owner, email, authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client = loginAs(t, s, email)
 	return client, issuePluginBearer(t, s, client, ""), issuePluginBearer(t, s, client, "")
 }
 
 func uploadedRows(t *testing.T, c *authClient) map[string]map[string]any {
 	t.Helper()
-	rows := decode[[]map[string]any](t, c.do(http.MethodGet, "/api/offers", nil, nil).Body.Bytes())
+	rows := decode[characterOffersBody](t, c.do(http.MethodGet, c.char("/offers"), nil, nil).Body.Bytes()).Offers
 	out := map[string]map[string]any{}
 	for _, r := range rows {
 		delete(r, "imported_at_ms")
@@ -156,7 +157,7 @@ func TestOfferUploadRejectsMalformedBodiesWithNoWrites(t *testing.T) {
 
 	resetUploadBudgets(s)
 	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offers?user_id=x", []byte(parentUploadBody(good)), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offers?user_id=x"), []byte(parentUploadBody(good)), token))
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query string: status = %d, want 422", rr.Code)
 	}
@@ -263,7 +264,7 @@ func TestOfferUploadRefusesTheRemovedLegacyShape(t *testing.T) {
 
 	// With no Plugin Principal the raw handler refuses rather than falling back
 	// to any other reader, whatever the body.
-	for _, path := range []string{"/api/offers", "/api/offer-observations"} {
+	for _, path := range []string{client.char("/offers"), client.char("/offer-observations")} {
 		rr := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, strings.NewReader(legacy)))
 		if rr.Code != http.StatusUnauthorized {
@@ -285,7 +286,7 @@ func TestOfferUploadsShareTheDeviceAndAccountBudgets(t *testing.T) {
 	obs := `{"batch_id":"b","sent_at_ms":1,"offers":[],"observations":[]}`
 	for i := 0; i < 2; i++ {
 		rr := httptest.NewRecorder()
-		s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offer-observations", []byte(obs), token))
+		s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations"), []byte(obs), token))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("observation upload %d = %d: %s", i, rr.Code, rr.Body.String())
 		}
@@ -295,7 +296,7 @@ func TestOfferUploadsShareTheDeviceAndAccountBudgets(t *testing.T) {
 		t.Fatalf("fifth upload = %d Retry-After=%q, want 429 with Retry-After", rr.Code, rr.Header().Get("Retry-After"))
 	}
 	rr = httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offer-observations", []byte(obs), token))
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations"), []byte(obs), token))
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("observation after exhausting the device budget = %d, want 429", rr.Code)
 	}
@@ -309,6 +310,7 @@ func TestOfferUploadAccountBudgetIsSharedAcrossDevices(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("99999999-9999-4999-8999-999999999999")
 	seedCredential(t, s.journalPath, owner, "account-budget@example.com", authTestPassword, "active", true)
+	seedCharacter(t, s.journalPath, owner)
 	client := loginAs(t, s, "account-budget@example.com")
 
 	// The production bucket refills one token a second, so a slow runner
