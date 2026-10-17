@@ -85,12 +85,12 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 		t.Fatalf("live Character context = %+v", out.Context)
 	}
 	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: 42, CreatedAtMs: 1_700_000_000_000,
-		ConfigJSON: map[string]any{"personal_context": map[string]any{"membership": "member", "f2p_world": true, "usable_slots": 3}}}})
+		ConfigJSON: map[string]any{"personal_context": map[string]any{"membership": "member", "f2p_world": true, "usable_slots": 8}}}})
 	saved := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(args, "--recommendation-id", "42")...)
 	if err := json.Unmarshal([]byte(saved.Stdout), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Context.Saved == nil || out.Context.Saved.Membership != "member" || !out.Context.Saved.F2PWorld || out.Context.Saved.UsableSlots != 3 {
+	if out.Context.Saved == nil || out.Context.Saved.Membership != "member" || !out.Context.Saved.F2PWorld || out.Context.Saved.UsableSlots != 8 {
 		t.Fatalf("saved Recommendation context = %+v", out.Context.Saved)
 	}
 	db = harness.OpenJournalDB(t, w.JournalPath())

@@ -2442,7 +2442,7 @@ public class FlipCopilotPlugin extends Plugin
 			String membership = settledMembership;
 			EnumSet<WorldType> worlds = client.getWorldType();
 			boolean f2pWorld = worlds != null && !worlds.contains(WorldType.MEMBERS);
-			int usable = CharacterDetectionRequest.MEMBER.equals(membership) && !f2pWorld ? 8 : 3;
+			int usable = CharacterDetectionRequest.MEMBER.equals(membership) ? 8 : 3;
 			clientFreeSlots = membership == null || worlds == null ? null : countFreeSlots(offers, usable);
 			LiveOffers previous = liveOffers;
 			List<ActiveOffer> active = activeOffersFor(client.getGameState(), offers);

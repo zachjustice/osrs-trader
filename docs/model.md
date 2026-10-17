@@ -103,8 +103,9 @@ The Plugin sends spendable gold, free Slots and a complete `active_offers`
 snapshot, and these are used directly. Journal occupancy never adds exclusions
 or caps, because stale server-side Offers would suppress good trades.
 Free Slots plus active Offers never exceed the usable capacity: eight for a
-member on a members world, three otherwise. Uncollected terminal Offers fill
-the difference.
+member Character, three for a F2P Character. A F2P world still restricts
+members-only items, but not a member Character's Slots. Uncollected terminal
+Offers fill the difference.
 
 **Held units come from shared Offer evidence, not from one device's files**
 (`journal.HoldingQuantities`). A new device, collection, cancellation with

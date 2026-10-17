@@ -267,6 +267,21 @@ public class CharacterDetectionLoginTest
 	}
 
 	@Test
+	public void memberOnFreeWorldKeepsEightUsableSlots() throws Exception
+	{
+		worldTypes.set(EnumSet.noneOf(WorldType.class));
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+
+		assertEquals("member", new JsonParser().parse(h.server.requests(DETECT).get(0).body)
+			.getAsJsonObject().get("membership").getAsString());
+		assertEquals("a member keeps their GE capacity on a free world", 8,
+			getFrom(plugin, "clientFreeSlots"));
+	}
+
+	@Test
 	public void aRegionLoadKeepsLiveContext() throws Exception
 	{
 		connect();

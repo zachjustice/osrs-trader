@@ -38,7 +38,7 @@ public final class LiveContext
 		{
 			throw new IllegalArgumentException("current membership is required");
 		}
-		int usable = "member".equals(membership) && !f2pWorld ? 8 : 3;
+		int usable = "member".equals(membership) ? 8 : 3;
 		if (freeSlots < 0 || freeSlots + activeOffers.size() > usable || activeOffers.stream().anyMatch(o -> o.slot() >= usable))
 		{
 			throw new IllegalArgumentException("live Slots exceed the current game context");
