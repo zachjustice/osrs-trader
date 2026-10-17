@@ -392,6 +392,43 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void aReadStartedBeforeDetectionReadsAsSoonAsACharacterIsDetected() throws Exception
+	{
+		FlipApiClient undetected = new FlipApiClient(device.h.http, new Gson());
+		SessionSlotReader reader = new SessionSlotReader(undetected, device.h.session, device.client,
+			device.retries);
+		device.tracker.setSlotReader(reader);
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+
+		device.tracker.characterLogin("Character A");
+		device.client.runAll();
+		device.h.settle();
+		assertEquals("nothing is sent before a Character is detected", 0, device.h.server.requests(SLOTS).size());
+		assertEquals("the failure waits out the first retry", 1, device.retries.tasks.size());
+		assertEquals(Duration.ofMillis(SessionSlotReader.FIRST_RETRY_MS), device.retries.delays.get(0));
+
+		undetected.setDetectedCharacter(SessionHarness.CHARACTER);
+		reader.characterDetected();
+		device.answerRead();
+
+		assertTrue("the retry was replaced, not left to fire", device.retries.cancelled.get(0));
+		assertEquals(1, device.h.server.requests(SLOTS).size());
+		GrandExchangeOffer[] game = slots(Map.of(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10)));
+		for (int slot = 0; slot < game.length; slot++)
+		{
+			device.change(slot, game[slot]);
+		}
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals(1, events.size());
+		assertObservation(events.get(0), "snapshot", "offer-1", 0, 4, "BUYING");
+
+		reader.characterDetected();
+		device.h.settle();
+		assertEquals("a finished read is not read again", 1, device.h.server.requests(SLOTS).size());
+	}
+
+	@Test
 	public void aRetriedReadDepartsOtherListedOccupantsOfALocallyContinuedSlot() throws Exception
 	{
 		device.login(slots(Map.of()));

@@ -27,14 +27,15 @@ import org.slf4j.LoggerFactory;
  * Drains each partition's recorded Offer evidence to {@code POST
  * /api/offer-observations} under that partition's own Linked device. The
  * partition is chosen from the live credential's Account and Linked device
- * alone, so a queue drains whether or not the operator is logged in to the
- * game, and a partition recorded under another Account or device is never
+ * alone, and a partition recorded under another Account or device is never
  * read, sent, removed or dead-lettered: it stays paused and intact until
  * its own device is connected again. Each batch goes to the Character the
  * partition was recorded for, and only while detection names that Character
  * for this window's login: while another Character, or none yet, is
  * detected, the partition waits ({@link Outcome#CHARACTER_WAIT}) rather than
- * reaching the logged-in Character's Portfolio.
+ * reaching the logged-in Character's Portfolio. Game logout clears the
+ * detected Character, so a queue waits through a logout until that
+ * Character's next detected login.
  *
  * <b>Passes.</b> {@link #deliver()} starts one pass, or one more after the
  * pass that is running (which may belong to an Account no longer connected):
@@ -62,8 +63,10 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
  * renews the connection silently; the pass ends with every event queued, and
- * the next pass (the next boundary, or game logout) sends the same events
- * under the verified successor. 403 goes to
+ * the next pass that finds this window's detected Character to be the one
+ * the partition was recorded for (passes start at each boundary and at game
+ * logout, but a logout pass waits) sends the same events under the verified
+ * successor. 403 goes to
  * {@link PluginSession#reportForbidden} (paused), 429
  * waits out {@code Retry-After}. A 5xx, network failure, timeout, refused or
  * malformed response, shutdown or session change keeps every event queued.

@@ -483,8 +483,9 @@ drains each partition's queue (recorded by `PartitionedOfferEvidence`) to
 `POST .../offer-observations` under that partition's own Linked device and
 the Character it was recorded for: while detection names another Character,
 or none yet, the pass ends `CHARACTER_WAIT` and the queue waits intact. It
-runs on every UTC five-minute boundary, when an identity connects, and on game
-logout, logged in to the game or not. `EvidenceDeliveryTest` drives it through
+starts a pass on every UTC five-minute boundary, when an identity connects, and
+on game logout, but a pass sends only while this window's detected Character is
+the one the partition was recorded for, so a queue waits through a game logout. `EvidenceDeliveryTest` drives it through
 `SessionHarness` with a real `OfferTracker`; `EvidenceBatchTest` holds the
 server's real limits. Rules a change must keep:
 

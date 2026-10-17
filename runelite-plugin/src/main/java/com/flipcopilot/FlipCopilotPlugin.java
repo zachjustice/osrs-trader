@@ -303,6 +303,7 @@ public class FlipCopilotPlugin extends Plugin
 	// Reports the logged-in Character to the connected Account and names the
 	// server's answer on the connection card; null until the session starts.
 	private CharacterDetector characterDetector;
+	private SessionSlotReader slotReader;
 	// A validated login (or the plugin starting in the game) whose Character
 	// is not reported yet, and the ticks it has waited for a name. Client
 	// thread only.
@@ -842,8 +843,9 @@ public class FlipCopilotPlugin extends Plugin
 			evidenceExecutor, Scheduler.of(evidenceExecutor), SwingUtilities::invokeLater, Clock.systemUTC(),
 			EvidenceDelivery.Limits.SERVER, this::onEvidenceStatus);
 		offerTracker.setEvidenceDelivery(evidenceDelivery);
-		offerTracker.setSlotReader(new SessionSlotReader(apiClient, pluginSession, clientThread::invokeLater,
-			Scheduler.of(evidenceExecutor)));
+		slotReader = new SessionSlotReader(apiClient, pluginSession, clientThread::invokeLater,
+			Scheduler.of(evidenceExecutor));
+		offerTracker.setSlotReader(slotReader);
 		evidenceDelivery.start();
 	}
 
@@ -1010,6 +1012,14 @@ public class FlipCopilotPlugin extends Plugin
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
+				}
+				if (detection != null && detection.character() != null)
+				{
+					SessionSlotReader reader = slotReader;
+					if (reader != null)
+					{
+						reader.characterDetected();
+					}
 				}
 				if (detection != null && detection.character() != null && personalAllowed())
 				{
@@ -1671,7 +1681,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	static String characterIdentity(long accountHash, String username)
 	{
-		return accountHash != -1 ? "account:" + accountHash : username;
+		return accountHash != -1 ? CharacterDetectionRequest.recordingKey(accountHash) : username;
 	}
 
 	/**
@@ -2760,6 +2770,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		offerTracker.setEvidenceDelivery(null);
 		offerTracker.setSlotReader(null);
+		slotReader = null;
 		if (evidenceDelivery != null)
 		{
 			// Queued evidence stays on disk; a reply still in flight is dropped
