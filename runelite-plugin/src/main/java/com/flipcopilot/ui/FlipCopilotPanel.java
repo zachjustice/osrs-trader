@@ -1,6 +1,7 @@
 package com.flipcopilot.ui;
 
 import com.flipcopilot.api.CharacterDetection;
+import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
@@ -433,11 +434,23 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Pricing item #" + itemId, "Fetching a suggested price.");
 	}
 
-	/** Shown for {@link #showViewingQuote}'s item when its GET /api/quote/{item_id} fetch failed (unknown item id, or the server unreachable). */
-	public void showViewingQuoteUnavailable(int itemId)
+	/** Shown for {@link #showViewingQuote}'s item when no Quote can be shown for it, saying why. */
+	public void showViewingQuoteUnavailable(int itemId, PersonalQuotes.Failure why)
 	{
-		showMessage("No price for item #" + itemId,
-			"The server did not return a quote. Check that the server is reachable.");
+		String detail;
+		switch (why)
+		{
+			case NOT_ASKABLE:
+				detail = "It cannot be priced with your current coins and free slots.";
+				break;
+			case REFUSED:
+				detail = "The server has no price for this item.";
+				break;
+			default:
+				detail = "The server did not return a quote. Check that the server is reachable.";
+				break;
+		}
+		showMessage("No price for item #" + itemId, detail);
 	}
 
 	/**
