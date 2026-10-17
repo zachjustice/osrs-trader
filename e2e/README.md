@@ -52,6 +52,10 @@ Back restoration, and late or failed reads for a changed selection. The History
 isolation journey changes Account once, on the desktop project only, since one
 Account change covers that contract.
 
+The Characters journey registers an Account, checks the empty-Account RuneLite
+guidance, detects a Character through an authorized Plugin and checks the list
+at phone, tablet and desktop widths.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

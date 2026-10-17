@@ -202,6 +202,20 @@ type Character struct {
 	Access                 CharacterAccess
 	// SlotKind is the kind of the slot assigned to the Character, "" when inactive.
 	SlotKind SlotKind
+	// ReassignmentDeadlineMs is when its slot may next be reassigned, nil while
+	// there is no wait. No slot kind carries a wait in this build.
+	ReassignmentDeadlineMs *int64
+}
+
+// CharacterList is an Account's Characters with its Character capacity.
+// SlotCapacity counts every slot the Account can assign, including the free
+// slot before the first link creates it; SlotsAssigned counts those holding a
+// Character now.
+type CharacterList struct {
+	// Characters lists the Primary character first, then by link time.
+	Characters    []Character
+	SlotCapacity  int
+	SlotsAssigned int
 }
 
 // DetectionOutcome is what a detection did for the Account.
@@ -235,6 +249,30 @@ type Characters struct {
 // Characters returns the repository for this Account's Characters.
 func (u *UserJournal) Characters() *Characters {
 	return &Characters{db: u.j.db, userID: u.userID}
+}
+
+// List returns every Character of this Account, with its slot capacity and
+// occupancy, from one snapshot.
+func (c *Characters) List(ctx context.Context) (CharacterList, error) {
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return CharacterList{}, fmt.Errorf("journal: list characters: %w", err)
+	}
+	defer tx.Rollback()
+	characters, err := queryCharacters(ctx, tx,
+		` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(c.userID))
+	if err != nil {
+		return CharacterList{}, err
+	}
+	list := CharacterList{Characters: characters}
+	if err := tx.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM character_slots WHERE user_id = ?1)
+				+ NOT EXISTS (SELECT 1 FROM character_slots WHERE user_id = ?1 AND kind = 'free'),
+			(SELECT count(*) FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL)`,
+		string(c.userID)).Scan(&list.SlotCapacity, &list.SlotsAssigned); err != nil {
+		return CharacterList{}, fmt.Errorf("journal: count character slots: %w", err)
+	}
+	return list, nil
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
@@ -379,45 +417,78 @@ func freeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int
 	return id, nil
 }
 
+// rowQuerier is what a connection, a transaction and the pool share.
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// characterColumns projects Characters with their Primary flag, assigned slot
+// kind and whether the Account has capacity no Character holds. A free slot
+// not created yet counts as open capacity.
+const characterColumns = `SELECT c.character_id, c.display_name, c.membership, c.membership_observed_at_ms,
+		c.linked_at_ms,
+		EXISTS (SELECT 1 FROM primary_characters p WHERE p.user_id = c.user_id AND p.character_id = c.character_id),
+		(SELECT s.kind FROM character_assignments a
+			JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
+			WHERE a.user_id = c.user_id AND a.character_id = c.character_id AND a.ended_at_ms IS NULL),
+		NOT EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id AND s.kind = 'free')
+			OR EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id
+				AND NOT EXISTS (SELECT 1 FROM character_assignments a
+					WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL))
+	FROM characters c WHERE c.user_id = ?`
+
+// queryCharacters runs characterColumns with extra conditions and order.
+func queryCharacters(ctx context.Context, q rowQuerier, suffix string, args ...any) ([]Character, error) {
+	rows, err := q.QueryContext(ctx, characterColumns+suffix, args...)
+	if err != nil {
+		return nil, fmt.Errorf("journal: read characters: %w", err)
+	}
+	defer rows.Close()
+	var out []Character
+	for rows.Next() {
+		var ch Character
+		var name, slotKind sql.NullString
+		var observedAt sql.NullInt64
+		var membership string
+		var primary, openCapacity bool
+		if err := rows.Scan(&ch.CharacterID, &name, &membership, &observedAt, &ch.LinkedAtMs,
+			&primary, &slotKind, &openCapacity); err != nil {
+			return nil, fmt.Errorf("journal: read characters: %w", err)
+		}
+		ch.DisplayName = name.String
+		ch.Membership = CharacterMembership(membership)
+		if observedAt.Valid {
+			ch.MembershipObservedAtMs = &observedAt.Int64
+		}
+		ch.Primary = primary
+		switch {
+		case slotKind.Valid:
+			ch.Access = AccessActive
+			ch.SlotKind = SlotKind(slotKind.String)
+		case openCapacity:
+			ch.Access = AccessUnassigned
+		default:
+			ch.Access = AccessNoCapacity
+		}
+		out = append(out, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("journal: read characters: %w", err)
+	}
+	return out, nil
+}
+
 // readCharacter projects one Character with its Primary flag and access. A
 // Character without an assignment is AccessNoCapacity when every slot the
 // Account has, counting a free slot not created yet as open, is assigned to
 // another Character.
 func readCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (Character, error) {
-	var ch Character
-	var name, slotKind sql.NullString
-	var observedAt sql.NullInt64
-	var membership string
-	var primary, openCapacity bool
-	err := conn.QueryRowContext(ctx, `SELECT c.character_id, c.display_name, c.membership, c.membership_observed_at_ms,
-			c.linked_at_ms,
-			EXISTS (SELECT 1 FROM primary_characters p WHERE p.user_id = c.user_id AND p.character_id = c.character_id),
-			(SELECT s.kind FROM character_assignments a
-				JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-				WHERE a.user_id = c.user_id AND a.character_id = c.character_id AND a.ended_at_ms IS NULL),
-			NOT EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id AND s.kind = 'free')
-				OR EXISTS (SELECT 1 FROM character_slots s WHERE s.user_id = c.user_id
-					AND NOT EXISTS (SELECT 1 FROM character_assignments a
-						WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL))
-		FROM characters c WHERE c.user_id = ? AND c.character_id = ?`, string(userID), characterID,
-	).Scan(&ch.CharacterID, &name, &membership, &observedAt, &ch.LinkedAtMs, &primary, &slotKind, &openCapacity)
+	found, err := queryCharacters(ctx, conn, ` AND c.character_id = ?`, string(userID), characterID)
 	if err != nil {
-		return Character{}, fmt.Errorf("journal: read character: %w", err)
+		return Character{}, err
 	}
-	ch.DisplayName = name.String
-	ch.Membership = CharacterMembership(membership)
-	if observedAt.Valid {
-		ch.MembershipObservedAtMs = &observedAt.Int64
+	if len(found) != 1 {
+		return Character{}, fmt.Errorf("journal: read character: %w", sql.ErrNoRows)
 	}
-	ch.Primary = primary
-	switch {
-	case slotKind.Valid:
-		ch.Access = AccessActive
-		ch.SlotKind = SlotKind(slotKind.String)
-	case openCapacity:
-		ch.Access = AccessUnassigned
-	default:
-		ch.Access = AccessNoCapacity
-	}
-	return ch, nil
+	return found[0], nil
 }

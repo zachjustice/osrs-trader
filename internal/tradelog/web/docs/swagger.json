@@ -1220,6 +1220,61 @@
                 }
             }
         },
+        "/api/characters": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as no_capacity or unassigned), the kind of slot it holds (null when inactive) and the reassignment deadline of that slot (null when there is none). Also the Account's slot capacity and how many slots are assigned. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "List the Account's Characters",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.charactersResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/client-errors": {
             "post": {
                 "description": "Public relay from the web client to hosted error reporting. The body is closed: kind is render, uncaught or unhandled-rejection; route is a registered page path or \"unmatched\"; type is one of a fixed set of error names; frames are at most 30 positions in the application's own /assets/*.js bundles, innermost first. No message, URL, query, user, header, storage or console value is accepted, and any unlisted member is refused. The server adds its release and environment and forwards asynchronously; the answer never depends on the provider. A deployment without reporting validates and discards. Requests carrying a cookie or Authorization header, a query string, or a non-JSON body are refused. Budgeted per client address.",
@@ -4465,6 +4520,64 @@
                 }
             }
         },
+        "web.accountCharacterJSON": {
+            "type": "object",
+            "required": [
+                "access",
+                "character_id",
+                "display_label",
+                "is_primary",
+                "linked_at_ms",
+                "membership",
+                "membership_observed_at_ms",
+                "reassignment_deadline_ms",
+                "slot_kind"
+            ],
+            "properties": {
+                "access": {
+                    "type": "string",
+                    "enum": [
+                        "active",
+                        "no_capacity",
+                        "unassigned"
+                    ]
+                },
+                "character_id": {
+                    "type": "string"
+                },
+                "display_label": {
+                    "type": "string"
+                },
+                "is_primary": {
+                    "type": "boolean"
+                },
+                "linked_at_ms": {
+                    "type": "integer"
+                },
+                "membership": {
+                    "type": "string",
+                    "enum": [
+                        "member",
+                        "f2p",
+                        "unknown"
+                    ]
+                },
+                "membership_observed_at_ms": {
+                    "type": "integer"
+                },
+                "reassignment_deadline_ms": {
+                    "description": "When the held slot may next be reassigned; null while there is no wait.",
+                    "type": "integer"
+                },
+                "slot_kind": {
+                    "type": "string",
+                    "enum": [
+                        "free",
+                        "purchased"
+                    ]
+                }
+            }
+        },
         "web.activeOffer": {
             "type": "object",
             "required": [
@@ -4647,6 +4760,30 @@
                         "free",
                         "purchased"
                     ]
+                }
+            }
+        },
+        "web.charactersResponse": {
+            "type": "object",
+            "required": [
+                "characters",
+                "slot_capacity",
+                "slots_assigned"
+            ],
+            "properties": {
+                "characters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.accountCharacterJSON"
+                    }
+                },
+                "slot_capacity": {
+                    "description": "Every slot the Account can assign, the free slot included before its\nfirst Character is linked.",
+                    "type": "integer"
+                },
+                "slots_assigned": {
+                    "description": "How many of those slots hold a Character now.",
+                    "type": "integer"
                 }
             }
         },

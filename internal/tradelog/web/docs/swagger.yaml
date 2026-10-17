@@ -948,6 +948,50 @@ definitions:
     - event_id
     - reason
     type: object
+  web.accountCharacterJSON:
+    properties:
+      access:
+        enum:
+        - active
+        - no_capacity
+        - unassigned
+        type: string
+      character_id:
+        type: string
+      display_label:
+        type: string
+      is_primary:
+        type: boolean
+      linked_at_ms:
+        type: integer
+      membership:
+        enum:
+        - member
+        - f2p
+        - unknown
+        type: string
+      membership_observed_at_ms:
+        type: integer
+      reassignment_deadline_ms:
+        description: When the held slot may next be reassigned; null while there is
+          no wait.
+        type: integer
+      slot_kind:
+        enum:
+        - free
+        - purchased
+        type: string
+    required:
+    - access
+    - character_id
+    - display_label
+    - is_primary
+    - linked_at_ms
+    - membership
+    - membership_observed_at_ms
+    - reassignment_deadline_ms
+    - slot_kind
+    type: object
   web.activeOffer:
     properties:
       is_buy:
@@ -1080,6 +1124,25 @@ definitions:
     - membership
     - membership_observed_at_ms
     - slot_kind
+    type: object
+  web.charactersResponse:
+    properties:
+      characters:
+        items:
+          $ref: '#/definitions/web.accountCharacterJSON'
+        type: array
+      slot_capacity:
+        description: |-
+          Every slot the Account can assign, the free slot included before its
+          first Character is linked.
+        type: integer
+      slots_assigned:
+        description: How many of those slots hold a Character now.
+        type: integer
+    required:
+    - characters
+    - slot_capacity
+    - slots_assigned
     type: object
   web.clientErrorFrameDoc:
     properties:
@@ -2422,6 +2485,50 @@ paths:
       security:
       - PluginBearer: []
       summary: Resolve the Character logged in to RuneLite
+      tags:
+      - characters
+  /api/characters:
+    get:
+      description: 'Verified Browser. No query or body. Returns every Character linked
+        to the caller''s Account, the Primary character first and then by link time,
+        each as the Character DTO: its opaque id, display label (a neutral label until
+        a name is observed), Primary flag, link time, last observed membership with
+        the time it was observed (null while unknown), access state (active, or inactive
+        as no_capacity or unassigned), the kind of slot it holds (null when inactive)
+        and the reassignment deadline of that slot (null when there is none). Also
+        the Account''s slot capacity and how many slots are assigned. The Account
+        is the caller''s alone and the external account hash never appears. Every
+        response is Cache-Control: no-store.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.charactersResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: List the Account's Characters
       tags:
       - characters
   /api/client-errors:

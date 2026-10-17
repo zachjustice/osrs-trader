@@ -21,6 +21,12 @@ type LinkedDevice = Awaited<
   >
 >['devices'][number]
 
+type AccountCharacter = Awaited<
+  ReturnType<
+    NonNullable<ReturnType<AccountSession['charactersOptions']>['queryFn']>
+  >
+>['characters'][number]
+
 const emailSchema = z
   .email('Enter a valid email address.')
   .max(254, 'Enter a valid email address.')
@@ -645,6 +651,158 @@ function LinkedDevices({
   )
 }
 
+const membershipLabels: Record<AccountCharacter['membership'], string> = {
+  member: 'Member',
+  f2p: 'Free-to-play',
+  unknown: 'Unknown',
+}
+
+function CharacterMembership({
+  character,
+  timezone,
+}: {
+  character: AccountCharacter
+  timezone: string | undefined
+}) {
+  const observedAt = character.membership_observed_at_ms
+  return (
+    <p className="field-help">
+      Membership (last known): {membershipLabels[character.membership]}
+      {observedAt === null ? (
+        <>. Not observed yet</>
+      ) : (
+        <>
+          , observed{' '}
+          <time dateTime={new Date(observedAt).toISOString()}>
+            {timestamp(observedAt, timezone)}
+          </time>
+        </>
+      )}
+    </p>
+  )
+}
+
+function characterStatus(character: AccountCharacter) {
+  if (character.access === 'active')
+    return `Active, using the ${character.slot_kind ?? 'assigned'} Character slot`
+  if (character.access === 'unassigned')
+    return 'Inactive, not assigned to a Character slot'
+  return 'Inactive, every Character slot is in use'
+}
+
+function Characters({
+  session,
+  timezone,
+  verified,
+  pendingAccount,
+}: {
+  session: AccountSession
+  timezone: string | undefined
+  verified: boolean
+  pendingAccount: boolean
+}) {
+  const characters = useQuery({
+    ...session.charactersOptions(),
+    enabled: verified,
+  })
+  const timezoneNote = timezone
+    ? `Times shown in ${timezone}.`
+    : 'Times shown in your browser timezone.'
+  function retry() {
+    characters.refetch().catch(() => {})
+  }
+  return (
+    <section id="characters" className="account-section">
+      <h2 id="characters-title">Characters</h2>
+      {!verified ? (
+        <p className="field-help">
+          {pendingAccount
+            ? 'Verify your email to see the Characters linked to this Account.'
+            : 'Characters are not available.'}
+        </p>
+      ) : characters.isPending ? (
+        <p className="field-help" role="status">
+          Loading Characters…
+        </p>
+      ) : characters.data ? (
+        <>
+          {characters.isError && (
+            <ReadFailure
+              label="Characters"
+              error={characters.error}
+              receivedAt={characters.dataUpdatedAt}
+              retry={retry}
+            />
+          )}
+          {characters.data.characters.length === 0 ? (
+            <p className="account-form">
+              No Characters are linked yet. In RuneLite, connect the flip Plugin
+              to this Account, then log in to an ordinary world with the
+              Character you want to use. The first Character you log in with is
+              linked automatically.
+            </p>
+          ) : (
+            <>
+              <p className="field-help">
+                {characters.data.slots_assigned} of{' '}
+                {characters.data.slot_capacity} Character{' '}
+                {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.{' '}
+                {timezoneNote}
+              </p>
+              <ul className="access-list" aria-label="Characters">
+                {characters.data.characters.map((value) => (
+                  <li key={value.character_id} className="access-item">
+                    <div>
+                      <h3>
+                        {value.display_label}
+                        {value.is_primary ? ' (Primary)' : ''}
+                      </h3>
+                      <p>{characterStatus(value)}</p>
+                      <CharacterMembership
+                        character={value}
+                        timezone={timezone}
+                      />
+                      {value.reassignment_deadline_ms !== null && (
+                        <p className="field-help">
+                          Its slot can be reassigned after{' '}
+                          <time
+                            dateTime={new Date(
+                              value.reassignment_deadline_ms,
+                            ).toISOString()}
+                          >
+                            {timestamp(
+                              value.reassignment_deadline_ms,
+                              timezone,
+                            )}
+                          </time>
+                        </p>
+                      )}
+                      <p className="field-help">
+                        Linked{' '}
+                        <time
+                          dateTime={new Date(value.linked_at_ms).toISOString()}
+                        >
+                          {timestamp(value.linked_at_ms, timezone)}
+                        </time>
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      ) : characters.isError ? (
+        <ReadFailure
+          label="Characters"
+          error={characters.error}
+          retry={retry}
+        />
+      ) : null}
+    </section>
+  )
+}
+
 function Failure({ failure, attempt }: { failure: string; attempt: number }) {
   return failure ? (
     <Notice key={attempt} tone="error" focusOnMount>
@@ -973,6 +1131,12 @@ export function Account({
         </>
       )}
       <div className="account-sections">
+        <Characters
+          session={session}
+          timezone={preferences.data?.display.timezone}
+          verified={identity.status === 'verified'}
+          pendingAccount={identity.status === 'pending'}
+        />
         <InlineSection id="profile" title="Display name">
           <DisplayNameForm session={session} displayName={user.display_name} />
         </InlineSection>

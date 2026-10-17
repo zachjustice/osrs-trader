@@ -16,6 +16,7 @@ import {
   profileSchema,
   historySchema,
   linkedDevicesSchema,
+  charactersSchema,
   sessionsSchema,
 } from './schemas'
 import type { Preferences, User, historyRanges } from './schemas'
@@ -507,6 +508,21 @@ export class Session {
       retry: retryRead,
     })
   }
+  charactersOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'characters'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/characters',
+          charactersSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
   async revokeSession(id: string, current: boolean, signal?: AbortSignal) {
     const lease = this.capture()
     await this.http.request(
@@ -681,6 +697,7 @@ export type AccountSession = Pick<
   | 'updateDisplayTimezone'
   | 'sessionsOptions'
   | 'devicesOptions'
+  | 'charactersOptions'
   | 'revokeSession'
   | 'revokeDevice'
 >
