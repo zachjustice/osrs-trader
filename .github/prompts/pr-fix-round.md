@@ -28,6 +28,8 @@ outcome **per finding**.
   The absolute `FLIP_BIN` is required for page-shell tests: an unset variable
   builds a temporary binary away from `web/dist`. If a finding is in `web/`,
   run `npm run lint` and `npm run build` there.
+- Main is always gofmt-clean, so any file `gofmt -l .` lists is this PR's:
+  run `gofmt -w` on it rather than failing the round.
 - **Commit only what verifies green.** A round that cannot get green commits
   nothing and reports every finding it attempted as `failed`. Do not push; the
   driver pushes.
