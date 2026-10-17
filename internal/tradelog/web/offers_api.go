@@ -30,6 +30,7 @@ package web
 //     404 for a missing one, which is a membership oracle for another
 //     operator's ledger.
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -418,6 +419,9 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 // still calls; it gets the Account's Portfolio, whose CharacterID is "", and
 // its responses omit character_id.
 func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, *journal.Portfolio, bool) {
+	if resolved, ok := r.Context().Value(resolvedPortfolioContextKey{}).(resolvedPortfolio); ok {
+		return resolved.journal, resolved.portfolio, true
+	}
 	j, ok := s.ownedJournal(w, r, failureDetail)
 	if !ok {
 		return nil, nil, false
@@ -437,6 +441,28 @@ func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureD
 		return nil, nil, false
 	}
 	return j, pf, true
+}
+
+type resolvedPortfolioContextKey struct{}
+
+type resolvedPortfolio struct {
+	journal   *journal.UserJournal
+	portfolio *journal.Portfolio
+}
+
+// withResolvedPortfolio runs after credential policy and before the body cap
+// and CSRF check on Decisions and Recommendations. The handler reuses it through
+// ownedPortfolio, so an unknown or foreign Character answers 404 before any
+// request body is read.
+func (s *Server) withResolvedPortfolio(failureDetail string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		j, pf, ok := s.ownedPortfolio(w, r, failureDetail)
+		if !ok {
+			return
+		}
+		ctx := context.WithValue(r.Context(), resolvedPortfolioContextKey{}, resolvedPortfolio{j, pf})
+		next(w, r.WithContext(ctx))
+	}
 }
 
 // isValidOverrideValue reports whether v is one of the override values the

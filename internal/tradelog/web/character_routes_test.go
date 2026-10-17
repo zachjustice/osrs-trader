@@ -8,6 +8,7 @@ package web
 // with the other Account's numbers.
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -131,6 +132,70 @@ func TestCharacterRoutesAnswerOneNotFoundForAnyCharacterTheAccountDoesNotOwn(t *
 	}
 	if n := countRows(t, f.s.journalPath, "recommendations"); n != 0 {
 		t.Errorf("%d Recommendations saved by refused requests, want 0", n)
+	}
+}
+
+func TestScopedWritesResolveCharacterBeforeOversizedBody(t *testing.T) {
+	f := newCharacterRouteFixture(t)
+	for _, route := range []struct {
+		name, suffix string
+		limit        int
+	}{
+		{"decisions", "/decisions", maxDecisionsBodyBytes},
+		{"recommendations", "/recommendations", maxRecommendationsBodyBytes},
+	} {
+		for _, credential := range []string{"browser", "plugin"} {
+			for _, chunked := range []bool{false, true} {
+				name := route.name + "/" + credential + "/known-length"
+				if chunked {
+					name = route.name + "/" + credential + "/chunked"
+				}
+				t.Run(name, func(t *testing.T) {
+					body := strings.Repeat("x", route.limit+1)
+					send := func(characterID string) *httptest.ResponseRecorder {
+						req := httptest.NewRequest(http.MethodPost, "/api/characters/"+characterID+route.suffix, strings.NewReader(body))
+						if chunked {
+							req.ContentLength = -1
+							req.TransferEncoding = []string{"chunked"}
+						}
+						req.Host = "example.com"
+						req.TLS = &tls.ConnectionState{}
+						req.Header.Set("Referer", "https://example.com/")
+						req.Header.Set("Content-Type", "application/json")
+						if credential == "plugin" {
+							req.Header.Set("Authorization", "Bearer "+f.tokenA)
+						} else {
+							req.Header.Set("X-CSRF-Token", csrfFor(t, f.a))
+							for _, cookie := range f.a.cookies {
+								req.AddCookie(cookie)
+							}
+						}
+						rr := httptest.NewRecorder()
+						f.s.SecureHandler().ServeHTTP(rr, req)
+						return rr
+					}
+
+					if rr := send(characterOf(recOwnerA)); rr.Code != http.StatusRequestEntityTooLarge {
+						t.Fatalf("owned Character = %d, want 413: %s", rr.Code, rr.Body.String())
+					}
+					var notFound string
+					for _, id := range []string{uuid.NewString(), characterOf(recOwnerB)} {
+						rr := send(id)
+						if rr.Code != http.StatusNotFound {
+							t.Fatalf("Character %q = %d, want 404: %s", id, rr.Code, rr.Body.String())
+						}
+						if code := decode[errorBody](t, rr.Body.Bytes()).Code; code != "not_found" {
+							t.Errorf("Character %q code = %q, want not_found", id, code)
+						}
+						if notFound == "" {
+							notFound = rr.Body.String()
+						} else if rr.Body.String() != notFound {
+							t.Errorf("unknown and foreign Character responses differ: %q vs %q", notFound, rr.Body.String())
+						}
+					}
+				})
+			}
+		}
 	}
 }
 

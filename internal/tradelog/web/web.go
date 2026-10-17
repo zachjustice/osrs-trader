@@ -579,16 +579,18 @@ func (s *Server) routes() {
 		s.registerBrowserOrPluginScope("GET "+prefix+"/quote/{item_id}", journal.PluginScopeRecommendationsRead, s.handleQuote)
 		// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
 		// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
-		// CSRF). recommendations:read alone does not reach it. The body cap is
-		// applied before CSRF, like the other bounded Browser writes.
+		// CSRF). recommendations:read alone does not reach it. The Character
+		// is resolved before the body cap, then CSRF runs before the handler.
 		s.registerBrowserOrPluginScope("POST "+prefix+"/decisions", journal.PluginScopeDecisionsWrite,
-			wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions)))
+			s.withResolvedPortfolio("could not record decision",
+				wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions))))
 		// Issue #158: personal Recommendations (recommendations_api.go), for a
 		// verified Browser plus CSRF or a Plugin holding recommendations:read
-		// (which carries no cookie, so no CSRF). The body cap is applied before
-		// CSRF, like the other bounded Browser writes.
+		// (which carries no cookie, so no CSRF). The Character is resolved
+		// before the body cap, then CSRF runs before the handler.
 		s.registerBrowserOrPluginScope("POST "+prefix+"/recommendations", journal.PluginScopeRecommendationsRead,
-			wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations)))
+			s.withResolvedPortfolio("could not create recommendations",
+				wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations))))
 
 		// The offer uploads stay PolicyPlugin, unlike quote/decisions/
 		// recommendations above: api.md scopes both to Plugin bearer
