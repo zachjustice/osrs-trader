@@ -1,0 +1,86 @@
+{
+  "confirmed-assigned": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "active",
+        "character_id": "character-connected",
+        "display_label": "Unnamed character",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "unknown",
+        "membership_observed_at_ms": null,
+        "slot_kind": "free"
+      },
+      "display_label": "Unnamed character",
+      "expires_at_ms": 1800001800000,
+      "membership": "unknown",
+      "outcome": "assigned",
+      "slot_capacity": 1,
+      "slots_assigned": 1,
+      "status": "confirmed"
+    }
+  },
+  "confirmed-inactive": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "no_capacity",
+        "character_id": "character-connected",
+        "display_label": "Alt",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "f2p",
+        "membership_observed_at_ms": 1800000600000,
+        "slot_kind": null
+      },
+      "display_label": "Alt",
+      "expires_at_ms": 1800001800000,
+      "membership": "f2p",
+      "outcome": "inactive",
+      "slot_capacity": 1,
+      "slots_assigned": 1,
+      "status": "confirmed"
+    }
+  },
+  "conflict": {
+    "status": 409,
+    "body": {
+      "code": "connection_conflict",
+      "detail": "This Character is already linked to your Account. Manage it under Characters in Account."
+    }
+  },
+  "pending-assigned": {
+    "status": 200,
+    "body": {
+      "character": null,
+      "display_label": "Unnamed character",
+      "expires_at_ms": 1800001800000,
+      "membership": "unknown",
+      "outcome": "assigned",
+      "slot_capacity": 1,
+      "slots_assigned": 0,
+      "status": "pending"
+    }
+  },
+  "pending-inactive": {
+    "status": 200,
+    "body": {
+      "character": null,
+      "display_label": "Alt",
+      "expires_at_ms": 1800001800000,
+      "membership": "f2p",
+      "outcome": "inactive",
+      "slot_capacity": 1,
+      "slots_assigned": 1,
+      "status": "pending"
+    }
+  },
+  "unavailable": {
+    "status": 404,
+    "body": {
+      "code": "connection_unavailable",
+      "detail": "This Character confirmation is not available. It may have expired or belong to another Account. Log in to the Character in RuneLite again to start a new one."
+    }
+  }
+}

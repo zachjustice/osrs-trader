@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -35,6 +36,10 @@ const standardProfileType = "standard"
 // website. The Plugin joins it to the origin it is connected to, so the
 // server never hands a client an absolute URL to open.
 const charactersWebsitePath = "/account"
+
+// connectionWebsitePath is the confirmation page for a pending connection;
+// its handle follows as the connection query parameter.
+const connectionWebsitePath = "/characters/confirm?connection="
 
 const characterDetectionMalformedDetail = "Body must be exactly one JSON object with account_hash, profile_type, " +
 	"display_name and membership, and no other fields."
@@ -65,16 +70,18 @@ type characterJSON struct {
 }
 
 // characterDetectionResponse is the exact 200 body. Character is null exactly
-// when the outcome is confirmation_needed; WebsitePath is null exactly when
-// the outcome is assigned.
+// when the outcome is confirmation_needed, and ConnectionHandle is set exactly
+// then; WebsitePath is null exactly when the outcome is assigned.
 type characterDetectionResponse struct {
-	Outcome     string         `json:"outcome" binding:"required" enums:"assigned,inactive,confirmation_needed"`
-	Character   *characterJSON `json:"character" binding:"required"`
-	WebsitePath *string        `json:"website_path" binding:"required"`
+	Outcome   string         `json:"outcome" binding:"required" enums:"assigned,inactive,confirmation_needed"`
+	Character *characterJSON `json:"character" binding:"required"`
+	// The opaque handle of the pending connection the website confirms.
+	ConnectionHandle *string `json:"connection_handle" binding:"required"`
+	WebsitePath      *string `json:"website_path" binding:"required"`
 }
 
 // @Summary      Resolve the Character logged in to RuneLite
-// @Description  Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or "-0", and never the unavailable value "-1"; otherwise 422 invalid_account_hash), profile_type (only "standard"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character with an assignment is "assigned"; a linked Character without one is "inactive" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction ("assigned"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is "confirmation_needed", with a website_path, and nothing is written. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and "unknown" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
+// @Description  Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or "-0", and never the unavailable value "-1"; otherwise 422 invalid_account_hash), profile_type (only "standard"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character with an assignment is "assigned"; a linked Character without one is "inactive" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction ("assigned"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is "confirmation_needed": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and "unknown" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Accept       json
 // @Produce      json
@@ -197,7 +204,13 @@ func toCharacterDetectionResponse(result journal.CharacterDetectionResult) chara
 	default:
 		resp.Outcome = "confirmation_needed"
 	}
-	if result.Outcome != journal.DetectionAssigned {
+	switch result.Outcome {
+	case journal.DetectionAssigned:
+	case journal.DetectionConfirmationNeeded:
+		handle := string(result.ConnectionHandle)
+		path := connectionWebsitePath + url.QueryEscape(handle)
+		resp.ConnectionHandle, resp.WebsitePath = &handle, &path
+	default:
 		path := charactersWebsitePath
 		resp.WebsitePath = &path
 	}

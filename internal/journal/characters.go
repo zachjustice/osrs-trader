@@ -244,12 +244,15 @@ const (
 )
 
 // CharacterDetectionResult is Detect's answer. Character is nil exactly when
-// the outcome is DetectionConfirmationNeeded. Linked reports that this call
-// created the link (the Account's first automatic connection).
+// the outcome is DetectionConfirmationNeeded, and ConnectionHandle is set
+// exactly then: it names the pending connection the website confirms. Linked
+// reports that this call created the link (the Account's first automatic
+// connection).
 type CharacterDetectionResult struct {
-	Outcome   DetectionOutcome
-	Character *Character
-	Linked    bool
+	Outcome          DetectionOutcome
+	Character        *Character
+	Linked           bool
+	ConnectionHandle auth.ConnectionHandle
 }
 
 // Characters is the Account repository's Character list and capacity.
@@ -310,8 +313,9 @@ func (c *Characters) List(ctx context.Context) (CharacterList, error) {
 //     no assignment changes, so a released assignment stays released;
 //   - an unlinked identity on an Account with no Characters is linked, made
 //     the Primary character and assigned the Account's free slot together;
-//   - an unlinked identity on an Account that already has Characters writes
-//     nothing and needs confirmation.
+//   - an unlinked identity on an Account that already has Characters links
+//     nothing and needs confirmation: it opens a pending connection bound to
+//     the Account and to what was detected, for the website to confirm.
 //
 // IMMEDIATE serializes two first detections, so exactly one links and the
 // other finds a Character already there; a retry for the same identity finds
@@ -338,7 +342,11 @@ func (c *Characters) Detect(ctx context.Context, d CharacterDetection) (Characte
 				return fmt.Errorf("journal: count characters: %w", err)
 			}
 			if linked > 0 {
-				result = CharacterDetectionResult{Outcome: DetectionConfirmationNeeded}
+				handle, err := openPendingConnection(ctx, conn, c.userID, d.AccountHash, name, d.Membership, d.NowMs)
+				if err != nil {
+					return err
+				}
+				result = CharacterDetectionResult{Outcome: DetectionConfirmationNeeded, ConnectionHandle: handle}
 				return nil
 			}
 			characterID, err = linkFirstCharacter(ctx, conn, c.userID, d.AccountHash, name, d.Membership, d.NowMs)

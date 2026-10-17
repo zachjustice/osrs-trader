@@ -17,12 +17,18 @@ import {
   historySchema,
   linkedDevicesSchema,
   charactersSchema,
+  characterConnectionSchema,
   sessionsSchema,
 } from './schemas'
-import type { Preferences, User, historyRanges } from './schemas'
+import type {
+  CharacterConnection,
+  Preferences,
+  User,
+  historyRanges,
+} from './schemas'
 import {
-  clearAuthorizationRequests,
-  forgetAuthorization,
+  clearPluginContexts,
+  forgetPluginContext,
   safeReturnPath,
   signInDestination,
 } from './navigation'
@@ -89,6 +95,16 @@ function answersSelection(filters: HistoryFilters, snapshot: HistorySnapshot) {
     echoed.end_date === endDate &&
     echoed.item_id === itemId &&
     echoed.query === query
+  )
+}
+function connectionPath(handle: string) {
+  return '/api/character-connections/' + encodeURIComponent(handle)
+}
+function isSettledConnection(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'connection_unavailable' ||
+      error.code === 'connection_conflict')
   )
 }
 export type Registration = {
@@ -261,7 +277,7 @@ export class Session {
     )
     this.http.assertCurrent(lease, signal)
     this.retire('anonymous')
-    clearAuthorizationRequests()
+    clearPluginContexts()
   }
   // Public Account actions name an address or carry an emailed credential;
   // none of them authenticates the caller, so a refusal never retires the
@@ -537,6 +553,60 @@ export class Session {
       retry: retryRead,
     })
   }
+  // A connection that is confirmed, conflicting or unavailable has nothing
+  // left to resume, so it stops outranking ordinary sign-in destinations.
+  characterConnectionOptions(handle: string) {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'character-connection', handle],
+      queryFn: async ({ signal }) => {
+        const lease = this.captureGeneration(generation)
+        try {
+          const connection = await this.read(
+            connectionPath(handle),
+            characterConnectionSchema,
+            lease,
+            signal,
+          )
+          if (connection.status === 'confirmed') forgetPluginContext(handle)
+          return connection
+        } catch (error) {
+          if (isSettledConnection(error)) forgetPluginContext(handle)
+          throw error
+        }
+      },
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  async confirmCharacterConnection(
+    handle: string,
+    signal?: AbortSignal,
+  ): Promise<CharacterConnection> {
+    const lease = this.capture()
+    let confirmed: CharacterConnection
+    try {
+      confirmed = await this.http.request(
+        connectionPath(handle) + '/confirm',
+        characterConnectionSchema,
+        lease,
+        { method: 'POST', personal: true, signal },
+      )
+    } catch (error) {
+      if (isSettledConnection(error)) forgetPluginContext(handle)
+      throw error
+    }
+    this.http.assertCurrent(lease, signal)
+    forgetPluginContext(handle)
+    this.queryClient.setQueryData(
+      ['personal', lease.generation, 'character-connection', handle],
+      confirmed,
+    )
+    await this.queryClient.invalidateQueries({
+      queryKey: ['personal', lease.generation, 'characters'],
+    })
+    return confirmed
+  }
   async revokeSession(id: string, current: boolean, signal?: AbortSignal) {
     const lease = this.capture()
     await this.http.request(
@@ -651,7 +721,7 @@ export class Session {
             error instanceof ApiError &&
             error.code === 'authorization_unavailable'
           )
-            forgetAuthorization(handle)
+            forgetPluginContext(handle)
           throw error
         })
         await this.http.token(lease, false, signal)
@@ -723,6 +793,8 @@ export type AccountSession = Pick<
   | 'sessionsOptions'
   | 'devicesOptions'
   | 'charactersOptions'
+  | 'characterConnectionOptions'
+  | 'confirmCharacterConnection'
   | 'revokeSession'
   | 'revokeDevice'
 >

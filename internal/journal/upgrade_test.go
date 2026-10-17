@@ -460,6 +460,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	20: seedV18Rows,
 	21: seedV21Rows,
 	22: seedV22Rows,
+	23: seedV23Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -587,6 +588,23 @@ func seedV22Rows(t *testing.T, db *sql.DB) {
 			VALUES ('u1', 'c1', 'd1', 21, 1, 561, 'accept', 100, 120, 40, 18.5, 'offer-1', 'dec-1')`,
 		`INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms) VALUES ('u1', 'c1', 'offer-1', 'not_flip', 22)`,
 		`INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES ('u1', 'c1', 'offer-1', 23)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// seedV23Rows adds a pending and a confirmed Character connection.
+func seedV23Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV22Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO character_connections (handle_digest, user_id, account_hash, display_name, membership, created_at_ms, expires_at_ms)
+			VALUES ('digest-pending', 'u1', 43, 'Alt', 'f2p', 50, 60)`,
+		`INSERT INTO character_connections (handle_digest, user_id, account_hash, display_name, membership, created_at_ms, expires_at_ms,
+			confirmed_at_ms, character_id, outcome)
+			VALUES ('digest-confirmed', 'u1', 42, NULL, 'unknown', 30, 40, 35, 'c1', 'inactive')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)

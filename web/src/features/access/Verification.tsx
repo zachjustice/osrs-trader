@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { AccountSession } from '../../infrastructure/session'
 import {
   emailedToken,
-  pendingAuthorization,
+  pendingPluginContext,
   returnSearch,
   spendEmailedToken,
 } from '../../infrastructure/navigation'
@@ -21,7 +21,7 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   const [state, setState] = useState<
     'ready' | 'unusable' | 'verified-self' | 'verified-other'
   >(token ? 'ready' : 'unusable')
-  const [authorization] = useState(pendingAuthorization)
+  const [authorization] = useState(pendingPluginContext)
   const { formRef, pending, failure, attempt, submit } = useSubmission()
   const connecting = authorization !== null
   if (state === 'verified-self' || state === 'verified-other') {
@@ -109,6 +109,12 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
 }
 
 function continuation(signedIn: boolean, authorization: string | null) {
+  if (signedIn && authorization?.startsWith('/characters/confirm?'))
+    return {
+      href: authorization,
+      label: 'Continue to Character confirmation',
+      detail: 'Confirm the Character the RuneLite Plugin found.',
+    }
   if (signedIn && authorization)
     return {
       href: authorization,
@@ -124,9 +130,11 @@ function continuation(signedIn: boolean, authorization: string | null) {
   return {
     href: '/login' + returnSearch(authorization),
     label: 'Continue to sign in',
-    detail: authorization
-      ? 'Sign in to review the RuneLite connection request you started.'
-      : 'Sign in with your email address and password.',
+    detail: authorization?.startsWith('/characters/confirm?')
+      ? 'Sign in to confirm the Character the RuneLite Plugin found.'
+      : authorization
+        ? 'Sign in to review the RuneLite connection request you started.'
+        : 'Sign in with your email address and password.',
   }
 }
 

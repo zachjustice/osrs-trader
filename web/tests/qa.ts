@@ -183,7 +183,8 @@ export async function primaryCharacterPath(page: Page, suffix: string) {
 }
 
 // detectCharacter reports the logged-in ordinary-game Character the way the
-// Plugin does, with the account hash in its canonical string spelling.
+// Plugin does, with the account hash in its canonical string spelling, and
+// returns the website action the server answered with.
 export async function detectCharacter(
   request: APIRequestContext,
   bearer: string,
@@ -199,6 +200,9 @@ export async function detectCharacter(
     },
   })
   expect(detected.status(), await detected.text()).toBe(200)
+  return z
+    .object({ outcome: z.string(), website_path: z.string().nullable() })
+    .parse(await detected.json())
 }
 
 // completedOffer is one fully filled Offer in the Plugin's upload shape.

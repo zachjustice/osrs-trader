@@ -6,9 +6,11 @@ import javax.annotation.Nullable;
 /**
  * The 200 body of POST /api/character-detections: what the server resolved
  * the logged-in Character to inside the bearer's Account. {@code character} is
- * null exactly when confirmation is needed; {@code website_path} is null
- * exactly when access is usable, and is a path on the connected origin, never
- * an absolute URL.
+ * null exactly when confirmation is needed, and {@code connection_handle} is
+ * set exactly then: it names the pending connection the website confirms.
+ * {@code website_path} is null exactly when access is usable, and is a path on
+ * the connected origin, never an absolute URL; for a confirmation it is the
+ * page that confirms this Character and already carries the handle.
  */
 public final class CharacterDetection
 {
@@ -21,6 +23,9 @@ public final class CharacterDetection
 	private String outcome;
 	@Nullable
 	private Character character;
+	@SerializedName("connection_handle")
+	@Nullable
+	private String connectionHandle;
 	@SerializedName("website_path")
 	@Nullable
 	private String websitePath;
@@ -34,6 +39,12 @@ public final class CharacterDetection
 	public Character character()
 	{
 		return character;
+	}
+
+	@Nullable
+	public String connectionHandle()
+	{
+		return connectionHandle;
 	}
 
 	@Nullable

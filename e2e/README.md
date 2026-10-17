@@ -57,6 +57,13 @@ The Characters journey registers an Account, checks the empty-Account RuneLite
 guidance, detects a Character through an authorized Plugin and checks the list
 at phone, tablet and desktop widths.
 
+The Character connection journey has the authorized Plugin detect a second
+Character and opens the confirmation page the server names in a signed-out
+browser: signing in leads to the page, which links the Character as Inactive.
+A second signed-out browser opens another Character's page, registers a new
+Account and verifies its email; the context survives both and the page then
+refuses it to that Account.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

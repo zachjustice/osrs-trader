@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createSession } from './session'
 import type { Session } from './session'
-import { pendingAuthorization, rememberAuthorization } from './navigation'
+import { pendingPluginContext, rememberAuthorization } from './navigation'
 import {
   getFixture,
   response,
@@ -110,7 +110,7 @@ describe('Account transport and lifetime', () => {
     expect(
       session.queryClient.getQueryData(['personal', generation, 'history']),
     ).toEqual({ private: 'investigation' })
-    expect(pendingAuthorization()).toBe('/authorize?request_id=opaque-sign-out')
+    expect(pendingPluginContext()).toBe('/authorize?request_id=opaque-sign-out')
 
     await session.signOutEverywhere()
     expect(
@@ -132,7 +132,7 @@ describe('Account transport and lifetime', () => {
       user: null,
     })
     expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
-    expect(pendingAuthorization()).toBeNull()
+    expect(pendingPluginContext()).toBeNull()
     window.localStorage.clear()
   })
 
@@ -444,7 +444,7 @@ it.each([
       password: 'a long enough password',
     })
     expect(await session.destinationAfterSignIn(undefined)).toBe(destination)
-    expect(pendingAuthorization()).toBe(
+    expect(pendingPluginContext()).toBe(
       preview === 'preview' ? '/authorize?request_id=opaque-281' : null,
     )
     window.localStorage.clear()

@@ -14,6 +14,7 @@ import {
   loadDocument,
   prepareDocumentNavigation,
   rememberAuthorization,
+  rememberConnection,
   rememberReturn,
   returnSearch,
   safeReturnPath,
@@ -30,6 +31,7 @@ import {
   ResetPassword,
 } from '../features/access/Recovery'
 import { Authorize } from '../features/authorization/Authorize'
+import { ConfirmCharacter } from '../features/characters/ConfirmCharacter'
 import { Account } from '../features/account/Account'
 import { History } from '../features/history/History'
 import { Shell } from './Shell'
@@ -165,6 +167,25 @@ export function createAppRouter(
       return <Authorize session={current} handle={handle ?? null} />
     },
   })
+  // The Plugin opens this page for a Character it detected; the handle is
+  // remembered so it survives sign-in, registration and verification.
+  const confirmCharacter = createRoute({
+    getParentRoute: () => root,
+    path: '/characters/confirm',
+    validateSearch: (search: Record<string, unknown>) => ({
+      connection: authorizationHandle(search.connection) ?? undefined,
+    }),
+    beforeLoad: (args) => {
+      if (args.search.connection) rememberConnection(args.search.connection)
+      return guard(args)
+    },
+    component: function ConfirmCharacterRoute() {
+      const { connection } = confirmCharacter.useSearch()
+      return (
+        <ConfirmCharacter session={useSession()} handle={connection ?? null} />
+      )
+    },
+  })
   const register = createRoute({
     getParentRoute: () => root,
     path: '/register',
@@ -240,6 +261,7 @@ export function createAppRouter(
       history,
       account,
       authorize,
+      confirmCharacter,
       register,
       forgotPassword,
       reactivate,

@@ -25,7 +25,10 @@
 // reused by different Characters of the same Account.
 //
 // UserJournal is the Account repository: identity edits, Linked devices,
-// Personal preferences and Characters. A CharacterPortfolio is resolved
+// Personal preferences, Characters and pending Character connections. A
+// pending connection is found by its handle's digest only within the Account
+// that detected it, so a handle from another Account resolves to nothing.
+// A CharacterPortfolio is resolved
 // through that Account repository only for a Character it owns. The returned
 // Portfolio scopes evidence before deriving Holdings, pairing, matching,
 // statistics or Exposures. Portfolio methods accept no owner or Character id.
@@ -169,7 +172,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 22
+const SchemaVersion = 23
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -1163,6 +1166,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 		{"plugin authorization", pluginAuthorizationSchema},
 		{"preferences", preferencesSchema},
 		{"character", characterSchema},
+		{"character connection", characterConnectionSchema},
 	} {
 		if _, err := conn.ExecContext(ctx, part.sql); err != nil {
 			return fmt.Errorf("journal: apply %s schema: %w", part.name, err)

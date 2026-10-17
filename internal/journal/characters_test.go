@@ -137,3 +137,35 @@ func TestAccountHashNeverFormatsItsValue(t *testing.T) {
 		t.Errorf("a detection carrying a hash serialized: %s", out)
 	}
 }
+
+func TestCharacterConnectionsRefuseCrossAccountAndHalfConfirmedRows(t *testing.T) {
+	j := newTestJournal(t)
+	a := newTestAccount(t, j, "acct-a")
+	b := newTestAccount(t, j, "acct-b")
+	charA := detectFirst(t, a, "1001")
+	detectFirst(t, b, "2002")
+
+	for name, stmt := range map[string]string{
+		"confirm B's connection as A's Character": fmt.Sprintf(`INSERT INTO character_connections
+			(handle_digest, user_id, account_hash, membership, created_at_ms, expires_at_ms, confirmed_at_ms, character_id, outcome)
+			VALUES ('d1', 'acct-b', 3003, 'unknown', 1, 2, 1, '%s', 'inactive')`, charA.CharacterID),
+		"a confirmation without its outcome": fmt.Sprintf(`INSERT INTO character_connections
+			(handle_digest, user_id, account_hash, membership, created_at_ms, expires_at_ms, confirmed_at_ms, character_id)
+			VALUES ('d2', 'acct-a', 3003, 'unknown', 1, 2, 1, '%s')`, charA.CharacterID),
+		"an outcome without a confirmation": `INSERT INTO character_connections
+			(handle_digest, user_id, account_hash, membership, created_at_ms, expires_at_ms, outcome)
+			VALUES ('d3', 'acct-a', 3003, 'unknown', 1, 2, 'assigned')`,
+		"the unavailable hash": `INSERT INTO character_connections
+			(handle_digest, user_id, account_hash, membership, created_at_ms, expires_at_ms)
+			VALUES ('d4', 'acct-a', -1, 'unknown', 1, 2)`,
+		"no owner": `INSERT INTO character_connections
+			(handle_digest, user_id, account_hash, membership, created_at_ms, expires_at_ms)
+			VALUES ('d5', NULL, 3003, 'unknown', 1, 2)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(stmt); err == nil {
+				t.Fatal("the schema accepted it")
+			}
+		})
+	}
+}
