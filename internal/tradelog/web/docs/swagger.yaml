@@ -3742,10 +3742,10 @@ paths:
         world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING
         snapshot; explicit [] means none). Each active Offer is exactly slot (distinct
         0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number
-        of active Offers must not exceed the usable Slots (8 for a member on a members
-        world, otherwise 3). Missing, null, repeated, unknown or malformed input,
-        or any body, returns 422. The Plugin waits for a complete game-state read.
-        Personal context matches recommendations: use client gold and free Slots directly,
+        of active Offers must not exceed the usable Slots (8 for a member Character,
+        otherwise 3). Missing, null, repeated, unknown or malformed input, or any
+        body, returns 422. The Plugin waits for a complete game-state read. Personal
+        context matches recommendations: use client gold and free Slots directly,
         derive active count and exclusions only from the snapshot, derive unsold holdings
         and last prices from this Account''s shared reconciled cumulative Offer evidence.
         Collection, departure, logout and omission on a device do not erase purchases;
@@ -3875,25 +3875,25 @@ paths:
         distinct), item_id (positive safe integer), is_buy (boolean); terminal or
         cancelled Offers awaiting collection are inactive but consume the client''s
         free Slots. slots plus the number of active Offers must not exceed the usable
-        Slots (8 for a member on a members world, otherwise 3). Missing, null, repeated,
-        unknown or malformed fields return 422. The Plugin waits for its first complete
-        game-state read; it sends no historical holding set. Gold and free Slots are
-        used directly. Active count and excluded item ids come from that snapshot
-        alone; stale journal Offers never add exclusions. Shared counted cumulative
-        Offer evidence derives unsold holdings, including prior devices and partial
-        fills; sales consume earlier purchases. Departures, collection and logout
-        never erase held units. The Account''s trailing-four-hour buys cap the estimated
-        remaining buy limit; its recorded history supplies last prices. Personal preferences
-        and joint allocation apply to a usable Market Snapshot (503 otherwise); zero
-        gold or Slots yields []. Saved config includes effective personal context
-        and preferences. One Idempotency-Key UUID per logical request, scoped by Account
-        and Character. Normalized gold, slots, membership, f2p_world, active_offers
-        sorted by Slot, skip/holding sets, resolved Horizon and preferences version
-        define its hash. History changes do not change the request hash. Same key
-        and hash replays the committed response bytes, including original id and times,
-        without snapshot work; different inputs return 409. Recommendation, Suggestions
-        and response commit atomically before 200. New requests are limited to 60/minute,
-        burst 24 per Account, with Retry-After on 429. Every response is Cache-Control:
+        Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown
+        or malformed fields return 422. The Plugin waits for its first complete game-state
+        read; it sends no historical holding set. Gold and free Slots are used directly.
+        Active count and excluded item ids come from that snapshot alone; stale journal
+        Offers never add exclusions. Shared counted cumulative Offer evidence derives
+        unsold holdings, including prior devices and partial fills; sales consume
+        earlier purchases. Departures, collection and logout never erase held units.
+        The Account''s trailing-four-hour buys cap the estimated remaining buy limit;
+        its recorded history supplies last prices. Personal preferences and joint
+        allocation apply to a usable Market Snapshot (503 otherwise); zero gold or
+        Slots yields []. Saved config includes effective personal context and preferences.
+        One Idempotency-Key UUID per logical request, scoped by Account and Character.
+        Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot,
+        skip/holding sets, resolved Horizon and preferences version define its hash.
+        History changes do not change the request hash. Same key and hash replays
+        the committed response bytes, including original id and times, without snapshot
+        work; different inputs return 409. Recommendation, Suggestions and response
+        commit atomically before 200. New requests are limited to 60/minute, burst
+        24 per Account, with Retry-After on 429. Every response is Cache-Control:
         no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters

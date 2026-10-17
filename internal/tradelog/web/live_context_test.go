@@ -38,19 +38,26 @@ func TestAdviceUsesLiveMembershipAndWorldSlots(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
 	member := `{"gold":1000000000,"slots":8,"active_offers":[],"membership":"member","f2p_world":false}`
-	freeWorld := `{"gold":1000000000,"slots":3,"active_offers":[],"membership":"member","f2p_world":true}`
+	freeWorld := `{"gold":1000000000,"slots":8,"active_offers":[],"membership":"member","f2p_world":true}`
 	if got := decodeRecs(t, postRecs(f.a, member)); !slices.Contains(recItemIDs(got), recMembers) {
 		t.Fatalf("member advice omitted members item: %v", recItemIDs(got))
 	}
-	if got := decodeRecs(t, postRecs(f.a, freeWorld)); slices.Contains(recItemIDs(got), recMembers) {
-		t.Fatalf("F2P world admitted members item: %v", recItemIDs(got))
+	if got := decodeRecs(t, postRecs(f.a, freeWorld)); got.RemainingSlots != 8 || slices.Contains(recItemIDs(got), recMembers) {
+		t.Fatalf("member on F2P world lost Slots or admitted members item: %+v", got)
 	}
-	if rr := postRecs(f.a, strings.Replace(freeWorld, `"slots":3`, `"slots":4`, 1)); rr.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("four free Slots on F2P world = %d: %s", rr.Code, rr.Body.String())
+	withOffer := `{"gold":1000000000,"slots":7,"active_offers":[{"slot":7,"item_id":102,"is_buy":true}],"membership":"member","f2p_world":true}`
+	if got := decodeRecs(t, postRecs(f.a, withOffer)); got.RemainingSlots != 7 || got.OpenOffers != 1 {
+		t.Fatalf("member's eighth Slot on F2P world was lost: %+v", got)
 	}
-	q := decodeQuote(t, getQuote(f.a, recMembers, "horizon=30&gold=1000000000&slots=3&active_offers=[]&membership=member&f2p_world=true"))
+	if rr := postRecs(f.a, strings.Replace(freeWorld, `"membership":"member"`, `"membership":"f2p"`, 1)); rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("eight free Slots for F2P Character = %d: %s", rr.Code, rr.Body.String())
+	}
+	q := decodeQuote(t, getQuote(f.a, recMembers, "horizon=30&gold=1000000000&slots=8&active_offers=[]&membership=member&f2p_world=true"))
 	if q.Rejected == nil || *q.Rejected != "members" {
 		t.Fatalf("F2P world quote = %+v", q)
+	}
+	if rr := getQuote(f.a, recFree, "horizon=30&gold=1000000000&slots=8&active_offers=[]&membership=f2p&f2p_world=true"); rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("eight free Slots in F2P quote = %d: %s", rr.Code, rr.Body.String())
 	}
 }
 

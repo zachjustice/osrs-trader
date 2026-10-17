@@ -35,7 +35,7 @@ type gameContext struct {
 }
 
 func (g gameContext) usableSlots() int {
-	if g.Membership == journal.MembershipMember && !g.F2PWorld {
+	if g.Membership == journal.MembershipMember {
 		return 8
 	}
 	return 3
