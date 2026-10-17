@@ -2253,7 +2253,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved",
+                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused); nothing is saved",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }

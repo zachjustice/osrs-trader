@@ -145,7 +145,7 @@ type recommendationItem struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody  "inactive Character (character_inactive), or insufficient scope"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
-// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved"
+// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused); nothing is saved"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"

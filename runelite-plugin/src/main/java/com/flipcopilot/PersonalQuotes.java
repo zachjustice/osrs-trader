@@ -28,16 +28,17 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Quota.</b> The server spends one allowance per Quote for an item its
  * Snapshot does not hold: 90 a minute with burst 30 per Account. The plugin
- * cannot tell which Quotes those are, so it stays inside the allowance for
- * every one, in four ways:
+ * cannot tell which Quotes those are, so it keeps one Character window inside
+ * its share of the Account allowance (one third of the server's burst and rate),
+ * in four ways:
  * <ul>
  * <li>A Quote is cached for {@link #TTL_MS} per item, horizon and live
  * context (gold, free Slots, active Offers and accepted-history revision), so a cache hit makes no call.</li>
  * <li>Identical requests in flight are one call: a second {@link #get} for
  * the same key waits for the first.</li>
  * <li>Distinct items go out concurrently, but a local token bucket
- * ({@link #BURST} tokens, one more every {@link #REFILL_MS}) caps the rate even
- * when the live context changes under every item.</li>
+ * ({@link #BURST} tokens, one more every {@link #REFILL_MS}) caps the rate for this window
+ * even when the live context changes under every item.</li>
  * <li>A 429 suppresses every Quote call, for every item and every caller, for
  * the server's {@code Retry-After}.</li>
  * </ul>
@@ -95,9 +96,9 @@ public final class PersonalQuotes
 
 	/** How long a Quote answers without a new call. */
 	public static final long TTL_MS = 60_000;
-	/** The server's burst: this many Quotes may go out back to back. */
+	/** This process's burst: a third of the server's burst 30, so three concurrent Character windows fit the Account allowance. */
 	public static final int BURST = 10;
-	/** The server's rate, 30 a minute: one more token this often. */
+	/** This process's rate, 30 a minute: a third of the server's 90 a minute, so three concurrent Character windows fit the Account allowance. One more token this often. */
 	public static final long REFILL_MS = 2_000;
 	/** After a 503, 5xx or network failure, the same Quote is not asked again for this long. */
 	public static final long FAILURE_COOLDOWN_MS = 15_000;
