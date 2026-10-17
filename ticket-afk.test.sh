@@ -82,6 +82,19 @@ cat > "$STUBS/gh" <<'STUB'
 printf '%s\n' "$*" >> "$RECORD"
 joined="$*"
 origin_head() { git --git-dir="$ORIGIN" rev-parse refs/heads/ticket/87 2>/dev/null; }
+mergeability() {
+  if [[ -f "$STATE/conflict" ]] \
+      && ! git --git-dir="$ORIGIN" merge-base --is-ancestor refs/heads/main "$(origin_head)"; then
+    printf 'CONFLICTING'
+    return
+  fi
+  if [[ -f "$STATE/conflict-stale" ]]; then
+    n=$(( $(cat "$STATE/conflict-reads" 2>/dev/null || echo 0) + 1 ))
+    printf '%s' "$n" > "$STATE/conflict-reads"
+    if [[ $n -eq 1 ]]; then printf 'CONFLICTING'; return; fi
+  fi
+  printf 'MERGEABLE'
+}
 # The value after a flag, or after a `key=` prefix.
 arg_after() { local prev="" a; for a in "${@:2}"; do [[ "$prev" == "$1" ]] && { printf '%s' "$a"; return; }; prev="$a"; done; }
 arg_prefixed() { local a; for a in "${@:2}"; do [[ "$a" == "$1"* ]] && { printf '%s' "${a#"$1"}"; return; }; done; }
@@ -90,14 +103,11 @@ case "$joined" in
     # Outside a flow scenario: what GitHub says after `pr merge` ran is still
     # open, i.e. the merge did not take. The driver must not clean up on this.
     if [[ -f "$STATE/merged" ]]; then printf 'MERGED'; else printf 'OPEN'; fi ;;
+  *"pr view 1"*"--json mergeable"*) mergeability ;;
   *"pr view 1"*"isCrossRepository"*)
     if [[ -f "$STATE/flow" ]]; then
       draft=false; [[ -f "$STATE/draft" ]] && draft=true
-      mergeable=MERGEABLE
-      if [[ -f "$STATE/conflict" ]] \
-          && ! git --git-dir="$ORIGIN" merge-base --is-ancestor refs/heads/main "$(origin_head)"; then
-        mergeable=CONFLICTING
-      fi
+      mergeable="$(mergeability)"
       jq -n --argjson isDraft "$draft" --arg head "$(origin_head)" \
         --arg mergeable "$mergeable" \
         --slurpfile comments "$STATE/comments.jsonl" --rawfile labels "$STATE/labels" \
@@ -639,7 +649,7 @@ git -C "$REPO_DIR" worktree remove --force "$WORK/wt12/osrs-ticket-87" >/dev/nul
 git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
 git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
 rm -rf "$STATE"; mkdir -p "$STATE"
-touch "$STATE/flow" "$STATE/conflict" "$STATE/labels" "$STATE/runs" "$STATE/comments.jsonl" "$STATE/pr-created" "$STATE/draft"
+touch "$STATE/flow" "$STATE/conflict" "$STATE/conflict-stale" "$STATE/labels" "$STATE/runs" "$STATE/comments.jsonl" "$STATE/pr-created" "$STATE/draft"
 printf 'original\n' > "$REPO_DIR/shared.txt"
 git -C "$REPO_DIR" add shared.txt
 git -C "$REPO_DIR" commit --quiet -m "shared starting point"
@@ -654,7 +664,8 @@ printf 'base change\n' > "$REPO_DIR/shared.txt"
 git -C "$REPO_DIR" commit --quiet -am "base change"
 git -C "$REPO_DIR" push --quiet origin main
 : > "$RECORD"
-AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=12 \
+AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 \
+  CONFLICT_POLL_INTERVAL=1 CONFLICT_WAIT_LIMIT=3 PHASE_CAP=12 \
   "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
   --worktree-dir "$WORK/wt13" > "$WORK/conflict-out.txt" 2>&1
 CONFLICT_STATUS=$?
@@ -662,7 +673,8 @@ CONFLICT_STATUS=$?
 OUT="$WORK/conflict-out.txt"
 check "the conflicting ticket merges" test "$CONFLICT_STATUS" -eq 0
 check "conflict resolution precedes review and CI" \
-  test "$(phase_sequence)" = "conflict,review,fix,review,ready,wait-ci,merge"
+  test "$(phase_sequence)" = "conflict,conflict,review,fix,review,ready,wait-ci,merge"
+check "GitHub's stale conflict status is awaited" in_out "waiting for GitHub to recalculate"
 check "resolved merge contains the new base" \
   git --git-dir="$ORIGIN" merge-base --is-ancestor refs/heads/main refs/heads/ticket/87
 check "the conflict phase pushed the resolved merge" \

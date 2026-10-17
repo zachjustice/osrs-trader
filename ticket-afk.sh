@@ -148,6 +148,10 @@ CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
 # run_wait_ci decides the ready_for_review run is not coming. GitHub creates it
 # within seconds.
 CI_KICK_AFTER="${CI_KICK_AFTER:-120}"
+# GitHub may briefly keep the old mergeability verdict after a resolved head
+# lands. This wait is inside one conflict pass, not charged to PHASE_CAP.
+CONFLICT_WAIT_LIMIT="${CONFLICT_WAIT_LIMIT:-120}"
+CONFLICT_POLL_INTERVAL="${CONFLICT_POLL_INTERVAL:-5}"
 # Used only when an engine names no reset time of its own.
 LIMIT_RETRY_INTERVAL="${LIMIT_RETRY_INTERVAL:-600}"
 # run-agent.sh's EX_TEMPFAIL: both engines reported a usage limit.
@@ -863,7 +867,7 @@ run_push() {
 
 run_conflict() {
   local num="$1" wt="$2" pr="$3" status prompt_file="$RUNNER_TEMP/conflict-prompt.md"
-  local out_file="$RUNNER_TEMP/conflict-out.txt" prs
+  local out_file="$RUNNER_TEMP/conflict-out.txt" prs mergeable waited=0
   banner "$num" "conflict" "PR #${pr:-unknown} against $BASE_BRANCH"
 
   # An interrupted merge is detected before PR state is gathered, so recover
@@ -892,8 +896,17 @@ run_conflict() {
     fi
     if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
       log_say "  PR #$pr still reports a conflict after its branch absorbed $BASE_BRANCH; waiting for GitHub to recalculate"
-      sleep 5
-      return 0
+      while [[ $waited -lt $CONFLICT_WAIT_LIMIT ]]; do
+        if ! mergeable="$(gh_retry pr view "$pr" --repo "$REPO" --json mergeable --jq '.mergeable')"; then
+          PHASE_FAILURE="could not check PR #$pr's mergeability after resolving its conflict"
+          return 1
+        fi
+        if [[ "$mergeable" != "CONFLICTING" ]]; then return 0; fi
+        sleep "$CONFLICT_POLL_INTERVAL"
+        waited=$((waited + CONFLICT_POLL_INTERVAL))
+      done
+      PHASE_FAILURE="PR #$pr still reports a conflict ${CONFLICT_WAIT_LIMIT}s after its branch absorbed $BASE_BRANCH"
+      return 1
     fi
     git -C "$wt" merge --no-edit "origin/$BASE_BRANCH" 2>&1 | tee -a "$LOG"
     status="${PIPESTATUS[0]}"
