@@ -5,7 +5,7 @@
 # one reads it from the issue tracker: it computes the unblocked frontier of an
 # epic from GitHub's native dependency edges, picks the next ticket, and then
 # drives that ticket all the way to a merged PR -- implement, open PR, review,
-# fix, ready, CI-fix, merge -- before moving to the next one.
+# fix, resolve base conflicts, ready, CI-fix, merge -- before moving to the next one.
 #
 # The PR is a draft for the whole review/fix loop, and pr-ci.yml runs nothing on
 # a draft, so the loop costs no CI minutes. Only a head the review passed is
@@ -81,6 +81,10 @@ engine's own default, so the choice is always recorded somewhere. The review
 phase is pinned to gpt-6-sol at high effort, and a fix round runs at the
 deepest tier and highest effort any finding in it names.
 
+If a PR conflicts with its base, the driver merges the latest base into the
+ticket branch, asks an agent to resolve any conflicted files, and reviews the
+new head before CI. An interrupted local merge resumes on relaunch.
+
 The loop stops when the frontier is empty, when everything left is blocked,
 when a ticket is handed back to a human (pass --keep-going to move to the next
 ticket instead), on a non-limit agent failure, on --no-merge once a ticket is
@@ -144,6 +148,10 @@ CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
 # run_wait_ci decides the ready_for_review run is not coming. GitHub creates it
 # within seconds.
 CI_KICK_AFTER="${CI_KICK_AFTER:-120}"
+# GitHub may briefly keep the old mergeability verdict after a resolved head
+# lands. This wait is inside one conflict pass, not charged to PHASE_CAP.
+CONFLICT_WAIT_LIMIT="${CONFLICT_WAIT_LIMIT:-120}"
+CONFLICT_POLL_INTERVAL="${CONFLICT_POLL_INTERVAL:-5}"
 # Used only when an engine names no reset time of its own.
 LIMIT_RETRY_INTERVAL="${LIMIT_RETRY_INTERVAL:-600}"
 # run-agent.sh's EX_TEMPFAIL: both engines reported a usage limit.
@@ -558,7 +566,7 @@ derive_phase() {
   STATE_FILE="$LOG_DIR/state-$num.json"
 
   CI_FIX_ROUNDS=0
-  local has_branch=false has_worktree=false has_commits=false
+  local has_branch=false has_worktree=false has_commits=false merge_in_progress=false
   if git -C "$ROOT_DIR" show-ref --verify --quiet "refs/heads/$branch" \
      || git -C "$ROOT_DIR" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
     has_branch=true
@@ -566,6 +574,9 @@ derive_phase() {
   if [[ -d "$wt" ]]; then
     has_worktree=true
     head_sha="$(git -C "$wt" rev-parse HEAD)"
+    if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+      merge_in_progress=true
+    fi
     if [[ -n "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]]; then
       has_commits=true
     fi
@@ -598,11 +609,13 @@ derive_phase() {
     --argjson hasBranch "$has_branch" \
     --argjson hasWorktree "$has_worktree" \
     --argjson hasCommits "$has_commits" \
+    --argjson mergeInProgress "$merge_in_progress" \
     --arg headSha "$head_sha" \
     --argjson pr "$pr_json" \
     --argjson state "$state_json" \
     --argjson ciFixCap "$CI_FIX_CAP" \
     '{hasBranch: $hasBranch, hasWorktree: $hasWorktree, hasCommits: $hasCommits,
+      mergeInProgress: $mergeInProgress,
       headSha: $headSha, pr: $pr, state: $state,
       ciFixCap: $ciFixCap}')"
 
@@ -850,6 +863,84 @@ run_push() {
   local num="$1" wt="$2" pr="$3"
   banner "$num" "push"
   push_to_draft "$wt" "$num" "$pr" "could not push ticket/$num to catch the PR up with local commits"
+}
+
+run_conflict() {
+  local num="$1" wt="$2" pr="$3" status prompt_file="$RUNNER_TEMP/conflict-prompt.md"
+  local out_file="$RUNNER_TEMP/conflict-out.txt" prs mergeable waited=0
+  banner "$num" "conflict" "PR #${pr:-unknown} against $BASE_BRANCH"
+
+  # An interrupted merge is detected before PR state is gathered, so recover
+  # its PR number from the branch on that path.
+  if [[ -z "$pr" ]]; then
+    if ! prs="$(pr_for_branch "$num")"; then
+      PHASE_FAILURE="could not find the PR for ticket/$num's interrupted merge"
+      return 1
+    fi
+    pr="$(jq -r 'map(select(.state == "OPEN"))[0].number // empty' <<< "$prs")"
+    if [[ -z "$pr" ]]; then
+      PHASE_FAILURE="ticket/$num has an interrupted merge but no open PR"
+      return 1
+    fi
+  fi
+
+  if ! git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
+      PHASE_FAILURE="ticket/$num has uncommitted changes; cannot merge $BASE_BRANCH"
+      return 1
+    fi
+    git -C "$wt" fetch origin "$BASE_BRANCH" --quiet 2>&1 | tee -a "$LOG"
+    if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+      PHASE_FAILURE="could not fetch $BASE_BRANCH for PR #$pr"
+      return 1
+    fi
+    if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+      log_say "  PR #$pr still reports a conflict after its branch absorbed $BASE_BRANCH; waiting for GitHub to recalculate"
+      while [[ $waited -lt $CONFLICT_WAIT_LIMIT ]]; do
+        if ! mergeable="$(gh_retry pr view "$pr" --repo "$REPO" --json mergeable --jq '.mergeable')"; then
+          PHASE_FAILURE="could not check PR #$pr's mergeability after resolving its conflict"
+          return 1
+        fi
+        if [[ "$mergeable" != "CONFLICTING" ]]; then return 0; fi
+        sleep "$CONFLICT_POLL_INTERVAL"
+        waited=$((waited + CONFLICT_POLL_INTERVAL))
+      done
+      PHASE_FAILURE="PR #$pr still reports a conflict ${CONFLICT_WAIT_LIMIT}s after its branch absorbed $BASE_BRANCH"
+      return 1
+    fi
+    git -C "$wt" merge --no-edit "origin/$BASE_BRANCH" 2>&1 | tee -a "$LOG"
+    status="${PIPESTATUS[0]}"
+    if [[ $status -eq 0 ]]; then
+      push_to_draft "$wt" "$num" "$pr" "could not push the merged base to ticket/$num"
+      return $?
+    fi
+    if ! git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+      PHASE_FAILURE="git merge failed without starting a resolvable merge (status $status)"
+      return 1
+    fi
+  fi
+
+  {
+    cat "$PROMPTS_DIR/merge-conflict.md"
+    printf '\nPR #%s in %s merges origin/%s into ticket/%s.\n' "$pr" "$REPO" "$BASE_BRANCH" "$num"
+  } > "$prompt_file"
+  rm -f "$out_file"
+  run_phase_agent "$wt" fix "$REVIEW_MODEL" "$REVIEW_EFFORT" \
+    "$prompt_file" "$out_file" "$REVIEW_ENGINE"
+  status=$?
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
+  if [[ $status -ne 0 ]]; then
+    PHASE_FAILURE="conflict resolution agent failed (status $status); merge and worktree kept"
+    return 1
+  fi
+  if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
+      || [[ -n "$(git -C "$wt" ls-files -u)" ]] \
+      || [[ -n "$(git -C "$wt" status --porcelain)" ]] \
+      || ! git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+    PHASE_FAILURE="conflict resolution did not leave a clean merge commit containing $BASE_BRANCH; merge and worktree kept"
+    return 1
+  fi
+  push_to_draft "$wt" "$num" "$pr" "could not push the resolved merge to ticket/$num"
 }
 
 # The driver's only `gh pr ready`.
@@ -1251,6 +1342,7 @@ work_ticket() {
       implement) run_implement "$num" "$wt" "$title" "$model" "$effort" ;;
       open-pr)   run_open_pr "$num" "$wt" "$title" ;;
       push)      run_push "$num" "$wt" "$PR_NUMBER" ;;
+      conflict)  run_conflict "$num" "$wt" "$PR_NUMBER" ;;
       review)    run_review "$num" "$wt" "$PR_NUMBER" ;;
       fix)       run_fix "$num" "$wt" "$PR_NUMBER" ;;
       ready)     run_ready "$num" "$PR_NUMBER" ;;
