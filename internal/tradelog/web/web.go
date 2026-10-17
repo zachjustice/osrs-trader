@@ -622,7 +622,19 @@ func (s *Server) routes() {
 	// links and may assign a slot, so it takes CSRF.
 	s.register("GET /api/character-connections/{handle}", PolicyVerifiedBrowser, s.handleCharacterConnection)
 	s.register("POST /api/character-connections/{handle}/confirm", PolicyVerifiedBrowser,
-		wrapHandlerFunc(s.csrf, s.handleConfirmCharacterConnection))
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxAssignmentBodyBytes), wrapHandlerFunc(s.csrf, s.handleConfirmCharacterConnection)))
+
+	// Assignment and Primary changes (character_assignment_api.go) belong to
+	// the Account holder's verified Browser alone, each CSRF-protected. The
+	// assignment routes resolve the Character before the body cap and CSRF,
+	// so an unknown or foreign Character answers 404 whatever else was sent.
+	s.register("PUT "+prefix+"/assignment", PolicyVerifiedBrowser,
+		s.withResolvedPortfolio("could not change the assignment",
+			wrapHandlerFunc(limitBodyBeforeCSRF(maxAssignmentBodyBytes), wrapHandlerFunc(s.csrf, s.handlePutAssignment))))
+	s.register("DELETE "+prefix+"/assignment", PolicyVerifiedBrowser,
+		s.withResolvedPortfolio("could not release the assignment", wrapHandlerFunc(s.csrf, s.handleDeleteAssignment)))
+	s.register("PUT /api/me/primary-character", PolicyVerifiedBrowser,
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxAssignmentBodyBytes), wrapHandlerFunc(s.csrf, s.handlePutPrimaryCharacter)))
 
 	// Swagger is operational administration data, not a public API catalog.
 	// The UI entry points use page navigation semantics, while doc.json is a

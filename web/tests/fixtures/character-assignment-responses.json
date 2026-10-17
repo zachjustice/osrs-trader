@@ -1,0 +1,73 @@
+{
+  "assigned": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "active",
+        "character_id": "character-main",
+        "display_label": "Zezima",
+        "is_primary": true,
+        "linked_at_ms": 1800000000000,
+        "membership": "member",
+        "membership_observed_at_ms": 1800000600000,
+        "reassignment_deadline_ms": null,
+        "slot_kind": "free"
+      },
+      "replaced_character_id": null
+    }
+  },
+  "free-replaced": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "active",
+        "character_id": "character-alt",
+        "display_label": "Alt",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "member",
+        "membership_observed_at_ms": 1800000600000,
+        "reassignment_deadline_ms": null,
+        "slot_kind": "free"
+      },
+      "replaced_character_id": "character-main"
+    }
+  },
+  "no-capacity": {
+    "status": 409,
+    "body": {
+      "code": "no_capacity",
+      "detail": "Every Character slot is in use. Release a Character or replace the one on the free slot."
+    }
+  },
+  "not-found": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "detail": "Character not found."
+    }
+  },
+  "primary": {
+    "status": 200,
+    "body": {
+      "character_id": "character-alt"
+    }
+  },
+  "released": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "unassigned",
+        "character_id": "character-alt",
+        "display_label": "Alt",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "member",
+        "membership_observed_at_ms": 1800000600000,
+        "reassignment_deadline_ms": null,
+        "slot_kind": null
+      },
+      "replaced_character_id": null
+    }
+  }
+}

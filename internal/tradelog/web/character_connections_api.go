@@ -9,10 +9,13 @@ package web
 // Account's handle, an unknown one, a malformed one and an expired one get
 // one byte-identical 404. The handle names a Character the Plugin detected;
 // nothing in the request can name another, which is why confirmation takes no
-// body. The handle is never logged.
+// body beyond the explicit free-replacement choice. The handle is never
+// logged.
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -32,6 +35,9 @@ type characterConnectionResponse struct {
 	Outcome string `json:"outcome" binding:"required" enums:"assigned,inactive"`
 	// The linked Character once confirmed; null while pending.
 	Character *characterJSON `json:"character" binding:"required"`
+	// While pending and Inactive for lack of capacity, the Character holding
+	// the free slot, which a free replacement would make Inactive; otherwise null.
+	FreeSlotCharacter *characterRefJSON `json:"free_slot_character" binding:"required"`
 	// The Account's slot capacity and occupancy now.
 	SlotCapacity  int `json:"slot_capacity" binding:"required"`
 	SlotsAssigned int `json:"slots_assigned" binding:"required"`
@@ -39,11 +45,23 @@ type characterConnectionResponse struct {
 	ExpiresAtMs int64 `json:"expires_at_ms" binding:"required"`
 }
 
+// characterRefJSON names a Character the way a preview shows it.
+type characterRefJSON struct {
+	CharacterID  string `json:"character_id" binding:"required"`
+	DisplayLabel string `json:"display_label" binding:"required"`
+}
+
+// ConfirmConnectionRequestDoc is confirmation's optional body: the explicit
+// free replacement.
+type ConfirmConnectionRequestDoc struct {
+	Choice string `json:"choice" binding:"required" enums:"free_replace"`
+}
+
 const connectionUnavailableDetail = "This Character confirmation is not available. It may have expired or belong to " +
 	"another Account. Log in to the Character in RuneLite again to start a new one."
 
 // @Summary      Read a pending Character connection
-// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
+// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Produce      json
 // @Param        handle  path      string  true  "Connection handle"
@@ -67,27 +85,67 @@ func (s *Server) handleCharacterConnection(w http.ResponseWriter, r *http.Reques
 }
 
 // @Summary      Confirm a pending Character connection
-// @Description  Verified Browser with CSRF. No query or body: the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it ("assigned"); otherwise it stays linked and Inactive ("inactive"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with CSRF. No query. The body is empty, or exactly {"choice": "free_replace"} (anything else is 422): the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it ("assigned"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown ("assigned"); otherwise it stays linked and Inactive ("inactive"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.
 // @Tags         characters
+// @Accept       json
 // @Produce      json
-// @Param        handle  path      string  true  "Connection handle"
+// @Param        handle  path      string                       true   "Connection handle"
+// @Param        body    body      ConfirmConnectionRequestDoc  false  "Explicit free replacement"
 // @Success      200     {object}  characterConnectionResponse
 // @Failure      401     {object}  errorBody
 // @Failure      403     {object}  errorBody
 // @Failure      404     {object}  errorBody
 // @Failure      409     {object}  errorBody
+// @Failure      413     {object}  errorBody
 // @Failure      422     {object}  errorBody
 // @Failure      500     {object}  errorBody
 // @Security     BrowserSession
 // @Router       /api/character-connections/{handle}/confirm [post]
 func (s *Server) handleConfirmCharacterConnection(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	const route = "POST /api/character-connections/{handle}/confirm"
 	j, handle, ok := s.ownedConnection(w, r)
-	if !ok || rejectQueryAndBody(w, r, "POST /api/character-connections/{handle}/confirm") {
+	if !ok {
 		return
 	}
-	connection, err := j.Characters().ConfirmConnection(r.Context(), handle, nowMS())
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, route+" accepts no query parameters")
+		return
+	}
+	choice, ok := decodeConfirmChoice(w, r)
+	if !ok {
+		return
+	}
+	connection, err := j.Characters().ConfirmConnection(r.Context(), handle, choice, nowMS())
 	s.writeConnection(w, connection, err)
+}
+
+// confirmChoiceMalformed names the one body confirmation accepts.
+const confirmChoiceMalformed = `Body must be empty or exactly {"choice": "free_replace"}.`
+
+// decodeConfirmChoice reads confirmation's optional body. An empty body takes
+// an open slot or leaves the Character Inactive; the only body is the
+// explicit free replacement, so nothing in it can name a Character.
+func decodeConfirmChoice(w http.ResponseWriter, r *http.Request) (journal.AssignmentChoice, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAssignmentBodyBytes))
+	if err != nil {
+		status, detail := decodeErrorResponse(err, confirmChoiceMalformed)
+		writeError(w, status, detail)
+		return "", false
+	}
+	if len(body) == 0 {
+		return journal.AssignOpenSlot, true
+	}
+	var req ConfirmConnectionRequestDoc
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if !decodeExactJSONObject(w, r, maxAssignmentBodyBytes, confirmChoiceMalformed, &req) {
+		return "", false
+	}
+	if journal.AssignmentChoice(req.Choice) != journal.AssignFreeReplacement {
+		writeError(w, http.StatusUnprocessableEntity, confirmChoiceMalformed)
+		return "", false
+	}
+	return journal.AssignFreeReplacement, true
 }
 
 // ownedConnection resolves the caller's Account and the path's handle. A
@@ -127,6 +185,9 @@ func (s *Server) writeConnection(w http.ResponseWriter, c journal.CharacterConne
 		SlotCapacity:  c.SlotCapacity,
 		SlotsAssigned: c.SlotsAssigned,
 		ExpiresAtMs:   c.ExpiresAtMs,
+	}
+	if c.FreeSlotHolder != nil {
+		resp.FreeSlotCharacter = &characterRefJSON{CharacterID: c.FreeSlotHolder.CharacterID, DisplayLabel: c.FreeSlotHolder.Label()}
 	}
 	if c.Confirmed {
 		resp.Status = "confirmed"

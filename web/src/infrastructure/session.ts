@@ -17,7 +17,9 @@ import {
   historySchema,
   linkedDevicesSchema,
   charactersSchema,
+  characterAssignmentSchema,
   characterConnectionSchema,
+  primaryCharacterSchema,
   sessionsSchema,
 } from './schemas'
 import type {
@@ -96,6 +98,9 @@ function answersSelection(filters: HistoryFilters, snapshot: HistorySnapshot) {
     echoed.item_id === itemId &&
     echoed.query === query
   )
+}
+function characterAssignmentPath(characterId: string) {
+  return '/api/characters/' + encodeURIComponent(characterId) + '/assignment'
 }
 function connectionPath(handle: string) {
   return '/api/character-connections/' + encodeURIComponent(handle)
@@ -591,9 +596,12 @@ export class Session {
       retry: retryRead,
     })
   }
+  // A free replacement is an explicit choice in the request; without it the
+  // Character takes an open slot or stays Inactive.
   async confirmCharacterConnection(
     handle: string,
     signal?: AbortSignal,
+    choice?: 'free_replace',
   ): Promise<CharacterConnection> {
     const lease = this.capture()
     let confirmed: CharacterConnection
@@ -602,7 +610,12 @@ export class Session {
         connectionPath(handle) + '/confirm',
         characterConnectionSchema,
         lease,
-        { method: 'POST', personal: true, signal },
+        {
+          method: 'POST',
+          body: choice ? { choice } : undefined,
+          personal: true,
+          signal,
+        },
       )
     } catch (error) {
       if (isSettledConnection(error)) forgetPluginContext(handle)
@@ -618,6 +631,56 @@ export class Session {
       queryKey: ['personal', lease.generation, 'characters'],
     })
     return confirmed
+  }
+  async assignCharacter(
+    characterId: string,
+    choice: 'assign' | 'free_replace',
+    signal?: AbortSignal,
+  ) {
+    return this.changeCharacters(
+      characterAssignmentPath(characterId),
+      characterAssignmentSchema,
+      { method: 'PUT', body: { choice } },
+      signal,
+    )
+  }
+  async releaseCharacter(characterId: string, signal?: AbortSignal) {
+    return this.changeCharacters(
+      characterAssignmentPath(characterId),
+      characterAssignmentSchema,
+      { method: 'DELETE' },
+      signal,
+    )
+  }
+  // Only the Characters list changes: an open History view keeps the
+  // Character it shows.
+  async choosePrimaryCharacter(characterId: string, signal?: AbortSignal) {
+    return this.changeCharacters(
+      '/api/me/primary-character',
+      primaryCharacterSchema,
+      { method: 'PUT', body: { character_id: characterId } },
+      signal,
+    )
+  }
+  // Every Character change answers the request it was made for, then
+  // refreshes the Characters list for that Account generation.
+  private async changeCharacters<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    request: { method: 'PUT' | 'DELETE'; body?: unknown },
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const lease = this.capture()
+    const changed = await this.http.request(path, schema, lease, {
+      ...request,
+      personal: true,
+      signal,
+    })
+    this.http.assertCurrent(lease, signal)
+    await this.queryClient.invalidateQueries({
+      queryKey: ['personal', lease.generation, 'characters'],
+    })
+    return changed
   }
   async revokeSession(id: string, current: boolean, signal?: AbortSignal) {
     const lease = this.capture()
@@ -797,6 +860,9 @@ export type AccountSession = Pick<
   | 'charactersOptions'
   | 'characterConnectionOptions'
   | 'confirmCharacterConnection'
+  | 'assignCharacter'
+  | 'releaseCharacter'
+  | 'choosePrimaryCharacter'
   | 'revokeSession'
   | 'revokeDevice'
 >

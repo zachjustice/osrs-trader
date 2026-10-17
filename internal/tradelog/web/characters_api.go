@@ -62,10 +62,7 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		SlotsAssigned: listed.SlotsAssigned,
 	}
 	for _, c := range listed.Characters {
-		response.Characters = append(response.Characters, accountCharacterJSON{
-			characterJSON:          *toCharacterJSON(c),
-			ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
-		})
+		response.Characters = append(response.Characters, toAccountCharacterJSON(c))
 	}
 	writeJSON(w, http.StatusOK, response)
 }

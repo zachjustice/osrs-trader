@@ -174,12 +174,27 @@ export const characterConnectionSchema = z
     character: characterSchema
       .extend({ reassignment_deadline_ms: z.undefined().optional() })
       .nullable(),
+    // The Character a free replacement would make Inactive, named only while
+    // confirming would leave this one Inactive.
+    free_slot_character: z
+      .object({
+        character_id: z.string().min(1),
+        display_label: z.string().min(1),
+      })
+      .nullable(),
     slot_capacity: z.number().int().safe().nonnegative(),
     slots_assigned: z.number().int().safe().nonnegative(),
     expires_at_ms: z.number().int().safe(),
   })
   .refine((value) => (value.status === 'confirmed') === !!value.character)
 export type CharacterConnection = z.infer<typeof characterConnectionSchema>
+export const characterAssignmentSchema = z.object({
+  character: characterSchema,
+  replaced_character_id: z.string().min(1).nullable(),
+})
+export const primaryCharacterSchema = z.object({
+  character_id: z.string().min(1),
+})
 export const authorizationSchema = z.object({
   account: z.object({ display_name: z.string(), email: z.string() }),
   device_name: z.string(),

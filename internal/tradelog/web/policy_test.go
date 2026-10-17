@@ -381,6 +381,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/character-connections/{handle}":                PolicyVerifiedBrowser,
 		"POST /api/character-connections/{handle}/confirm":       PolicyVerifiedBrowser,
 		"GET /characters/confirm":                                PolicyBrowserPage,
+		"PUT /api/characters/{character_id}/assignment":          PolicyVerifiedBrowser,
+		"DELETE /api/characters/{character_id}/assignment":       PolicyVerifiedBrowser,
+		"PUT /api/me/primary-character":                          PolicyVerifiedBrowser,
 		"GET /api/devices":                                       PolicyBrowser,
 		"DELETE /api/devices/{id}":                               PolicyBrowser,
 		"GET /login":                                             PolicyPublic,
@@ -546,6 +549,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/character-detections"},
 		{http.MethodGet, "/api/character-connections/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 		{http.MethodPost, "/api/character-connections/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/confirm"},
+		{http.MethodPut, "/api/me/primary-character"},
 		{http.MethodGet, "/api/preferences"},
 		{http.MethodPut, "/api/preferences"},
 		{http.MethodGet, "/api/me"},
@@ -570,6 +574,8 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodGet, "/slots"},
 		{http.MethodPost, "/decisions"},
 		{http.MethodPost, "/recommendations"},
+		{http.MethodPut, "/assignment"},
+		{http.MethodDelete, "/assignment"},
 	} {
 		routes = append(routes, struct{ method, path string }{route.method, charPath(testOwnerID, route.suffix)})
 	}

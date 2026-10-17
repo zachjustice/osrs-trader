@@ -77,6 +77,11 @@ so no caller can leave half an invariant behind.
   and reads capacity inside the same `BEGIN IMMEDIATE`, so two confirmations
   racing for the last slot assign exactly one, and a retried confirmation finds
   its recorded outcome instead of linking again.
+- **Assigning, free-replacing and releasing** a Character each read capacity
+  and write under one `BEGIN IMMEDIATE`; the partial unique indexes on
+  `character_assignments` hold one effective assignment per Character and per
+  slot. Release only ends the assignment row, so the slot keeps its last
+  holder, and detection never writes assignments, so a release sticks.
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

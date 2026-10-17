@@ -1159,7 +1159,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1229,7 +1229,10 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. No query or body: the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. No query. The body is empty, or exactly {\"choice\": \"free_replace\"} (anything else is 422): the connection names the Character, and nothing in the request can name another. Links the Character the detection saw -- whatever that RuneLite window plays now -- then checks capacity again inside the same transaction: an open Character slot it can take without a reassignment (the free slot, or a purchased slot no Character has held) is assigned to it (\"assigned\"); otherwise, with the explicit free replacement, it takes the free slot and the Character holding it becomes Inactive, with no cooldown (\"assigned\"); otherwise it stays linked and Inactive (\"inactive\"), keeping its history. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1244,6 +1247,14 @@ const docTemplate = `{
                         "name": "handle",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Explicit free replacement",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/web.ConfirmConnectionRequestDoc"
+                        }
                     }
                 ],
                 "responses": {
@@ -1273,6 +1284,12 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1409,6 +1426,174 @@ const docTemplate = `{
                     },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/characters/{character_id}/assignment": {
+            "put": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token or the body is read: an unknown Character and another Account's get the same 404 not_found. No query parameters. Content-Type must be application/json. The body is exactly {\"choice\": \"assign\" | \"free_replace\"}; anything else is 422. \"assign\" takes an open Character slot the Character may hold without a reassignment -- the free slot, a purchased slot no Character has held, or a purchased slot this Character held last -- and is 409 no_capacity when there is none. \"free_replace\" takes the free slot, making whichever other Character holds it Inactive in the same transaction; the free slot has no cooldown, so it may be replaced again at once. Both run in one transaction that reads capacity at commit, so of two claims racing for the last slot exactly one is assigned and the other is 409 no_capacity. A Character that already holds a slot is answered as it stands and nothing changes. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Assign a Character a slot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Character id",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Capacity choice",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.AssignmentRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.characterAssignmentResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The Character comes from the path and is resolved inside the caller's Account before the CSRF token is read: an unknown Character and another Account's get the same 404 not_found. No query or body. Ends the Character's assignment and keeps its link, its Portfolio and the slot's record of its last assignment. A released Character stays released: detecting it later answers linked and Inactive and restores nothing. Releasing a Character without an assignment changes nothing. The Primary character never changes. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Release a Character's assignment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Character id",
+                        "name": "character_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.characterAssignmentResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3081,6 +3266,93 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/me/primary-character": {
+            "put": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. No query parameters. Content-Type must be application/json. The body is exactly {\"character_id\": string}, one of the caller's Characters; an unknown Character and another Account's get the same 404 not_found. Makes it the Primary character -- the one that keeps free access if paid access ends, and the one a fresh History visit starts on -- and changes nothing else: no assignment, and no History view already open. Choosing the current Primary again is a 200. Requests share the Account's mutation limit of 30 per minute (burst 30); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Choose the Primary character",
+                "parameters": [
+                    {
+                        "description": "Character",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.PrimaryCharacterRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.primaryCharacterResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/me/profile": {
             "put": {
                 "security": [
@@ -3524,6 +3796,22 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "web.AssignmentRequestDoc": {
+            "type": "object",
+            "required": [
+                "choice"
+            ],
+            "properties": {
+                "choice": {
+                    "description": "assign takes an open Character slot; free_replace takes the free slot\nfrom the Character holding it.",
+                    "type": "string",
+                    "enum": [
+                        "assign",
+                        "free_replace"
+                    ]
+                }
+            }
+        },
         "web.CharacterDetectionRequestDoc": {
             "type": "object",
             "required": [
@@ -3557,6 +3845,20 @@ const docTemplate = `{
                     "description": "RuneLite's profile type; only \"standard\" is accepted.",
                     "type": "string",
                     "example": "standard"
+                }
+            }
+        },
+        "web.ConfirmConnectionRequestDoc": {
+            "type": "object",
+            "required": [
+                "choice"
+            ],
+            "properties": {
+                "choice": {
+                    "type": "string",
+                    "enum": [
+                        "free_replace"
+                    ]
                 }
             }
         },
@@ -4481,6 +4783,17 @@ const docTemplate = `{
                 }
             }
         },
+        "web.PrimaryCharacterRequestDoc": {
+            "type": "object",
+            "required": [
+                "character_id"
+            ],
+            "properties": {
+                "character_id": {
+                    "type": "string"
+                }
+            }
+        },
         "web.PushOffersResultDoc": {
             "type": "object",
             "required": [
@@ -5041,12 +5354,34 @@ const docTemplate = `{
                 }
             }
         },
+        "web.characterAssignmentResponse": {
+            "type": "object",
+            "required": [
+                "character",
+                "replaced_character_id"
+            ],
+            "properties": {
+                "character": {
+                    "description": "The Character as it stands after the change.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.accountCharacterJSON"
+                        }
+                    ]
+                },
+                "replaced_character_id": {
+                    "description": "The Character a free replacement made Inactive; null when none was.",
+                    "type": "string"
+                }
+            }
+        },
         "web.characterConnectionResponse": {
             "type": "object",
             "required": [
                 "character",
                 "display_label",
                 "expires_at_ms",
+                "free_slot_character",
                 "membership",
                 "outcome",
                 "slot_capacity",
@@ -5069,6 +5404,14 @@ const docTemplate = `{
                 "expires_at_ms": {
                     "description": "When the connection stops being usable.",
                     "type": "integer"
+                },
+                "free_slot_character": {
+                    "description": "While pending and Inactive for lack of capacity, the Character holding\nthe free slot, which a free replacement would make Inactive; otherwise null.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.characterRefJSON"
+                        }
+                    ]
                 },
                 "membership": {
                     "description": "The membership the game reported at detection.",
@@ -5183,6 +5526,21 @@ const docTemplate = `{
                         "free",
                         "purchased"
                     ]
+                }
+            }
+        },
+        "web.characterRefJSON": {
+            "type": "object",
+            "required": [
+                "character_id",
+                "display_label"
+            ],
+            "properties": {
+                "character_id": {
+                    "type": "string"
+                },
+                "display_label": {
+                    "type": "string"
                 }
             }
         },
@@ -5401,6 +5759,18 @@ const docTemplate = `{
                     ]
                 },
                 "error_description": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.primaryCharacterResponse": {
+            "type": "object",
+            "required": [
+                "character_id"
+            ],
+            "properties": {
+                "character_id": {
+                    "description": "The Account's Primary character now.",
                     "type": "string"
                 }
             }

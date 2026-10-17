@@ -9,6 +9,7 @@ import { createSession } from '../../infrastructure/session'
 import {
   accountFixtures,
   accountSessionsFixtures,
+  characterAssignmentFixtures,
   charactersFixtures,
   getFixture,
   preferencesFixtures,
@@ -914,4 +915,183 @@ it('does not request Characters for an Account that is not verified yet', async 
     '/api/characters',
     expect.anything(),
   )
+})
+
+// The Account's server for Character actions: the Characters list answers
+// from listed (then from after, once a change is committed), and each change
+// route answers its server-produced fixture.
+function renderCharacterActions(answers: Record<string, string>) {
+  const listed = getFixture(charactersFixtures, 'listed')
+  let committed = false
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/preferences')
+      return Promise.resolve(
+        response(getFixture(preferencesFixtures, 'preferences')),
+      )
+    if (path === '/api/characters') return Promise.resolve(response(listed))
+    const key = `${init?.method ?? 'GET'} ${typeof path === 'string' ? path : ''}`
+    const name = answers[key]
+    if (name) {
+      committed = true
+      return Promise.resolve(
+        response(getFixture(characterAssignmentFixtures, name)),
+      )
+    }
+    throw new Error('Unexpected request ' + key)
+  })
+  const session = createSession({ fetcher })
+  return {
+    fetcher,
+    committed: () => committed,
+    listReads: () =>
+      fetcher.mock.calls.filter(([path]) => path === '/api/characters').length,
+    async show() {
+      await session.resolveIdentity()
+      render(
+        <SessionProvider value={session}>
+          <QueryClientProvider client={session.queryClient}>
+            <Account session={session} identity={session.getSnapshot()} />
+          </QueryClientProvider>
+        </SessionProvider>,
+      )
+      return screen.findByRole('list', { name: 'Characters' })
+    },
+  }
+}
+
+function sentBody(
+  fetcher: ReturnType<typeof vi.fn<typeof fetch>>,
+  path: string,
+) {
+  const call = fetcher.mock.calls.find(([called]) => called === path)
+  return call?.[1]?.body
+}
+
+it('previews a free replacement before sending it, then sends the explicit choice and refreshes the list', async () => {
+  const view = renderCharacterActions({
+    'PUT /api/characters/character-alt/assignment': 'free-replaced',
+  })
+  const user = userEvent.setup()
+  const list = await view.show()
+  const [, inactive] = within(list).getAllByRole('listitem')
+  if (!inactive) throw new Error('Expected two Characters.')
+
+  await user.click(
+    within(inactive).getByRole('button', {
+      name: 'Replace Zezima with Unnamed character',
+    }),
+  )
+  const preview = screen.getByRole('form', {
+    name: 'Replace Zezima with Unnamed character confirmation',
+  })
+  expect(document.activeElement).toBe(preview)
+  expect(preview.textContent).toContain(
+    'Replace Zezima with Unnamed character on the free slot?',
+  )
+  expect(preview.textContent).toContain(
+    'Zezima becomes Inactive and keeps its link and trade history.',
+  )
+  expect(preview.textContent).toContain('no cooldown')
+  expect(view.committed()).toBe(false)
+  const reads = view.listReads()
+
+  await user.click(
+    within(preview).getByRole('button', { name: 'Replace Zezima' }),
+  )
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Unnamed character is active on the free slot, and Zezima is Inactive.',
+  )
+  expect(
+    sentBody(view.fetcher, '/api/characters/character-alt/assignment'),
+  ).toBe('{"choice":"free_replace"}')
+  expect(view.listReads()).toBeGreaterThan(reads)
+  expect(screen.queryByRole('form', { name: /confirmation$/ })).toBeNull()
+})
+
+it('keeps the preview open with the failure when the change is refused, and restores focus on Cancel', async () => {
+  const view = renderCharacterActions({
+    'PUT /api/characters/character-alt/assignment': 'no-capacity',
+  })
+  const user = userEvent.setup()
+  const list = await view.show()
+  const [, inactive] = within(list).getAllByRole('listitem')
+  if (!inactive) throw new Error('Expected two Characters.')
+  const trigger = within(inactive).getByRole('button', {
+    name: 'Replace Zezima with Unnamed character',
+  })
+
+  await user.click(trigger)
+  const preview = screen.getByRole('form', {
+    name: 'Replace Zezima with Unnamed character confirmation',
+  })
+  await user.click(
+    within(preview).getByRole('button', { name: 'Replace Zezima' }),
+  )
+  expect((await within(preview).findByRole('alert')).textContent).toContain(
+    'Every Character slot is in use now.',
+  )
+  expect(
+    within(preview).getByRole('button', { name: 'Replace Zezima' }),
+  ).toHaveProperty('disabled', false)
+
+  await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
+  expect(document.activeElement?.textContent).toBe(
+    'Replace Zezima with Unnamed character',
+  )
+})
+
+it('chooses the Primary character and releases a Character, each after its preview', async () => {
+  const view = renderCharacterActions({
+    'PUT /api/me/primary-character': 'primary',
+    'DELETE /api/characters/character-main/assignment': 'released',
+  })
+  const user = userEvent.setup()
+  const list = await view.show()
+  const [main, inactive] = within(list).getAllByRole('listitem')
+  if (!main || !inactive) throw new Error('Expected two Characters.')
+  expect(within(main).queryByRole('button', { name: /Primary$/ })).toBeNull()
+
+  await user.click(
+    within(inactive).getByRole('button', {
+      name: 'Make Unnamed character Primary',
+    }),
+  )
+  const primary = screen.getByRole('form', {
+    name: 'Make Unnamed character Primary confirmation',
+  })
+  expect(primary.textContent).toContain('Zezima stops being Primary.')
+  expect(primary.textContent).toContain('No Character slot changes')
+  await user.click(
+    within(primary).getByRole('button', {
+      name: 'Make Unnamed character Primary',
+    }),
+  )
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Unnamed character is your Primary character.',
+  )
+  expect(sentBody(view.fetcher, '/api/me/primary-character')).toBe(
+    '{"character_id":"character-alt"}',
+  )
+
+  await user.click(within(main).getByRole('button', { name: 'Release Zezima' }))
+  const release = screen.getByRole('form', {
+    name: 'Release Zezima confirmation',
+  })
+  expect(release.textContent).toContain('its free slot opens')
+  expect(release.textContent).toContain('will not assign it again')
+  await user.click(
+    within(release).getByRole('button', { name: 'Release Zezima' }),
+  )
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Zezima was released and is Inactive.',
+  )
+  const released = view.fetcher.mock.calls.find(
+    ([path]) => path === '/api/characters/character-main/assignment',
+  )
+  expect(released?.[1]?.method).toBe('DELETE')
+  expect(released?.[1]?.body ?? null).toBeNull()
 })

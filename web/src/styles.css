@@ -564,6 +564,18 @@
   .decision-list dd {
     @apply text-sm m-0 mt-1;
   }
+  .choice-list {
+    @apply grid gap-2 border-0 p-0 m-0 mb-4 min-w-0;
+  }
+  .choice-list legend {
+    @apply text-muted text-xs mb-2 p-0;
+  }
+  .choice-list label {
+    @apply flex items-center gap-3 min-h-11 text-sm;
+  }
+  .choice-list input {
+    @apply size-5 shrink-0 accent-gold;
+  }
   .skip-link {
     @apply sr-only;
   }
