@@ -258,6 +258,24 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void retiredCharacterCallbacksAreNotReplayedIntoTheNextCharacter() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		emptyServer(tracker);
+		for (int slot = 0; slot < 8; slot++)
+		{
+			liveCallback(tracker, slot, slot == 0 ? offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10)
+				: offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		}
+		tracker.connectedInGame(A);
+		tracker.characterLogout();
+		tracker.connectedInGame(B);
+
+		assertTrue(new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath()).isEmpty());
+	}
+
+	@Test
 	public void connectedInGameDoesNotRestartARecordingLogin() throws Exception
 	{
 		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));

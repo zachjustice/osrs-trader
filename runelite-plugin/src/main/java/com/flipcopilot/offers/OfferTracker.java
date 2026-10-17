@@ -38,13 +38,14 @@ import net.runelite.client.game.ItemManager;
  * Character in the game, so with no Server address, no connection or an
  * unlinked Character the tracker keeps nothing and writes no file. Recording
  * starts when the plugin hands that Character to {@link #connectedInGame},
- * after a login's detection or a Connect made in the game. That start, and
- * nothing else (not a world hop, a delivery or a repeated
- * authentication result for the same identity), starts a bounded delivery and
- * then a {@link SlotReader} read, and each slot records live evidence once
+ * after detection for a login, resumed game context or Connect made in the
+ * game. Each retired context needs its own reconciliation; a delivery or a
+ * repeated authentication result for the same identity does not start one.
+ * Recording starts a bounded delivery and then a {@link SlotReader} read,
+ * and each slot records live evidence once
  * {@link SlotReconciliation} has reconciled it. A mid-game start replays each
- * slot's latest live callback since the login or hop, so it never reads the
- * client's slot array either, and a callback delivered while the game is not
+ * slot's latest live callback since the last context boundary, so it never
+ * reads the client's slot array either, and a callback delivered while the game is not
  * logged in is a loading placeholder and is not kept. A slot with no such
  * callback (after a hop, or because the plugin was enabled mid-session) stays
  * uninitialized until one arrives. Tests: {@code LoginReconciliationTest}
@@ -371,17 +372,24 @@ public class OfferTracker
 	}
 
 	/**
-	 * Game logout: recording stops, and nothing about the slots is recorded.
+	 * Game context retirement: recording stops, and nothing about the slots is recorded.
 	 * What was already seen is durable, since every append is fsynced before
 	 * its callback returns; a bounded delivery pass starts on its own thread.
 	 */
 	public void characterLogout()
 	{
+		clearLiveSlots();
 		if (authenticatedEvidence != null)
 		{
 			stopRecording();
 			deliverEvidence();
 		}
+	}
+
+	/** A retired context's callbacks must not seed the next reconciliation. */
+	public void clearLiveSlots()
+	{
+		Arrays.fill(liveSlots, null);
 	}
 
 	private void deliverEvidence()
@@ -471,7 +479,7 @@ public class OfferTracker
 		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOGIN_SCREEN)
 		{
 			// The client resends every slot after a hop or login.
-			Arrays.fill(liveSlots, null);
+			clearLiveSlots();
 		}
 		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)
 		{

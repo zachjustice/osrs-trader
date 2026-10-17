@@ -2,6 +2,7 @@ package com.flipcopilot.auth;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.FlipCopilotConfig;
@@ -58,6 +59,7 @@ import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.Player;
 import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.callback.ClientThread;
 import org.junit.After;
 import org.junit.Before;
@@ -280,6 +282,107 @@ public class CharacterDetectionLoginTest
 		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
 		assertEquals("a region load must not restart advice", revision,
 			((AtomicLong) getFrom(plugin, "personalContextRevision")).get());
+	}
+
+	@Test
+	public void aConnectionLossReidentifiesWithoutStartingANewStatsSession() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		awaitCard(() -> card().contains("Zezima"));
+		long sessionStart = (long) getFrom(plugin, "sessionStartMs");
+
+		fire(GameState.CONNECTION_LOST);
+		assertTrue(card().toString(), card().contains("Identifying"));
+		assertFalse(tracker.isRecording());
+		fire(GameState.LOGGED_IN);
+		tick();
+		h.untilRequested(DETECT, 2);
+		awaitCard(() -> card().contains("Zezima"));
+		assertEquals(sessionStart, getFrom(plugin, "sessionStartMs"));
+	}
+
+	@Test
+	public void startupMidGameKeepsCheckingWorldEligibilityAfterDetection() throws Exception
+	{
+		startMidGame();
+		connect();
+		tick();
+		h.untilRequested(DETECT, 1);
+		awaitCard(() -> card().contains("Zezima"));
+
+		worldTypes.set(EnumSet.of(WorldType.DEADMAN, WorldType.MEMBERS));
+		tick();
+		assertTrue(card().toString(), card().contains("Unsupported mode"));
+		assertFalse(tracker.isRecording());
+		worldTypes.set(EnumSet.of(WorldType.MEMBERS));
+		tick();
+		h.untilRequested(DETECT, 2);
+	}
+
+	@Test
+	public void unsupportedModeCallbacksAreDiscardedOnReturn() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		awaitCard(() -> card().contains("Zezima"));
+
+		worldTypes.set(EnumSet.of(WorldType.DEADMAN, WorldType.MEMBERS));
+		tick();
+		assertFalse(tracker.isRecording());
+		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
+		event.setSlot(0);
+		event.setOffer((GrandExchangeOffer) Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] { GrandExchangeOffer.class }, (proxy, method, args) ->
+				"getState".equals(method.getName()) ? GrandExchangeOfferState.BUYING : defaultFor(method.getReturnType())));
+		tracker.onGrandExchangeOfferChanged(event);
+		assertTrue(((GrandExchangeOffer[]) getFrom(tracker, "liveSlots"))[0] != null);
+
+		worldTypes.set(EnumSet.of(WorldType.MEMBERS));
+		tick();
+		assertNull("the unsupported callback cannot enter the next reconciliation",
+			((GrandExchangeOffer[]) getFrom(tracker, "liveSlots"))[0]);
+		h.untilRequested(DETECT, 2);
+	}
+
+	@Test
+	public void startupMidGameKeepsCheckingAccountHashAfterDetection() throws Exception
+	{
+		startMidGame();
+		connect();
+		tick();
+		h.untilRequested(DETECT, 1);
+		awaitCard(() -> card().contains("Zezima"));
+
+		accountHash.set(HASH + 1);
+		tick();
+		assertFalse(tracker.isRecording());
+		tick();
+		h.untilRequested(DETECT, 2);
+		JsonObject second = new JsonParser().parse(h.server.requests(DETECT).get(1).body).getAsJsonObject();
+		assertEquals(HASH + 1, second.get("account_hash").getAsLong());
+	}
+
+	@Test
+	public void startupMidGameReidentifiesAfterWorldHop() throws Exception
+	{
+		startMidGame();
+		connect();
+		tick();
+		h.untilRequested(DETECT, 1);
+		awaitCard(() -> card().contains("Zezima"));
+
+		fire(GameState.HOPPING);
+		assertFalse("the old world's recording ends before reidentification", tracker.isRecording());
+		fire(GameState.LOADING);
+		fire(GameState.LOGGED_IN);
+		tick();
+		h.untilRequested(DETECT, 2);
+		awaitCard(() -> card().contains("Zezima"));
 	}
 
 	@Test
@@ -553,6 +656,12 @@ public class CharacterDetectionLoginTest
 		fire(GameState.HOPPING);
 		fire(GameState.LOADING);
 		fire(GameState.LOGGED_IN);
+	}
+
+	private void startMidGame() throws Exception
+	{
+		gameState.set(GameState.LOGGED_IN);
+		call("armCurrentGameSession");
 	}
 
 	/** The detection step of a game tick; the rest of onGameTick reads widgets this stand-in does not have. */

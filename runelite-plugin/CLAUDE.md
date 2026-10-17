@@ -437,20 +437,29 @@ from it and answers every later one (see `character_detections_api.go`).
 `CharacterDetectionLoginTest` drives the real plugin wiring and Sidebar.
 Rules a change must keep:
 
-- Only a validated login reports: the login transition `isNewLogin` (or the
-  plugin starting while `LOGGED_IN`) arms it, and a later tick in `LOGGED_IN`
-  sends it. An account hash alone, a world hop or a Connect never arms it. It
-  waits up to `CHARACTER_NAME_WAIT_TICKS` for the local player's name, then
-  sends `display_name: null`.
-- Only `RuneScapeProfileType.STANDARD` on a world that is neither tournament
-  nor no-save reports, and never with hash -1. A members world sends
-  `member`; any other world sends `unknown`, because membership days are not
-  settled at login.
+- A login transition or plugin startup while `LOGGED_IN` establishes the game
+  session. Detection waits for a validated game tick, then waits up to
+  `CHARACTER_NAME_WAIT_TICKS` for the local player's name before sending
+  `display_name: null`. A hop or return from connection loss retires advice
+  and rearms detection for the same Stats session. A login screen ends that
+  session; a new login starts a new Stats range.
+- Eligibility and account hash are checked throughout the observed game
+  session, including one that started before the plugin. Only
+  `RuneScapeProfileType.STANDARD` outside seasonal, Deadman, beta, tournament
+  and no-save worlds reports, and never with hash -1. A switch to an
+  unsupported mode retires advice and recording; returning to an ordinary
+  world rechecks the Character. A changed hash does the same without needing
+  a game-state transition.
+- Membership comes from the settled membership-days signal, separate from the
+  world's slot restriction. A positive signal reports `member`; zero must
+  persist for `MEMBERSHIP_ZERO_WAIT_TICKS` before reporting `f2p`, since login
+  and hops can briefly show zero for members. Until it settles, detection and
+  advice wait.
 - The hash goes out as the canonical decimal string and nowhere else:
   `CharacterDetectionRequest.toString` omits it, and no file, credential,
   Linked device or Plugin session holds a current Character.
-- An observation is answered once per origin, Account and Linked device. A
-  renewal sends nothing more; a new binding clears the card's Character and
+- Each observation is answered once for its current game context and binding.
+  A renewal sends nothing more; a new binding clears the card's Character and
   sends again; the login screen forgets it. 401 and 403 go to the session and
   the next connected view sends again; 429, 503, 5xx and network failures
   retry after `Retry-After` or 15 seconds, at most `MAX_ATTEMPTS` sends; any
@@ -539,10 +548,9 @@ partition. Rules a change must keep:
   every queued sequence before its event can leave, so a death between an
   append and its checkpoint never loses a sequence.
 
-**Login reconciliation.** When detection names the Character of a genuine
-game login, and on the first Connect made while already in the game (never a
-world hop, a delivery or a repeated authentication result), the Offer Tracker
-starts a delivery pass without waiting on it, then
+**Login reconciliation.** When detection names the Character after a game
+login, hop, return from connection loss or first Connect while in the game,
+the Offer Tracker starts a delivery pass without waiting on it, then
 reads `GET /api/characters/{character_id}/slots` through `offers/SessionSlotReader`, and
 `offers/SlotReconciliation` reconciles the eight slots against it.
 Two classes cover it, each with the harness that fits: `LoginReconciliationTest`
@@ -558,17 +566,18 @@ must keep:
   are placeholders, not empty slots. Nothing is recorded until all eight are
   initialized and the read has answered; an unreconciled slot records nothing.
   A mid-game Connect initializes each slot from its latest live callback since
-  the login or hop (`OfferTracker.connectedInGame`), never from the client's
-  array and never from a callback delivered while the game is not `LOGGED_IN`.
-- This narrows the older rule "never on an HTTP authentication result": the
-  first Connect while in the game may start recording, because no login
-  transition follows it. A later authentication result for the same identity
-  (`OfferTracker.connected` returns false), a delivery retry, a world hop and a
-  Connect while a login is already recording (`isRecording`) restart nothing:
-  no second slot read, no new session.
-- A hop (`HOPPING`) clears the saved callbacks, so a Connect after a hop
-  replays only callbacks from the new world. A Plugin enabled mid-session has
-  no callback history at all. In both cases a slot with no valid live callback
+  the last context boundary (`OfferTracker.connectedInGame`), never from the
+  client's array or a callback delivered while the game is not `LOGGED_IN`.
+- The first Connect while in the game may start recording, because no login
+  transition follows it. A hop and return from connection loss retire the
+  recording; detection then starts a fresh slot read without starting a new
+  Stats session. A later authentication result for the same identity
+  (`OfferTracker.connected` returns false), a delivery retry and a Connect
+  while recording (`isRecording`) start no additional read.
+- A hop (`HOPPING`), login screen, Character retirement and unsupported-mode
+  exit clear saved callbacks, so reconciliation replays only callbacks from
+  the current eligible context. A Plugin enabled mid-session has
+  no callback history at all. A slot with no valid live callback
   stays uninitialized until its own callback arrives, and nothing is recorded
   until all eight are initialized and the read has answered. A Connect does not
   make all eight slots available at once.
@@ -588,14 +597,15 @@ must keep:
   (so every Recommendation poll and Quote, including the in-game highlighters'
   through `QuoteCache`), `reportDecision`, `fetchFlipStats` and the
   `LastBuyPriceCache` source all ask it, and a slot read only ever starts from a
-  recording login. It opens once `recordIfInGame` has started recording the
+  recording game context. It opens once `recordIfInGame` has started recording the
   detected Character for this login and connection (`characterUnchecked`,
   `characterVerified`), so nothing personal goes out before detection or for a
   partition that cannot be opened. A check for another Character than the one
   the Sidebar's personal state was asked for drops the shortlist, Quotes, last
   buys and Stats first (`resumePersonal`, which bumps the session generation
   and resets the Portfolio and Quotes so a reply asked before the change is
-  dropped), then asks again. A world hop changes none of this.
+  dropped), then asks again. A hop retires personal state until the Character
+  is detected and recording has reopened in the new world.
   `CharacterChangeTest` drives the real plugin wiring through these cases.
 - A candidate is compatible when slot, item, side, typed price and total
   quantity match and the game's fill, spend and state do not regress it.

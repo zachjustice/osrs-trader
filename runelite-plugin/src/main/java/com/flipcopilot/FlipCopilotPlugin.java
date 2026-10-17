@@ -391,10 +391,9 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
 	private volatile long sessionStartMs;
 
-	// Previous GameState distinguishes a hop from a new login so the Stats
-	// session range survives the hop. Client thread only.
+	// Previous GameState distinguishes a new login from a resumed game context
+	// so the Stats session range survives a hop or connection loss. Client thread only.
 	private GameState lastGameState;
-	private boolean resumeAfterHop;
 	private boolean loginEstablished;
 
 	// The most recent POST /api/recommendations response's raw items, used
@@ -714,13 +713,7 @@ public class FlipCopilotPlugin extends Plugin
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
 		// Enabled mid-game: no login transition follows, so this is the login.
-		clientThread.invokeLater(() -> {
-			if (client.getGameState() == GameState.LOGGED_IN)
-			{
-				characterDetectionPending = true;
-				characterDetectionTicks = 0;
-			}
-		});
+		clientThread.invokeLater(this::armCurrentGameSession);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -754,6 +747,17 @@ public class FlipCopilotPlugin extends Plugin
 			renderStats();
 			SwingUtilities.invokeLater(this::renderStaleness);
 		}, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
+	}
+
+	private void armCurrentGameSession()
+	{
+		if (client.getGameState() == GameState.LOGGED_IN)
+		{
+			lastGameState = GameState.LOGGED_IN;
+			loginEstablished = true;
+			characterDetectionPending = true;
+			characterDetectionTicks = 0;
+		}
 	}
 
 	/**
@@ -1501,7 +1505,6 @@ public class FlipCopilotPlugin extends Plugin
 		lastGameState = judgedState(previous, current);
 		if (previous == GameState.LOGGED_IN && lastGameState != GameState.LOGGED_IN)
 		{
-			resumeAfterHop = current == GameState.HOPPING && loginEstablished;
 			// A hop can expose a temporary zero before the paid varp arrives.
 			// A region load's LOADING is not judged a transition, so it keeps
 			// live context: the membership varp only resets on login and hop.
@@ -1518,11 +1521,9 @@ public class FlipCopilotPlugin extends Plugin
 		if (current == GameState.LOGIN_SCREEN)
 		{
 			loginEstablished = false;
-			resumeAfterHop = false;
 		}
-		if (current == GameState.LOGGED_IN && previous == GameState.HOPPING && resumeAfterHop)
+		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN && loginEstablished)
 		{
-			resumeAfterHop = false;
 			characterDetectionPending = true;
 			characterDetectionTicks = 0;
 			clientThread.invokeLater(this::readCurrentInventory);
@@ -2419,6 +2420,7 @@ public class FlipCopilotPlugin extends Plugin
 			if (unsupportedMode)
 			{
 				unsupportedMode = false;
+				offerTracker.clearLiveSlots();
 				characterDetectionPending = true;
 				characterDetectionTicks = 0;
 			}
