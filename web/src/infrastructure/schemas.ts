@@ -25,7 +25,6 @@ export const messageSchema = z.object({ message: z.string().min(1) })
 export const profileSchema = z.object({ user: userSchema })
 export const preferencesSchema = z.object({
   default_horizon_minutes: z.number().int(),
-  members: z.boolean(),
   blacklist_ids: z.array(z.number().int()),
   min_profit_per_slot: z.number().int(),
   min_net_margin: z.number(),

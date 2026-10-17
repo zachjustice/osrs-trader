@@ -30,7 +30,7 @@ import (
 const maxPreferencesBodyBytes = 256 << 10
 
 const preferencesBodyMalformedDetail = "Body must be exactly one JSON object holding every preferences field " +
-	"(default_horizon_minutes, members, blacklist_ids, min_profit_per_slot, min_net_margin, " +
+	"(default_horizon_minutes, blacklist_ids, min_profit_per_slot, min_net_margin, " +
 	"display {theme, timezone}, notifications {fills, sound}) and the version last read, with no unknown fields."
 
 // parseExactInt reads one JSON number that is a plain integer literal that
@@ -87,9 +87,9 @@ func decodeRequiredObject(data []byte, fields map[string]*json.RawMessage) error
 // decodePreferencesRequest turns a body into the proposed Preferences and the
 // version it was based on, or reports false for any shape violation.
 func decodePreferencesRequest(body []byte) (p preferences.Preferences, version int64, ok bool) {
-	var rawDefault, rawMembers, rawBlacklist, rawProfit, rawMargin, rawDisplay, rawNotifications, rawVersion json.RawMessage
+	var rawDefault, rawBlacklist, rawProfit, rawMargin, rawDisplay, rawNotifications, rawVersion json.RawMessage
 	top := map[string]*json.RawMessage{
-		"default_horizon_minutes": &rawDefault, "members": &rawMembers, "blacklist_ids": &rawBlacklist,
+		"default_horizon_minutes": &rawDefault, "blacklist_ids": &rawBlacklist,
 		"min_profit_per_slot": &rawProfit, "min_net_margin": &rawMargin,
 		"display": &rawDisplay, "notifications": &rawNotifications, "version": &rawVersion,
 	}
@@ -102,12 +102,11 @@ func decodePreferencesRequest(body []byte) (p preferences.Preferences, version i
 		return p, 0, false
 	}
 	p.DefaultHorizonMinutes = int(horizon)
-	var okM, okP, okG, okV bool
-	p.Members, okM = parseExactBool(rawMembers)
+	var okP, okG, okV bool
 	p.MinProfitPerSlot, okP = parseExactInt(rawProfit)
 	p.MinNetMargin, okG = parseFiniteNumber(rawMargin)
 	version, okV = parseExactInt(rawVersion)
-	if !(okM && okP && okG && okV) {
+	if !(okP && okG && okV) {
 		return p, 0, false
 	}
 
@@ -152,7 +151,7 @@ func decodePreferencesRequest(body []byte) (p preferences.Preferences, version i
 }
 
 // @Summary      Replace the caller's Personal preferences
-// @Description  Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), members (boolean), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges: every field is replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.
+// @Description  Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges writable fields: they are replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.
 // @Tags         preferences
 // @Accept       json
 // @Produce      json

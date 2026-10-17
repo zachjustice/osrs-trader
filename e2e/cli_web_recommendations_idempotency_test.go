@@ -104,7 +104,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 			t.Errorf("changed %s = %d %s, want 409", name, status, raw)
 		}
 	}
-	put := `{"default_horizon_minutes":480,"members":true,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
+	put := `{"default_horizon_minutes":480,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
 		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":3}`
 	if resp, raw := putPreferences(t, a, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT preferences = %d: %s", resp.StatusCode, raw)
@@ -114,7 +114,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 		t.Errorf("changed preferences version = %d %s, want 409", status, raw)
 	}
 	b := loggedInClient(t, proc, recEmailB)
-	other := recommendationsCall{client: b, baseURL: proc.BaseURL, body: body, key: key}
+	other := recommendationsCall{client: b, baseURL: proc.BaseURL, body: strings.Replace(body, `"slots":4`, `"slots":3`, 1), key: key}
 	status, raw, _ := other.send(t)
 	if status != http.StatusOK || decodeRecommendation(t, status, raw).UserID != recUserB || raw == first {
 		t.Errorf("B's independent use = %d %s", status, raw)

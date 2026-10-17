@@ -57,6 +57,7 @@ type quoteRequest struct {
 	gold         int64
 	slots        int
 	activeOffers []activeOffer
+	game         gameContext
 }
 
 // quoteResponse is the exact 200 body. Every field is always present;
@@ -88,7 +89,7 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member on a members world, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -99,6 +100,8 @@ type quoteResponse struct {
 // @Param        gold     query  int  true  "Spendable gold, 0 through 9007199254740991"
 // @Param        slots    query  int  true  "Free Slots, 0 through 8"
 // @Param        active_offers query string true "URL-encoded complete active Offer JSON array; [] for none"
+// @Param        membership query string true "Current game membership signal: member or f2p" Enums(member, f2p)
+// @Param        f2p_world query bool true "Whether this world restricts trading to F2P"
 // @Success      200  {object}  quoteResponse
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
@@ -181,13 +184,6 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	profile, err := evaluate.PersonalProfile(stored.Preferences)
-	if err != nil {
-		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
-
 	offers := pf.Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
@@ -195,22 +191,21 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	lastBuy, err := offers.LastBuyPrice(ev.Item.ID)
-	if err != nil {
-		s.logger.Printf("flip web: read last buy price for quote: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
-	lastSell, err := offers.LastSellPrice(ev.Item.ID)
-	if err != nil {
-		s.logger.Printf("flip web: read last sell price for quote: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
-
-	portfolio, err := readPersonalContext(offers, all, req.activeOffers, nowMS())
+	portfolio, err := readPersonalContext(stored, offers, all, req.activeOffers, req.game, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: read personal context for quote: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not quote the item")
+		return
+	}
+	profile, err := portfolio.profile()
+	if err != nil {
+		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
+		writeError(w, http.StatusInternalServerError, "could not quote the item")
+		return
+	}
+	lastBuy, lastSell, err := portfolio.lastPrices(ev.Item.ID)
+	if err != nil {
+		s.logger.Printf("flip web: read Portfolio last prices for quote: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
@@ -324,7 +319,7 @@ func (s *Server) decodeQuoteRequest(r *http.Request) (quoteRequest, string, bool
 		return req, quoteQueryDetail, false
 	}
 	for name, values := range query {
-		if len(values) != 1 || !slices.Contains([]string{"horizon", "gold", "slots", "active_offers"}, name) {
+		if len(values) != 1 || !slices.Contains([]string{"horizon", "gold", "slots", "active_offers", "membership", "f2p_world"}, name) {
 			return req, quoteQueryDetail, false
 		}
 	}
@@ -344,7 +339,12 @@ func (s *Server) decodeQuoteRequest(r *http.Request) (quoteRequest, string, bool
 	if !ok {
 		return req, activeOffersDetail, false
 	}
-	if !slotsFit(int(slots), req.activeOffers) {
+	membership := []byte(`"` + query.Get("membership") + `"`)
+	req.game, ok = parseGameContext(membership, []byte(query.Get("f2p_world")))
+	if !ok {
+		return req, "membership and f2p_world are required current game inputs.", false
+	}
+	if !slotsFit(int(slots), req.activeOffers, req.game.usableSlots()) {
 		return req, slotsFitDetail, false
 	}
 	req.tier, req.gold, req.slots = int(horizon), gold, int(slots)

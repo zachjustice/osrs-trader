@@ -23,8 +23,8 @@ const (
 	prefsEmailA     = "prefs-a@example.com"
 	prefsEmailB     = "prefs-b@example.com"
 	prefsEmailP     = "prefs-pending@example.com"
-	prefsBodyA      = `{"default_horizon_minutes":240,"members":true,"blacklist_ids":[4151,2,13190],"min_profit_per_slot":2147483647,"min_net_margin":0.125,"display":{"theme":"dark","timezone":"America/New_York"},"notifications":{"fills":false,"sound":true},"version":4,"updated_at_ms":1700000000999,"available_horizons":[30,90,240]}`
-	prefsBodyB      = `{"default_horizon_minutes":30,"members":false,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,"display":{"theme":"light","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":1,"updated_at_ms":1700000000001,"available_horizons":[30,90,240]}`
+	prefsBodyA      = `{"default_horizon_minutes":240,"blacklist_ids":[4151,2,13190],"min_profit_per_slot":2147483647,"min_net_margin":0.125,"display":{"theme":"dark","timezone":"America/New_York"},"notifications":{"fills":false,"sound":true},"version":4,"updated_at_ms":1700000000999,"available_horizons":[30,90,240]}`
+	prefsBodyB      = `{"default_horizon_minutes":30,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,"display":{"theme":"light","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":1,"updated_at_ms":1700000000001,"available_horizons":[30,90,240]}`
 	prefsDefaultMin = 90
 )
 
@@ -108,7 +108,7 @@ func assertPreferencesJSONTypes(t *testing.T, raw string) {
 		t.Fatalf("decode preferences: %v: %s", err, raw)
 	}
 	wantKeys := []string{"available_horizons", "blacklist_ids", "default_horizon_minutes", "display",
-		"members", "min_net_margin", "min_profit_per_slot", "notifications", "updated_at_ms", "version"}
+		"min_net_margin", "min_profit_per_slot", "notifications", "updated_at_ms", "version"}
 	if keys := e2eSortedKeys(got); strings.Join(keys, ",") != strings.Join(wantKeys, ",") {
 		t.Fatalf("keys = %v, want exactly %v", keys, wantKeys)
 	}
@@ -116,9 +116,6 @@ func assertPreferencesJSONTypes(t *testing.T, raw string) {
 		if _, ok := got[k].(float64); !ok {
 			t.Errorf("%s = %#v, want a JSON number", k, got[k])
 		}
-	}
-	if _, ok := got["members"].(bool); !ok {
-		t.Errorf("members = %#v, want a JSON Boolean", got["members"])
 	}
 	for _, k := range []string{"blacklist_ids", "available_horizons"} {
 		arr, ok := got[k].([]any)

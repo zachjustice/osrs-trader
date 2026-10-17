@@ -42,13 +42,13 @@ const (
 )
 
 // settingsSaved is what the first session saves over the seeded version 3.
-const settingsSaved = `{"default_horizon_minutes":480,"members":false,"blacklist_ids":[4151,561],` +
+const settingsSaved = `{"default_horizon_minutes":480,"blacklist_ids":[4151,561],` +
 	`"min_profit_per_slot":25000,"min_net_margin":0.05,` +
 	`"display":{"theme":"dark","timezone":"America/New_York"},` +
 	`"notifications":{"fills":true,"sound":false},"version":3}`
 
 // settingsStale is the second session's attempt, also based on version 3.
-const settingsStale = `{"default_horizon_minutes":240,"members":true,"blacklist_ids":[4151,2],` +
+const settingsStale = `{"default_horizon_minutes":240,"blacklist_ids":[4151,2],` +
 	`"min_profit_per_slot":1500,"min_net_margin":0.02,` +
 	`"display":{"theme":"light","timezone":"Europe/London"},` +
 	`"notifications":{"fills":true,"sound":false},"version":%s}`

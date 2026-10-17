@@ -234,7 +234,8 @@ func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 	} else {
 		path = scopedPortfolioPath(t, c.client, http.MethodPost, path)
 	}
-	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, strings.NewReader(c.body))
+	body := e2eAdviceBody(path, c.body)
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +263,19 @@ func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 	}
 	raw := readAndClose(t, resp)
 	return resp.StatusCode, raw, resp.Header
+}
+
+func e2eAdviceBody(path, body string) string {
+	if !strings.Contains(body, `"active_offers"`) || strings.Contains(body, `"membership"`) || !strings.HasSuffix(strings.TrimSpace(body), "}") {
+		return body
+	}
+	membership := "member"
+	if strings.Contains(path, harness.CharacterOf(recUserB)) {
+		membership = "f2p"
+		body = strings.Replace(body, `"slots":8`, `"slots":3`, 1)
+	}
+	i := strings.LastIndex(body, "}")
+	return body[:i] + `,"membership":"` + membership + `","f2p_world":false` + body[i:]
 }
 
 // sendHonoringRetryAfter sends c, and while the Account's allowance is
@@ -507,14 +521,14 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 		`{"items":[`+strings.Join([]string{frozenWater, frozenEarth, frozenArrow, frozenScales}, ",")+`]}`)
 
 	// A preference change reaches A's next answer, and B's not at all.
-	put := `{"default_horizon_minutes":240,"members":false,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
+	put := `{"default_horizon_minutes":240,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
 		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":3}`
 	if resp, raw := putPreferences(t, a, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/preferences = %d: %s", resp.StatusCode, raw)
 	}
 	changed := mustRecommend(t, a, proc.BaseURL, bodyA)
-	if changed.PreferencesVersion != 4 || changed.HorizonMinutes != 240 || !slices.Equal(changed.ids(), []int64{recWater, recEarth}) {
-		t.Errorf("A after its PUT = version %d horizon %d items %v, want version 4, 240 minutes and no members items",
+	if changed.PreferencesVersion != 4 || changed.HorizonMinutes != 240 || !slices.Equal(changed.ids(), []int64{recWater, recArrow, recScales, recEarth}) {
+		t.Errorf("A after its PUT = version %d horizon %d items %v, want version 4, 240 minutes with its live membership intact",
 			changed.PreferencesVersion, changed.HorizonMinutes, changed.ids())
 	}
 	if again := mustRecommend(t, b, proc.BaseURL, bodyB); !reflect.DeepEqual(again.withoutIdentity(), gotB.withoutIdentity()) {
@@ -657,7 +671,8 @@ func TestWebRecommendationsContract(t *testing.T) {
 	refused("owner in the query", status, raw, http.StatusUnprocessableEntity, "")
 
 	// A header naming another Account selects nothing.
-	req, _ = http.NewRequest(http.MethodPost, proc.BaseURL+ownCharacterPath(t, a, "/recommendations"), strings.NewReader(body))
+	path := ownCharacterPath(t, a, "/recommendations")
+	req, _ = http.NewRequest(http.MethodPost, proc.BaseURL+path, strings.NewReader(e2eAdviceBody(path, body)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", newIdempotencyKey(t))
 	req.Header.Set("Referer", proc.BaseURL+"/")

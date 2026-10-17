@@ -53,7 +53,7 @@ type Notifications struct {
 // metadata.
 type Preferences struct {
 	DefaultHorizonMinutes int           `json:"default_horizon_minutes"`
-	Members               bool          `json:"members"`
+	Members               bool          `json:"-"`
 	BlacklistIDs          []int64       `json:"blacklist_ids"`
 	MinProfitPerSlot      int64         `json:"min_profit_per_slot"`
 	MinNetMargin          float64       `json:"min_net_margin"`

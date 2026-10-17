@@ -103,6 +103,8 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	bodyA := fmt.Sprintf(`{"active_offers":[],"gold":1000000000,"slots":7,"holding":[%d]}`, recScales)
 	bodyA = strings.Replace(bodyA, `"active_offers":[]`, fmt.Sprintf(`"active_offers":[{"slot":3,"item_id":%d,"is_buy":true}]`, recArrow), 1)
 	bodyB := strings.Replace(bodyA, fmt.Sprint(recArrow), fmt.Sprint(recEarth), 1)
+	bodyB = strings.Replace(bodyB, `"slot":3`, `"slot":1`, 1)
+	bodyB = strings.Replace(bodyB, `"slots":7`, `"slots":2`, 1)
 	check := func(name string, got e2eRecommendation, owner string, slots, qty, limit, lastBuy, lastSell int64, want e2eRecommendationItem) {
 		t.Helper()
 		if got.UserID != owner || got.RemainingSlots != int(slots) || got.OpenOffers != 1 || !slices.Equal(got.ids(), []int64{recWater}) {
@@ -120,7 +122,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 		}
 	}
 	check("A", mustRecommend(t, a, proc.BaseURL, bodyA), recUserA, 7, 5, 5, 71, 91, wantFive.Items[0])
-	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 7, 10, 10, 171, 191, wantTen.Items[0])
+	check("B", mustRecommend(t, b, proc.BaseURL, bodyB), recUserB, 2, 10, 10, 171, 191, wantTen.Items[0])
 	withDuplicate := mustRecommend(t, a, proc.BaseURL, fmt.Sprintf(
 		`{"active_offers":[{"slot":3,"item_id":892,"is_buy":true}],"gold":1000000000,"slots":7,"holding":[%d,%d]}`, recEarth, recScales))
 	if !slices.Equal(withDuplicate.ids(), []int64{recWater}) {

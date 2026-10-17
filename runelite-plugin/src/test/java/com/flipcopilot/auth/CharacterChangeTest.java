@@ -128,6 +128,8 @@ public class CharacterChangeTest
 					case "getAccountHash": return accountHash.get();
 					case "getUsername": return "";
 					case "getGrandExchangeOffers": return slots;
+					case "getWorldType": return java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS);
+					case "getVarpValue": return 14;
 					default: return defaultFor(method.getReturnType());
 				}
 			});

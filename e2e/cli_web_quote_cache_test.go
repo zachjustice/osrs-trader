@@ -84,7 +84,7 @@ func quoteAllAtOnce(t *testing.T, client *http.Client, baseURL string, items []i
 		go func() {
 			defer wg.Done()
 			<-start
-			req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s%s%d?%s", baseURL, path, item, query), nil)
+			req, err := http.NewRequest(http.MethodGet, e2eAdviceQuery(fmt.Sprintf("%s%s%d?%s", baseURL, path, item, query)), nil)
 			if err != nil {
 				replies[i] = quoteReply{raw: err.Error()}
 				return
@@ -187,7 +187,7 @@ func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	}
 	assertB := func(label string, raw string, q e2eQuote) {
 		t.Helper()
-		if q.UserID != recUserB || q.OpenOffers != 0 || q.RemainingSlots != 8 || q.LastSellPrice != nil ||
+		if q.UserID != recUserB || q.OpenOffers != 0 || q.RemainingSlots != 3 || q.LastSellPrice != nil ||
 			q.LastBuyPrice != nil || q.Qty == nil {
 			t.Errorf("%s: B = %+v, want an empty Portfolio's answer", label, q)
 		}

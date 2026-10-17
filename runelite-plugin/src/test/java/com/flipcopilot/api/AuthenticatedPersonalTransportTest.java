@@ -254,7 +254,7 @@ public class AuthenticatedPersonalTransportTest
 
 		recommend(new RecommendationPoll(new RecommendationRequest(5, 0, Collections.emptySet(), Collections.emptyList(), null)));
 
-		assertSameJson("{\"gold\":5,\"slots\":0,\"active_offers\":[]}", seen.get(0).body);
+		assertSameJson("{\"gold\":5,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[]}", seen.get(0).body);
 	}
 
 	@Test
@@ -265,7 +265,7 @@ public class AuthenticatedPersonalTransportTest
 
 		recommend(new RecommendationPoll(new RecommendationRequest(5, 8, unordered, List.of(new ActiveOffer(7, 7, false), new ActiveOffer(3, 3, true)), 60)));
 
-		assertSameJson("{\"gold\":5,\"slots\":8,\"skip\":[10,20,30],\"active_offers\":[{\"slot\":3,\"item_id\":3,\"is_buy\":true},{\"slot\":7,\"item_id\":7,\"is_buy\":false}],\"horizon_minutes\":60}",
+		assertSameJson("{\"gold\":5,\"slots\":8,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[10,20,30],\"active_offers\":[{\"slot\":3,\"item_id\":3,\"is_buy\":true},{\"slot\":7,\"item_id\":7,\"is_buy\":false}],\"horizon_minutes\":60}",
 			seen.get(0).body);
 	}
 
@@ -469,7 +469,7 @@ public class AuthenticatedPersonalTransportTest
 
 		Seen request = seen.get(0);
 		assertEquals("GET", request.method);
-		assertEquals(SCOPE + "/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", request.uri);
+		assertEquals(SCOPE + "/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false", request.uri);
 		assertEquals("Bearer secret-token", request.authorization);
 		assertNull(request.idempotencyKey);
 		assertEquals("", request.body);

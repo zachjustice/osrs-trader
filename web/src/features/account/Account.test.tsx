@@ -151,7 +151,6 @@ it('changes identity inline and saves only the display timezone from the full pr
   expect(saved).toMatchObject({
     body: JSON.stringify({
       default_horizon_minutes: 240,
-      members: true,
       blacklist_ids: [4151],
       min_profit_per_slot: 1000,
       min_net_margin: 0.01,
@@ -412,7 +411,6 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
     status: 200,
     body: {
       default_horizon_minutes: 240,
-      members: true,
       blacklist_ids: [],
       min_profit_per_slot: 1_000,
       min_net_margin: 0.01,
@@ -642,7 +640,6 @@ it('recovers from timezone read failures and saves the refreshed preferences', a
   expect(saved).toMatchObject({
     body: JSON.stringify({
       default_horizon_minutes: 480,
-      members: false,
       blacklist_ids: [4151, 561],
       min_profit_per_slot: 25000,
       min_net_margin: 0.05,

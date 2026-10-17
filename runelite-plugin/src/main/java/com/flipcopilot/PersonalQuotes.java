@@ -262,6 +262,7 @@ public final class PersonalQuotes
 		inFlight.put(key, flight);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
+			live.membership(), live.f2pWorld(),
 			new FlipApiClient.PersonalQuoteCallback()
 			{
 				@Override

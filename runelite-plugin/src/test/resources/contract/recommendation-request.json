@@ -1,6 +1,8 @@
 {
   "gold": 1000000,
   "slots": 3,
+  "membership": "member",
+  "f2p_world": false,
   "skip": [
     561
   ],

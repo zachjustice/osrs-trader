@@ -402,7 +402,6 @@ type PreferencesNotificationsDoc struct {
 // available_horizons copy of the configured tiers.
 type PreferencesDoc struct {
 	DefaultHorizonMinutes int                         `json:"default_horizon_minutes" binding:"required"`
-	Members               bool                        `json:"members" binding:"required"`
 	BlacklistIDs          []int64                     `json:"blacklist_ids" binding:"required"`
 	MinProfitPerSlot      int64                       `json:"min_profit_per_slot" binding:"required"`
 	MinNetMargin          float64                     `json:"min_net_margin" binding:"required"`
@@ -418,7 +417,6 @@ type PreferencesDoc struct {
 // required; none may be omitted, null, or of another JSON type.
 type PreferencesPutDoc struct {
 	DefaultHorizonMinutes int                         `json:"default_horizon_minutes" binding:"required"`
-	Members               bool                        `json:"members" binding:"required"`
 	BlacklistIDs          []int64                     `json:"blacklist_ids" binding:"required" maxItems:"1000"`
 	MinProfitPerSlot      int64                       `json:"min_profit_per_slot" binding:"required" minimum:"0" maximum:"2147483647"`
 	MinNetMargin          float64                     `json:"min_net_margin" binding:"required" minimum:"0" maximum:"1"`
@@ -435,6 +433,8 @@ type RecommendationRequestDoc struct {
 	ActiveOffers   []activeOffer `json:"active_offers" binding:"required,max=8"`
 	Gold           int64         `json:"gold" binding:"required" minimum:"0" maximum:"9007199254740991"`
 	Slots          int           `json:"slots" binding:"required" minimum:"0" maximum:"8"`
+	Membership     string        `json:"membership" binding:"required" enums:"member,f2p"`
+	F2PWorld       bool          `json:"f2p_world" binding:"required"`
 	Skip           []int64       `json:"skip,omitempty" binding:"max=1000"`
 	Holding        []int64       `json:"holding,omitempty" binding:"max=1000"`
 	HorizonMinutes int           `json:"horizon_minutes,omitempty"`

@@ -21,6 +21,15 @@ type explainJSON struct {
 	Context struct {
 		UserID      string `json:"user_id"`
 		CharacterID string `json:"character_id"`
+		Membership  string `json:"membership"`
+		F2PWorld    bool   `json:"f2p_world"`
+		UsableSlots int    `json:"usable_slots"`
+		Saved       *struct {
+			RecommendationID int64  `json:"recommendation_id"`
+			Membership       string `json:"membership"`
+			F2PWorld         bool   `json:"f2p_world"`
+			UsableSlots      int    `json:"usable_slots"`
+		} `json:"saved_character_context"`
 	} `json:"context"`
 	Item struct {
 		ID      int    `json:"id"`
@@ -42,11 +51,11 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	missingUser := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--json")
+	missingUser := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--json", "--gold", "100000", "--slots", "3", "--no-members")
 	if missingUser.ExitCode == 0 || !strings.Contains(missingUser.Stderr, "--user") {
 		t.Fatalf("missing Account = %+v", missingUser)
 	}
-	zero := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID)
+	zero := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3", "--no-members")
 	if zero.ExitCode == 0 || !strings.Contains(zero.Stderr, "Connect one through RuneLite") {
 		t.Fatalf("zero Characters = %+v", zero)
 	}
@@ -59,6 +68,18 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	}
 	if out.Context.UserID != harness.DefaultOwnerID || out.Context.CharacterID != main {
 		t.Fatalf("selected context = %+v", out.Context)
+	}
+	if out.Context.Membership != "f2p" || out.Context.UsableSlots != 3 || out.Context.F2PWorld {
+		t.Fatalf("live Character context = %+v", out.Context)
+	}
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: 42, CreatedAtMs: 1_700_000_000_000,
+		ConfigJSON: map[string]any{"personal_context": map[string]any{"membership": "member", "f2p_world": true, "usable_slots": 3}}}})
+	saved := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(args, "--recommendation-id", "42")...)
+	if err := json.Unmarshal([]byte(saved.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Context.Saved == nil || out.Context.Saved.Membership != "member" || !out.Context.Saved.F2PWorld || out.Context.Saved.UsableSlots != 3 {
+		t.Fatalf("saved Recommendation context = %+v", out.Context.Saved)
 	}
 	db = harness.OpenJournalDB(t, w.JournalPath())
 	const alt = "11111111-1111-4111-8111-111111111111"
@@ -84,6 +105,21 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 	prose := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--character", alt)
 	if !strings.Contains(prose.Stdout, "Account: "+harness.DefaultOwnerID+"  Character: "+alt) {
 		t.Fatalf("prose context missing: %s", prose.Stdout)
+	}
+}
+
+func TestExplainRequiresExplicitLiveInputs(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	for _, args := range [][]string{
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--slots", "3", "--no-members"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--no-members"},
+		{"explain", "554", "--user", harness.DefaultOwnerID, "--gold", "100000", "--slots", "3"},
+	} {
+		result := w.RunRaw(t, "", marketFixtureNow, args...)
+		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "live trading inputs require") {
+			t.Fatalf("%v = %+v, want missing live inputs refusal", args, result)
+		}
 	}
 }
 

@@ -24,7 +24,6 @@ const prefsSeedDisplay = `{"theme":"dark","timezone":"Europe/London"}`
 func putPrefsBody(version int, override map[string]*string) string {
 	members := []struct{ key, val string }{
 		{"default_horizon_minutes", "120"},
-		{"members", "true"},
 		{"blacklist_ids", "[4151,2]"},
 		{"min_profit_per_slot", "50000"},
 		{"min_net_margin", "0.02"},
@@ -99,7 +98,7 @@ func TestPutPreferencesReplacesTheWholeRecordAndBumpsTheVersion(t *testing.T) {
 	if got["version"] != float64(4) || updated == 1700000000123 {
 		t.Errorf("version/updated_at_ms = %v/%v, want 4 and a fresh server time", got["version"], got["updated_at_ms"])
 	}
-	want := `{"default_horizon_minutes":120,"members":true,"blacklist_ids":[4151,2],` +
+	want := `{"default_horizon_minutes":120,"blacklist_ids":[4151,2],` +
 		`"min_profit_per_slot":50000,"min_net_margin":0.02,` +
 		`"display":{"theme":"light","timezone":"America/New_York"},` +
 		`"notifications":{"fills":false,"sound":true},` +
@@ -115,6 +114,17 @@ func TestPutPreferencesReplacesTheWholeRecordAndBumpsTheVersion(t *testing.T) {
 	}
 	if v := getPrefs(t, a)["version"]; v != float64(5) {
 		t.Errorf("version after an identical PUT = %v, want 5", v)
+	}
+}
+
+func TestMembershipIsNotAWritablePersonalPreference(t *testing.T) {
+	_, a, _ := twoPrefsAccounts(t)
+	body := strings.TrimSuffix(putPrefsBody(3, nil), "}") + `,"members":true}`
+	if rr := putPrefs(a, "/api/preferences", body); rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PUT members = %d: %s", rr.Code, rr.Body.String())
+	}
+	if _, found := getPrefs(t, a)["members"]; found {
+		t.Fatal("GET preferences still exposes Account membership")
 	}
 }
 
@@ -242,8 +252,6 @@ func TestPutPreferencesValidationTable(t *testing.T) {
 		{"theme dark", o("display", `{"theme":"dark","timezone":"UTC"}`)},
 		{"zone UTC", o("display", `{"theme":"dark","timezone":"UTC"}`)},
 		{"named zone", o("display", `{"theme":"dark","timezone":"Asia/Tokyo"}`)},
-		{"members false", o("members", "false")},
-		{"whitespace and key order are free", o("members", " false ")},
 	}
 	bad := []struct {
 		name string
@@ -293,11 +301,7 @@ func TestPutPreferencesValidationTable(t *testing.T) {
 		{"notifications number bool", o("notifications", `{"fills":1,"sound":false}`)},
 		{"notifications null bool", o("notifications", `{"fills":null,"sound":false}`)},
 		{"notifications null", o("notifications", "null")},
-		{"members string", o("members", `"true"`)},
-		{"members number", o("members", "1")},
-		{"members null", o("members", "null")},
 		{"omitted horizon", omit("default_horizon_minutes")},
-		{"omitted members", omit("members")},
 		{"omitted blacklist", omit("blacklist_ids")},
 		{"omitted profit", omit("min_profit_per_slot")},
 		{"omitted margin", omit("min_net_margin")},
@@ -365,7 +369,7 @@ func TestPutPreferencesRejectsMalformedEnvelopes(t *testing.T) {
 	}{
 		{"trailing JSON", "/api/preferences", valid + `{}`, "application/json", 422},
 		{"trailing garbage", "/api/preferences", valid + ` x`, "application/json", 422},
-		{"duplicate member", "/api/preferences", strings.Replace(valid, `"members":true`, `"members":true,"members":false`, 1), "application/json", 422},
+		{"duplicate member", "/api/preferences", strings.Replace(valid, `"version":3`, `"version":3,"version":3`, 1), "application/json", 422},
 		{"array body", "/api/preferences", `[]`, "application/json", 422},
 		{"null body", "/api/preferences", `null`, "application/json", 422},
 		{"empty body", "/api/preferences", ``, "application/json", 422},

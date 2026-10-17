@@ -29,6 +29,9 @@ public final class RecommendationRequest
 
 	private final long gold;
 	private final int slots;
+	private final String membership;
+	@SerializedName("f2p_world")
+	private final boolean f2pWorld;
 	@Nullable
 	private final List<Integer> skip;
 	@SerializedName("active_offers")
@@ -47,6 +50,18 @@ public final class RecommendationRequest
 	public RecommendationRequest(long gold, int slots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers,
 		@Nullable Integer horizonMinutes)
 	{
+		this(gold, slots, skip, activeOffers, horizonMinutes, MEMBER, false);
+	}
+
+	private static final String MEMBER = "member";
+
+	public RecommendationRequest(long gold, int slots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers,
+		@Nullable Integer horizonMinutes, String membership, boolean f2pWorld)
+	{
+		if (!MEMBER.equals(membership) && !"f2p".equals(membership))
+		{
+			throw new IllegalArgumentException("current membership is required");
+		}
 		if (gold < 0 || gold > MAX_GOLD)
 		{
 			throw new IllegalArgumentException("gold must be from 0 to " + MAX_GOLD);
@@ -61,6 +76,8 @@ public final class RecommendationRequest
 		}
 		this.gold = gold;
 		this.slots = slots;
+		this.membership = membership;
+		this.f2pWorld = f2pWorld;
 		this.skip = idSet(skip);
 		this.activeOffers = ActiveOffer.snapshot(activeOffers);
 		this.horizonMinutes = horizonMinutes;

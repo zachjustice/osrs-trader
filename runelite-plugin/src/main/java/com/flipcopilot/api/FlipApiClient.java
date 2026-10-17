@@ -193,6 +193,12 @@ public class FlipApiClient
 	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, Collection<ActiveOffer> activeOffers,
 		PersonalQuoteCallback callback)
 	{
+		fetchQuote(credential, itemId, horizonMinutes, gold, slots, activeOffers, "member", false, callback);
+	}
+
+	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots, Collection<ActiveOffer> activeOffers,
+		String membership, boolean f2pWorld, PersonalQuoteCallback callback)
+	{
 		if (!quoteAskable(itemId, horizonMinutes, gold, slots))
 		{
 			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
@@ -200,7 +206,7 @@ public class FlipApiClient
 		String active = URLEncoder.encode(gson.toJson(ActiveOffer.snapshot(activeOffers)), StandardCharsets.UTF_8);
 		callPortfolio(credential, detected,
 			"/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots
-				+ "&active_offers=" + active, null,
+				+ "&active_offers=" + active + "&membership=" + membership + "&f2p_world=" + f2pWorld, null,
 			Collections.emptyMap(), body -> parsePersonalQuote(itemId, body), callback::onSuccess, callback::onFailure);
 	}
 

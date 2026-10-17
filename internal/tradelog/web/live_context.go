@@ -25,7 +25,34 @@ const activeOffersDetail = "active_offers is required: an array of at most 8 act
 // slotsFitDetail rejects a request whose free Slots and active Offers
 // together claim more Slots than the Grand Exchange has. The Plugin reads
 // both from one game-state read, so only a contradictory client sends it.
-const slotsFitDetail = "slots plus the number of active_offers must not exceed 8."
+const slotsFitDetail = "slots plus the number of active_offers must not exceed the usable Slots."
+
+// gameContext is the client's current Character and world snapshot. A free
+// world limits advice for this request without changing observed membership.
+type gameContext struct {
+	Membership journal.CharacterMembership `json:"membership"`
+	F2PWorld   bool                        `json:"f2p_world"`
+}
+
+func (g gameContext) usableSlots() int {
+	if g.Membership == journal.MembershipMember && !g.F2PWorld {
+		return 8
+	}
+	return 3
+}
+
+func (g gameContext) effectiveMembers() bool {
+	return g.Membership == journal.MembershipMember && !g.F2PWorld
+}
+
+func parseGameContext(rawMembership, rawF2PWorld json.RawMessage) (gameContext, bool) {
+	m, ok := decodeStrictJSONString(rawMembership)
+	if !ok || (m != string(journal.MembershipMember) && m != string(journal.MembershipF2P)) {
+		return gameContext{}, false
+	}
+	world, ok := parseExactBool(rawF2PWorld)
+	return gameContext{Membership: journal.CharacterMembership(m), F2PWorld: world}, ok
+}
 
 func parseActiveOffers(raw json.RawMessage) ([]activeOffer, bool) {
 	var entries []json.RawMessage
@@ -57,30 +84,41 @@ func parseActiveOffers(raw json.RawMessage) ([]activeOffer, bool) {
 // slotsFit reports whether free Slots and active Offers describe one
 // possible Grand Exchange. Terminal Offers awaiting collection occupy Slots
 // without being active, so the sum may be below eight but never above it.
-func slotsFit(slots int, active []activeOffer) bool {
-	return slots+len(active) <= maxFreeSlots
+func slotsFit(slots int, active []activeOffer, usable int) bool {
+	if slots+len(active) > usable {
+		return false
+	}
+	for _, offer := range active {
+		if offer.Slot >= usable {
+			return false
+		}
+	}
+	return true
 }
 
 // personalContext is what Recommendations and Quotes share about the caller
 // beyond the market: unsold holdings by item, the trailing-four-hour buy
 // estimate, and the items and count of the client's active Offers.
 type personalContext struct {
-	recentBuys map[int64]int64
-	holding    map[int64]int64
-	openItems  map[int64]struct{}
-	openOffers int
+	recentBuys  map[int64]int64
+	holding     map[int64]int64
+	openItems   map[int64]struct{}
+	openOffers  int
+	game        gameContext
+	preferences preferences.Stored
+	offers      *journal.Offers
 }
 
 // readPersonalContext reads only the caller's reconciled, counted history.
 // Open Offers and spendable resources come exclusively from the complete live
 // request, so a stale journal Offer can neither exclude an item nor count as
 // open.
-func readPersonalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, nowMs int64) (personalContext, error) {
+func readPersonalContext(stored preferences.Stored, offers *journal.Offers, all []journal.Offer, active []activeOffer, game gameContext, nowMs int64) (personalContext, error) {
 	held, err := offers.HoldingQuantities()
 	if err != nil {
 		return personalContext{}, err
 	}
-	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active)}
+	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, preferences: stored, offers: offers}
 	for _, o := range active {
 		p.openItems[o.ItemID] = struct{}{}
 	}
@@ -91,6 +129,21 @@ func readPersonalContext(offers *journal.Offers, all []journal.Offer, active []a
 		}
 	}
 	return p, nil
+}
+
+func (p personalContext) profile() (evaluate.Profile, error) {
+	prefs := p.preferences.Preferences
+	prefs.Members = p.game.effectiveMembers()
+	return evaluate.PersonalProfile(prefs)
+}
+
+func (p personalContext) lastPrices(itemID int64) (buy, sell *int64, err error) {
+	buy, err = p.offers.LastBuyPrice(itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	sell, err = p.offers.LastSellPrice(itemID)
+	return buy, sell, err
 }
 
 func offerEffectiveAtMs(o journal.Offer) int64 {
@@ -111,6 +164,7 @@ func appliedPersonalConfig(tierCfg *config.Config, p preferences.Preferences, re
 	out["personal_context"] = map[string]any{
 		"active_offers": req.activeOffers, "holding_quantities": personal.holding,
 		"recent_buys_estimate": personal.recentBuys, "skip": sortedIDs(req.skip), "holding_exclusions": sortedIDs(req.holding),
+		"membership": personal.game.Membership, "f2p_world": personal.game.F2PWorld, "usable_slots": personal.game.usableSlots(),
 	}
 	return out
 }
