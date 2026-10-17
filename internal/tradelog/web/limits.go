@@ -180,9 +180,8 @@ var (
 	}
 	// detectionLimiterConfig is POST /api/character-detections' allowance: 30
 	// per minute with burst 10, keyed by the Principal's Account so every
-	// RuneLite window of one Account shares it. A Plugin detects once per
-	// login and again on a world hop, so the burst covers several windows
-	// logging in together. Its own registry, so detection and every other
+	// RuneLite window of one Account shares it. The burst covers several
+	// windows logging in together. Its own registry, so detection and every other
 	// budget cannot exhaust each other.
 	detectionLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 30), Burst: 10,
