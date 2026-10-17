@@ -8,6 +8,7 @@ import { defaultFilters } from './format'
 export type HistorySort = HistorySnapshot['sort']
 export type HistoryDirection = HistorySnapshot['direction']
 export type Investigation = {
+  characterId: string | null
   tab: 'overview' | 'flips'
   selected: number | null
   sort: HistorySort
@@ -17,6 +18,7 @@ export type Investigation = {
   search: string
 }
 const initial: Investigation = {
+  characterId: null,
   tab: 'overview',
   selected: null,
   sort: 'completed_at',
@@ -24,6 +26,10 @@ const initial: Investigation = {
   expanded: null,
   filters: defaultFilters,
   search: '',
+}
+
+export function newInvestigation(characterId: string): Investigation {
+  return { ...initial, characterId }
 }
 
 // One Account generation's History investigation survives navigation and

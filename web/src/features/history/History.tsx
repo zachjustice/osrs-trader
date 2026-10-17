@@ -11,7 +11,11 @@ import { FilterBar } from './FilterBar'
 import { Flips } from './Flips'
 import { ProfitChart } from './ProfitChart'
 import { customProblem, defaultFilters, filtersActive, signed } from './format'
-import { saveInvestigation, savedInvestigation } from './investigation'
+import {
+  newInvestigation,
+  saveInvestigation,
+  savedInvestigation,
+} from './investigation'
 import type { Investigation } from './investigation'
 
 // Both codes mean the loaded pages no longer continue this read; the page
@@ -25,17 +29,44 @@ export function History({ session }: { session: AccountSession }) {
   const [restoring] = useState(() => view.tab === 'flips' && !!view.expanded)
   const order = { sort: view.sort, direction: view.direction }
   const problem = customProblem(view.filters)
-  const query = useQuery(session.historyOptions(view.filters, order, !problem))
+  const characters = useQuery(session.charactersOptions())
+  const primary = characters.data?.characters.find(
+    (character) => character.is_primary,
+  )
+  const selectedCharacter =
+    (view.characterId &&
+      characters.data?.characters.find(
+        (character) => character.character_id === view.characterId,
+      )) ||
+    primary
+  const characterId = selectedCharacter?.character_id ?? ''
+  // The fresh visit's Primary becomes the selection once known, so a later
+  // Primary change leaves this open view on the Character it was showing.
+  if (characterId && view.characterId !== characterId) {
+    const pinned = { ...view, characterId }
+    saveInvestigation(session, pinned)
+    setView(pinned)
+  }
+  const query = useQuery(
+    session.historyOptions(
+      characterId,
+      view.filters,
+      order,
+      !!characterId && !problem,
+    ),
+  )
   const snapshot = problem ? undefined : query.data
   const unlinked =
-    query.isError &&
-    query.error instanceof ApiError &&
-    query.error.code === 'not_found'
+    characters.data?.characters.length === 0 ||
+    (query.isError &&
+      query.error instanceof ApiError &&
+      query.error.code === 'not_found')
   // Placeholder data keeps the same selection's totals while a new order
   // loads, but its rows belong to the previous order.
   const sorting = query.isPlaceholderData
   const pageQuery = useInfiniteQuery(
     session.historyPagesOptions(
+      characterId,
       view.filters,
       snapshot?.snapshot_id ?? '',
       order,
@@ -64,6 +95,15 @@ export function History({ session }: { session: AccountSession }) {
   const clearFilters = () => {
     updateFilters(defaultFilters, '')
   }
+  const selectCharacter = (nextCharacterId: string) => {
+    if (!characterId || nextCharacterId === characterId) return
+    const next = newInvestigation(nextCharacterId)
+    saveInvestigation(session, next)
+    setView(next)
+    session.retireHistory(characterId).catch(() => {
+      // The new Character's investigation is independent of the cancelled read.
+    })
+  }
   const refresh = () => {
     query.refetch().catch(() => {})
   }
@@ -86,6 +126,26 @@ export function History({ session }: { session: AccountSession }) {
           <h1 id="page-title">History</h1>
         </div>
         <div className="history-refresh">
+          {characters.data && characters.data.characters.length > 0 && (
+            <label className="history-character">
+              <span>Character</span>
+              <select
+                value={characterId}
+                onChange={(event) => selectCharacter(event.target.value)}
+              >
+                {characters.data.characters.map((character) => (
+                  <option
+                    key={character.character_id}
+                    value={character.character_id}
+                  >
+                    {character.display_label}
+                    {character.is_primary ? ' (Primary)' : ''}
+                    {character.access === 'active' ? '' : ' — Inactive'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <Button
             variant="secondary"
             onClick={refresh}
@@ -160,7 +220,7 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {!problem && query.isPending && (
+        {!problem && !!characterId && query.isPending && (
           <div
             className="history-overview history-loading"
             role="status"
