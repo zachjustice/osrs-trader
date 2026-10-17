@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
  * touches the game.
  *
  * <b>Quota.</b> The server spends one allowance per Quote for an item its
- * Snapshot does not hold: 30 a minute with burst 10 per Account. The plugin
+ * Snapshot does not hold: 90 a minute with burst 30 per Account. The plugin
  * cannot tell which Quotes those are, so it stays inside the allowance for
  * every one, in four ways:
  * <ul>

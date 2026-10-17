@@ -1,0 +1,235 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"golang.org/x/time/rate"
+)
+
+const adviceBody = `{"active_offers":[],"gold":1000000,"slots":4}`
+const adviceQuery = "active_offers=[]&horizon=30&gold=1000000&slots=4"
+
+func pluginGetCharacter(s *Server, token, character, suffix string) *httptest.ResponseRecorder {
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, "/api/characters/"+character+suffix, nil, token))
+	return rr
+}
+
+func TestInactiveCharacterCannotGetOrReplayAdviceButKeepsEvidenceAndHistory(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, adviceBody)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first Recommendation = %d: %s", first.Code, first.Body.String())
+	}
+	firstAdvice := decodeRecs(t, first)
+	if len(firstAdvice.Items) == 0 {
+		t.Fatal("first Recommendation has no item for the Decision upload")
+	}
+	if rr := getQuote(f.a, recOutside, adviceQuery); rr.Code != http.StatusOK {
+		t.Fatalf("Quote before assignment loss = %d: %s", rr.Code, rr.Body.String())
+	}
+	endAssignments(t, f, recOwnerA)
+	refused := func(when string) {
+		t.Helper()
+		for name, rr := range map[string]*httptest.ResponseRecorder{
+			"new Recommendation":      postRecs(f.a, adviceBody),
+			"replayed Recommendation": postRecsKeyed(f.a, key, adviceBody),
+			"Snapshot Quote":          getQuote(f.a, recFree, adviceQuery),
+			"cached Quote":            getQuote(f.a, recOutside, adviceQuery),
+		} {
+			if rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "character_inactive" {
+				t.Errorf("%s %s = %d %s, want 403 character_inactive", name, when, rr.Code, rr.Body.String())
+			}
+		}
+	}
+	refused("after the assignment ended")
+	for _, suffix := range []string{"/offers", "/flips", "/history", "/timeseries?tz=UTC", "/top-items", "/last-buy/101"} {
+		if rr := f.a.do(http.MethodGet, f.a.char(suffix), nil, nil); rr.Code != http.StatusOK {
+			t.Errorf("inactive GET %s = %d: %s", suffix, rr.Code, rr.Body.String())
+		}
+	}
+	token := issuePluginBearer(t, f.s, f.a, "")
+	for _, suffix := range []string{"/slots", "/last-buy/101", "/flips"} {
+		rr := pluginGetCharacter(f.s, token, characterOf(recOwnerA), suffix)
+		if rr.Code != http.StatusOK {
+			t.Errorf("inactive Plugin GET %s = %d: %s", suffix, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := uploadAsPlugin(f.s, token, parentUploadBody(parentJSON("inactive-offer", "BUYING", 0))); rr.Code != http.StatusOK {
+		t.Errorf("inactive Offer upload = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := postObservationsAsPlugin(f.s, token, observationBatchBody("inactive-batch", nil, observationJSON("inactive-event", "inactive-offer", 0, 0, "BUYING", "snapshot"))); rr.Code != http.StatusOK {
+		t.Errorf("inactive Observation upload = %d: %s", rr.Code, rr.Body.String())
+	}
+	decision := decisionJSON("inactive-decision", firstAdvice.RecommendationID, firstAdvice.Items[0], "skip")
+	rr := f.a.do(http.MethodPost, f.a.char("/decisions"), []byte(decision), map[string]string{"X-CSRF-Token": csrfFor(t, f.a), "Content-Type": "application/json"})
+	if rr.Code != http.StatusOK {
+		t.Errorf("inactive Decision upload = %d: %s", rr.Code, rr.Body.String())
+	}
+	pluginDecision := decisionJSON("inactive-plugin-decision", firstAdvice.RecommendationID, firstAdvice.Items[0], "skip")
+	pluginRR := httptest.NewRecorder()
+	pluginReq := pluginRequest(http.MethodPost, bearerChar(token, "/decisions"), []byte(pluginDecision), token)
+	pluginReq.Header.Set("Content-Type", "application/json")
+	f.s.SecureHandler().ServeHTTP(pluginRR, pluginReq)
+	if pluginRR.Code != http.StatusOK {
+		t.Errorf("inactive Plugin Decision upload = %d: %s", pluginRR.Code, pluginRR.Body.String())
+	}
+	refused("after evidence uploads")
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+		t.Errorf("inactive requests saved %d Recommendations, want 1", got)
+	}
+}
+
+func endAssignments(t *testing.T, f *recFixture, owner auth.UserID) {
+	t.Helper()
+	db := openJournalFile(t, f.s.journalPath)
+	if _, err := db.Exec(`UPDATE character_assignments SET ended_at_ms = assigned_at_ms + 1 WHERE user_id = ?`, string(owner)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A revoked Plugin session cannot collect advice it was already given: the
+// replayed Recommendation and the cached Quote both need a live credential.
+func TestRevokedPluginCannotReplayAdvice(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	token := issuePluginBearer(t, f.s, f.a, "")
+	key := uuid.NewString()
+	if rr := postRecsAsPluginKeyed(f.s, token, key, adviceBody); rr.Code != http.StatusOK {
+		t.Fatalf("first Recommendation = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := getQuoteAsPlugin(f.s, token, recOutside, adviceQuery); rr.Code != http.StatusOK {
+		t.Fatalf("first Quote = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := logoutAsPlugin(f.s, token); rr.Code != http.StatusNoContent {
+		t.Fatalf("Plugin logout = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := postRecsAsPluginKeyed(f.s, token, key, adviceBody); rr.Code != http.StatusUnauthorized {
+		t.Errorf("replayed Recommendation after logout = %d, want 401", rr.Code)
+	}
+	if rr := getQuoteAsPlugin(f.s, token, recOutside, adviceQuery); rr.Code != http.StatusUnauthorized {
+		t.Errorf("cached Quote after logout = %d, want 401", rr.Code)
+	}
+}
+
+func assignExtraCharacter(t *testing.T, f *recFixture, character, hash, slot string) {
+	t.Helper()
+	db := openJournalFile(t, f.s.journalPath)
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms) VALUES (?, ?, ?, 'unknown', 2)`, character, string(recOwnerA), hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?, ?, 'purchased', 2)`, slot, string(recOwnerA)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES (?, ?, ?, ?, 2)`, "assignment:"+slot, string(recOwnerA), slot, character); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSeveralCharactersShareOneDeviceAndAccountBudget(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	// Hold refill still while HTTP requests show that another Character cannot
+	// create another Account allowance.
+	slowQuotes, slowRecommendations := quoteLimiterConfig, recommendationLimiterConfig
+	slowQuotes.Rate, slowRecommendations.Rate = rate.Every(time.Hour), rate.Every(time.Hour)
+	f.s.limits.quotes = ratelimit.NewRegistry(slowQuotes)
+	f.s.limits.recommend = ratelimit.NewRegistry(slowRecommendations)
+	characters := []string{characterOf(recOwnerA), uuid.NewString(), uuid.NewString()}
+	assignExtraCharacter(t, f, characters[1], "2", "slot:2")
+	assignExtraCharacter(t, f, characters[2], "3", "slot:3")
+	token := issuePluginBearer(t, f.s, f.a, "")
+	for i := 0; i < 12; i++ {
+		character := characters[i%len(characters)]
+		body := parentUploadBody(parentJSON(fmt.Sprintf("offer-%d", i), "BUYING", 0))
+		rr := httptest.NewRecorder()
+		f.s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/characters/"+character+"/offers", []byte(body), token))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("device upload %d for Character %s = %d: %s", i+1, character, rr.Code, rr.Body.String())
+		}
+	}
+	deviceLimit := httptest.NewRecorder()
+	f.s.SecureHandler().ServeHTTP(deviceLimit, pluginRequest(http.MethodPost, "/api/characters/"+characters[1]+"/offers", []byte(parentUploadBody()), token))
+	if deviceLimit.Code != http.StatusTooManyRequests {
+		t.Errorf("thirteenth upload on the same device = %d: %s, want shared 429", deviceLimit.Code, deviceLimit.Body.String())
+	}
+	for i := 0; i < quoteLimiterConfig.Burst; i++ {
+		character := characters[i%len(characters)]
+		rr := pluginGetCharacter(f.s, token, character, fmt.Sprintf("/quote/%d?%s", recOutside, adviceQuery))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("Quote %d for Character %s = %d: %s", i+1, character, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := pluginGetCharacter(f.s, token, characters[2], fmt.Sprintf("/quote/%d?%s", recOutside, adviceQuery)); rr.Code != http.StatusTooManyRequests {
+		t.Errorf("Quote past shared Account burst = %d: %s, want 429", rr.Code, rr.Body.String())
+	}
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		character := characters[i%len(characters)]
+		rr := httptest.NewRecorder()
+		req := pluginRequest(http.MethodPost, "/api/characters/"+character+"/recommendations", []byte(adviceBody), token)
+		req.Header.Set(idempotencyKeyHeader, uuid.NewString())
+		req.Header.Set("Content-Type", "application/json")
+		f.s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("Recommendation %d for Character %s = %d: %s", i+1, character, rr.Code, rr.Body.String())
+		}
+	}
+	tooMany := httptest.NewRecorder()
+	request := pluginRequest(http.MethodPost, "/api/characters/"+characters[2]+"/recommendations", []byte(adviceBody), token)
+	request.Header.Set(idempotencyKeyHeader, uuid.NewString())
+	request.Header.Set("Content-Type", "application/json")
+	f.s.SecureHandler().ServeHTTP(tooMany, request)
+	if tooMany.Code != http.StatusTooManyRequests {
+		t.Errorf("Recommendation past shared Account burst = %d: %s, want 429", tooMany.Code, tooMany.Body.String())
+	}
+}
+
+func TestRecommendationKeyAndHistoryCursorBelongToOneCharacter(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	alt := seedAlternateCharacter(t, f.s.journalPath, recOwnerA)
+	db := openJournalFile(t, f.s.journalPath)
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('second', ?, 'purchased', 2)`, string(recOwnerA)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('second-assignment', ?, 'second', ?, 2)`, string(recOwnerA), alt); err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, adviceBody)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first = %d: %s", first.Code, first.Body.String())
+	}
+	headers := map[string]string{"X-CSRF-Token": csrfFor(t, f.a), "Content-Type": "application/json", idempotencyKeyHeader: key}
+	second := f.a.do(http.MethodPost, "/api/characters/"+alt+"/recommendations", []byte(adviceBody), headers)
+	if second.Code != http.StatusOK || strings.Contains(second.Body.String(), characterOf(recOwnerA)) {
+		t.Fatalf("second = %d: %s", second.Code, second.Body.String())
+	}
+	if first.Body.String() == second.Body.String() {
+		t.Fatal("same key replayed the first Character's response")
+	}
+	mainHistory := readSnapshot(t, f.s, recOwnerA, "?range=all")
+	altHistory := f.a.do(http.MethodGet, "/api/characters/"+alt+"/history?range=all", nil, nil)
+	if altHistory.Code != http.StatusOK {
+		t.Fatalf("alt History = %d: %s", altHistory.Code, altHistory.Body.String())
+	}
+	if got := decode[snapshotRead](t, altHistory.Body.Bytes()); got.SnapshotID == mainHistory.SnapshotID {
+		t.Fatal("empty Character Portfolios share a snapshot id")
+	}
+	cursor := f.s.makeHistoryCursor(characterOf(recOwnerA), mainHistory.SnapshotID, "completed_at", "desc", historyPageSize, mainHistory.GeneratedAtMs)
+	rr := f.a.do(http.MethodGet, "/api/characters/"+alt+"/history?range=all&cursor="+url.QueryEscape(*cursor), nil, nil)
+	if rr.Code != http.StatusUnprocessableEntity || decode[errorBody](t, rr.Body.Bytes()).Code != "cursor_mismatch" {
+		t.Errorf("other Character's cursor = %d: %s, want 422 cursor_mismatch", rr.Code, rr.Body.String())
+	}
+}

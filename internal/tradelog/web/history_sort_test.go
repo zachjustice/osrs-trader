@@ -271,9 +271,9 @@ func TestHistoryCursorBindsAccountSnapshotAndSort(t *testing.T) {
 			t.Errorf("profit-desc cursor with %q = %d %+v, want 422 cursor_mismatch", view, status, failure)
 		}
 	}
-	// Another Account holding identical rows still has its own snapshot.
-	if status, _, failure := readSortedHistory(t, s, secondOwnerID, "sort=profit&direction=desc&"+cursor); status != http.StatusConflict || failure.Code != "snapshot_invalidated" {
-		t.Errorf("foreign cursor = %d %+v, want 409 snapshot_invalidated", status, failure)
+	// Another Account's Character cannot use this cursor.
+	if status, _, failure := readSortedHistory(t, s, secondOwnerID, "sort=profit&direction=desc&"+cursor); status != http.StatusUnprocessableEntity || failure.Code != "cursor_mismatch" {
+		t.Errorf("foreign cursor = %d %+v, want 422 cursor_mismatch", status, failure)
 	}
 	if status, page, _ := readSortedHistory(t, s, testOwnerID, "sort=profit&direction=desc&"+cursor); status != http.StatusOK || len(page.Flips) != 5 {
 		t.Fatalf("owner's matching cursor = %d with %d rows", status, len(page.Flips))

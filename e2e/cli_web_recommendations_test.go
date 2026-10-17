@@ -268,7 +268,7 @@ func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 // spent waits out Retry-After and resends it under the same key -- a 429
 // saved nothing, so the key is still unused. It is what a well-behaved
 // client does, and lets tests that make many requests stay within the
-// route's 60/min, burst 10.
+// route's 60/min, burst 24.
 func (c recommendationsCall) sendHonoringRetryAfter(t *testing.T) (int, string) {
 	t.Helper()
 	for attempt := 0; ; attempt++ {

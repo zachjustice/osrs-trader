@@ -3,7 +3,7 @@
     "status": 422,
     "body": {
       "code": "cursor_mismatch",
-      "detail": "This cursor belongs to another sort. Request the first page."
+      "detail": "This cursor belongs to another Character or sort. Request the first page."
     }
   },
   "history": {
@@ -741,8 +741,8 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.h6BeGTdB_2oqIx0Jt5ZxNUvBtEg5jA4k_5DhqhxiNRI",
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.MzeNsHfInNwrR7XAG59tEICCDVLrtkeI7YtrZfAFEqU",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -1491,8 +1491,8 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJzIjoiNWJiMGQ4ZGY4OGQ0OGZmN2RjNjE2ZjJmZDRjMGY4MmFmNmRhZTBmOGEyYTUyZmYyMTViNmRhMzcxZWI0MTM0OCIsImsiOiJjb21wbGV0ZWRfYXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.14N6ePHPMilUUnh-fycINLLtUMdXkIk1uzm1oWWDmhs",
-      "snapshot_id": "5bb0d8df88d48ff7dc616f2fd4c0f82af6dae0f8a2a52ff215b6da371eb41348",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImJkY2E0YWQ1ZTE0NjYwYjE0NzBhOTVmM2Q2ZWIwMTA1ZWJmMjU2ZDRjMjAzNTJiMjgwYjgwZjgwNTE1NGEyNzQiLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.KG0GGfInAJyIIfqMU5OE9wJF-4kDrGxItlBqqw9XGXU",
+      "snapshot_id": "bdca4ad5e14660b1470a95f3d6eb0105ebf256d4c20352b280b80f805154a274",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -2224,8 +2224,8 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJpdGVtX25hbWUiLCJkIjoiYXNjIiwibyI6MjAsInQiOjE3NzMzMzEyMDAwMDB9.L8WV5UxyAu6RUw3yHFXYB0kbsXrPqU2-0dP7dENnpd8",
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoiaXRlbV9uYW1lIiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.0mwrqhyr3y9fU0BLw9YWZC3TRZbWDx2em_yRIvVPkOY",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "item_name",
       "start_ms": 1772773200000,
       "summary": {
@@ -2382,7 +2382,7 @@
         }
       ],
       "next_cursor": null,
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "completed_at",
       "start_ms": 1772773200000,
       "summary": {
@@ -3114,8 +3114,8 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJwcm9maXQiLCJkIjoiYXNjIiwibyI6MjAsInQiOjE3NzMzMzEyMDAwMDB9.DPi9ufRlzfogljA5nFjOnzQr3ZS-JT2Xj4k1mbbZrEY",
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoicHJvZml0IiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.rxllNXCa0fDy145Rsluse2ilJym9wtbwx1Lz4S04fUo",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {
@@ -3864,8 +3864,8 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJzIjoiZDIwMmYyNTI3ZTYzNGI4NTdiMzkxYzRjMGNjZWYxMDMxZTIxZGRmYTZkYTY2NWIwZDAwOTNmZmQ5NTQwOWJlZiIsImsiOiJwcm9maXQiLCJkIjoiZGVzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.IfciUY7dZ9WqJ97p9rgGNPOBsf0CNvGzufaebeIALjg",
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoicHJvZml0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.u_oBntrgWln7_eIDPJ2DKGhCE15CSIUIQg89-7QfISc",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {
@@ -4022,7 +4022,7 @@
         }
       ],
       "next_cursor": null,
-      "snapshot_id": "d202f2527e634b857b391c4c0ccef1031e21ddfa6da665b0d0093ffd95409bef",
+      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
       "sort": "profit",
       "start_ms": 1772773200000,
       "summary": {

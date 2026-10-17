@@ -124,11 +124,11 @@ var (
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
-	// step 06's Offer upload budgets (issue #120): 12/min with burst 4 per
+	// step 06's Offer upload budgets (issue #120): 36/min with burst 12 per
 	// Linked device, and 60/min per Account, both shared by POST /api/offers
 	// and POST /api/offer-observations and both of which must admit an upload.
 	uploadDeviceLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 12), Burst: 4,
+		Rate: rate.Every(time.Minute / 36), Burst: 12,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	uploadAccountLimiterConfig = ratelimit.Config{
@@ -145,13 +145,13 @@ var (
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// recommendationLimiterConfig is issue #159's POST /api/recommendations
-	// allowance: 60 new requests per minute with burst 10, keyed by the
+	// allowance: 60 new requests per minute with burst 24, keyed by the
 	// Principal's Account so every Browser and Plugin session of one Account
 	// shares it. Only a new logical request is charged; a retry answered from
 	// its stored response never reaches it. Its own registry, so creating
 	// Recommendations and every other budget cannot exhaust each other.
 	recommendationLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 60), Burst: 10,
+		Rate: rate.Every(time.Minute / 60), Burst: 24,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// decisionLimiterConfig is issue #163's POST /api/decisions allowance: 60
@@ -165,17 +165,17 @@ var (
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// quoteLimiterConfig is issue #162's GET /api/quote/{item_id} allowance:
-	// 30 per minute with burst 10, keyed by the Principal's Account so every
-	// Browser and Plugin session of one Account shares it. Burst 10 covers
-	// one cold request for each of the eight Slots at once, and 30 per minute
-	// a per-item refresh of each Slot once a minute, so the Sidebar never
+	// 90 per minute with burst 30, keyed by the Principal's Account so every
+	// Browser and Plugin session of one Account shares it. The burst covers
+	// several Characters requesting all eight Slots at once, and 90 per minute
+	// covers their per-item refreshes, so the Sidebar never
 	// limits itself. Every Quote that needs an on-demand evaluation spends a
 	// token, answered from the generation's cache or not
 	// (quote_evaluations.go); a Snapshot hit costs no market work and spends
 	// none. Its own registry, so Quotes and every other budget cannot exhaust
 	// each other.
 	quoteLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 30), Burst: 10,
+		Rate: rate.Every(time.Minute / 90), Burst: 30,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// detectionLimiterConfig is POST /api/character-detections' allowance: 30

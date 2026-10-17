@@ -265,7 +265,7 @@ func TestWebQuoteCacheRotatesOnSchedulerTick(t *testing.T) {
 	}
 }
 
-// One Account's sustained Quotes past 30 a minute are refused with retry
+// One Account's sustained Quotes past its shared burst are refused with retry
 // guidance, while another Account is still served the cached fact from its
 // own allowance; Snapshot hits are never limited.
 func TestWebQuoteRateLimitIsPerAccount(t *testing.T) {
@@ -278,7 +278,7 @@ func TestWebQuoteRateLimitIsPerAccount(t *testing.T) {
 	b := loggedInClient(t, proc, recEmailB)
 	waitForQuoteSnapshot(t, a, proc.BaseURL)
 
-	const burst = 10
+	const burst = 30
 	for i := range burst {
 		if status, raw, _ := getQuoteAs(t, a, proc.BaseURL, quoteNature, quoteOpen); status != http.StatusOK {
 			t.Fatalf("A's Quote %d within its burst = %d: %s", i+1, status, raw)
@@ -300,8 +300,8 @@ func TestWebQuoteRateLimitIsPerAccount(t *testing.T) {
 	if q := mustQuote(t, a, proc.BaseURL, recWater, quoteOpen); q.UserID != recUserA {
 		t.Errorf("A's Snapshot hit while limited = %+v", q)
 	}
-	// Sustained: the allowance refills at 30 a minute, one every two seconds.
-	time.Sleep(2100 * time.Millisecond)
+	// Sustained: the allowance refills at 90 a minute.
+	time.Sleep(750 * time.Millisecond)
 	mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen)
 	limited("A past its refill", a, quoteNature)
 

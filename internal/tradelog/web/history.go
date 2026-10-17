@@ -102,6 +102,7 @@ type historyResponse struct {
 // historyCursor carries the first page's read instant so later pages resolve
 // the same relative range instead of one that has moved since.
 type historyCursor struct {
+	Character string `json:"c"`
 	Snapshot  string `json:"s"`
 	Sort      string `json:"k"`
 	Direction string `json:"d"`
@@ -240,8 +241,8 @@ func historyEdges(rangeKey string, start *int64, end int64, first *int64, loc *t
 	return interval, append(edges, end)
 }
 
-func (s *Server) makeHistoryCursor(id, sort, direction string, offset int, readAtMs int64) *string {
-	b, _ := json.Marshal(historyCursor{Snapshot: id, Sort: sort, Direction: direction, Offset: offset, ReadAtMs: readAtMs})
+func (s *Server) makeHistoryCursor(characterID, id, sort, direction string, offset int, readAtMs int64) *string {
+	b, _ := json.Marshal(historyCursor{Character: characterID, Snapshot: id, Sort: sort, Direction: direction, Offset: offset, ReadAtMs: readAtMs})
 	sig := s.historyCursorMAC(b)
 	token := base64.RawURLEncoding.EncodeToString(b) + "." + base64.RawURLEncoding.EncodeToString(sig)
 	return &token
@@ -370,7 +371,7 @@ func (s *Server) parseHistoryCursor(raw string) (historyCursor, bool) {
 	if err != nil || !hmac.Equal(sig, s.historyCursorMAC(b)) {
 		return cursor, false
 	}
-	if json.Unmarshal(b, &cursor) != nil || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 || cursor.ReadAtMs <= 0 {
+	if json.Unmarshal(b, &cursor) != nil || cursor.Character == "" || cursor.Snapshot == "" || cursor.Offset <= 0 || cursor.Offset%historyPageSize != 0 || cursor.ReadAtMs <= 0 {
 		return historyCursor{}, false
 	}
 	return cursor, true
@@ -393,20 +394,21 @@ func (sel historySelection) matches(itemID int, name string) bool {
 	return sel.Query == nil || strings.Contains(strings.ToLower(name), strings.ToLower(*sel.Query))
 }
 
-func snapshotIdentity(owner string, evidence journal.HistoryEvidence, sel historySelection, start *int64, end int64) string {
+func snapshotIdentity(owner, characterID string, evidence journal.HistoryEvidence, sel historySelection, start *int64, end int64) string {
 	b, _ := json.Marshal(struct {
 		Owner     string
+		Character string
 		Evidence  journal.HistoryEvidence
 		Selection historySelection
 		Start     *int64
 		End       int64
-	}{owner, evidence, sel, start, end})
+	}{owner, characterID, evidence, sel, start, end})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
 
 // @Summary      Read one owned History snapshot
-// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent with another sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
+// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account and Character's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent for another Character, sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
@@ -438,8 +440,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cursor := request.Cursor
-	if cursor != nil && (cursor.Sort != request.Sort || cursor.Direction != request.Direction) {
-		writeErrorCode(w, http.StatusUnprocessableEntity, "cursor_mismatch", "This cursor belongs to another sort. Request the first page.")
+	if cursor != nil && (cursor.Character != pf.CharacterID() || cursor.Sort != request.Sort || cursor.Direction != request.Direction) {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "cursor_mismatch", "This cursor belongs to another Character or sort. Request the first page.")
 		return
 	}
 	evidence, err := pf.HistoryEvidence(r.Context())
@@ -462,7 +464,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		now = cursor.ReadAtMs
 	}
 	start, end := historyRange(sel, now, loc)
-	id := snapshotIdentity(string(j.UserID()), evidence, sel, start, end)
+	id := snapshotIdentity(string(j.UserID()), pf.CharacterID(), evidence, sel, start, end)
 	if cursor != nil && cursor.Snapshot != id {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 		return
@@ -577,7 +579,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	pageEnd := min(offset+historyPageSize, len(flips))
 	response.Flips = flips[offset:pageEnd]
 	if pageEnd < len(flips) {
-		response.NextCursor = s.makeHistoryCursor(id, request.Sort, request.Direction, pageEnd, now)
+		response.NextCursor = s.makeHistoryCursor(pf.CharacterID(), id, request.Sort, request.Direction, pageEnd, now)
 	}
 	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, response)

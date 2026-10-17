@@ -2786,11 +2786,12 @@ paths:
         The default order is completed_at desc. Every order sorts the full selected
         set before paging, then breaks ties by newest completion and sell UUID; sort
         never changes summary, buckets, or snapshot_id. The authenticated cursor keeps
-        its first page''s read instant and is bound to the Account''s Portfolio, timezone,
-        selection, sort, and direction: an altered cursor returns 422 invalid_fields;
-        changed evidence, timezone, or selection returns 409 snapshot_invalidated;
-        and an intact cursor sent with another sort or direction returns 422 cursor_mismatch.
-        In each case the client must start without a cursor. Cache-Control: no-store.'
+        its first page''s read instant and is bound to the Account and Character''s
+        Portfolio, timezone, selection, sort, and direction: an altered cursor returns
+        422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated;
+        and an intact cursor sent for another Character, sort or direction returns
+        422 cursor_mismatch. In each case the client must start without a cursor.
+        Cache-Control: no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -2967,8 +2968,8 @@ paths:
         Offers could duplicate) -- retained, but not counted. rejected_events are
         permanent, not stored, and must not be retried. batch_id is echoed for correlation
         only and sent_at_ms is never used as an observation time. 401, 403, 413, 422,
-        429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst
-        4) and per-Account (60/min) upload budgets with POST /api/offers.'
+        429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst
+        12) and per-Account (60/min) upload budgets with POST /api/offers.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3096,7 +3097,7 @@ paths:
         duplicate excluded from occupancy, matching and totals, and its later evidence
         also advances the counted Offer. Several candidates make it an ambiguous duplicate,
         whose Observations stay unresolved. `accepted` counts the Parents merged or
-        acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account
+        acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account
         (60/min) upload budgets with POST /api/offer-observations.'
       parameters:
       - description: Opaque id of one of the caller's Characters
@@ -3237,7 +3238,9 @@ paths:
         comes only from the Principal. The Character comes from the path and is resolved
         inside the caller''s Account before the query, any other path record or the
         body is read: an unknown Character and another Account''s get the same 404
-        not_found. The response names it as character_id. A missing scope is 403 insufficient_scope;
+        not_found. The response names it as character_id. A current Character assignment
+        is required for advice, including a cached Quote; a linked inactive Character
+        receives 403 character_inactive. A missing scope is 403 insufficient_scope;
         a request presenting both a cookie and a bearer token is 400. Required query:
         horizon (configured tier), gold (spendable safe integer >=0), slots (free
         0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot;
@@ -3259,7 +3262,7 @@ paths:
         full_qty with zero qty means a proposal with zero capacity. A usable Horizon
         Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand,
         coalesced and cached as market facts only. An on-demand request spends the
-        Account''s allowance of 30/minute, burst 10 (429 with Retry-After). No Recommendation
+        Account''s allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation
         or journal row is written. Unknown item is 404; failed evaluation 503; other
         failures generic 500. Every response is Cache-Control: no-store.'
       parameters:
@@ -3310,7 +3313,7 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "403":
-          description: Forbidden
+          description: inactive Character (character_inactive), or insufficient scope
           schema:
             $ref: '#/definitions/web.errorBody'
         "404":
@@ -3349,35 +3352,36 @@ paths:
         The Character comes from the path and is resolved inside the caller''s Account
         before the query, any other path record or the body is read: an unknown Character
         and another Account''s get the same 404 not_found. The response names it as
-        character_id. Owner comes only from the Principal. A missing scope is 403
-        insufficient_scope; a request presenting both a cookie and a bearer token
-        is 400. No query. JSON body: required gold (spendable, nonnegative safe integer),
-        slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot,
-        explicit [] for none); optional skip and holding (manual additional exclusion
-        sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured
-        tier, defaults to saved preference). Each active Offer is exactly slot (0-7,
-        distinct), item_id (positive safe integer), is_buy (boolean); terminal or
-        cancelled Offers awaiting collection are inactive but consume the client''s
-        free Slots. slots plus the number of active Offers must not exceed 8. Missing,
-        null, repeated, unknown or malformed fields return 422. The Plugin waits for
-        its first complete game-state read; it sends no historical holding set. Gold
-        and free Slots are used directly. Active count and excluded item ids come
-        from that snapshot alone; stale journal Offers never add exclusions. Shared
-        counted cumulative Offer evidence derives unsold holdings, including prior
-        devices and partial fills; sales consume earlier purchases. Departures, collection
-        and logout never erase held units. The Account''s trailing-four-hour buys
-        cap the estimated remaining buy limit; its recorded history supplies last
-        prices. Personal preferences and joint allocation apply to a usable Market
-        Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes
-        effective personal context and preferences. One Idempotency-Key UUID per logical
-        request, scoped by Account. Normalized gold, slots, active_offers sorted by
-        Slot, skip/holding sets, resolved Horizon and preferences version define its
-        hash. History changes do not change the request hash. Same key and hash replays
-        the committed response bytes, including original id and times, without snapshot
-        work; different inputs return 409. Recommendation, Suggestions and response
-        commit atomically before 200. New requests are limited to 60/minute, burst
-        10 per Account, with Retry-After on 429. Every response is Cache-Control:
-        no-store.'
+        character_id. A current Character assignment is required for new or replayed
+        advice; a linked inactive Character receives 403 character_inactive. Owner
+        comes only from the Principal. A missing scope is 403 insufficient_scope;
+        a request presenting both a cookie and a bearer token is 400. No query. JSON
+        body: required gold (spendable, nonnegative safe integer), slots (free, 0-8),
+        active_offers (complete current BUYING and SELLING snapshot, explicit [] for
+        none); optional skip and holding (manual additional exclusion sets, at most
+        1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults
+        to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id
+        (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting
+        collection are inactive but consume the client''s free Slots. slots plus the
+        number of active Offers must not exceed 8. Missing, null, repeated, unknown
+        or malformed fields return 422. The Plugin waits for its first complete game-state
+        read; it sends no historical holding set. Gold and free Slots are used directly.
+        Active count and excluded item ids come from that snapshot alone; stale journal
+        Offers never add exclusions. Shared counted cumulative Offer evidence derives
+        unsold holdings, including prior devices and partial fills; sales consume
+        earlier purchases. Departures, collection and logout never erase held units.
+        The Account''s trailing-four-hour buys cap the estimated remaining buy limit;
+        its recorded history supplies last prices. Personal preferences and joint
+        allocation apply to a usable Market Snapshot (503 otherwise); zero gold or
+        Slots yields []. Saved config includes effective personal context and preferences.
+        One Idempotency-Key UUID per logical request, scoped by Account and Character.
+        Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved
+        Horizon and preferences version define its hash. History changes do not change
+        the request hash. Same key and hash replays the committed response bytes,
+        including original id and times, without snapshot work; different inputs return
+        409. Recommendation, Suggestions and response commit atomically before 200.
+        New requests are limited to 60/minute, burst 24 per Account, with Retry-After
+        on 429. Every response is Cache-Control: no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3385,7 +3389,8 @@ paths:
         required: true
         type: string
       - description: exactly one UUID (8-4-4-4-12 hex, any case) naming this logical
-          request within the Account; missing, repeated or malformed is 422
+          request within the Account and Character; missing, repeated or malformed
+          is 422
         in: header
         name: Idempotency-Key
         required: true
@@ -3417,7 +3422,7 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "403":
-          description: Forbidden
+          description: inactive Character (character_inactive), or insufficient scope
           schema:
             $ref: '#/definitions/web.errorBody'
         "404":
@@ -3438,7 +3443,7 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "429":
-          description: more than 60 new requests per minute (burst 10) for this Account
+          description: more than 60 new requests per minute (burst 24) for this Account
             across all of its sessions; Retry-After gives the whole seconds to wait,
             nothing is saved, and a retry of an already answered key is never limited
           schema:
