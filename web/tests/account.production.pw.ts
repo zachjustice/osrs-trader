@@ -96,6 +96,7 @@ test('Account manages identity and timezone without inventing membership', async
   const preferences = await page.request.get('/api/preferences')
   expect(preferences.status()).toBe(200)
   const savedPreferences: unknown = await preferences.json()
+  expect(savedPreferences).not.toHaveProperty('members')
   expect(savedPreferences).toMatchObject({
     display: { timezone: 'Europe/London' },
   })
@@ -114,6 +115,11 @@ test('Account manages identity and timezone without inventing membership', async
   await expect(page.locator('#trading-controls')).toContainText(
     'Trading controls belong in the RuneLite Plugin.',
   )
+  await expect(
+    page
+      .locator('#trading-controls')
+      .getByRole('checkbox', { name: /member/i }),
+  ).toHaveCount(0)
 
   await page.goto('/account')
   await expect(heading(page, 'Account')).toBeVisible()

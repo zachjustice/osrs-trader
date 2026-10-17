@@ -166,7 +166,7 @@ func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
 	tiers := s.horizonTiers()
 	hash := func(body string, defaultTier int, version int64) string {
 		t.Helper()
-		req, detail, ok := s.decodeRecommendationRequest([]byte(body))
+		req, detail, ok := s.decodeRecommendationRequest([]byte(adviceTestBody(recOwnerA, body)))
 		if !ok {
 			t.Fatalf("%s refused: %s", body, detail)
 		}
@@ -257,7 +257,7 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	conflicts("after a preferences change",
 		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`)
 
-	b := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
+	b := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":3,"skip":[104,105],"holding":[1]}`)
 	if b.Code != http.StatusOK {
 		t.Fatalf("B's use of A's key = %d: %s", b.Code, b.Body.String())
 	}
@@ -265,7 +265,7 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	if got.UserID != recOwnerB || b.Body.String() == stored.Body.String() {
 		t.Errorf("B's answer = %s, want its own", b.Body.String())
 	}
-	if again := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":4,"holding":[1],"skip":[105,104]}`); again.Body.String() != b.Body.String() {
+	if again := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":3,"holding":[1],"skip":[105,104]}`); again.Body.String() != b.Body.String() {
 		t.Errorf("B's retry = %s, want B's stored %s", again.Body.String(), b.Body.String())
 	}
 }
@@ -397,7 +397,7 @@ func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
 			}
 			secondDone := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				secondDone <- second.do(http.MethodPost, second.char("/recommendations"), []byte(body),
+				secondDone <- second.do(http.MethodPost, second.char("/recommendations"), []byte(adviceTestBody(recOwnerA, body)),
 					map[string]string{"X-CSRF-Token": secondCSRF, "Content-Type": "application/json", idempotencyKeyHeader: key})
 			}()
 			// Keep the first transaction open long enough for the other server

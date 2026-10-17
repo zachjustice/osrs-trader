@@ -64,7 +64,7 @@ public class CharacterScopedTransportTest
 				@Override public void onSuccess(RecommendationSet value) { ok.accept(value); }
 				@Override public void onFailure(IOException e) { fail.accept(e); }
 			})),
-		new Route("/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", "quote-response.json",
+		new Route("/quote/555?horizon=240&gold=1000000&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false", "quote-response.json",
 			(api, c, ok, fail) -> api.fetchQuote(c, 555, 240, 1_000_000, 3, Collections.emptyList(),
 				new FlipApiClient.PersonalQuoteCallback()
 				{

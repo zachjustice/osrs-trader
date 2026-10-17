@@ -15,8 +15,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const adviceBody = `{"active_offers":[],"gold":1000000,"slots":4}`
-const adviceQuery = "active_offers=[]&horizon=30&gold=1000000&slots=4"
+const adviceBody = `{"active_offers":[],"gold":1000000,"slots":4,"membership":"member","f2p_world":false}`
+const adviceQuery = "active_offers=[]&horizon=30&gold=1000000&slots=4&membership=member&f2p_world=false"
 
 func pluginGetCharacter(s *Server, token, character, suffix string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()

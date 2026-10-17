@@ -99,6 +99,7 @@ func getQuotePath(t *testing.T, client *http.Client, baseURL, path, bearer strin
 	} else {
 		path = scopedPortfolioPath(t, client, http.MethodGet, path)
 	}
+	path = e2eAdviceQuery(path)
 	req, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +113,18 @@ func getQuotePath(t *testing.T, client *http.Client, baseURL, path, bearer strin
 		t.Fatalf("GET %s: %v", path, err)
 	}
 	return resp.StatusCode, readAndClose(t, resp), resp.Header
+}
+
+func e2eAdviceQuery(path string) string {
+	if !strings.Contains(path, "active_offers=") || strings.Contains(path, "membership=") {
+		return path
+	}
+	membership := "member"
+	if strings.Contains(path, harness.CharacterOf(recUserB)) {
+		membership = "f2p"
+		path = strings.Replace(path, "slots=8", "slots=3", 1)
+	}
+	return path + "&membership=" + membership + "&f2p_world=false"
 }
 
 func decodeQuote(t *testing.T, status int, raw string, header http.Header) e2eQuote {
@@ -224,15 +237,15 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 	check("blacklist", b, recEarth, "blacklist")
 	check("A's members item", a, recScales, "<none>")
 	check("A's blacklist-free item", a, recEarth, "<none>")
-	// B now takes members items and blacklists nothing, leaving only its two
-	// floors, each of which fails a different item.
-	put := `{"default_horizon_minutes":240,"members":true,"blacklist_ids":[],"min_profit_per_slot":30000,"min_net_margin":0.05,` +
+	// A preferences write changes B's blacklist and floors, while B's game
+	// signal still excludes members items.
+	put := `{"default_horizon_minutes":240,"blacklist_ids":[],"min_profit_per_slot":30000,"min_net_margin":0.05,` +
 		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":7}`
 	if resp, raw := putPreferences(t, b, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/preferences = %d: %s", resp.StatusCode, raw)
 	}
 	check("profit floor", b, recEarth, "min_profit")
-	check("margin floor", b, recArrow, "min_net_margin")
+	check("membership survives PUT", b, recArrow, "members")
 	check("B's passing item", b, recWater, "<none>")
 	check("A's margin-floor item", a, recArrow, "<none>")
 
@@ -384,7 +397,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 		t.Errorf("A = %+v, want its own 71/91 history, 5 units of limit left and one open Offer", gotA)
 	}
 	if gotB.LastBuyPrice == nil || *gotB.LastBuyPrice != 171 || gotB.LastSellPrice == nil || *gotB.LastSellPrice != 191 ||
-		gotB.RemainingBuyLimit != 10 || *gotB.Qty != 10 || gotB.OpenOffers != 0 || gotB.RemainingSlots != 8 {
+		gotB.RemainingBuyLimit != 10 || *gotB.Qty != 10 || gotB.OpenOffers != 0 || gotB.RemainingSlots != 3 {
 		t.Errorf("B = %+v, want its own 171/191 history, 10 units of limit left and no open Offer", gotB)
 	}
 
@@ -401,7 +414,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	if n := mustQuote(t, a, proc.BaseURL, quoteNature, liveA); n.OpenOffers != 1 || n.RemainingSlots != 7 {
 		t.Errorf("A Nature rune = %+v, want its open Offer counted", n)
 	}
-	if n := mustQuote(t, b, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 0 || n.RemainingSlots != 8 {
+	if n := mustQuote(t, b, proc.BaseURL, quoteNature, quoteOpen); n.OpenOffers != 0 || n.RemainingSlots != 3 {
 		t.Errorf("B Nature rune = %+v, want none of A's Portfolio", n)
 	}
 }
@@ -449,7 +462,7 @@ func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
 
 	assertCapped("A holds Earth", mustQuote(t, a, proc.BaseURL, recEarth, quoteOpen))
 	assertAvailable("B departed Earth", mustQuote(t, b, proc.BaseURL, recEarth, quoteOpen))
-	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":3,"item_id":892,"is_buy":true}]`), "slots=8", "slots=7").Replace(quoteOpen)))
+	assertCapped("B has open Earth", mustQuote(t, b, proc.BaseURL, recEarth, strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":1,"item_id":557,"is_buy":true}]`), "slots=8", "slots=2").Replace(quoteOpen)))
 	assertAvailable("A has no Arrow", mustQuote(t, a, proc.BaseURL, recArrow, quoteOpen))
 }
 
@@ -601,7 +614,7 @@ func TestWebQuoteAuthorization(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
 	waitForQuoteSnapshot(t, a, proc.BaseURL)
-	path := ownCharacterPath(t, a, "/quote/555?"+quoteOpen)
+	path := e2eAdviceQuery(ownCharacterPath(t, a, "/quote/555?"+quoteOpen))
 	refused := func(name string, status int, raw string, wantStatus int, wantCode string) {
 		t.Helper()
 		if status != wantStatus || (wantCode != "" && !strings.Contains(raw, `"code":"`+wantCode+`"`)) {

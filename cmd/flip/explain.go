@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
@@ -108,8 +110,19 @@ type jsonExplainOut struct {
 }
 
 type jsonExplainContext struct {
-	UserID      string `json:"user_id"`
-	CharacterID string `json:"character_id"`
+	UserID      string                 `json:"user_id"`
+	CharacterID string                 `json:"character_id"`
+	Membership  string                 `json:"membership"`
+	F2PWorld    bool                   `json:"f2p_world"`
+	UsableSlots int                    `json:"usable_slots"`
+	Saved       *savedCharacterContext `json:"saved_character_context,omitempty"`
+}
+
+type savedCharacterContext struct {
+	RecommendationID int64  `json:"recommendation_id"`
+	Membership       string `json:"membership"`
+	F2PWorld         bool   `json:"f2p_world"`
+	UsableSlots      int    `json:"usable_slots"`
 }
 
 func planSourceJSON(s evaluate.PlanSource) string {
@@ -154,6 +167,7 @@ func newExplainCmd() *cobra.Command {
 	var jsonOutput bool
 	var wideGrid bool
 	var userID, characterID string
+	var recommendationID int64
 
 	cmd := &cobra.Command{
 		Use:   "explain <item>",
@@ -164,6 +178,7 @@ func newExplainCmd() *cobra.Command {
 	addPortfolioFlags(cmd, &userID, &characterID)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
 	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price this item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone")
+	cmd.Flags().Int64Var(&recommendationID, "recommendation-id", 0, "Show the saved Character context of this Recommendation")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cfg, err := cf.resolve(cmd)
@@ -175,6 +190,22 @@ func newExplainCmd() *cobra.Command {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		view := explainContext(owner)
+		view.Membership = "f2p"
+		if cf.liveMembers(cmd) {
+			view.Membership = "member"
+		}
+		view.UsableSlots = 3
+		view.F2PWorld = cf.f2pWorld
+		if cfg.Members {
+			view.UsableSlots = 8
+		}
+		if recommendationID != 0 {
+			view.Saved, err = savedExplainContext(cfg, userID, characterID, recommendationID)
+			if err != nil {
+				return err
+			}
 		}
 
 		score := evaluate.Evaluate
@@ -195,12 +226,17 @@ func newExplainCmd() *cobra.Command {
 
 		if jsonOutput {
 			out := evaluationToJSON(*ev)
-			out.Context = explainContext(owner)
+			out.Context = view
 			printJSON(out)
 			return nil
 		}
 
 		fmt.Printf("Account: %s  Character: %s\n", owner.UserID, owner.CharacterID)
+		fmt.Printf("Current context: membership %s, F2P world %t, usable Slots %d\n", view.Membership, view.F2PWorld, view.UsableSlots)
+		if view.Saved != nil {
+			fmt.Printf("Recommendation %d context: membership %s, F2P world %t, usable Slots %d\n",
+				view.Saved.RecommendationID, view.Saved.Membership, view.Saved.F2PWorld, view.Saved.UsableSlots)
+		}
 		fmt.Printf("%s (id %d, limit %d) — %s\n", ev.Item.Name, ev.Item.ID, ev.Item.Limit, wikiURL(ev.Item.ID))
 		fmt.Printf("Coverage: bid %.0f%%, ask %.0f%% (mean-reversion fit: %s)\n",
 			ev.CoverageBid*100, ev.CoverageAsk*100, ev.OUSource)
@@ -266,6 +302,38 @@ func newExplainCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+func savedExplainContext(cfg *config.Config, user, character string, id int64) (*savedCharacterContext, error) {
+	if id < 1 {
+		return nil, fmt.Errorf("--recommendation-id must be positive")
+	}
+	j, portfolio, err := journal.OpenPortfolio(cfg.JournalPath, "--user", user, "--character", character, journal.WithOperatorConfig(cfg))
+	if err != nil {
+		return nil, err
+	}
+	defer j.Close()
+	rec, err := portfolio.GetRecommendation(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, fmt.Errorf("Recommendation %d not found for this Character", id)
+	}
+	value, ok := rec.Config["personal_context"]
+	if !ok {
+		return nil, nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var context savedCharacterContext
+	if err := json.Unmarshal(data, &context); err != nil {
+		return nil, err
+	}
+	context.RecommendationID = id
+	return &context, nil
 }
 
 func explainContext(owner journal.PortfolioOwner) jsonExplainContext {

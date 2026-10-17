@@ -314,13 +314,15 @@ func TestReplaceComparesTheVersionAndIncrementsItOnEverySuccess(t *testing.T) {
 	want := template(5)
 	want.Members = !want.Members
 	want.Display.Theme = "dark"
+	stored := want
+	stored.Members = template(1).Members
 
 	got, err := ua.Preferences().Replace(ctx, 1, want, 42)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != 2 || got.UpdatedAtMS != 42 || !reflect.DeepEqual(got.Preferences, want) {
-		t.Fatalf("replace = %+v, want version 2 at 42 with %+v", got, want)
+	if got.Version != 2 || got.UpdatedAtMS != 42 || !reflect.DeepEqual(got.Preferences, stored) {
+		t.Fatalf("replace = %+v, want version 2 at 42 with %+v", got, stored)
 	}
 
 	// An identical body with the current version still succeeds and counts.
@@ -335,7 +337,7 @@ func TestReplaceComparesTheVersionAndIncrementsItOnEverySuccess(t *testing.T) {
 		t.Fatalf("stale replace error = %v, want ErrPreferencesVersionConflict", err)
 	}
 	after, err := ua.Preferences().Get(ctx)
-	if err != nil || after.Version != 3 || after.UpdatedAtMS != 43 || !reflect.DeepEqual(after.Preferences, want) {
+	if err != nil || after.Version != 3 || after.UpdatedAtMS != 43 || !reflect.DeepEqual(after.Preferences, stored) {
 		t.Fatalf("after a stale replace = %+v, %v; want it untouched", after, err)
 	}
 

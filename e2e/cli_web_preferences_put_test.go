@@ -18,7 +18,7 @@ import (
 // prefsPutBody is a complete nondefault document against the workdir's tiers
 // [30, 90, 240], at the version the caller last read.
 func prefsPutBody(version string) string {
-	return `{"default_horizon_minutes":30,"members":false,"blacklist_ids":[565,4151],` +
+	return `{"default_horizon_minutes":30,"blacklist_ids":[565,4151],` +
 		`"min_profit_per_slot":123456,"min_net_margin":0.0375,` +
 		`"display":{"theme":"light","timezone":"Europe/London"},` +
 		`"notifications":{"fills":true,"sound":true},"version":` + version + `}`
@@ -26,7 +26,7 @@ func prefsPutBody(version string) string {
 
 // prefsPutAfter is what prefsPutBody stores, as GET returns it once
 // updated_at_ms is replaced by its server-owned value.
-const prefsPutAfter = `{"default_horizon_minutes":30,"members":false,"blacklist_ids":[565,4151],` +
+const prefsPutAfter = `{"default_horizon_minutes":30,"blacklist_ids":[565,4151],` +
 	`"min_profit_per_slot":123456,"min_net_margin":0.0375,` +
 	`"display":{"theme":"light","timezone":"Europe/London"},` +
 	`"notifications":{"fills":true,"sound":true},"version":%d,"available_horizons":[30,90,240]}`
@@ -232,7 +232,8 @@ func TestWebPreferencesPutValidationLeavesTheRecordUntouched(t *testing.T) {
 		{"unknown zone", strings.Replace(valid, `Europe/London`, `Mars/Olympus`, 1), "application/json"},
 		{"unknown nested field", strings.Replace(valid, `"sound":true}`, `"sound":true,"x":1}`, 1), "application/json"},
 		{"missing nested field", strings.Replace(valid, `"fills":true,`, ``, 1), "application/json"},
-		{"missing field", strings.Replace(valid, `"members":false,`, ``, 1), "application/json"},
+		{"missing field", strings.Replace(valid, `"blacklist_ids":[565,4151],`, ``, 1), "application/json"},
+		{"membership is not writable", strings.TrimSuffix(valid, "}") + `,"members":true}`, "application/json"},
 		{"non-Boolean notification", strings.Replace(valid, `"fills":true`, `"fills":"yes"`, 1), "application/json"},
 		{"trailing JSON", valid + `{}`, "application/json"},
 		{"wrong content type", valid, "text/plain"},

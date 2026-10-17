@@ -244,11 +244,11 @@ func (r *UserPreferences) Replace(ctx context.Context, expectedVersion int64, p 
 		return preferences.Stored{}, err
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE user_preferences SET
-		version = version + 1, default_horizon_minutes = ?, members = ?,
+		version = version + 1, default_horizon_minutes = ?,
 		blacklist_ids_json = ?, min_profit_per_slot = ?, min_net_margin = ?,
 		display_json = ?, notifications_json = ?, updated_at_ms = ?
 		WHERE user_id = ? AND version = ?`,
-		p.DefaultHorizonMinutes, boolInt(p.Members), string(blacklist),
+		p.DefaultHorizonMinutes, string(blacklist),
 		p.MinProfitPerSlot, p.MinNetMargin, string(display), string(notifications), nowMS,
 		r.owner, expectedVersion)
 	if err != nil {

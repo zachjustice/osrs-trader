@@ -173,7 +173,8 @@ public final class PersonalRecommendations
 		try
 		{
 			poll = new Poll(++pollSeq, auth, new RecommendationPoll(
-				new RecommendationRequest(live.gold(), live.freeSlots(), skip, live.activeOffers(), context.horizonMinutes())),
+				new RecommendationRequest(live.gold(), live.freeSlots(), skip, live.activeOffers(), context.horizonMinutes(),
+					live.membership(), live.f2pWorld())),
 				context.generation(), context.horizonMinutes(), live.revision());
 		}
 		catch (IllegalArgumentException e)

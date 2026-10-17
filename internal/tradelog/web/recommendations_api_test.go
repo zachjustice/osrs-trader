@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -254,6 +255,7 @@ func postRecs(c *authClient, body string) *httptest.ResponseRecorder {
 // postRecsKeyed is postRecs under key; "" sends no Idempotency-Key.
 func postRecsKeyed(c *authClient, key, body string) *httptest.ResponseRecorder {
 	c.t.Helper()
+	body = adviceTestBody(c.owner, body)
 	headers := map[string]string{"X-CSRF-Token": csrfFor(c.t, c), "Content-Type": "application/json"}
 	if key != "" {
 		headers[idempotencyKeyHeader] = key
@@ -266,6 +268,7 @@ func postRecsAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder 
 }
 
 func postRecsAsPluginKeyed(s *Server, token, key, body string) *httptest.ResponseRecorder {
+	body = adviceTestBody(recOwnerA, body)
 	req := pluginRequest(http.MethodPost, bearerChar(token, "/recommendations"), []byte(body), token)
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
@@ -274,6 +277,21 @@ func postRecsAsPluginKeyed(s *Server, token, key, body string) *httptest.Respons
 	rr := httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, req)
 	return rr
+}
+
+func adviceTestBody(owner auth.UserID, body string) string {
+	if !strings.Contains(body, `"active_offers"`) || strings.Contains(body, `"membership"`) || !strings.HasSuffix(strings.TrimSpace(body), "}") {
+		return body
+	}
+	membership := "member"
+	if owner == recOwnerB {
+		membership = "f2p"
+		body = strings.Replace(body, `"slots":8`, `"slots":3`, 1)
+		i := strings.LastIndex(body, "}")
+		return body[:i] + `,"membership":"` + membership + `","f2p_world":false` + body[i:]
+	}
+	i := strings.LastIndex(body, "}")
+	return body[:i] + `,"membership":"` + membership + `","f2p_world":false` + body[i:]
 }
 
 func decodeRecs(t *testing.T, rr *httptest.ResponseRecorder) recommendationResponse {
@@ -714,10 +732,8 @@ func TestRecommendationRequestsDoNoMarketWork(t *testing.T) {
 	if after.PreferencesVersion != 3 || after.HorizonMinutes != 120 {
 		t.Errorf("after the PUT: version %d horizon %d, want the new version 3 and its default 120", after.PreferencesVersion, after.HorizonMinutes)
 	}
-	for _, id := range recItemIDs(after) {
-		if id == recMembers {
-			t.Error("the new preferences exclude members items, but one was suggested")
-		}
+	if !slices.Contains(recItemIDs(after), recMembers) {
+		t.Error("a preferences write changed the Character's live membership")
 	}
 	if got := f.market.calls.Load(); got != 1 {
 		t.Errorf("market passes = %d after requests and a preference write, want still 1", got)
@@ -725,7 +741,7 @@ func TestRecommendationRequestsDoNoMarketWork(t *testing.T) {
 }
 
 func putRecPrefsBody(version int) string {
-	return fmt.Sprintf(`{"default_horizon_minutes":120,"members":false,"blacklist_ids":[],"min_profit_per_slot":0,`+
+	return fmt.Sprintf(`{"default_horizon_minutes":120,"blacklist_ids":[],"min_profit_per_slot":0,`+
 		`"min_net_margin":0,"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":%d}`, version)
 }
 

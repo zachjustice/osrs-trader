@@ -42,6 +42,7 @@ import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -50,6 +51,8 @@ import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.Player;
 import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
@@ -89,6 +92,7 @@ public class CharacterDetectionLoginTest
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGIN_SCREEN);
 	private final AtomicReference<EnumSet<WorldType>> worldTypes = new AtomicReference<>(EnumSet.of(WorldType.MEMBERS));
 	private final AtomicReference<String> name = new AtomicReference<>("Zezima");
+	private final AtomicInteger membershipDays = new AtomicInteger(14);
 
 	@Before
 	public void setUp() throws Exception
@@ -101,6 +105,11 @@ public class CharacterDetectionLoginTest
 
 		Player player = (Player) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Player.class },
 			(proxy, method, args) -> "getName".equals(method.getName()) ? name.get() : defaultFor(method.getReturnType()));
+		GrandExchangeOffer empty = (GrandExchangeOffer) Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] { GrandExchangeOffer.class }, (proxy, method, args) ->
+				"getState".equals(method.getName()) ? GrandExchangeOfferState.EMPTY : defaultFor(method.getReturnType()));
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+		java.util.Arrays.fill(offers, empty);
 		Client client = (Client) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Client.class },
 			(proxy, method, args) -> {
 				switch (method.getName())
@@ -110,6 +119,8 @@ public class CharacterDetectionLoginTest
 					case "getUsername": return "";
 					case "getWorldType": return worldTypes.get();
 					case "getLocalPlayer": return player;
+					case "getVarpValue": return membershipDays.get();
+					case "getGrandExchangeOffers": return offers;
 					default: return defaultFor(method.getReturnType());
 				}
 			});
@@ -178,7 +189,7 @@ public class CharacterDetectionLoginTest
 		assertEquals(String.valueOf(HASH), body.get("account_hash").getAsString());
 		assertEquals("standard", body.get("profile_type").getAsString());
 		assertEquals("Zezima", body.get("display_name").getAsString());
-		assertEquals("a members world proves membership", "member", body.get("membership").getAsString());
+		assertEquals("member", body.get("membership").getAsString());
 		List<String> card = card();
 		assertTrue(card.toString(), card.containsAll(List.of("Op Alpha", SessionHarness.DEVICE_A.substring(0, 8),
 			"Character", "Zezima")));
@@ -189,6 +200,81 @@ public class CharacterDetectionLoginTest
 		settleFor(Duration.ofMillis(200));
 		assertEquals("one report per login: later ticks and a world hop send nothing", 1,
 			h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void membershipSignalChangeRepeatsDetectionInOneGameSession() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		membershipDays.set(0);
+		worldTypes.set(EnumSet.noneOf(WorldType.class));
+		for (int i = 0; i < 5; i++)
+		{
+			tick();
+		}
+		h.untilRequested(DETECT, 2);
+		JsonObject second = new JsonParser().parse(h.server.requests(DETECT).get(1).body).getAsJsonObject();
+		assertEquals("f2p", second.get("membership").getAsString());
+	}
+
+	@Test
+	public void memberHopWaitsThroughTransientZeroBeforeDetectionAndAdvice() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+
+		hop();
+		membershipDays.set(0);
+		for (int i = 0; i < 3; i++)
+		{
+			tick();
+			assertEquals("detection must keep the paid Character", 1, h.server.requests(DETECT).size());
+			assertEquals("advice must wait for membership", null, getFrom(plugin, "clientFreeSlots"));
+		}
+		membershipDays.set(14);
+		tick();
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+		settleFor(Duration.ofMillis(100));
+		assertEquals("the hop did not report transient F2P", 1, h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void aRegionLoadKeepsLiveContext() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		h.untilRequested(DETECT, 1);
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+		long revision = ((AtomicLong) getFrom(plugin, "personalContextRevision")).get();
+
+		fire(GameState.LOADING);
+		fire(GameState.LOGGED_IN);
+		tick();
+		assertEquals(8, getFrom(plugin, "clientFreeSlots"));
+		assertEquals("a region load must not restart advice", revision,
+			((AtomicLong) getFrom(plugin, "personalContextRevision")).get());
+	}
+
+	@Test
+	public void detectionWaitsForTheMembershipSignal() throws Exception
+	{
+		membershipDays.set(-1);
+		connect();
+		logIn();
+		tick();
+		settleFor(Duration.ofMillis(100));
+		assertEquals(0, h.server.requests(DETECT).size());
+
+		membershipDays.set(14);
+		tick();
+		h.untilRequested(DETECT, 1);
 	}
 
 	@Test
@@ -222,7 +308,7 @@ public class CharacterDetectionLoginTest
 		h.untilRequested(DETECT, 1);
 		JsonObject body = new JsonParser().parse(h.server.requests(DETECT).get(0).body).getAsJsonObject();
 		assertTrue(body.get("display_name").isJsonNull());
-		assertEquals("a free world proves nothing about membership", "unknown", body.get("membership").getAsString());
+		assertEquals("a free world does not overwrite the game signal", "member", body.get("membership").getAsString());
 	}
 
 	@Test
@@ -357,7 +443,9 @@ public class CharacterDetectionLoginTest
 	/** The detection step of a game tick; the rest of onGameTick reads widgets this stand-in does not have. */
 	private void tick() throws Exception
 	{
+		call("settleMembershipSignal");
 		call("detectCharacterIfPending");
+		call("refreshClientGeState");
 		flushEdt();
 	}
 

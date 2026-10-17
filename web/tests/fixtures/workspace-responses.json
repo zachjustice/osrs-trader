@@ -85,7 +85,6 @@
         "theme": "system",
         "timezone": "UTC"
       },
-      "members": true,
       "min_net_margin": 0,
       "min_profit_per_slot": 0,
       "notifications": {
@@ -109,7 +108,6 @@
         "theme": "system",
         "timezone": "UTC"
       },
-      "members": true,
       "min_net_margin": 0,
       "min_profit_per_slot": 0,
       "notifications": {

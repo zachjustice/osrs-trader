@@ -161,11 +161,26 @@ public class PersonalRecommendationsTest
 		assertEquals("POST", seen.method);
 		assertEquals("Bearer bearer-1", seen.authorization);
 		assertNull(seen.cookie);
-		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
+		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
 			+ "\"horizon_minutes\":240}"), new JsonParser().parse(seen.body));
 		assertEquals(42, applied.get(0).getRecommendationId());
 		assertEquals("a UUID", key(seen), UUID.fromString(key(seen)).toString());
 		assertTrue(notices.isEmpty());
+	}
+
+	@Test
+	public void f2pWorldPollSendsRestrictedCharacterContext() throws Exception
+	{
+		h.server.script(RECOMMENDATIONS, new Reply(200, SET_JSON));
+
+		feed.poll(new LiveContext(1_000_000, 2, List.of(new ActiveOffer(1, 554, true)),
+			liveRevision, "member", true), Collections.emptyList());
+		untilApplied(1);
+
+		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
+		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":2,\"membership\":\"member\",\"f2p_world\":true,"
+			+ "\"active_offers\":[{\"slot\":1,\"item_id\":554,\"is_buy\":true}],\"horizon_minutes\":240}"),
+			new JsonParser().parse(seen.body));
 	}
 
 	@Test
@@ -193,7 +208,7 @@ public class PersonalRecommendationsTest
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
-		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"active_offers\":[],\"horizon_minutes\":30}"),
+		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[],\"horizon_minutes\":30}"),
 			new JsonParser().parse(seen.body));
 		assertTrue(applied.get(0).getItems().isEmpty());
 		assertEquals(0, applied.get(0).getRemainingSlots());
@@ -817,9 +832,14 @@ public class PersonalRecommendationsTest
 				{
 					case "getGrandExchangeOffers": return slots;
 					case "getGameState": return GameState.LOGGED_IN;
+					case "getWorldType": return java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS);
+					case "getVarpValue": return 14;
 					default: return null;
 				}
 			}));
+		Method settle = FlipCopilotPlugin.class.getDeclaredMethod("settleMembershipSignal");
+		settle.setAccessible(true);
+		settle.invoke(plugin);
 		Method flush = FlipCopilotPlugin.class.getDeclaredMethod("flushAdviceRefresh");
 		flush.setAccessible(true);
 		Runnable tick = () -> {

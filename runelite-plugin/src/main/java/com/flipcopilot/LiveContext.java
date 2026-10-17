@@ -18,6 +18,8 @@ public final class LiveContext
 	private final int freeSlots;
 	private final List<ActiveOffer> activeOffers;
 	private final long revision;
+	private final String membership;
+	private final boolean f2pWorld;
 
 	public LiveContext(long gold, int freeSlots, Collection<ActiveOffer> activeOffers, long revision)
 	{
@@ -25,6 +27,28 @@ public final class LiveContext
 		this.freeSlots = freeSlots;
 		this.activeOffers = ActiveOffer.snapshot(activeOffers);
 		this.revision = revision;
+		this.membership = "member";
+		this.f2pWorld = false;
+	}
+
+	public LiveContext(long gold, int freeSlots, Collection<ActiveOffer> activeOffers, long revision,
+		String membership, boolean f2pWorld)
+	{
+		if (!"member".equals(membership) && !"f2p".equals(membership))
+		{
+			throw new IllegalArgumentException("current membership is required");
+		}
+		int usable = "member".equals(membership) && !f2pWorld ? 8 : 3;
+		if (freeSlots < 0 || freeSlots + activeOffers.size() > usable || activeOffers.stream().anyMatch(o -> o.slot() >= usable))
+		{
+			throw new IllegalArgumentException("live Slots exceed the current game context");
+		}
+		this.gold = gold;
+		this.freeSlots = freeSlots;
+		this.activeOffers = ActiveOffer.snapshot(activeOffers);
+		this.revision = revision;
+		this.membership = membership;
+		this.f2pWorld = f2pWorld;
 	}
 
 	public long gold()
@@ -47,6 +71,9 @@ public final class LiveContext
 		return revision;
 	}
 
+	public String membership() { return membership; }
+	public boolean f2pWorld() { return f2pWorld; }
+
 	@Override
 	public boolean equals(Object other)
 	{
@@ -55,12 +82,13 @@ public final class LiveContext
 			return false;
 		}
 		LiveContext o = (LiveContext) other;
-		return gold == o.gold && freeSlots == o.freeSlots && revision == o.revision && activeOffers.equals(o.activeOffers);
+		return gold == o.gold && freeSlots == o.freeSlots && revision == o.revision && f2pWorld == o.f2pWorld
+			&& membership.equals(o.membership) && activeOffers.equals(o.activeOffers);
 	}
 
 	@Override
 	public int hashCode()
 	{
-		return Objects.hash(gold, freeSlots, activeOffers, revision);
+		return Objects.hash(gold, freeSlots, activeOffers, revision, membership, f2pWorld);
 	}
 }

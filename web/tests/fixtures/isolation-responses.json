@@ -332,7 +332,6 @@
         "theme": "dark",
         "timezone": "UTC"
       },
-      "members": true,
       "min_net_margin": 0.01,
       "min_profit_per_slot": 1000,
       "notifications": {
@@ -358,7 +357,6 @@
         "theme": "light",
         "timezone": "Asia/Tokyo"
       },
-      "members": false,
       "min_net_margin": 0.05,
       "min_profit_per_slot": 25000,
       "notifications": {

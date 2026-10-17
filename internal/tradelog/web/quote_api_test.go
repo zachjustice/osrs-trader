@@ -38,13 +38,27 @@ func quotePath(owner auth.UserID, item int64, query string) string {
 
 func getQuote(c *authClient, item int64, query string) *httptest.ResponseRecorder {
 	c.t.Helper()
+	query = adviceTestQuery(c.owner, query)
 	return c.do(http.MethodGet, quotePath(c.owner, item, query), nil, nil)
 }
 
 func getQuoteAsPlugin(s *Server, token string, item int64, query string) *httptest.ResponseRecorder {
+	query = adviceTestQuery(recOwnerA, query)
 	rr := httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, bearerChar(token, fmt.Sprintf("/quote/%d?%s", item, query)), nil, token))
 	return rr
+}
+
+func adviceTestQuery(owner auth.UserID, query string) string {
+	if !strings.Contains(query, "active_offers=") || strings.Contains(query, "membership=") {
+		return query
+	}
+	membership := "member"
+	if owner == recOwnerB {
+		membership = "f2p"
+		query = strings.Replace(query, "slots=8", "slots=3", 1)
+	}
+	return query + "&membership=" + membership + "&f2p_world=false"
 }
 
 // decodeQuote strictly decodes a 200 and checks it carries exactly the
@@ -250,7 +264,7 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 	// Account B holds nothing, and sees none of it.
 	b := decodeQuote(t, getQuote(f.b, recFree, "active_offers=[]&horizon=120&gold=1000000000&slots=8"))
 	if b.LastBuyPrice != nil || b.LastSellPrice != nil || b.RemainingBuyLimit != 10_000 || *b.Qty != 500 ||
-		b.LiveCapped || b.OpenOffers != 0 || b.RemainingSlots != 8 {
+		b.LiveCapped || b.OpenOffers != 0 || b.RemainingSlots != 3 {
 		t.Errorf("B = %+v, want an empty Portfolio's answer: A's history must not reach it", b)
 	}
 
@@ -300,7 +314,7 @@ func TestQuoteAdmitsABrowserOrAScopedPluginOnly(t *testing.T) {
 	}
 
 	// The owner is the credential's, never the request's.
-	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recOwnerB, recFree, "active_offers=[]&horizon=120&gold=1&slots=1"), nil,
+	b := decodeQuote(t, f.b.do(http.MethodGet, quotePath(recOwnerB, recFree, "active_offers=[]&horizon=120&gold=1&slots=1&membership=f2p&f2p_world=true"), nil,
 		map[string]string{"X-User-Id": string(recOwnerA)}))
 	if b.UserID != recOwnerB {
 		t.Errorf("X-User-Id selected %s", b.UserID)

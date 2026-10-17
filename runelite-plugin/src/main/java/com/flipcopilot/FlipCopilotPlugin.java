@@ -73,6 +73,7 @@ import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.Player;
 import net.runelite.api.WorldType;
+import net.runelite.api.VarPlayer;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
@@ -122,6 +123,9 @@ public class FlipCopilotPlugin extends Plugin
 	// Ticks a login waits for the local player's name before it reports the
 	// Character without one.
 	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
+	// Ticks a zero membership varp must hold before it counts as F2P: login and
+	// hops expose a transient zero ahead of a member's paid value.
+	private static final int MEMBERSHIP_ZERO_WAIT_TICKS = 5;
 
 	// A recommendations response's numbers are marked stale once its
 	// score_generated_at_ms is older than this. Matches
@@ -316,6 +320,10 @@ public class FlipCopilotPlugin extends Plugin
 	// thread only.
 	private boolean characterDetectionPending;
 	private int characterDetectionTicks;
+	private String lastDetectedMembership;
+	private int membershipZeroTicks;
+	@Nullable
+	private volatile String settledMembership;
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -488,11 +496,15 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		final int freeSlots;
 		final List<ActiveOffer> active;
+		final String membership;
+		final boolean f2pWorld;
 
-		LiveOffers(int freeSlots, List<ActiveOffer> active)
+		LiveOffers(int freeSlots, List<ActiveOffer> active, String membership, boolean f2pWorld)
 		{
 			this.freeSlots = freeSlots;
 			this.active = active;
+			this.membership = membership;
+			this.f2pWorld = f2pWorld;
 		}
 
 		@Override
@@ -503,13 +515,14 @@ public class FlipCopilotPlugin extends Plugin
 				return false;
 			}
 			LiveOffers o = (LiveOffers) other;
-			return freeSlots == o.freeSlots && active.equals(o.active);
+			return freeSlots == o.freeSlots && f2pWorld == o.f2pWorld
+				&& membership.equals(o.membership) && active.equals(o.active);
 		}
 
 		@Override
 		public int hashCode()
 		{
-			return Objects.hash(freeSlots, active);
+			return Objects.hash(freeSlots, active, membership, f2pWorld);
 		}
 	}
 
@@ -1179,7 +1192,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private LiveContext currentLiveContext()
 	{
-		if (!personalAllowed())
+		if (!personalAllowed() || settledMembership == null)
 		{
 			return null;
 		}
@@ -1190,7 +1203,8 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				return null;
 			}
-			return new LiveContext(currentGoldCount, live.freeSlots, live.active, personalContextRevision.get());
+			return new LiveContext(currentGoldCount, live.freeSlots, live.active, personalContextRevision.get(),
+				live.membership, live.f2pWorld);
 		}
 	}
 
@@ -1463,6 +1477,15 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = judgedState(previous, current);
+		if (previous == GameState.LOGGED_IN && lastGameState != GameState.LOGGED_IN)
+		{
+			// A hop can expose a temporary zero before the paid varp arrives.
+			// A region load's LOADING is not judged a transition, so it keeps
+			// live context: the membership varp only resets on login and hop.
+			settledMembership = null;
+			membershipZeroTicks = 0;
+			resetClientGeState();
+		}
 		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN)
 		{
 			log.info("Game state {} -> LOGGED_IN", previous);
@@ -1480,6 +1503,7 @@ public class FlipCopilotPlugin extends Plugin
 			resetClientGeState();
 			offerTracker.characterLogout();
 			characterDetectionPending = false;
+			lastDetectedMembership = null;
 			if (characterDetector != null)
 			{
 				characterDetector.logout();
@@ -1500,6 +1524,7 @@ public class FlipCopilotPlugin extends Plugin
 			clientThread.invokeLater(this::readCurrentInventory);
 			characterDetectionPending = true;
 			characterDetectionTicks = 0;
+			lastDetectedMembership = null;
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
 			SwingUtilities.invokeLater(this::handleLogin);
@@ -1692,6 +1717,11 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void detectCharacterIfPending()
 	{
+		String membership = settledMembership;
+		if (lastDetectedMembership != null && membership != null && !membership.equals(lastDetectedMembership))
+		{
+			characterDetectionPending = true;
+		}
 		if (!characterDetectionPending || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
@@ -1702,18 +1732,48 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return;
 		}
-		characterDetectionPending = false;
 		EnumSet<WorldType> worldTypes = client.getWorldType();
 		CharacterDetector detector = characterDetector;
-		if (worldTypes == null || detector == null)
+		if (worldTypes == null || detector == null || membership == null)
 		{
 			return;
 		}
+		characterDetectionPending = false;
 		CharacterDetectionRequest request = characterDetection(RuneScapeProfileType.getCurrent(client), worldTypes,
-			client.getAccountHash(), name);
+			client.getAccountHash(), name, membership);
 		if (request != null)
 		{
 			detector.observe(request);
+			lastDetectedMembership = membership;
+		}
+	}
+
+	private void settleMembershipSignal()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			settledMembership = null;
+			membershipZeroTicks = 0;
+			return;
+		}
+		int days = client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS);
+		if (days < 0)
+		{
+			settledMembership = null;
+			membershipZeroTicks = 0;
+		}
+		else if (days > 0)
+		{
+			settledMembership = CharacterDetectionRequest.MEMBER;
+			membershipZeroTicks = 0;
+		}
+		else if (++membershipZeroTicks >= MEMBERSHIP_ZERO_WAIT_TICKS)
+		{
+			settledMembership = CharacterDetectionRequest.F2P;
+		}
+		else
+		{
+			settledMembership = null;
 		}
 	}
 
@@ -1722,21 +1782,19 @@ public class FlipCopilotPlugin extends Plugin
 	 * profile on an ordinary world resolves to a Character: seasonal, Deadman,
 	 * beta and other modes keep their own economies, and a tournament or
 	 * no-save world keeps nothing. A login without an account hash (-1) has no
-	 * binding. A members world proves membership, since an F2P account cannot
-	 * enter one; a free world proves nothing, and the game's membership days
-	 * are not settled at login, so membership stays unknown there. Pure.
+	 * binding. Membership comes from the game's signal separately from the
+	 * world's trading restriction. Pure.
 	 */
 	@Nullable
 	static CharacterDetectionRequest characterDetection(RuneScapeProfileType profile, Set<WorldType> worldTypes,
-		long accountHash, @Nullable String name)
+		long accountHash, @Nullable String name, String membership)
 	{
 		if (profile != RuneScapeProfileType.STANDARD || worldTypes.contains(WorldType.TOURNAMENT_WORLD)
 			|| worldTypes.contains(WorldType.NOSAVE_MODE) || accountHash == -1)
 		{
 			return null;
 		}
-		return new CharacterDetectionRequest(accountHash, name, worldTypes.contains(WorldType.MEMBERS)
-			? CharacterDetectionRequest.MEMBER : CharacterDetectionRequest.UNKNOWN);
+		return new CharacterDetectionRequest(accountHash, name, membership);
 	}
 
 	/**
@@ -2102,6 +2160,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		settleMembershipSignal();
 		detectCharacterIfPending();
 		if (!goldKnown)
 		{
@@ -2269,10 +2328,18 @@ public class FlipCopilotPlugin extends Plugin
 			Integer before = clientFreeSlots;
 			standingBuyItemIds = collectStandingBuyItemIds();
 			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
-			clientFreeSlots = clientFreeSlotsFor(client.getGameState(), offers);
+			String membership = settledMembership;
+			EnumSet<WorldType> worlds = client.getWorldType();
+			boolean f2pWorld = worlds != null && !worlds.contains(WorldType.MEMBERS);
+			int usable = CharacterDetectionRequest.MEMBER.equals(membership) && !f2pWorld ? 8 : 3;
+			clientFreeSlots = membership == null || worlds == null ? null : countFreeSlots(offers, usable);
 			LiveOffers previous = liveOffers;
 			List<ActiveOffer> active = activeOffersFor(client.getGameState(), offers);
-			liveOffers = active == null || clientFreeSlots == null ? null : new LiveOffers(clientFreeSlots, active);
+			if (active != null) {
+				active = new ArrayList<>(active);
+				active.removeIf(o -> o.slot() >= usable);
+			}
+			liveOffers = active == null || clientFreeSlots == null ? null : new LiveOffers(clientFreeSlots, active, membership, f2pWorld);
 			if (previous != null && !previous.equals(liveOffers))
 			{
 				// An Offer was placed, finished, cancelled or collected. A
@@ -2328,13 +2395,19 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	static Integer countFreeSlots(GrandExchangeOffer[] offers)
 	{
+		return countFreeSlots(offers, GE_SLOT_COUNT);
+	}
+
+	static Integer countFreeSlots(GrandExchangeOffer[] offers, int usable)
+	{
 		if (offers == null || offers.length != GE_SLOT_COUNT)
 		{
 			return null;
 		}
 		int free = 0;
-		for (GrandExchangeOffer offer : offers)
+		for (int slot = 0; slot < usable; slot++)
 		{
+			GrandExchangeOffer offer = offers[slot];
 			if (offer == null)
 			{
 				return null;

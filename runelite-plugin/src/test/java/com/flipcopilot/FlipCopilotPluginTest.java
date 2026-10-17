@@ -418,6 +418,17 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void freeWorldCountsOnlyFirstThreeSlots()
+	{
+		GrandExchangeOffer[] offers = slotsOf(
+			GrandExchangeOfferState.BUYING, GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY,
+			GrandExchangeOfferState.BUYING, GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY,
+			GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY);
+		assertEquals(Integer.valueOf(2), FlipCopilotPlugin.countFreeSlots(offers, 3));
+		assertEquals(Integer.valueOf(6), FlipCopilotPlugin.countFreeSlots(offers, 8));
+	}
+
+	@Test
 	public void completedCancelledAndUncollectedSlotsCountAsOccupied()
 	{
 		GrandExchangeOffer[] offers = slotsOf(

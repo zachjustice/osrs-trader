@@ -2384,7 +2384,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member on a members world, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2432,6 +2432,24 @@ const docTemplate = `{
                         "type": "string",
                         "description": "URL-encoded complete active Offer JSON array; [] for none",
                         "name": "active_offers",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "member",
+                            "f2p"
+                        ],
+                        "type": "string",
+                        "description": "Current game membership signal: member or f2p",
+                        "name": "membership",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Whether this world restricts trading to F2P",
+                        "name": "f2p_world",
                         "in": "query",
                         "required": true
                     }
@@ -2504,7 +2522,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for new or replayed advice; a linked inactive Character receives 403 character_inactive. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed 8. Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for new or replayed advice; a linked inactive Character receives 403 character_inactive. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member on a members world, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3509,7 +3527,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). Writes remain Browser-only. No query parameters or body. Returns the authenticated Account's one preferences record: the complete write shape (default_horizon_minutes, members, blacklist_ids in stored order, min_profit_per_slot, min_net_margin, display {theme, timezone}, notifications {fills, sound}) plus the server-owned version and updated_at_ms and available_horizons, a copy of the server's configured trade-horizon tiers that is never stored. The read creates nothing and triggers no market fetch or recommendation run; an Account with no row, or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). Writes remain Browser-only. No query parameters or body. Returns the authenticated Account's one preferences record: the complete write shape (default_horizon_minutes, blacklist_ids in stored order, min_profit_per_slot, min_net_margin, display {theme, timezone}, notifications {fills, sound}) plus the server-owned version and updated_at_ms and available_horizons, a copy of the server's configured trade-horizon tiers that is never stored. Character membership and world restrictions come from current game input on advice requests. The read creates nothing and triggers no market fetch or recommendation run; an Account with no row, or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -3562,7 +3580,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), members (boolean), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges: every field is replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges writable fields: they are replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4693,7 +4711,6 @@ const docTemplate = `{
                 "blacklist_ids",
                 "default_horizon_minutes",
                 "display",
-                "members",
                 "min_net_margin",
                 "min_profit_per_slot",
                 "notifications",
@@ -4718,9 +4735,6 @@ const docTemplate = `{
                 },
                 "display": {
                     "$ref": "#/definitions/web.PreferencesDisplayDoc"
-                },
-                "members": {
-                    "type": "boolean"
                 },
                 "min_net_margin": {
                     "type": "number"
@@ -4760,7 +4774,6 @@ const docTemplate = `{
                 "blacklist_ids",
                 "default_horizon_minutes",
                 "display",
-                "members",
                 "min_net_margin",
                 "min_profit_per_slot",
                 "notifications",
@@ -4778,9 +4791,6 @@ const docTemplate = `{
                 },
                 "display": {
                     "$ref": "#/definitions/web.PreferencesDisplayDoc"
-                },
-                "members": {
-                    "type": "boolean"
                 },
                 "min_net_margin": {
                     "type": "number",
@@ -4833,7 +4843,9 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "active_offers",
+                "f2p_world",
                 "gold",
+                "membership",
                 "slots"
             ],
             "properties": {
@@ -4843,6 +4855,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/web.activeOffer"
                     }
+                },
+                "f2p_world": {
+                    "type": "boolean"
                 },
                 "gold": {
                     "type": "integer",
@@ -4858,6 +4873,13 @@ const docTemplate = `{
                 },
                 "horizon_minutes": {
                     "type": "integer"
+                },
+                "membership": {
+                    "type": "string",
+                    "enum": [
+                        "member",
+                        "f2p"
+                    ]
                 },
                 "skip": {
                     "type": "array",

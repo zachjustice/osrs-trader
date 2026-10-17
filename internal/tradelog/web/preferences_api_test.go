@@ -69,7 +69,7 @@ func TestGetPreferencesReturnsTheCompleteShapeForTheCaller(t *testing.T) {
 	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
-	want := `{"default_horizon_minutes":60,"members":false,"blacklist_ids":[4151,2,13190],` +
+	want := `{"default_horizon_minutes":60,"blacklist_ids":[4151,2,13190],` +
 		`"min_profit_per_slot":111,"min_net_margin":0.25,` +
 		`"display":{"theme":"dark","timezone":"Europe/London"},` +
 		`"notifications":{"fills":false,"sound":true},` +

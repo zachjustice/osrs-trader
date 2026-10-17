@@ -178,21 +178,27 @@ func TestPersonalRequestsAreDocumentedAsStrict(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 	definitions := spec["definitions"].(map[string]any)
 
-	// The Quote's request is its query: horizon, gold and slots, each
-	// required, plus the path's Character and item id, and nothing else.
+	// The Quote's request carries live Character and world context with
+	// spendable resources, plus the path's Character and item id.
 	quote := specOperation(t, spec, "get", "/api/characters/{character_id}/quote/{item_id}")
 	got := specParameters(quote)
 	var names []string
 	for name, param := range got {
 		names = append(names, name)
-		stringValued := name == "query:active_offers" || name == "path:character_id"
-		if !stringValued && param["type"] != "integer" || param["required"] != true {
-			t.Errorf("Quote parameter %s = %v, want a required integer", name, param)
+		wantType := "integer"
+		if name == "query:active_offers" || name == "query:membership" || name == "path:character_id" {
+			wantType = "string"
+		}
+		if name == "query:f2p_world" {
+			wantType = "boolean"
+		}
+		if param["type"] != wantType || param["required"] != true {
+			t.Errorf("Quote parameter %s = %v, want a required %s", name, param, wantType)
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"path:character_id", "path:item_id", "query:active_offers", "query:gold", "query:horizon", "query:slots"}; !slices.Equal(names, want) {
-		t.Errorf("Quote parameters = %v, want exactly %v (no defaults, no optional member)", names, want)
+	if want := []string{"path:character_id", "path:item_id", "query:active_offers", "query:f2p_world", "query:gold", "query:horizon", "query:membership", "query:slots"}; !slices.Equal(names, want) {
+		t.Errorf("Quote parameters = %v, want exactly %v", names, want)
 	}
 	if _, hasBody := quote["consumes"]; hasBody {
 		t.Error("GET /api/characters/{character_id}/quote/{item_id} documents a request body")
@@ -224,8 +230,8 @@ func TestPersonalRequestsAreDocumentedAsStrict(t *testing.T) {
 			t.Errorf("RecommendationRequestDoc.%s = %v, want an array of integers", member, prop)
 		}
 	}
-	if required := schemaRequired(recommendation); !slices.Equal(required, []string{"active_offers", "gold", "slots"}) {
-		t.Errorf("RecommendationRequestDoc required = %v, want gold and slots only", required)
+	if required := schemaRequired(recommendation); !slices.Equal(required, []string{"active_offers", "f2p_world", "gold", "membership", "slots"}) {
+		t.Errorf("RecommendationRequestDoc required = %v, want the complete live game context", required)
 	}
 }
 

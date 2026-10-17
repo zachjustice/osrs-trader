@@ -29,6 +29,8 @@ public final class ActiveOffer
 		this.buy = buy;
 	}
 
+	public int slot() { return slot; }
+
 	/** Validate and freeze a complete snapshot. An absent snapshot is never an empty one. */
 	public static List<ActiveOffer> snapshot(Collection<ActiveOffer> offers)
 	{

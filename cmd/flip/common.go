@@ -28,7 +28,7 @@ func printJSON(v any) {
 // passed and the file exists.
 const DefaultConfigPath = "config.yaml"
 
-// commonFlags is the --config/--gold/--slots/--members(/--no-members)
+// commonFlags is the --config/--gold/--slots/--members(/--no-members)/--f2p-world
 // options used by `flip explain`.
 type commonFlags struct {
 	configPath string
@@ -36,6 +36,7 @@ type commonFlags struct {
 	slots      int
 	members    bool
 	noMembers  bool
+	f2pWorld   bool
 	// horizon is the trade-horizon tier in minutes (--horizon). Zero means
 	// "the config's default tier" -- see resolveTier.
 	horizon int
@@ -47,19 +48,23 @@ func addCommonConfigFlags(cmd *cobra.Command) *commonFlags {
 	cmd.Flags().Int64Var(&cf.gold, "gold", 0, "Available gold (overrides config)")
 	cmd.Flags().IntVar(&cf.slots, "slots", 0, "GE slots (overrides config)")
 	cmd.Flags().BoolVar(&cf.members, "members", false, "Members account (overrides config)")
-	cmd.Flags().BoolVar(&cf.noMembers, "no-members", false, "Members account (overrides config)")
+	cmd.Flags().BoolVar(&cf.noMembers, "no-members", false, "Free-to-play account (overrides config)")
+	cmd.Flags().BoolVar(&cf.f2pWorld, "f2p-world", false, "Current world restricts trading to F2P")
 	addHorizonFlag(cmd, &cf.horizon)
 	return cf
 }
 
 func (cf *commonFlags) resolve(cmd *cobra.Command) (*config.Config, error) {
+	if !cmd.Flags().Changed("gold") || !cmd.Flags().Changed("slots") || !cmd.Flags().Changed("f2p-world") || cmd.Flags().Changed("members") == cmd.Flags().Changed("no-members") {
+		return nil, fmt.Errorf("live trading inputs require --gold, --slots, --f2p-world=true|false and exactly one of --members or --no-members")
+	}
 	var membersOverride *bool
 	if cmd.Flags().Changed("members") {
-		v := true
+		v := cf.members
 		membersOverride = &v
 	}
 	if cmd.Flags().Changed("no-members") {
-		v := false
+		v := !cf.noMembers
 		membersOverride = &v
 	}
 	cfg, err := resolveConfig(cf.configPath, cf.gold, cmd.Flags().Changed("gold"),
@@ -67,7 +72,24 @@ func (cf *commonFlags) resolve(cmd *cobra.Command) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cf.f2pWorld {
+		cfg.Members = false
+	}
+	usable := 3
+	if cfg.Members {
+		usable = 8
+	}
+	if cf.slots < 0 || cf.slots > usable {
+		return nil, fmt.Errorf("--slots must be between 0 and %d for the current game context", usable)
+	}
 	return resolveTier(cfg, cf.horizon)
+}
+
+func (cf *commonFlags) liveMembers(cmd *cobra.Command) bool {
+	if cmd.Flags().Changed("members") {
+		return cf.members
+	}
+	return !cf.noMembers
 }
 
 // horizonFlagHelp is the shared --horizon flag description. The valid

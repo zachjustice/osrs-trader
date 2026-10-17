@@ -204,7 +204,7 @@ func TestScopedWritesResolveCharacterBeforeOversizedBody(t *testing.T) {
 func TestCharacterRoutesNameTheCharacterTheyAnswerFor(t *testing.T) {
 	f := newCharacterRouteFixture(t)
 	own := characterOf(recOwnerA)
-	rec := decodeRecs(t, f.send(t, characterRoutes[0], own, "", []byte(`{"active_offers":[],"gold":5000000,"slots":3}`)))
+	rec := decodeRecs(t, f.send(t, characterRoutes[0], own, "", []byte(`{"active_offers":[],"gold":5000000,"slots":3,"membership":"member","f2p_world":false}`)))
 	if len(rec.Items) == 0 {
 		t.Fatal("fixture Recommendation returned no items")
 	}
@@ -212,8 +212,8 @@ func TestCharacterRoutesNameTheCharacterTheyAnswerFor(t *testing.T) {
 		query string
 		body  string
 	}{
-		"recommendations":    {"", `{"active_offers":[],"gold":5000000,"slots":3}`},
-		"quote":              {"?horizon=30&gold=1000000&slots=1&active_offers=[]", ""},
+		"recommendations":    {"", `{"active_offers":[],"gold":5000000,"slots":3,"membership":"member","f2p_world":false}`},
+		"quote":              {"?horizon=30&gold=1000000&slots=1&active_offers=[]&membership=member&f2p_world=false", ""},
 		"decisions":          {"", decisionJSON("named-1", rec.RecommendationID, rec.Items[0], "skip")},
 		"offers":             {"", ""},
 		"offer upload":       {"", parentUploadBody(parentJSON("uploaded", "BUYING", 0))},

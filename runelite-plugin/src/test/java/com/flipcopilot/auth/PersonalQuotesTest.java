@@ -106,7 +106,7 @@ public class PersonalQuotesTest
 		assertEquals("GET", seen.method);
 		assertEquals("Bearer bearer-1", seen.authorization);
 		assertNull(seen.cookie);
-		assertEquals("horizon=240&gold=1000000&slots=3&active_offers=%5B%5D", seen.query);
+		assertEquals("horizon=240&gold=1000000&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false", seen.query);
 		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("user"));
 		assertFalse(seen.path + "?" + seen.query, (seen.path + seen.query).contains("owner"));
 		ItemQuote quote = quotes.get(555, HORIZON, live(GOLD, SLOTS));
@@ -194,9 +194,9 @@ public class PersonalQuotesTest
 		{
 			queries.add(seen.query);
 		}
-		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000001&slots=3&active_offers=%5B%5D"));
-		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000000&slots=2&active_offers=%5B%5D"));
-		assertTrue(queries.toString(), queries.contains("horizon=60&gold=1000000&slots=3&active_offers=%5B%5D"));
+		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000001&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false"));
+		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000000&slots=2&active_offers=%5B%5D&membership=member&f2p_world=false"));
+		assertTrue(queries.toString(), queries.contains("horizon=60&gold=1000000&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false"));
 	}
 
 	// --- coalescing and concurrency ----------------------------------------

@@ -131,6 +131,8 @@ public class CharacterChangeTest
 					case "getAccountHash": return accountHash.get();
 					case "getUsername": return "";
 					case "getGrandExchangeOffers": return slots;
+					case "getWorldType": return java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS);
+					case "getVarpValue": return 14;
 					default: return defaultFor(method.getReturnType());
 				}
 			});
@@ -188,6 +190,7 @@ public class CharacterChangeTest
 		call("startPersonalRecommendations");
 		call("startPersonalQuotes");
 		call("startPersonalPortfolio");
+		call("settleMembershipSignal");
 		flushEdt();
 	}
 
@@ -746,6 +749,7 @@ public class CharacterChangeTest
 		// The reads a login completes: the coins, then the Grand Exchange on the next tick.
 		set("goldKnown", true);
 		set("currentGoldCount", 1_000_000L);
+		call("settleMembershipSignal");
 		call("refreshClientGeState");
 		call("flushAdviceRefresh");
 		flushEdt();

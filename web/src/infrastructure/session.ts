@@ -745,7 +745,6 @@ export class Session {
         method: 'PUT',
         body: {
           default_horizon_minutes: preferences.default_horizon_minutes,
-          members: preferences.members,
           blacklist_ids: preferences.blacklist_ids,
           min_profit_per_slot: preferences.min_profit_per_slot,
           min_net_margin: preferences.min_net_margin,
