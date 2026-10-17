@@ -591,6 +591,10 @@ func (s *Server) routes() {
 	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
 	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET /api/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
+	// Detection resolves the calling Plugin's logged-in Character inside its
+	// Account; like GET /api/me it is identity, not a capability, so it needs
+	// a live Plugin session and no scope.
+	s.register("POST /api/character-detections", PolicyPluginSession, withPluginPrincipal(s.handleCharacterDetection))
 
 	// Swagger is operational administration data, not a public API catalog.
 	// The UI entry points use page navigation semantics, while doc.json is a

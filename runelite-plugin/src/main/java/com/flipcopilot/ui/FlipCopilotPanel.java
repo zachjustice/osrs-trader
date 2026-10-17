@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
@@ -631,6 +632,14 @@ public class FlipCopilotPanel extends PluginPanel
 	{
 		connectionCard.show(view);
 		connectionHolder.setVisible(true);
+		revalidate();
+		repaint();
+	}
+
+	/** Names the logged-in Character on the session card, or none. EDT only. */
+	public void showCharacter(@Nullable CharacterDetection detection)
+	{
+		connectionCard.showCharacter(detection);
 		revalidate();
 		repaint();
 	}

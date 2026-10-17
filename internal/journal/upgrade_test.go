@@ -449,6 +449,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	18: seedV18Rows,
 	19: seedV19Rows,
 	20: seedV18Rows,
+	21: seedV21Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -531,6 +532,25 @@ func seedV19Rows(t *testing.T, db *sql.DB) {
 	seedV18Rows(t, db)
 	if _, err := db.Exec(`UPDATE plugin_sessions SET client_id = 'flip-runelite-persistent' WHERE session_id = 's1'`); err != nil {
 		t.Fatalf("seed persistent Plugin capability: %v", err)
+	}
+}
+
+// seedV21Rows is the v18 rows plus a linked Character that is the Primary
+// character and holds the Account's free slot.
+func seedV21Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV18Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, membership_observed_at_ms, linked_at_ms)
+			VALUES ('c1', 'u1', 42, 'Zezima', 'member', 40, 40)`,
+		`INSERT INTO primary_characters (user_id, character_id) VALUES ('u1', 'c1')`,
+		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('slot1', 'u1', 'free', 40)`,
+		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+			VALUES ('a1', 'u1', 'slot1', 'c1', 40)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
 	}
 }
 

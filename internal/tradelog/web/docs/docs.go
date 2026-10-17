@@ -1152,6 +1152,81 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/character-detections": {
+            "post": {
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\", with a website_path, and nothing is written. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "characters"
+                ],
+                "summary": "Resolve the Character logged in to RuneLite",
+                "parameters": [
+                    {
+                        "description": "Detection",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.CharacterDetectionRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.characterDetectionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/client-errors": {
             "post": {
                 "description": "Public relay from the web client to hosted error reporting. The body is closed: kind is render, uncaught or unhandled-rejection; route is a registered page path or \"unmatched\"; type is one of a fixed set of error names; frames are at most 30 positions in the application's own /assets/*.js bundles, innermost first. No message, URL, query, user, header, storage or console value is accepted, and any unlisted member is refused. The server adds its release and environment and forwards asynchronously; the answer never depends on the provider. A deployment without reporting validates and discards. Requests carrying a cookie or Authorization header, a query string, or a non-JSON body are refused. Budgeted per client address.",
@@ -3102,6 +3177,42 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "web.CharacterDetectionRequestDoc": {
+            "type": "object",
+            "required": [
+                "account_hash",
+                "display_name",
+                "membership",
+                "profile_type"
+            ],
+            "properties": {
+                "account_hash": {
+                    "description": "The canonical decimal spelling of RuneLite's account hash: a signed\n64-bit integer other than -1, as a JSON string.",
+                    "type": "string",
+                    "example": "7364519283746501928"
+                },
+                "display_name": {
+                    "description": "The observed display name, or null when none is readable yet.",
+                    "type": "string",
+                    "example": "Zezima"
+                },
+                "membership": {
+                    "description": "The settled membership signal: \"member\", \"f2p\" or \"unknown\".",
+                    "type": "string",
+                    "enum": [
+                        "member",
+                        "f2p",
+                        "unknown"
+                    ],
+                    "example": "member"
+                },
+                "profile_type": {
+                    "description": "RuneLite's profile type; only \"standard\" is accepted.",
+                    "type": "string",
+                    "example": "standard"
+                }
+            }
+        },
         "web.DayDoc": {
             "type": "object",
             "required": [
@@ -4466,6 +4577,83 @@ const docTemplate = `{
                 },
                 "new_password": {
                     "type": "string"
+                }
+            }
+        },
+        "web.characterDetectionResponse": {
+            "type": "object",
+            "required": [
+                "character",
+                "outcome",
+                "website_path"
+            ],
+            "properties": {
+                "character": {
+                    "$ref": "#/definitions/web.characterJSON"
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": [
+                        "assigned",
+                        "inactive",
+                        "confirmation_needed"
+                    ]
+                },
+                "website_path": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.characterJSON": {
+            "type": "object",
+            "required": [
+                "access",
+                "character_id",
+                "display_label",
+                "is_primary",
+                "linked_at_ms",
+                "membership",
+                "membership_observed_at_ms",
+                "slot_kind"
+            ],
+            "properties": {
+                "access": {
+                    "type": "string",
+                    "enum": [
+                        "active",
+                        "no_capacity",
+                        "unassigned"
+                    ]
+                },
+                "character_id": {
+                    "type": "string"
+                },
+                "display_label": {
+                    "type": "string"
+                },
+                "is_primary": {
+                    "type": "boolean"
+                },
+                "linked_at_ms": {
+                    "type": "integer"
+                },
+                "membership": {
+                    "type": "string",
+                    "enum": [
+                        "member",
+                        "f2p",
+                        "unknown"
+                    ]
+                },
+                "membership_observed_at_ms": {
+                    "type": "integer"
+                },
+                "slot_kind": {
+                    "type": "string",
+                    "enum": [
+                        "free",
+                        "purchased"
+                    ]
                 }
             }
         },
