@@ -102,6 +102,64 @@ test('a purchased slot previews its first switch and shows the running cooldown'
   await expect(
     page.getByRole('heading', { name: 'Character confirmed' }),
   ).toBeVisible()
+
+  const afterSwitch = await page.request.get('/api/characters')
+  expect(afterSwitch.status()).toBe(200)
+  const listed = z
+    .object({
+      characters: z.array(
+        z.object({
+          character_id: z.string(),
+          display_label: z.string(),
+          access: z.enum(['active', 'no_capacity', 'unassigned', 'cooldown']),
+          slot_kind: z.enum(['free', 'purchased']).nullable(),
+          reassignment_deadline_ms: z.number().nullable(),
+        }),
+      ),
+    })
+    .parse(await afterSwitch.json())
+  const previousHolder = listed.characters.find(
+    (character) => character.character_id === paidHolder,
+  )
+  const newHolder = listed.characters.find(
+    (character) => character.display_label === 'Third',
+  )
+  expect(newHolder?.access).toBe('active')
+  expect(newHolder?.slot_kind).toBe('purchased')
+  expect(newHolder?.reassignment_deadline_ms).toBeGreaterThan(Date.now())
+  expect(previousHolder?.display_label).toBe('Alt')
+  expect(previousHolder?.access).toBe('no_capacity')
+  expect(previousHolder?.slot_kind).toBeNull()
+  expect(previousHolder?.reassignment_deadline_ms).toBe(
+    newHolder?.reassignment_deadline_ms,
+  )
+
+  const detected = await request.post('/api/character-detections', {
+    headers: { Authorization: `Bearer ${bearer}` },
+    data: {
+      account_hash: '4402',
+      profile_type: 'standard',
+      display_name: 'Alt',
+      membership: 'member',
+    },
+  })
+  expect(detected.status()).toBe(200)
+  const plugin = z
+    .object({
+      outcome: z.literal('inactive'),
+      character: z.object({
+        character_id: z.string(),
+        access: z.literal('no_capacity'),
+        slot_kind: z.null(),
+        reassignment_deadline_ms: z.number(),
+      }),
+    })
+    .parse(await detected.json())
+  expect(plugin.character.character_id).toBe(paidHolder)
+  expect(plugin.character.reassignment_deadline_ms).toBe(
+    previousHolder?.reassignment_deadline_ms,
+  )
+
   await page.goto('/account')
   const thirdRow = page
     .getByRole('list', { name: 'Characters' })
@@ -111,4 +169,5 @@ test('a purchased slot previews its first switch and shows the running cooldown'
     'Active, using the purchased Character slot',
   )
   await expect(thirdRow).toContainText('Its slot can be reassigned after')
+  await expect(altRow).toContainText('A purchased slot can be reassigned after')
 })

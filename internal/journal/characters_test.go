@@ -41,6 +41,19 @@ func TestInactiveCharacterUsesEarliestOccupiedBlockingDeadline(t *testing.T) {
 	}
 }
 
+func TestInactiveCharacterUsesEarliestBlockingDeadlineAcrossOpenAndOccupiedSlots(t *testing.T) {
+	soon, later := int64(200), int64(300)
+	state := slotState{nowMs: 100, freeExists: true, slots: []CharacterSlot{
+		{Kind: SlotFree, CharacterID: "free-holder"},
+		{Kind: SlotPurchased, LastCharacterID: "former-holder", CooldownEndsAtMs: &later},
+		{Kind: SlotPurchased, CharacterID: "paid-holder", LastCharacterID: "paid-holder", CooldownEndsAtMs: &soon},
+	}}
+	access, deadline := state.access("previous-holder")
+	if access != AccessCooldown || deadline == nil || *deadline != soon {
+		t.Errorf("inactive access = %s, deadline %v; want cooldown and %d", access, deadline, soon)
+	}
+}
+
 func TestCharacterTablesRefuseCrossAccountReferences(t *testing.T) {
 	j := newTestJournal(t)
 	a := newTestAccount(t, j, "acct-a")

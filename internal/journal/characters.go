@@ -596,26 +596,28 @@ func (c slotState) access(characterID string) (CharacterAccess, *int64) {
 	if !c.freeExists {
 		return AccessUnassigned, nil
 	}
-	var earliestOpen, earliestOccupied *int64
+	var earliestBlocking *int64
+	openBlocked := false
 	for _, s := range c.slots {
 		if s.CharacterID != "" {
 			if s.Kind == SlotPurchased && !s.Reassignable(characterID, c.nowMs) &&
-				(earliestOccupied == nil || *s.CooldownEndsAtMs < *earliestOccupied) {
-				earliestOccupied = s.CooldownEndsAtMs
+				(earliestBlocking == nil || *s.CooldownEndsAtMs < *earliestBlocking) {
+				earliestBlocking = s.CooldownEndsAtMs
 			}
 			continue
 		}
 		if s.Reassignable(characterID, c.nowMs) {
 			return AccessUnassigned, nil
 		}
-		if earliestOpen == nil || *s.CooldownEndsAtMs < *earliestOpen {
-			earliestOpen = s.CooldownEndsAtMs
+		openBlocked = true
+		if earliestBlocking == nil || *s.CooldownEndsAtMs < *earliestBlocking {
+			earliestBlocking = s.CooldownEndsAtMs
 		}
 	}
-	if earliestOpen != nil {
-		return AccessCooldown, earliestOpen
+	if openBlocked {
+		return AccessCooldown, earliestBlocking
 	}
-	return AccessNoCapacity, earliestOccupied
+	return AccessNoCapacity, earliestBlocking
 }
 
 // characterColumns projects Characters with their Primary flag.

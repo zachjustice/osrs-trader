@@ -330,7 +330,8 @@ public class ConnectionCardTest
 		Content cooldown = ConnectionCard.describe(connected, detection("character-detection-response-cooldown.json"));
 		assertEquals("Alt Operator", cooldown.character);
 		assertTrue("the note names the deadline: " + cooldown.body,
-			cooldown.body.contains("reassignment cooldown until") && cooldown.body.contains("2026"));
+			cooldown.body.contains("A purchased Character slot is in its reassignment cooldown until")
+				&& cooldown.body.contains("2026"));
 		assertEquals(List.of(Action.LOG_OUT), cooldown.actions);
 
 		CharacterDetection occupiedCooldown = new Gson().fromJson(

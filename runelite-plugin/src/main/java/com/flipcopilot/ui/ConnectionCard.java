@@ -170,7 +170,7 @@ public final class ConnectionCard extends JPanel
 				if (character != null && CharacterDetection.COOLDOWN.equals(character.access())
 					&& character.reassignmentDeadlineMs() != null)
 				{
-					return "This character's open Character slot is in its reassignment cooldown until "
+					return "A purchased Character slot is in its reassignment cooldown until "
 						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
 						+ ". Manage your Characters on the website.";
 				}
