@@ -235,12 +235,21 @@ test("a fork or an unpushable draft is handed back, not marked ready", () => {
 // GitHub runs no pull_request workflow on a conflicting PR, so marking it ready
 // would start nothing and wait-ci would wait out its whole limit for a verdict
 // that cannot come.
-test("a PR that conflicts with its base is handed back before ready or wait-ci", () => {
-  assert.equal(derivePhase(draft({ mergeable: "CONFLICTING" })).phase, PHASES.SKIP);
+test("a PR that conflicts with its base resolves the conflict before review or CI", () => {
+  assert.equal(derivePhase(draft({ mergeable: "CONFLICTING", reviewedShas: [] })).phase, PHASES.CONFLICT);
   assert.equal(
     derivePhase(observed({ state: { mergeable: "CONFLICTING", ...ciFromRun(null) } })).phase,
-    PHASES.SKIP,
+    PHASES.CONFLICT,
   );
+});
+
+test("an interrupted local merge resumes conflict resolution", () => {
+  assert.equal(derivePhase(observed({ mergeInProgress: true })).phase, PHASES.CONFLICT);
+});
+
+test("a conflicting PR held for a person does not start a merge", () => {
+  assert.equal(derivePhase(observed({ state: { mergeable: "CONFLICTING", isFork: true } })).phase, PHASES.SKIP);
+  assert.equal(derivePhase(observed({ state: { mergeable: "CONFLICTING", attempts: ATTEMPT_CAP } })).phase, PHASES.SKIP);
 });
 
 test("mergeability GitHub has not computed yet does not hold a draft back", () => {

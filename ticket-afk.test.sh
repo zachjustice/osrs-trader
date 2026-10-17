@@ -93,9 +93,15 @@ case "$joined" in
   *"pr view 1"*"isCrossRepository"*)
     if [[ -f "$STATE/flow" ]]; then
       draft=false; [[ -f "$STATE/draft" ]] && draft=true
+      mergeable=MERGEABLE
+      if [[ -f "$STATE/conflict" ]] \
+          && ! git --git-dir="$ORIGIN" merge-base --is-ancestor refs/heads/main "$(origin_head)"; then
+        mergeable=CONFLICTING
+      fi
       jq -n --argjson isDraft "$draft" --arg head "$(origin_head)" \
+        --arg mergeable "$mergeable" \
         --slurpfile comments "$STATE/comments.jsonl" --rawfile labels "$STATE/labels" \
-        '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: "MERGEABLE",
+        '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: $mergeable,
           comments: $comments, labels: [$labels | split("\n")[] | select(length > 0) | {name: .}]}'
     else
       # gh-pr-state.mjs's gatherState on a PR already ready at this head. The
@@ -245,6 +251,13 @@ if [[ $review -eq 1 ]]; then
     findings='[{"summary":"Rename the helper.","file":null,"line":null,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
   fi
   printf '{"ciAssessment":"No CI runs on a draft.","findings":%s}' "$findings" > "$out"
+  exit 0
+fi
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  printf 'resolved from both branches\n' > shared.txt
+  git add shared.txt
+  git commit --quiet --no-edit
+  printf 'Resolved and committed the merge.\n'
   exit 0
 fi
 # A fix round: answer every finding the prompt on stdin names.
@@ -621,6 +634,41 @@ check "asking again started exactly one CI run" test "$(cut -d' ' -f3 "$STATE/ru
 check "the return to draft precedes marking it ready" \
   test "$(record_line "$UNDO_CALL")" -gt 0 -a "$(record_line "$UNDO_CALL")" -lt "$(record_line "$READY_CALL")"
 
+printf '\n--- scenario 13: a PR conflicting with its base ---\n'
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt12/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/conflict" "$STATE/labels" "$STATE/runs" "$STATE/comments.jsonl" "$STATE/pr-created" "$STATE/draft"
+printf 'original\n' > "$REPO_DIR/shared.txt"
+git -C "$REPO_DIR" add shared.txt
+git -C "$REPO_DIR" commit --quiet -m "shared starting point"
+git -C "$REPO_DIR" push --quiet origin main
+WT_PATH="$WORK/wt13/osrs-ticket-87"
+export WT_PATH
+git -C "$REPO_DIR" worktree add --quiet -b ticket/87 "$WT_PATH" origin/main
+printf 'ticket change\n' > "$WT_PATH/shared.txt"
+git -C "$WT_PATH" commit --quiet -am "ticket change"
+git -C "$WT_PATH" push --quiet -u origin ticket/87 >/dev/null 2>&1
+printf 'base change\n' > "$REPO_DIR/shared.txt"
+git -C "$REPO_DIR" commit --quiet -am "base change"
+git -C "$REPO_DIR" push --quiet origin main
+: > "$RECORD"
+AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=12 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt13" > "$WORK/conflict-out.txt" 2>&1
+CONFLICT_STATUS=$?
+
+OUT="$WORK/conflict-out.txt"
+check "the conflicting ticket merges" test "$CONFLICT_STATUS" -eq 0
+check "conflict resolution precedes review and CI" \
+  test "$(phase_sequence)" = "conflict,review,fix,review,ready,wait-ci,merge"
+check "resolved merge contains the new base" \
+  git --git-dir="$ORIGIN" merge-base --is-ancestor refs/heads/main refs/heads/ticket/87
+check "the conflict phase pushed the resolved merge" \
+  test "$(grep -c '^push refs/heads/ticket/87 ' "$RECORD")" -ge 2
+check "no hand-back was posted for a resolvable conflict" not_in_rec "--add-label ready-for-human"
+
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
@@ -641,6 +689,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/flow-out.txt" 2>/dev/null
   printf '\n--- scenario 12 driver output ---\n'
   cat "$WORK/kick-out.txt" 2>/dev/null
+  printf '\n--- scenario 13 driver output ---\n'
+  cat "$WORK/conflict-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

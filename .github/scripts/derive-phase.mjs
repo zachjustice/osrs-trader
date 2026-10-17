@@ -33,6 +33,7 @@ export const PHASES = {
   READY: "ready",
   CI_FIX: "ci-fix",
   WAIT_CI: "wait-ci",
+  CONFLICT: "conflict",
   MERGE: "merge",
   SKIP: "skip",
   DONE: "done",
@@ -79,6 +80,7 @@ export function ciVerdict({ checks = [], ciRun = null } = {}) {
  * @param {boolean} observed.hasBranch - a local or origin ticket/N ref exists.
  * @param {boolean} observed.hasWorktree
  * @param {boolean} observed.hasCommits - commits on top of the base branch.
+ * @param {boolean} observed.mergeInProgress - a local merge needs resolution.
  * @param {string} observed.headSha - the local branch tip.
  * @param {{number: number, state: string, headRefOid: string}|null} observed.pr
  * @param {object|null} observed.state - gh-pr-state.mjs's gatherState output.
@@ -89,6 +91,7 @@ export function derivePhase({
   hasBranch = false,
   hasWorktree = false,
   hasCommits = false,
+  mergeInProgress = false,
   headSha = "",
   pr = null,
   state = null,
@@ -99,6 +102,9 @@ export function derivePhase({
   if (!hasBranch) return { phase: PHASES.IMPLEMENT, reason: "no ticket branch yet" };
   if (!hasWorktree) {
     return { phase: PHASES.IMPLEMENT, reason: "the branch exists but has no worktree" };
+  }
+  if (mergeInProgress) {
+    return { phase: PHASES.CONFLICT, reason: "a local merge is awaiting conflict resolution" };
   }
   if (!hasCommits) {
     return { phase: PHASES.IMPLEMENT, reason: "the branch carries no commits yet" };
@@ -130,6 +136,14 @@ export function derivePhase({
       reason: `PR #${pr.number} is at the fix attempt cap (${state.attempts})`,
     };
   }
+  if (state.mergeable === "CONFLICTING") {
+    const hold = humanHold(state);
+    if (hold) return { phase: PHASES.SKIP, reason: `PR #${pr.number}: ${hold}` };
+    return {
+      phase: PHASES.CONFLICT,
+      reason: `PR #${pr.number} conflicts with its base`,
+    };
+  }
 
   // Review before CI is consulted at all: on a draft no CI runs, and a head that
   // review sends back to the fixer is replaced before any run could matter.
@@ -151,12 +165,6 @@ export function derivePhase({
   // anyway should not spend a run, or the wait for one, first.
   const hold = humanHold(state);
   if (hold) return { phase: PHASES.SKIP, reason: `PR #${pr.number}: ${hold}` };
-  if (state.mergeable === "CONFLICTING") {
-    return {
-      phase: PHASES.SKIP,
-      reason: `PR #${pr.number} conflicts with its base; GitHub runs no PR CI until that is resolved`,
-    };
-  }
 
   if (state.isDraft) {
     return {
