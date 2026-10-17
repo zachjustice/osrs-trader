@@ -1,4 +1,5 @@
 {
+  "character_id": "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93",
   "batch_id": "batch-1",
   "acknowledged_event_ids": ["event-1", "event-2"],
   "unresolved_events": [{"event_id": "event-2", "reason": "ambiguous_duplicate"}],

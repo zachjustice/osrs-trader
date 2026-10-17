@@ -161,14 +161,28 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	token := issuePluginBearer(t, proc, recEmailA, "")
 
-	// -- POST /api/recommendations, with the fixture request unchanged ----------
+	// -- the Plugin detects its Character, then asks under it -------------------
+	status, raw := detectAsPlugin(t, proc, token, e2eDetectionBody("1", "Seeded", "unknown"))
+	detected, _ := decodeContractObject(t, "detection", []byte(raw))["character"].(map[string]any)
+	if status != http.StatusOK || detected == nil || detected["character_id"] != harness.CharacterOf(recUserA) {
+		t.Fatalf("detecting the seeded Character = %d: %s", status, raw)
+	}
+	characterID := detected["character_id"].(string)
+	scope := "/api/characters/" + characterID
+	requireCharacter := func(what string, live map[string]any) {
+		t.Helper()
+		if live["character_id"] != characterID {
+			t.Errorf("%s character_id = %v, want the requested %s", what, live["character_id"], characterID)
+		}
+	}
+
+	// -- POST .../recommendations, with the fixture request unchanged -----------
 	request := pluginContractBody(t, "recommendation-request.json")
 	requestMembers := decodeContractObject(t, "recommendation-request.json", request)
-	var raw string
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var status int
-		status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: "/api/recommendations", body: string(request), bearer: token, key: newIdempotencyKey(t)}.send(t)
+		status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: scope + "/recommendations", body: string(request), bearer: token, key: newIdempotencyKey(t)}.send(t)
 		if status == http.StatusOK {
 			break
 		}
@@ -180,6 +194,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	live := decodeContractObject(t, "recommendation response", []byte(raw))
 	fixture := decodeContractObject(t, "recommendation-response.json", pluginContractBody(t, "recommendation-response.json"))
 	requireShapeOfFixtures(t, "recommendation response", live, fixture)
+	requireCharacter("recommendation response", live)
 	requireNoRetiredAliases(t, "recommendation response", live)
 	liveItems := fixtureItems(t, live)
 	if len(liveItems) == 0 {
@@ -194,7 +209,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	}
 	recommendation := decodeRecommendation(t, http.StatusOK, raw)
 
-	// -- GET /api/quote/{item_id}: with a plan, and with none -------------------
+	// -- GET .../quote/{item_id}: with a plan, and with none --------------------
 	quotePlan := decodeContractObject(t, "quote-response.json", pluginContractBody(t, "quote-response.json"))
 	quoteNone := decodeContractObject(t, "quote-response-no-plan.json", pluginContractBody(t, "quote-response-no-plan.json"))
 	// The plan members are all null or all present; each live Quote must be the
@@ -211,13 +226,14 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	var sawPlan, sawNoPlan bool
 	for _, tc := range quotes {
 		what := fmt.Sprintf("quote %d", tc.item)
-		path := fmt.Sprintf("/api/quote/%d?active_offers=[]&horizon=240&gold=1000000&slots=3", tc.item)
+		path := scope + fmt.Sprintf("/quote/%d?active_offers=[]&horizon=240&gold=1000000&slots=3", tc.item)
 		status, body, _ := getQuotePath(t, nil, proc.BaseURL, path, token)
 		if status != http.StatusOK {
 			t.Fatalf("GET %s = %d: %s", path, status, body)
 		}
 		quote := decodeContractObject(t, what, []byte(body))
 		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone)
+		requireCharacter(what, quote)
 		requireNoRetiredAliases(t, what, quote)
 		for _, member := range planMembers {
 			if live, want := quote[member] == nil, tc.variant[member] == nil; live != want {
@@ -231,7 +247,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 		t.Errorf("the selected Quotes produced a plan = %t and no plan = %t; want both variants", sawPlan, sawNoPlan)
 	}
 
-	// -- POST /api/decisions: the fixture's members, filled from the live row ---
+	// -- POST .../decisions: the fixture's members, filled from the live row ----
 	decisionFixture := decodeContractObject(t, "decision-request.json", pluginContractBody(t, "decision-request.json"))
 	item := recommendation.Items[0]
 	decision := map[string]any{}
@@ -252,17 +268,18 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, raw, _ := recommendationsCall{baseURL: proc.BaseURL, path: "/api/decisions", body: string(body), bearer: token}.send(t)
+	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: scope + "/decisions", body: string(body), bearer: token}.send(t)
 	if status != http.StatusOK {
-		t.Fatalf("POST /api/decisions with the Plugin's body shape = %d: %s", status, raw)
+		t.Fatalf("POST .../decisions with the Plugin's body shape = %d: %s", status, raw)
 	}
 	ack := decodeContractObject(t, "decision response", []byte(raw))
 	requireShapeOfFixtures(t, "decision response", ack, decodeContractObject(t, "decision-response.json", pluginContractBody(t, "decision-response.json")))
+	requireCharacter("decision response", ack)
 	if ack["recorded"] != true {
 		t.Errorf("first Decision = %s, want recorded:true", raw)
 	}
 	// The Plugin's retry of the same decision id is acknowledged, not stored twice.
-	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: "/api/decisions", body: string(body), bearer: token}.send(t)
+	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: scope + "/decisions", body: string(body), bearer: token}.send(t)
 	if status != http.StatusOK || decodeContractObject(t, "retry response", []byte(raw))["recorded"] != false {
 		t.Errorf("identical retry = %d %s, want 200 recorded:false", status, raw)
 	}

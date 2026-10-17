@@ -76,9 +76,9 @@ import org.junit.rules.TemporaryFolder;
  */
 public class LoginReconciliationTest
 {
-	private static final String SLOTS = "/api/slots";
-	private static final String OBSERVATIONS = "/api/offer-observations";
-	private static final String DECISIONS = "/api/decisions";
+	private static final String SLOTS = SessionHarness.portfolio("/slots");
+	private static final String OBSERVATIONS = SessionHarness.portfolio("/offer-observations");
+	private static final String DECISIONS = SessionHarness.portfolio("/decisions");
 	private static final Duration WAIT = Duration.ofSeconds(20);
 	private static final long NOW = 1_700_000_000_000L;
 	private static final Reply UNAVAILABLE = new Reply(503, "{\"detail\":\"later\",\"code\":\"unavailable\"}");
@@ -392,6 +392,43 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void aReadStartedBeforeDetectionReadsAsSoonAsACharacterIsDetected() throws Exception
+	{
+		FlipApiClient undetected = new FlipApiClient(device.h.http, new Gson());
+		SessionSlotReader reader = new SessionSlotReader(undetected, device.h.session, device.client,
+			device.retries);
+		device.tracker.setSlotReader(reader);
+		device.serverLists(Map.of(2, List.of(listed("offer-1", "posted", 554, true, 5, 3, 10, 2, "BUYING",
+			1_600_000_000_000L, null, 15L))));
+
+		device.tracker.characterLogin("Character A");
+		device.client.runAll();
+		device.h.settle();
+		assertEquals("nothing is sent before a Character is detected", 0, device.h.server.requests(SLOTS).size());
+		assertEquals("the failure waits out the first retry", 1, device.retries.tasks.size());
+		assertEquals(Duration.ofMillis(SessionSlotReader.FIRST_RETRY_MS), device.retries.delays.get(0));
+
+		undetected.setDetectedCharacter(SessionHarness.CHARACTER);
+		reader.characterDetected();
+		device.answerRead();
+
+		assertTrue("the retry was replaced, not left to fire", device.retries.cancelled.get(0));
+		assertEquals(1, device.h.server.requests(SLOTS).size());
+		GrandExchangeOffer[] game = slots(Map.of(2, offer(GrandExchangeOfferState.BUYING, 554, 5, 4, 10)));
+		for (int slot = 0; slot < game.length; slot++)
+		{
+			device.change(slot, game[slot]);
+		}
+		List<OfferObservationOutbox.PendingEvent> events = device.recorded();
+		assertEquals(1, events.size());
+		assertObservation(events.get(0), "snapshot", "offer-1", 0, 4, "BUYING");
+
+		reader.characterDetected();
+		device.h.settle();
+		assertEquals("a finished read is not read again", 1, device.h.server.requests(SLOTS).size());
+	}
+
+	@Test
 	public void aRetriedReadDepartsOtherListedOccupantsOfALocallyContinuedSlot() throws Exception
 	{
 		device.login(slots(Map.of()));
@@ -635,7 +672,7 @@ public class LoginReconciliationTest
 
 		// The plugin's EDT side: every snapshot goes to the Offer Tracker, and a connected
 		// one lets held Decisions go out (FlipCopilotPlugin.onSessionView).
-		PersonalRecommendations feed = new PersonalRecommendations(new FlipApiClient(device.h.http, new Gson()), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
+		PersonalRecommendations feed = new PersonalRecommendations(device.h.detectedApi(), device.h.session, device.h.ui, new AuthorizationHarness.ManualScheduler(),
 			new PersonalRecommendations.Context()
 			{
 				@Override
@@ -1117,7 +1154,7 @@ public class LoginReconciliationTest
 					}
 				});
 			h.start();
-			delivery = new EvidenceDelivery(new FlipApiClient(h.http, new Gson()), h.session, root, h.work,
+			delivery = new EvidenceDelivery(h.detectedApi(), h.session, root, h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
@@ -1130,7 +1167,7 @@ public class LoginReconciliationTest
 			field.set(built, (LongSupplier) clock::get);
 			built.configureAuthenticated(root);
 			built.setEvidenceDelivery(delivery);
-			built.setSlotReader(new SessionSlotReader(new FlipApiClient(h.http, new Gson()), h.session,
+			built.setSlotReader(new SessionSlotReader(h.detectedApi(), h.session,
 				client, retries));
 			return built;
 		}

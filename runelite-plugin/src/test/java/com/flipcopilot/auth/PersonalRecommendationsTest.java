@@ -59,8 +59,8 @@ import org.junit.rules.TemporaryFolder;
  */
 public class PersonalRecommendationsTest
 {
-	private static final String RECOMMENDATIONS = "/api/recommendations";
-	private static final String DECISIONS = "/api/decisions";
+	private static final String RECOMMENDATIONS = SessionHarness.portfolio("/recommendations");
+	private static final String DECISIONS = SessionHarness.portfolio("/decisions");
 	private static final String SET_JSON = "{\"user_id\":\"u-1\",\"recommendation_id\":42,"
 		+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":240,"
 		+ "\"preferences_version\":3,\"items\":[{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,"
@@ -98,7 +98,7 @@ public class PersonalRecommendationsTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		feed = new PersonalRecommendations(new FlipApiClient(h.http, new Gson()), h.session, h.ui,
+		feed = new PersonalRecommendations(h.detectedApi(), h.session, h.ui,
 			h.scheduler, new PersonalRecommendations.Context()
 			{
 				@Override
@@ -794,6 +794,8 @@ public class PersonalRecommendationsTest
 		tracker.characterLogin("Character A");
 		setPluginField(plugin, "offerTracker", tracker);
 		setPluginField(plugin, "characterUnchecked", false);
+		counting.setDetectedCharacter(SessionHarness.CHARACTER);
+		setPluginField(plugin, "apiClient", counting);
 		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
 			h.scheduler, new PersonalRecommendations.Context()
 			{

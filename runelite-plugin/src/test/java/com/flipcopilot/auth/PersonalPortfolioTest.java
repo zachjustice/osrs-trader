@@ -50,7 +50,7 @@ import org.junit.rules.TemporaryFolder;
  */
 public class PersonalPortfolioTest
 {
-	private static final String FLIPS = "/api/flips";
+	private static final String FLIPS = SessionHarness.portfolio("/flips");
 	private static final String ERROR_JSON = "{\"detail\":\"no\",\"code\":\"%s\"}";
 
 	@Rule
@@ -71,7 +71,7 @@ public class PersonalPortfolioTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		api = new FlipApiClient(h.http, new Gson());
+		api = h.detectedApi();
 		portfolio = new PersonalPortfolio(api, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
 		{
 			@Override
@@ -672,7 +672,7 @@ public class PersonalPortfolioTest
 
 	private static String lastBuy(int item)
 	{
-		return "/api/last-buy/" + item;
+		return SessionHarness.portfolio("/last-buy/" + item);
 	}
 
 	private static void setPluginField(FlipCopilotPlugin plugin, String name, Object value) throws Exception

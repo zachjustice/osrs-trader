@@ -37,6 +37,11 @@ public class FlipApiClientTest
 	private final AtomicReference<String> retryAfter = new AtomicReference<>();
 	private final AtomicInteger status = new AtomicInteger(200);
 	private final AtomicInteger requestCount = new AtomicInteger();
+	private static final DetectedCharacter CHARACTER =
+		new DetectedCharacter("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", "account:1");
+	/** The opening of a Portfolio body served for {@link #CHARACTER}. */
+	private static final String OWNED = "{\"character_id\":\"" + CHARACTER.characterId() + "\",";
+	private static final String SCOPE = "/api/characters/" + CHARACTER.characterId();
 	private HttpServer server;
 	private OkHttpClient httpClient;
 	private FlipApiClient apiClient;
@@ -64,6 +69,7 @@ public class FlipApiClientTest
 		server.start();
 		httpClient = new OkHttpClient();
 		apiClient = new FlipApiClient(httpClient, new Gson());
+		apiClient.setDetectedCharacter(CHARACTER);
 	}
 
 	@After
@@ -90,7 +96,7 @@ public class FlipApiClientTest
 	@Test
 	public void authenticatedBatchSendsBearerAndParentOriginAndReadsUnresolvedEvents() throws Exception
 	{
-		responseBody.set("{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\",\"event-2\"],"
+		responseBody.set(OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\",\"event-2\"],"
 			+ "\"unresolved_events\":[{\"event_id\":\"event-2\",\"reason\":\"identity_mismatch\"}],"
 			+ "\"rejected_events\":[{\"event_id\":\"event-3\",\"reason\":\"observations[2] is invalid\"}]}");
 		OfferObservation.Batch batch = batch();
@@ -106,7 +112,7 @@ public class FlipApiClientTest
 		assertEquals("identity_mismatch", result.success.unresolvedEvents.get(0).reason);
 		assertEquals("event-3", result.success.rejectedEvents.get(0).eventId);
 		assertEquals("POST", requestMethod.get());
-		assertEquals("/api/offer-observations", requestUri.get());
+		assertEquals(SCOPE + "/offer-observations", requestUri.get());
 		assertEquals("Bearer secret-token", requestAuthorization.get());
 		com.google.gson.JsonObject sent = new Gson().fromJson(requestBody.get(), com.google.gson.JsonObject.class);
 		assertEquals(java.util.Set.of("batch_id", "sent_at_ms", "offers", "observations"), sent.keySet());
@@ -116,7 +122,7 @@ public class FlipApiClientTest
 	@Test
 	public void departedObservationMayOmitQtyFilled() throws Exception
 	{
-		responseBody.set("{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],"
+		responseBody.set(OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],"
 			+ "\"unresolved_events\":[],\"rejected_events\":[]}");
 		OfferObservation.Batch batch = batch();
 		batch.observations.get(0).kind = OfferObservation.KIND_DEPARTED;
@@ -151,7 +157,7 @@ public class FlipApiClientTest
 			status.set((Integer) c[0]);
 			retryAfter.set(c[0].equals(429) ? "17" : null);
 			// Even a body that looks like an acknowledgement must not count on a non-200.
-			responseBody.set("{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],"
+			responseBody.set(OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],"
 				+ "\"unresolved_events\":[],\"rejected_events\":[]}");
 
 			Result result = callAuthenticated(batch());
@@ -182,20 +188,20 @@ public class FlipApiClientTest
 	public void authenticatedBatchRejectsMalformedOrUncorrelatedResponses() throws Exception
 	{
 		for (String invalid : new String[]{
-			"{\"batch_id\":\"different\",\"acknowledged_event_ids\":[],\"unresolved_events\":[],\"rejected_events\":[]}",
+			OWNED + "\"batch_id\":\"different\",\"acknowledged_event_ids\":[],\"unresolved_events\":[],\"rejected_events\":[]}",
 			"{not json",
-			"{\"batch_id\":\"batch-1\"}",
+			OWNED + "\"batch_id\":\"batch-1\"}",
 			// the loopback shape has no unresolved_events: not the exact authenticated shape
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],\"rejected_events\":[]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],\"rejected_events\":[]}",
 			// an event that was never sent
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"other\"],\"unresolved_events\":[],\"rejected_events\":[]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"other\"],\"unresolved_events\":[],\"rejected_events\":[]}",
 			// unresolved must be a subset of acknowledged
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[],\"unresolved_events\":[{\"event_id\":\"event-1\",\"reason\":\"identity_mismatch\"}],\"rejected_events\":[]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[],\"unresolved_events\":[{\"event_id\":\"event-1\",\"reason\":\"identity_mismatch\"}],\"rejected_events\":[]}",
 			// one event cannot be both acknowledged and rejected
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],\"unresolved_events\":[],\"rejected_events\":[{\"event_id\":\"event-1\",\"reason\":\"x\"}]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\"],\"unresolved_events\":[],\"rejected_events\":[{\"event_id\":\"event-1\",\"reason\":\"x\"}]}",
 			// a rejection must say why
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[],\"unresolved_events\":[],\"rejected_events\":[{\"event_id\":\"event-1\"}]}",
-			"{\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\",\"event-1\"],\"unresolved_events\":[],\"rejected_events\":[]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[],\"unresolved_events\":[],\"rejected_events\":[{\"event_id\":\"event-1\"}]}",
+			OWNED + "\"batch_id\":\"batch-1\",\"acknowledged_event_ids\":[\"event-1\",\"event-1\"],\"unresolved_events\":[],\"rejected_events\":[]}",
 		})
 		{
 			responseBody.set(invalid);
@@ -209,7 +215,7 @@ public class FlipApiClientTest
 	@Test
 	public void offerUploadPostsExactlyTheOffersEnvelope() throws Exception
 	{
-		responseBody.set("{\"accepted\":1,\"unresolved\":0}");
+		responseBody.set(OWNED + "\"accepted\":1,\"unresolved\":0}");
 
 		OfferResult result = callOffers(List.of(parent("offer-1")));
 
@@ -217,7 +223,7 @@ public class FlipApiClientTest
 		assertEquals(Integer.valueOf(1), result.success.accepted);
 		assertEquals(Integer.valueOf(0), result.success.unresolved);
 		assertEquals("POST", requestMethod.get());
-		assertEquals("/api/offers", requestUri.get());
+		assertEquals(SCOPE + "/offers", requestUri.get());
 		assertEquals("Bearer secret-token", requestAuthorization.get());
 		com.google.gson.JsonObject sent = new Gson().fromJson(requestBody.get(), com.google.gson.JsonObject.class);
 		assertEquals(java.util.Set.of("offers"), sent.keySet());
@@ -235,8 +241,8 @@ public class FlipApiClientTest
 	@Test
 	public void offerUploadRejectsAnInexactResponseAndClassifiesFailures() throws Exception
 	{
-		for (String invalid : new String[]{"{\"accepted\":1}", "{\"accepted\":-1,\"unresolved\":0}",
-			"{\"accepted\":1.5,\"unresolved\":0}", "[]", ""})
+		for (String invalid : new String[]{OWNED + "\"accepted\":1}", OWNED + "\"accepted\":-1,\"unresolved\":0}",
+			OWNED + "\"accepted\":1.5,\"unresolved\":0}", "[]", ""})
 		{
 			responseBody.set(invalid);
 			OfferResult result = callOffers(List.of(parent("offer-1")));
@@ -251,7 +257,7 @@ public class FlipApiClientTest
 	@Test
 	public void slotReadIsABareAuthenticatedGetAndRequiresEightOrderedSlots() throws Exception
 	{
-		StringBuilder slots = new StringBuilder("{\"slots\":[");
+		StringBuilder slots = new StringBuilder(OWNED + "\"slots\":[");
 		for (int i = 0; i < 8; i++)
 		{
 			slots.append(i == 0 ? "" : ",").append("{\"slot\":").append(i).append(",\"offers\":");
@@ -268,7 +274,7 @@ public class FlipApiClientTest
 
 		assertNull(result.failure);
 		assertEquals("GET", requestMethod.get());
-		assertEquals("/api/slots", requestUri.get());
+		assertEquals(SCOPE + "/slots", requestUri.get());
 		assertEquals("", requestBody.get());
 		assertEquals("Bearer secret-token", requestAuthorization.get());
 		assertEquals(8, result.success.slots.size());
@@ -277,8 +283,8 @@ public class FlipApiClientTest
 		assertEquals("offer-1", occupant.uuid);
 		assertNull(occupant.spent);
 
-		for (String invalid : new String[]{"{\"slots\":[]}", "{}",
-			"{\"slots\":[" + "{\"slot\":0,\"offers\":[]},".repeat(8).replaceAll(",$", "") + "]}"})
+		for (String invalid : new String[]{OWNED + "\"slots\":[]}", "{}",
+			OWNED + "\"slots\":[" + "{\"slot\":0,\"offers\":[]},".repeat(8).replaceAll(",$", "") + "]}"})
 		{
 			responseBody.set(invalid);
 			assertNotNull("invalid slots must fail: " + invalid, callSlots().failure);
@@ -439,7 +445,7 @@ public class FlipApiClientTest
 	{
 		CountDownLatch done = new CountDownLatch(1);
 		Result result = new Result();
-		apiClient.pushOfferObservations(credential(), batch, new FlipApiClient.PushOfferObservationsCallback()
+		apiClient.pushOfferObservations(credential(), CHARACTER, batch, new FlipApiClient.PushOfferObservationsCallback()
 		{
 			@Override
 			public void onSuccess(OfferObservation.BatchResponse response)

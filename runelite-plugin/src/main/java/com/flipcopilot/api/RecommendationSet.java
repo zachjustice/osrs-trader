@@ -20,6 +20,10 @@ import javax.annotation.Nullable;
  */
 public class RecommendationSet
 {
+	@SerializedName("character_id")
+	@Nullable
+	private String characterId;
+
 	@SerializedName("user_id")
 	@Nullable
 	private String userId;

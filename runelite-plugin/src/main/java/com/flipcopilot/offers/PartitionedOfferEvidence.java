@@ -716,6 +716,12 @@ final class PartitionedOfferEvidence
 			this.unresolved = directory.resolve(UNRESOLVED_FILE);
 		}
 
+		/** The detected game identity must be the one that recorded this queue. */
+		boolean belongsTo(String recordingKey)
+		{
+			return recordingKey != null && characterBinding.equals(digest(recordingKey.trim().toLowerCase(Locale.ROOT)));
+		}
+
 		/** True when {@code event} was recorded in exactly this partition. */
 		boolean owns(OfferObservationOutbox.PendingEvent event)
 		{

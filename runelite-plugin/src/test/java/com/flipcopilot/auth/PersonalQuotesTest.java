@@ -62,7 +62,7 @@ public class PersonalQuotesTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		quotes = new PersonalQuotes(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.clock, h.scheduler,
+		quotes = new PersonalQuotes(h.detectedApi(), h.session, h.ui, h.clock, h.scheduler,
 			new PersonalQuotes.Listener()
 			{
 				@Override
@@ -717,7 +717,7 @@ public class PersonalQuotesTest
 
 	private static String path(int item)
 	{
-		return "/api/quote/" + item;
+		return SessionHarness.portfolio("/quote/" + item);
 	}
 
 	private static Reply reply(int item, int status)

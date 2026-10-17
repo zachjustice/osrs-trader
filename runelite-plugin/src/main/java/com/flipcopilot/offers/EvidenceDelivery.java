@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
@@ -26,10 +27,15 @@ import org.slf4j.LoggerFactory;
  * Drains each partition's recorded Offer evidence to {@code POST
  * /api/offer-observations} under that partition's own Linked device. The
  * partition is chosen from the live credential's Account and Linked device
- * alone, so a queue drains whether or not the operator is logged in to the
- * game, and a partition recorded under another Account or device is never
+ * alone, and a partition recorded under another Account or device is never
  * read, sent, removed or dead-lettered: it stays paused and intact until
- * its own device is connected again.
+ * its own device is connected again. Each batch goes to the Character the
+ * partition was recorded for, and only while detection names that Character
+ * for this window's login: while another Character, or none yet, is
+ * detected, the partition waits ({@link Outcome#CHARACTER_WAIT}) rather than
+ * reaching the logged-in Character's Portfolio. Game logout clears the
+ * detected Character, so a queue waits through a logout until that
+ * Character's next detected login.
  *
  * <b>Passes.</b> {@link #deliver()} starts one pass, or one more after the
  * pass that is running (which may belong to an Account no longer connected):
@@ -57,8 +63,10 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
  * renews the connection silently; the pass ends with every event queued, and
- * the next pass (the next boundary, or game logout) sends the same events
- * under the verified successor. 403 goes to
+ * the next pass that finds this window's detected Character to be the one
+ * the partition was recorded for (passes start at each boundary and at game
+ * logout, but a logout pass waits) sends the same events under the verified
+ * successor. 403 goes to
  * {@link PluginSession#reportForbidden} (paused), 429
  * waits out {@code Retry-After}. A 5xx, network failure, timeout, refused or
  * malformed response, shutdown or session change keeps every event queued.
@@ -134,6 +142,8 @@ public final class EvidenceDelivery
 		PARTIAL,
 		/** No connected Account: nothing was read or sent. */
 		NOT_CONNECTED,
+		/** A different or unresolved Character is logged in; this partition waits. */
+		CHARACTER_WAIT,
 		/** 429: no pass sends until Retry-After has passed. */
 		RATE_LIMITED,
 		/** 401: the session is renewing its bearer; everything stays queued for the next pass under the successor. */
@@ -216,15 +226,17 @@ public final class EvidenceDelivery
 	{
 		final long deadlineMs;
 		final SessionAuthorization authorization;
+		final DetectedCharacter character;
 		PartitionedOfferEvidence.Partition partition;
 		int batches;
 		boolean resolvedAny;
 		boolean acceptedChanges;
 
-		Pass(long deadlineMs, SessionAuthorization authorization)
+		Pass(long deadlineMs, SessionAuthorization authorization, DetectedCharacter character)
 		{
 			this.deadlineMs = deadlineMs;
 			this.authorization = authorization;
+			this.character = character;
 		}
 	}
 
@@ -344,7 +356,7 @@ public final class EvidenceDelivery
 			publish(new Status(Outcome.NOT_CONNECTED, null, 0, 0, false));
 			return;
 		}
-		pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization);
+		pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization, api.detectedCharacter());
 		try
 		{
 			pass.partition = PartitionedOfferEvidence.select(root, authorization.origin().toString(),
@@ -356,12 +368,22 @@ public final class EvidenceDelivery
 			end(Outcome.STORAGE_FAILED);
 			return;
 		}
+		if (pass.partition == null)
+		{
+			end(Outcome.IDLE);
+			return;
+		}
+		if (pass.character == null || !pass.partition.belongsTo(pass.character.recordingKey()))
+		{
+			end(Outcome.CHARACTER_WAIT);
+			return;
+		}
 		sendNext();
 	}
 
 	private void sendNext()
 	{
-		if (!session.isCurrent(pass.authorization))
+		if (!current())
 		{
 			end(Outcome.STALE);
 			return;
@@ -428,6 +450,12 @@ public final class EvidenceDelivery
 		}
 	}
 
+	/** A reply or a next batch applies only while the pass's session and Character are still this window's. */
+	private boolean current()
+	{
+		return session.isCurrent(pass.authorization) && pass.character.equals(api.detectedCharacter());
+	}
+
 	private boolean deadLetterOversized(EvidenceBatch built)
 	{
 		OfferObservationOutbox.PendingEvent head = built.events().get(0);
@@ -456,7 +484,7 @@ public final class EvidenceDelivery
 		long sent = ++flight;
 		long wait = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, pass.deadlineMs - clock.millis()));
 		timeout = scheduler.schedule(() -> hop(() -> timedOut(sent)), Duration.ofMillis(wait));
-		api.pushOfferObservations(pass.authorization.credential(), built.batch(),
+		api.pushOfferObservations(pass.authorization.credential(), pass.character, built.batch(),
 			new FlipApiClient.PushOfferObservationsCallback()
 			{
 				@Override
@@ -480,7 +508,7 @@ public final class EvidenceDelivery
 			return;
 		}
 		cancelTimeout();
-		if (!session.isCurrent(pass.authorization))
+		if (!current())
 		{
 			end(Outcome.STALE);
 			return;

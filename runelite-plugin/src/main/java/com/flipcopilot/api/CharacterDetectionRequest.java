@@ -58,6 +58,22 @@ public final class CharacterDetectionRequest
 		return membership;
 	}
 
+	/**
+	 * The key Offer evidence is recorded under for an account hash. Recording
+	 * and delivery both spell it here: if they disagreed, every delivery pass
+	 * would wait for a Character that never matches.
+	 */
+	public static String recordingKey(long accountHash)
+	{
+		return "account:" + accountHash;
+	}
+
+	/** The key this login's Offer evidence is recorded under. */
+	public String recordingKey()
+	{
+		return recordingKey(Long.parseLong(accountHash));
+	}
+
 	/** True when both describe one observation of one Character. */
 	public boolean sameAs(CharacterDetectionRequest other)
 	{

@@ -13,10 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * {@code GET /api/slots} under the Plugin session, for login reconciliation.
+ * {@code GET .../slots} under the Plugin session, for login reconciliation.
  * An attempt goes out only while the session is connected as exactly the
- * partition's origin, Account and Linked device, and its answer applies only
- * while that session is still current; otherwise it counts as a failure.
+ * partition's origin, Account and Linked device and detection has named the
+ * logged-in Character, and its answer applies only while that session is
+ * still current; otherwise it counts as a failure.
  * Failures back off from {@link #FIRST_RETRY_MS} to {@link #MAX_RETRY_MS},
  * or wait out a 429's {@code Retry-After}. A 401 goes to
  * {@link PluginSession#reportUnauthorized}, which renews the connection in
@@ -24,6 +25,12 @@ import org.slf4j.LoggerFactory;
  * without sending until the same Account and device are connected again, then
  * read under the verified successor. The Offer Tracker cancels the read when a
  * renewal ends the binding instead.
+ *
+ * <p>Detection usually resolves a few ticks after the login transition that
+ * starts the read, so the first attempt often fails the gate. {@link
+ * #characterDetected} then replaces the waiting retry with an immediate
+ * attempt, so the server's view reaches reconciliation promptly instead of
+ * after the backoff.
  */
 public final class SessionSlotReader implements SlotReader
 {
@@ -37,6 +44,7 @@ public final class SessionSlotReader implements SlotReader
 	private final PluginSession session;
 	private final Executor clientThread;
 	private final Scheduler scheduler;
+	private volatile Read live;
 
 	/**
 	 * @param clientThread RuneLite's client thread, where every answer lands
@@ -54,8 +62,24 @@ public final class SessionSlotReader implements SlotReader
 	public Scheduler.Cancellable read(String origin, String userId, String deviceId, Listener listener)
 	{
 		Read read = new Read(ServerOrigin.parse(origin).toString(), userId, deviceId, listener);
+		live = read;
 		read.attempt();
 		return read::cancel;
+	}
+
+	/**
+	 * Detection has named a Character. A live read waiting out a retry
+	 * attempts again now, from the first backoff step; a read that is
+	 * cancelled, finished or already attempting is left alone. Safe from any
+	 * thread: the read checks the session itself.
+	 */
+	public void characterDetected()
+	{
+		Read read = live;
+		if (read != null)
+		{
+			read.retryNow();
+		}
 	}
 
 	private final class Read
@@ -65,6 +89,7 @@ public final class SessionSlotReader implements SlotReader
 		private final String deviceId;
 		private final Listener listener;
 		private volatile boolean cancelled;
+		private volatile boolean answered;
 		// Guarded by this.
 		private long backoffMs = FIRST_RETRY_MS;
 		private Scheduler.Cancellable retry;
@@ -79,6 +104,10 @@ public final class SessionSlotReader implements SlotReader
 
 		void attempt()
 		{
+			synchronized (this)
+			{
+				retry = null;
+			}
 			if (cancelled)
 			{
 				return;
@@ -86,7 +115,8 @@ public final class SessionSlotReader implements SlotReader
 			SessionAuthorization authorization = session.authorization();
 			if (authorization == null || !origin.equals(authorization.origin().toString())
 				|| !userId.equals(authorization.identity().userId())
-				|| !deviceId.equals(authorization.identity().deviceId()))
+				|| !deviceId.equals(authorization.identity().deviceId())
+				|| api.detectedCharacter() == null)
 			{
 				failed(0);
 				return;
@@ -103,6 +133,7 @@ public final class SessionSlotReader implements SlotReader
 							failed(0);
 							return;
 						}
+						answered = true;
 						clientThread.execute(() -> {
 							if (!cancelled)
 							{
@@ -173,6 +204,21 @@ public final class SessionSlotReader implements SlotReader
 					listener.onFailure();
 				}
 			});
+		}
+
+		void retryNow()
+		{
+			synchronized (this)
+			{
+				if (cancelled || answered || retry == null)
+				{
+					return;
+				}
+				retry.cancel();
+				retry = null;
+				backoffMs = FIRST_RETRY_MS;
+			}
+			attempt();
 		}
 
 		void cancel()

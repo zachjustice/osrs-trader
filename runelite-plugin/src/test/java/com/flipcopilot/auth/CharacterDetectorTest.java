@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import com.flipcopilot.CharacterDetector;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.CharacterDetectionRequest;
+import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
@@ -48,6 +49,7 @@ public class CharacterDetectorTest
 	public final TemporaryFolder temp = new TemporaryFolder();
 
 	private SessionHarness h;
+	private FlipApiClient api;
 	private CharacterDetector detector;
 	/** What the card was told, in order; a null entry clears it. */
 	private final List<CharacterDetection> shown = new CopyOnWriteArrayList<>();
@@ -58,7 +60,8 @@ public class CharacterDetectorTest
 	{
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
-		detector = new CharacterDetector(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.scheduler,
+		api = new FlipApiClient(h.http, new Gson());
+		detector = new CharacterDetector(api, h.session, h.ui, h.scheduler,
 			detection -> shown.add(detection == null ? NONE : detection));
 		h.server.byDefault(DETECT, new Reply(200, fixture("character-detection-response.json")));
 	}
@@ -90,6 +93,30 @@ public class CharacterDetectorTest
 		assertEquals(CharacterDetection.ASSIGNED, answer.outcome());
 		assertEquals("Zezima", answer.character().displayLabel());
 		assertNull(answer.websitePath());
+	}
+
+	@Test
+	public void theAnsweredCharacterScopesPortfolioRequestsUntilTheLoginEnds() throws Exception
+	{
+		connect();
+		assertNull("nothing is scoped before an answer", api.detectedCharacter());
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE);
+		assertEquals(new DetectedCharacter("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", "account:" + HASH),
+			api.detectedCharacter());
+
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		assertNull("another login drops the previous Character at once", api.detectedCharacter());
+		h.untilRequested(DETECT, 2);
+		awaitShown(c -> c != NONE && CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome()));
+		assertNull("an answer without a Character scopes nothing", api.detectedCharacter());
+
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 3);
+		awaitShown(c -> c != NONE && CharacterDetection.ASSIGNED.equals(c.outcome()) && api.detectedCharacter() != null);
+		detector.logout();
+		assertNull("a game logout drops it", api.detectedCharacter());
 	}
 
 	@Test

@@ -3,7 +3,7 @@ package com.flipcopilot.offers;
 import com.flipcopilot.auth.Scheduler;
 
 /**
- * Reads the server's Slot occupancy ({@code GET /api/slots}) for login
+ * Reads the server's Slot occupancy ({@code GET .../slots}) for login
  * reconciliation. The network read never runs on the client thread; every
  * answer comes back on it.
  */

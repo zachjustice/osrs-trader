@@ -415,9 +415,9 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 // Every handler calls it before reading its query, path records or body, so a
 // Character the Account does not own -- unknown, malformed or another
 // Account's -- gets one byte-identical 404 whatever else the request carried.
-// A pattern without {character_id} is an unscoped alias the current Plugin
-// still calls; it gets the Account's Portfolio, whose CharacterID is "", and
-// its responses omit character_id.
+// A pattern without {character_id} is an unscoped alias that serves installed
+// Plugins that predate Character detection; it gets the Account's Portfolio,
+// whose CharacterID is "", and its responses omit character_id.
 func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, *journal.Portfolio, bool) {
 	if resolved, ok := r.Context().Value(resolvedPortfolioContextKey{}).(resolvedPortfolio); ok {
 		return resolved.journal, resolved.portfolio, true
