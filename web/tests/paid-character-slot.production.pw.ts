@@ -53,6 +53,24 @@ test('a purchased slot previews its first switch and shows the running cooldown'
   )
   await expect(altRow).not.toContainText('Its slot can be reassigned after')
 
+  const slots = z
+    .object({
+      slots: z.array(
+        z.object({
+          kind: z.enum(['free', 'purchased']),
+          character_id: z.string().nullable(),
+        }),
+      ),
+    })
+    .parse(await (await page.request.get('/api/characters')).json()).slots
+  const freeHolder = slots.find((slot) => slot.kind === 'free')?.character_id
+  const paidHolder = slots.find(
+    (slot) => slot.kind === 'purchased',
+  )?.character_id
+  expect(freeHolder).toBeTruthy()
+  expect(paidHolder).toBeTruthy()
+  expect(paidHolder).not.toBe(freeHolder)
+
   const third = await detectCharacter(request, bearer, {
     hash: '4403',
     name: 'Third',
@@ -79,8 +97,8 @@ test('a purchased slot previews its first switch and shows the running cooldown'
   expect(requestBody).toMatchObject({
     choice: 'reassign',
     slot_id: 'browser-paid-slot',
+    replaces: paidHolder,
   })
-  expect(requestBody.replaces).toBeTruthy()
   await expect(
     page.getByRole('heading', { name: 'Character confirmed' }),
   ).toBeVisible()

@@ -1228,7 +1228,7 @@ definitions:
         description: |-
           active; or inactive as unassigned (a slot it could take now is open),
           cooldown (every open slot waits on a Reassignment cooldown) or
-          no_capacity (no slot is open).
+          no_capacity (no slot is open, possibly with a blocking cooldown).
         enum:
         - active
         - unassigned
@@ -1254,7 +1254,8 @@ definitions:
       reassignment_deadline_ms:
         description: |-
           When a running Reassignment cooldown ends: the held slot's while active,
-          the earliest open slot's while in cooldown; null otherwise.
+          the earliest open slot's while in cooldown, or the earliest occupied
+          slot blocking a switch while in no_capacity; null otherwise.
         type: integer
       slot_kind:
         enum:
@@ -2810,9 +2811,10 @@ paths:
         null) and membership ("member", "f2p" or "unknown"). Outcomes: a linked Character
         with an assignment is "assigned"; a linked Character without one is "inactive"
         with its access state (unassigned, cooldown with the reassignment_deadline_ms
-        it waits for, or no_capacity) and a website_path, and no assignment changes;
-        an unlinked identity on an Account with no Characters is linked, made the
-        Primary character and assigned the free slot in one transaction ("assigned"),
+        it waits for, or no_capacity with the earliest occupied purchased slot deadline
+        that blocks its switch when one runs) and a website_path, and no assignment
+        changes; an unlinked identity on an Account with no Characters is linked,
+        made the Primary character and assigned the free slot in one transaction ("assigned"),
         and a retry returns the same Character; an unlinked identity on an Account
         that already has Characters is "confirmation_needed": nothing is linked or
         assigned, and a pending connection bound to the Account and to the detected
@@ -2881,6 +2883,7 @@ paths:
         still runs, or no_capacity when no slot is open), the kind of slot it holds
         (null when inactive) and its reassignment deadline (when the held slot''s
         cooldown ends while active, when the earliest open slot''s ends while in cooldown,
+        or when the earliest occupied purchased slot blocks its switch while in no_capacity;
         null otherwise). Also the Account''s assignable slots -- the free slot first,
         then purchased slots by creation, each with its holder, its last holder and
         its running cooldown''s end; retired slots are left out until restored --

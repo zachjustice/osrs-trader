@@ -4,7 +4,7 @@
     "body": {
       "character": {
         "access": "active",
-        "character_id": "character-connected",
+        "character_id": "character-bravo",
         "display_label": "Unnamed character",
         "is_primary": false,
         "linked_at_ms": 1800000000000,
@@ -22,11 +22,11 @@
       "slot_capacity": 1,
       "slots": [
         {
-          "character_id": "character-connected",
+          "character_id": "character-bravo",
           "cooldown_ends_at_ms": null,
           "holder_label": "Unnamed character",
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-bravo",
           "slot_id": "free-slot"
         }
       ],
@@ -39,7 +39,7 @@
     "body": {
       "character": {
         "access": "no_capacity",
-        "character_id": "character-connected",
+        "character_id": "character-alt",
         "display_label": "Alt",
         "is_primary": false,
         "linked_at_ms": 1800000000000,
@@ -57,11 +57,11 @@
       "slot_capacity": 1,
       "slots": [
         {
-          "character_id": "character-connected",
+          "character_id": "character-main",
           "cooldown_ends_at_ms": null,
           "holder_label": "Zezima",
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-main",
           "slot_id": "free-slot"
         }
       ],
@@ -74,7 +74,7 @@
     "body": {
       "character": {
         "access": "active",
-        "character_id": "character-connected",
+        "character_id": "character-charlie",
         "display_label": "Charlie",
         "is_primary": false,
         "linked_at_ms": 1800000000000,
@@ -92,19 +92,19 @@
       "slot_capacity": 2,
       "slots": [
         {
-          "character_id": "character-connected",
+          "character_id": "character-bravo",
           "cooldown_ends_at_ms": null,
           "holder_label": "Bravo",
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-bravo",
           "slot_id": "free-slot"
         },
         {
-          "character_id": "character-connected",
+          "character_id": "character-charlie",
           "cooldown_ends_at_ms": 1802592000000,
           "holder_label": "Charlie",
           "kind": "purchased",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-charlie",
           "slot_id": "paid-slot"
         }
       ],
@@ -143,7 +143,7 @@
           "cooldown_ends_at_ms": null,
           "holder_label": null,
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-main",
           "slot_id": "free-slot"
         }
       ],
@@ -158,7 +158,7 @@
       "display_label": "Alt",
       "expires_at_ms": 1800001800000,
       "free_slot_character": {
-        "character_id": "character-connected",
+        "character_id": "character-main",
         "display_label": "Zezima"
       },
       "membership": "f2p",
@@ -167,11 +167,11 @@
       "slot_capacity": 1,
       "slots": [
         {
-          "character_id": "character-connected",
+          "character_id": "character-main",
           "cooldown_ends_at_ms": null,
           "holder_label": "Zezima",
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-main",
           "slot_id": "free-slot"
         }
       ],
@@ -186,7 +186,7 @@
       "display_label": "Charlie",
       "expires_at_ms": 1800001800000,
       "free_slot_character": {
-        "character_id": "character-connected",
+        "character_id": "character-bravo",
         "display_label": "Bravo"
       },
       "membership": "member",
@@ -195,19 +195,19 @@
       "slot_capacity": 2,
       "slots": [
         {
-          "character_id": "character-connected",
+          "character_id": "character-bravo",
           "cooldown_ends_at_ms": null,
           "holder_label": "Bravo",
           "kind": "free",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-bravo",
           "slot_id": "free-slot"
         },
         {
-          "character_id": "character-connected",
+          "character_id": "character-alt",
           "cooldown_ends_at_ms": null,
           "holder_label": "Alt",
           "kind": "purchased",
-          "last_character_id": "character-connected",
+          "last_character_id": "character-alt",
           "slot_id": "paid-slot"
         }
       ],

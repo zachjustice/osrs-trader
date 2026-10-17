@@ -218,8 +218,8 @@ type Character struct {
 	// SlotKind is the kind of the slot assigned to the Character, "" when inactive.
 	SlotKind SlotKind
 	// ReassignmentDeadlineMs is when a running Reassignment cooldown ends: the
-	// held slot's while active, and while AccessCooldown the earliest of the
-	// open slots it waits for. Nil otherwise.
+	// held slot's while active, or the earliest slot blocking an inactive
+	// Character's switch while its cooldown runs.
 	ReassignmentDeadlineMs *int64
 }
 
@@ -587,8 +587,8 @@ func (c slotState) heldBy(characterID string) (CharacterSlot, bool) {
 
 // access is a Character's access and reassignment deadline. An inactive
 // Character is Unassigned while it could take some open slot now, in
-// Cooldown while every open slot waits on a cooldown (the deadline is the
-// earliest), and NoCapacity while no slot is open.
+// Cooldown while every open slot waits on a cooldown, and NoCapacity while
+// no slot is open. Occupied slots can still carry a blocking deadline.
 func (c slotState) access(characterID string) (CharacterAccess, *int64) {
 	if slot, ok := c.heldBy(characterID); ok {
 		return AccessActive, slot.CooldownEndsAtMs
@@ -596,20 +596,26 @@ func (c slotState) access(characterID string) (CharacterAccess, *int64) {
 	if !c.freeExists {
 		return AccessUnassigned, nil
 	}
-	var earliest *int64
+	var earliestOpen, earliestOccupied *int64
 	for _, s := range c.slots {
-		switch {
-		case s.CharacterID != "":
-		case s.Reassignable(characterID, c.nowMs):
+		if s.CharacterID != "" {
+			if s.Kind == SlotPurchased && !s.Reassignable(characterID, c.nowMs) &&
+				(earliestOccupied == nil || *s.CooldownEndsAtMs < *earliestOccupied) {
+				earliestOccupied = s.CooldownEndsAtMs
+			}
+			continue
+		}
+		if s.Reassignable(characterID, c.nowMs) {
 			return AccessUnassigned, nil
-		case earliest == nil || *s.CooldownEndsAtMs < *earliest:
-			earliest = s.CooldownEndsAtMs
+		}
+		if earliestOpen == nil || *s.CooldownEndsAtMs < *earliestOpen {
+			earliestOpen = s.CooldownEndsAtMs
 		}
 	}
-	if earliest != nil {
-		return AccessCooldown, earliest
+	if earliestOpen != nil {
+		return AccessCooldown, earliestOpen
 	}
-	return AccessNoCapacity, nil
+	return AccessNoCapacity, earliestOccupied
 }
 
 // characterColumns projects Characters with their Primary flag.

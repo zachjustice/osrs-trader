@@ -160,6 +160,13 @@ public final class ConnectionCard extends JPanel
 				return "Your Account has a Character already. Confirm this character on the website to link it.";
 			case CharacterDetection.INACTIVE:
 				CharacterDetection.Character character = detection.character();
+				if (character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
+					&& character.reassignmentDeadlineMs() != null)
+				{
+					return "This character has no free Character slot. A purchased slot is in its reassignment cooldown until "
+						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
+						+ ". Manage your Characters on the website.";
+				}
 				if (character != null && CharacterDetection.COOLDOWN.equals(character.access())
 					&& character.reassignmentDeadlineMs() != null)
 				{

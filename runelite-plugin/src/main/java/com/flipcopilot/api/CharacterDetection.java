@@ -106,7 +106,7 @@ public final class CharacterDetection
 			return membership;
 		}
 
-		/** When a running Reassignment cooldown ends, or null when none applies. */
+		/** When a running Reassignment cooldown blocks a switch, or null when none applies. */
 		@Nullable
 		public Long reassignmentDeadlineMs()
 		{

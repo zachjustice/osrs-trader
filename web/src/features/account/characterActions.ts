@@ -57,7 +57,17 @@ export function characterActions(
       done: `${name} was released and is Inactive.`,
     })
   } else {
-    if (character.access === 'unassigned')
+    if (
+      character.access === 'unassigned' &&
+      (slots.length === 0 ||
+        slots.some(
+          (slot) =>
+            slot.character_id === null &&
+            (slot.kind === 'free' ||
+              slot.last_character_id === null ||
+              slot.last_character_id === character.character_id),
+        ))
+    )
       actions.push({
         kind: 'assign',
         label: `Assign ${name} a slot`,

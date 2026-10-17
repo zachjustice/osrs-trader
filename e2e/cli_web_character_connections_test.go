@@ -53,6 +53,7 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	if main == nil {
 		t.Fatal("the first detection linked no Character")
 	}
+	characterIDs := map[string]string{main["character_id"].(string): "character-main"}
 	alt := pending("1002", "Alt", "f2p")
 	again := pending("1002", "Alt", "f2p")
 
@@ -101,8 +102,9 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 			"cooldown_ends_at_ms": "1802592000000", "reassignment_deadline_ms": "1802592000000"} {
 			body = regexp.MustCompile(`"`+member+`":\d+`).ReplaceAllString(body, `"`+member+`":`+value)
 		}
-		body = regexp.MustCompile(`"character_id":"[^"]+"`).ReplaceAllString(body, `"character_id":"character-connected"`)
-		body = regexp.MustCompile(`"last_character_id":"[^"]+"`).ReplaceAllString(body, `"last_character_id":"character-connected"`)
+		for actual, stable := range characterIDs {
+			body = strings.ReplaceAll(body, `"`+actual+`"`, `"`+stable+`"`)
+		}
 		return regexp.MustCompile(`"slot_id":"[0-9a-f-]{36}"`).ReplaceAllString(body, `"slot_id":"free-slot"`)
 	}
 	record := func(name string, status int, body string, want int, fragments ...string) {
@@ -130,6 +132,8 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	record("pending-inactive", status, body, http.StatusOK, `"status":"pending"`, `"display_label":"Alt"`,
 		`"membership":"f2p"`, `"outcome":"inactive"`, `"character":null`, `"slots_assigned":1`)
 	status, confirmed := confirm(owner, alt)
+	altCharacter, _ := decodeContractObject(t, "confirmed Alt", []byte(confirmed))["character"].(map[string]any)
+	characterIDs[altCharacter["character_id"].(string)] = "character-alt"
 	record("confirmed-inactive", status, confirmed, http.StatusOK, `"status":"confirmed"`, `"outcome":"inactive"`,
 		`"access":"no_capacity"`, `"is_primary":false`)
 	if status, retry := confirm(owner, alt); status != http.StatusOK || retry != confirmed {
@@ -140,7 +144,6 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 
 	// A free replacement previewed against a holder no longer on the free
 	// slot, here Inactive Alt, links nothing.
-	altCharacter, _ := decodeContractObject(t, "confirmed Alt", []byte(confirmed))["character"].(map[string]any)
 	charlie := pending("1004", "Charlie", "member")
 	status, body = send(owner, http.MethodPost, "/api/character-connections/"+charlie+"/confirm",
 		`{"choice":"free_replace","replaces":"`+altCharacter["character_id"].(string)+`"}`)
@@ -160,6 +163,8 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	status, body = read(owner, bravo)
 	record("pending-assigned", status, body, http.StatusOK, `"outcome":"assigned"`, `"display_label":"Unnamed character"`)
 	status, body = confirm(owner, bravo)
+	bravoCharacter, _ := decodeContractObject(t, "confirmed Bravo", []byte(body))["character"].(map[string]any)
+	characterIDs[bravoCharacter["character_id"].(string)] = "character-bravo"
 	record("confirmed-assigned", status, body, http.StatusOK, `"outcome":"assigned"`, `"access":"active"`, `"slot_kind":"free"`)
 	if got := detect("1003", "Bravo", "member"); got["outcome"] != "assigned" {
 		t.Errorf("detecting the confirmed Character = %v, want it assigned", got)
@@ -181,6 +186,8 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	record("pending-paid", status, body, http.StatusOK, `"slot_id":"paid-slot"`, `"last_character_id":"`+altID+`"`)
 	status, body = send(owner, http.MethodPost, "/api/character-connections/"+charlie+"/confirm",
 		`{"choice":"reassign","slot_id":"paid-slot","replaces":"`+altID+`"}`)
+	charlieCharacter, _ := decodeContractObject(t, "confirmed Charlie", []byte(body))["character"].(map[string]any)
+	characterIDs[charlieCharacter["character_id"].(string)] = "character-charlie"
 	record("confirmed-paid", status, body, http.StatusOK, `"outcome":"assigned"`, `"reassignment_deadline_ms":`)
 
 	if status, _ := read(independentWebClient(t), alt); status != http.StatusUnauthorized {

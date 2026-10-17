@@ -28,6 +28,19 @@ func detectFirst(t *testing.T, u *UserJournal, hash string) *Character {
 	return res.Character
 }
 
+func TestInactiveCharacterUsesEarliestOccupiedBlockingDeadline(t *testing.T) {
+	soon, later := int64(200), int64(300)
+	state := slotState{nowMs: 100, freeExists: true, slots: []CharacterSlot{
+		{Kind: SlotFree, CharacterID: "free-holder"},
+		{Kind: SlotPurchased, CharacterID: "holder-one", LastCharacterID: "holder-one", CooldownEndsAtMs: &later},
+		{Kind: SlotPurchased, CharacterID: "holder-two", LastCharacterID: "holder-two", CooldownEndsAtMs: &soon},
+	}}
+	access, deadline := state.access("previous-holder")
+	if access != AccessNoCapacity || deadline == nil || *deadline != soon {
+		t.Errorf("inactive access = %s, deadline %v; want no_capacity and %d", access, deadline, soon)
+	}
+}
+
 func TestCharacterTablesRefuseCrossAccountReferences(t *testing.T) {
 	j := newTestJournal(t)
 	a := newTestAccount(t, j, "acct-a")

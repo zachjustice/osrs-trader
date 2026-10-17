@@ -119,3 +119,35 @@ it('names the purchased slot and previews the first switch deadline', () => {
     ).some((action) => action.kind === 'reassign'),
   ).toBe(false)
 })
+
+it('offers a named reassignment after a released purchased slot cooldown expires', () => {
+  const connection = characterConnectionSchema.parse(
+    getFixture(characterConnectionFixtures, 'pending-paid').body,
+  )
+  const paid = connection.slots.find((slot) => slot.kind === 'purchased')
+  const free = connection.slots.find((slot) => slot.kind === 'free')
+  if (!paid || !free) throw new Error('Expected a free and a purchased slot')
+  const now = 1_800_000_000_000
+  const released = {
+    ...alt,
+    access: 'unassigned' as const,
+    character_id: 'character-third',
+  }
+  const actions = characterActions(
+    [main, released],
+    released,
+    [
+      { ...free, character_id: main.character_id },
+      {
+        ...paid,
+        character_id: null,
+        last_character_id: alt.character_id,
+        cooldown_ends_at_ms: now - 1,
+      },
+    ],
+    connection.reassignment_cooldown_ms,
+    now,
+  )
+  expect(kinds(actions)).toEqual(['free_replace', 'reassign', 'primary'])
+  expect(actions[1]).toMatchObject({ kind: 'reassign', slot_id: paid.slot_id })
+})

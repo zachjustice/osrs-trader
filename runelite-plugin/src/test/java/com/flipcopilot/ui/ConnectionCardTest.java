@@ -332,6 +332,15 @@ public class ConnectionCardTest
 		assertTrue("the note names the deadline: " + cooldown.body,
 			cooldown.body.contains("reassignment cooldown until") && cooldown.body.contains("2026"));
 		assertEquals(List.of(Action.LOG_OUT), cooldown.actions);
+
+		CharacterDetection occupiedCooldown = new Gson().fromJson(
+			"{\"outcome\":\"inactive\",\"character\":{\"access\":\"no_capacity\","
+				+ "\"reassignment_deadline_ms\":1802592000000}}", CharacterDetection.class);
+		Content occupied = ConnectionCard.describe(connected, occupiedCooldown);
+		assertTrue("an occupied slot still names the deadline: " + occupied.body,
+			occupied.body.contains("no free Character slot")
+				&& occupied.body.contains("reassignment cooldown until")
+				&& occupied.body.contains("2027"));
 	}
 
 	@Test

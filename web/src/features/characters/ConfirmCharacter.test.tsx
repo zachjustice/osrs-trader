@@ -197,7 +197,7 @@ it('offers an explicit free replacement without capacity, previews it, and sends
   await screen.findByRole('heading', { name: 'Character confirmed' })
   const [, init] = calls(fetcher, confirm)[0] ?? []
   expect(init?.body).toBe(
-    '{"choice":"free_replace","replaces":"character-connected"}',
+    '{"choice":"free_replace","replaces":"character-main"}',
   )
 })
 
@@ -252,6 +252,6 @@ it('previews the named purchased slot and sends that exact choice at confirmatio
   await screen.findByRole('heading', { name: 'Character confirmed' })
   const [, init] = calls(fetcher, confirm)[0] ?? []
   expect(init?.body).toBe(
-    '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-connected"}',
+    '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-alt"}',
   )
 })

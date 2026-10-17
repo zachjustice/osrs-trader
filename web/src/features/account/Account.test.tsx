@@ -853,6 +853,28 @@ it('shows a slot reassignment deadline only when the Character has one', async (
   expect(second?.textContent).not.toContain('can be reassigned')
 })
 
+it('shows an occupied purchased slot deadline for an Inactive Character', async () => {
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = z
+    .looseObject({ characters: z.array(z.record(z.string(), z.unknown())) })
+    .parse(listed.body)
+  const characters = body.characters.map((value, index) =>
+    index === 1
+      ? { ...value, reassignment_deadline_ms: 1_800_086_400_000 }
+      : value,
+  )
+  const view = renderCharacters(() =>
+    response({ ...listed, body: { ...body, characters } }),
+  )
+  await view.show()
+
+  const list = await screen.findByRole('list', { name: 'Characters' })
+  const [, inactive] = within(list).getAllByRole('listitem')
+  expect(inactive?.textContent).toContain(
+    'A purchased slot can be reassigned after',
+  )
+})
+
 it('tells an Account with no Characters how to connect through RuneLite', async () => {
   const view = renderCharacters(() =>
     response(getFixture(charactersFixtures, 'empty')),
@@ -1064,6 +1086,11 @@ it('reads the Characters again when a change is refused, so the rows offer what 
         ...character,
         access: 'unassigned',
         slot_kind: null,
+      })),
+      slots: body.slots.map((slot) => ({
+        ...slot,
+        character_id: null,
+        holder_label: null,
       })),
       slots_assigned: 0,
     },

@@ -869,7 +869,9 @@ function Characters({
                         <p className="field-help">
                           {value.access === 'cooldown'
                             ? 'An open purchased slot can be reassigned after '
-                            : 'Its slot can be reassigned after '}
+                            : value.access === 'no_capacity'
+                              ? 'A purchased slot can be reassigned after '
+                              : 'Its slot can be reassigned after '}
                           <time
                             dateTime={new Date(
                               value.reassignment_deadline_ms,
