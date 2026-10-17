@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -17,6 +18,10 @@ type explainCheck struct {
 }
 
 type explainJSON struct {
+	Context struct {
+		UserID      string `json:"user_id"`
+		CharacterID string `json:"character_id"`
+	} `json:"context"`
 	Item struct {
 		ID      int    `json:"id"`
 		Name    string `json:"name"`
@@ -26,6 +31,60 @@ type explainJSON struct {
 	Checks   []explainCheck  `json:"checks"`
 	Rejected *string         `json:"rejected"`
 	Best     json.RawMessage `json:"best"`
+}
+
+func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	harness.SeedAccountRow(t, db, harness.DefaultOwnerID)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	missingUser := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--json")
+	if missingUser.ExitCode == 0 || !strings.Contains(missingUser.Stderr, "--user") {
+		t.Fatalf("missing Account = %+v", missingUser)
+	}
+	zero := w.RunRaw(t, "", marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID)
+	if zero.ExitCode == 0 || !strings.Contains(zero.Stderr, "Connect one through RuneLite") {
+		t.Fatalf("zero Characters = %+v", zero)
+	}
+	main := w.SeedCharacter(t, harness.DefaultOwnerID)
+	args := []string{"explain", "554", "--user", harness.DefaultOwnerID, "--json", "--gold", "100000", "--slots", "3", "--no-members"}
+	one := w.MustRun(t, fw.BaseURL(), marketFixtureNow, args...)
+	var out explainJSON
+	if err := json.Unmarshal([]byte(one.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Context.UserID != harness.DefaultOwnerID || out.Context.CharacterID != main {
+		t.Fatalf("selected context = %+v", out.Context)
+	}
+	db = harness.OpenJournalDB(t, w.JournalPath())
+	const alt = "11111111-1111-4111-8111-111111111111"
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+		VALUES (?, ?, 2, 'Alt Trader', 'unknown', 2)`, alt, harness.DefaultOwnerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	many := w.RunRaw(t, "", marketFixtureNow, args...)
+	if many.ExitCode == 0 || !strings.Contains(many.Stderr, "--character") ||
+		!strings.Contains(many.Stderr, main) || !strings.Contains(many.Stderr, alt) {
+		t.Fatalf("several Characters = %+v", many)
+	}
+	selected := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(args, "--character", alt)...)
+	if err := json.Unmarshal([]byte(selected.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Context.UserID != harness.DefaultOwnerID || out.Context.CharacterID != alt {
+		t.Fatalf("selected context = %+v", out.Context)
+	}
+	prose := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--user", harness.DefaultOwnerID, "--character", alt)
+	if !strings.Contains(prose.Stdout, "Account: "+harness.DefaultOwnerID+"  Character: "+alt) {
+		t.Fatalf("prose context missing: %s", prose.Stdout)
+	}
 }
 
 // TestExplainByIDAndByNameAgree: `explain` looks an item up by exact id or

@@ -32,10 +32,9 @@ go build -o bin/flip ./cmd/flip
 bin/flip accounts list
 
 # Inspect one item's evaluation. The RuneLite companion displays live recommendations.
-bin/flip explain "Nature rune"
+bin/flip explain "Nature rune" --user "$USER_ID"
 
-# Collect market history and inspect its coverage. Market-only work has no
-# owner, so collect, backtest and explain take none.
+# Collect market history and inspect its coverage. Market-only work has no owner.
 bin/flip collect
 bin/flip collect --status
 

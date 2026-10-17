@@ -777,6 +777,41 @@ func TestPairingIsScopedToTheAccount(t *testing.T) {
 	}
 }
 
+// Two Characters of one Account can place the same order in the same slot.
+// Only evidence from the same Character can establish a duplicate pair.
+func TestPairingIsScopedToTheCharacter(t *testing.T) {
+	f := newMergeFixture(t)
+	main := portfolioOf(t, f.u)
+	alt := characterPortfolio(t, f.u, "alice-alt")
+	posted := slotted("alt-posted", "posted", "BUYING", 0, 7)
+	if _, err := alt.Offers().MergeParents(context.Background(), f.a, []ParentRecord{posted}, 2_000); err != nil {
+		t.Fatal(err)
+	}
+	other := slotted("main-adopted", "adopted", "BUYING", 10, 7)
+	if _, err := main.Offers().MergeParents(context.Background(), f.b, []ParentRecord{other}, 2_000); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ character, uuid string }{
+		{"alice-main", "main-adopted"}, {"alice-alt", "alt-posted"},
+	} {
+		var pairing string
+		if err := f.j.db.QueryRow(`SELECT pairing FROM ge_offers WHERE user_id='alice' AND character_id=? AND uuid=?`, tc.character, tc.uuid).Scan(&pairing); err != nil || pairing != "none" {
+			t.Fatalf("%s/%s pairing = %q (%v), want none", tc.character, tc.uuid, pairing, err)
+		}
+	}
+	match := slotted("alt-adopted", "adopted", "BUYING", 10, 7)
+	if _, err := alt.Offers().MergeParents(context.Background(), f.b, []ParentRecord{match}, 2_000); err != nil {
+		t.Fatal(err)
+	}
+	var pairing, duplicateOf string
+	if err := f.j.db.QueryRow(`SELECT pairing, duplicate_of FROM ge_offers WHERE user_id='alice' AND character_id='alice-alt' AND uuid='alt-adopted'`).Scan(&pairing, &duplicateOf); err != nil || pairing != "paired" || duplicateOf != "alt-posted" {
+		t.Fatalf("alt adoption = %q/%q (%v), want pair with alt-posted", pairing, duplicateOf, err)
+	}
+	if err := f.j.db.QueryRow(`SELECT pairing FROM ge_offers WHERE user_id='alice' AND character_id='alice-main' AND uuid='main-adopted'`).Scan(&pairing); err != nil || pairing != "none" {
+		t.Fatalf("main adoption pairing = %q (%v), want none", pairing, err)
+	}
+}
+
 // TestPairingDecisionBackfillSkipsDuplicates: a Decision attaches to the
 // counted Offer, never to a duplicate of it -- whether the link is made by the
 // upload that establishes the counted Offer or asked for afterwards.

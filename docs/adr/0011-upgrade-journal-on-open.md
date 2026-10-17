@@ -12,12 +12,18 @@ once a real journal was already at that version: opening checked
 `user_version`, never the schema's shape. This records the smallest mechanism
 that holds for one operator and one journal.
 
-- **Upgrade on open, not by an explicit `flip journal migrate` command.** There
+- **Upgrade on open, except when version 22 needs a Character mapping.** There
   is one operator and one journal, so a separate command adds a step to forget
   and a state ("binary newer than journal") that every other command would still
   have to handle. Opening an older journal upgrades it, once, under the same
   immediate transaction that already creates a fresh schema, so concurrent
-  opens upgrade it exactly once.
+  opens upgrade it exactly once. A journal from before version 22 with trading
+  records cannot identify which Character made those trades. Ordinary openers
+  refuse to cross that version without changing the file. The operator runs
+  `flip journal upgrade --user <account id> --account-hash <RuneLite account hash> --display-name <name>`
+  once to supply that mapping; the command then uses the same checked-backup
+  upgrade-on-open path. A journal without legacy trading records still upgrades
+  on ordinary open.
 - **Every merged schema change bumps `SchemaVersion`.** A version's schema is
   never changed in place. A checked-in golden file
   (`internal/journal/testdata/schema_v{N}.sql`, an executable dump of a fresh
@@ -43,7 +49,7 @@ that holds for one operator and one journal.
   commits. That is
   SQLite's documented table-rebuild procedure: with keys on, dropping a parent
   table cascades into its children, and deferring the check does not stop that.
-- **Accepted costs.** Every command that opens the journal upgrades it,
+- **Accepted costs.** Except for the mapping-required version 22 case, every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. The
   backup is taken before the transaction, because `VACUUM INTO` cannot run

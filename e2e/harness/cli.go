@@ -195,9 +195,8 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 
 // ownerScopedCommands are the `flip` subcommands that read or write
 // personal journal records and therefore require an explicit `--user`.
-// Market-only commands (collect, backtest, explain) are absent on purpose:
-// the market cache has no owner, and adding one to those commands would be
-// inventing a requirement the product does not have.
+// Market-only commands (collect, backtest) are absent. Explain resolves a
+// Character even though its market evaluation takes explicit live inputs.
 //
 // `web` is absent for a third reason: it takes no `--user` at all and
 // never will (see cli_web_test.go and web.go's StartWeb) -- it is
@@ -206,6 +205,7 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 var ownerScopedCommands = map[string]bool{
 	"grade":          true,
 	"calibrate-fill": true,
+	"explain":        true,
 }
 
 // withDefaultOwner appends `--user DefaultOwnerID` to an owner-scoped

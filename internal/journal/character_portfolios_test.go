@@ -94,10 +94,20 @@ func TestCrossCharacterForeignKeysRejectRawSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	alt := characterPortfolio(t, u, "alice-alt")
+	altID, err := alt.RecordRecommendation(mkRun(1_000), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seedOfferFor(t, j, "alice", "alice-main", "parent")
+	if _, err := j.db.Exec(`INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+		VALUES ('alice','alice-alt',1,?,554,'accept',100,110,10,8,'valid-alt-decision')`, altID); err != nil {
+		t.Fatalf("Decision with the target Character's Recommendation: %v", err)
+	}
 	for name, query := range map[string]string{
 		"suggestion":              `INSERT INTO suggestions (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours) VALUES ('alice','alice-alt',?,554,'Fire rune',100,110,10,8,80,.9,.9,.1,4)`,
 		"decision Recommendation": `INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id) VALUES ('alice','alice-alt',1,?,554,'accept',100,110,10,8,'decision')`,
+		"decision Offer":          `INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id) VALUES ('alice','alice-alt',1,?,554,'accept',100,110,10,8,'parent','decision-offer')`,
 		"observation":             `INSERT INTO ge_offer_observations (user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms) VALUES ('alice','alice-alt','event','parent',0,1,0,'BUYING','posted',1)`,
 		"override":                `INSERT INTO flip_overrides (user_id, character_id, uuid, override, updated_at_ms) VALUES ('alice','alice-alt','parent','not_flip',1)`,
 		"notified fill":           `INSERT INTO notified_fills (user_id, character_id, uuid, notified_at_ms) VALUES ('alice','alice-alt','parent',1)`,
@@ -106,6 +116,8 @@ func TestCrossCharacterForeignKeysRejectRawSQL(t *testing.T) {
 		var args []any
 		if name == "suggestion" || name == "decision Recommendation" {
 			args = []any{id}
+		} else if name == "decision Offer" {
+			args = []any{altID}
 		}
 		if _, err := j.db.Exec(query, args...); err == nil {
 			t.Errorf("%s attached across Characters", name)
