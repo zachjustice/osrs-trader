@@ -41,11 +41,11 @@ export function History({ session }: { session: AccountSession }) {
     primary
   const characterId = selectedCharacter?.character_id ?? ''
   // The fresh visit's Primary becomes the selection once known, so a later
-  // Primary change leaves this open view on the Character it was showing.
-  if (characterId && view.characterId !== characterId) {
-    const pinned = { ...view, characterId }
-    saveInvestigation(session, pinned)
-    setView(pinned)
+  // Primary change leaves this open view on the Character it was showing. The
+  // pin is only local state here; the first interaction saves it with the
+  // rest of the view, so render never writes the investigation store.
+  if (characterId && view.characterId === null) {
+    setView({ ...view, characterId })
   }
   const query = useQuery(
     session.historyOptions(
@@ -85,7 +85,11 @@ export function History({ session }: { session: AccountSession }) {
     : ''
   const active = filtersActive(view.filters)
   const updateView = (change: Partial<Investigation>) => {
-    const next = { ...view, ...change }
+    const next = {
+      ...view,
+      characterId: characterId || view.characterId,
+      ...change,
+    }
     saveInvestigation(session, next)
     setView(next)
   }
@@ -105,7 +109,10 @@ export function History({ session }: { session: AccountSession }) {
     })
   }
   const refresh = () => {
-    query.refetch().catch(() => {})
+    // Without a Character the History read is disabled; the Character lookup
+    // is what must be retried.
+    const read = characterId ? query : characters
+    read.refetch().catch(() => {})
   }
   const loadMore = () => {
     if (!cursor || !snapshot || sorting || pageQuery.isFetchingNextPage) return
@@ -220,18 +227,28 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {!problem && !!characterId && query.isPending && (
-          <div
-            className="history-overview history-loading"
-            role="status"
-            aria-busy="true"
-          >
-            <div className="history-total">Loading History…</div>
+        {!problem &&
+          (characters.isPending || (!!characterId && query.isPending)) && (
             <div
-              className="history-card history-loading-chart"
-              aria-hidden="true"
-            />
-          </div>
+              className="history-overview history-loading"
+              role="status"
+              aria-busy="true"
+            >
+              <div className="history-total">Loading History…</div>
+              <div
+                className="history-card history-loading-chart"
+                aria-hidden="true"
+              />
+            </div>
+          )}
+        {characters.isError && !characters.data && (
+          <Notice tone="error">
+            Couldn’t load History for this selection.{' '}
+            {safeMessage(characters.error)}{' '}
+            <Button variant="secondary" onClick={refresh}>
+              Retry
+            </Button>
+          </Notice>
         )}
         {query.isError && !snapshot && !problem && !unlinked && (
           <Notice tone="error">

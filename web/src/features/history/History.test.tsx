@@ -160,6 +160,55 @@ it('stays on the shown Character when the Primary Character changes', async () =
   await act(async () => {})
   expect(selector.value).toBe('character-main')
 })
+it('retries the Character lookup when it fails', async () => {
+  let failing = true
+  const listed = getFixture(charactersFixtures, 'listed')
+  const { session, fetcher } = setup(
+    {},
+    (_, fixture) => fixture,
+    () =>
+      failing
+        ? {
+            status: 403,
+            body: { code: 'forbidden', detail: 'No.' },
+          }
+        : listed,
+  )
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  show(session)
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch(/Couldn’t load History/)
+  const lookups = () =>
+    fetcher.mock.calls.filter(([path]) => path === '/api/characters').length
+  const before = lookups()
+
+  failing = false
+  await user.click(within(alert).getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/completed Flip/)
+  expect(lookups()).toBe(before + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('does not show the previous Character’s totals while the next Character loads', async () => {
+  const { fetcher } = setup()
+  const proxied = vi.fn<typeof fetch>((input, init) =>
+    typeof input === 'string' && input.includes('/character-alt/history')
+      ? new Promise<Response>(() => {})
+      : fetcher(input, init),
+  )
+  const hanging = createSession({ fetcher: proxied })
+  await hanging.resolveIdentity()
+  const user = userEvent.setup()
+  show(hanging)
+  const selector = await screen.findByLabelText('Character')
+  await screen.findByText(/completed Flip/)
+
+  await user.selectOptions(selector, 'character-alt')
+  expect(await screen.findByText('Loading History…')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+})
+
 function show(session: Session) {
   return render(
     <QueryClientProvider client={session.queryClient}>

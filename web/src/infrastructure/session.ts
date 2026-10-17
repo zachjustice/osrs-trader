@@ -406,8 +406,9 @@ export class Session {
   }
   // History stays cached until retirement so Back restores the loaded pages.
   // A new order keeps the previous snapshot as placeholder data only when it
-  // answers the same selection: its totals still hold, but the page must not
-  // present its rows as the new order's.
+  // answers the same Character and selection: its totals still hold, but the
+  // page must not present its rows as the new order's, nor another
+  // Character's totals as this one's.
   historyOptions(
     characterId: string,
     filters: HistoryFilters,
@@ -442,7 +443,11 @@ export class Session {
         return snapshot
       },
       placeholderData: (previous) =>
-        previous && answersSelection(filters, previous) ? previous : undefined,
+        previous &&
+        previous.character_id === characterId &&
+        answersSelection(filters, previous)
+          ? previous
+          : undefined,
       staleTime: 0,
       gcTime: Infinity,
       retry: retryRead,
