@@ -1,0 +1,14 @@
+{
+  "outcome": "inactive",
+  "character": {
+    "character_id": "8a4e2c6f-0d3b-4f1e-a5c7-2b9d6e8f1a04",
+    "display_label": "Unnamed character",
+    "is_primary": false,
+    "linked_at_ms": 1787273000000,
+    "membership": "unknown",
+    "membership_observed_at_ms": null,
+    "access": "no_capacity",
+    "slot_kind": null
+  },
+  "website_path": "/account"
+}

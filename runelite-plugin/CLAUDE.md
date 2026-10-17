@@ -425,6 +425,35 @@ hand-moved clock. Rules a change must keep:
   applies only under the epoch and `PluginSession.isCurrent` it was sent under.
 - A Quote never reads the game client or touches a Grand Exchange prompt.
 
+**Character detection.** `CharacterDetector` is the only caller of `POST
+/api/character-detections`; the server links an Account's first Character
+from it and answers every later one (see `character_detections_api.go`).
+`CharacterDetectorTest` drives it through `SessionHarness`;
+`CharacterDetectionLoginTest` drives the real plugin wiring and Sidebar.
+Rules a change must keep:
+
+- Only a validated login reports: the login transition `isNewLogin` (or the
+  plugin starting while `LOGGED_IN`) arms it, and a later tick in `LOGGED_IN`
+  sends it. An account hash alone, a world hop or a Connect never arms it. It
+  waits up to `CHARACTER_NAME_WAIT_TICKS` for the local player's name, then
+  sends `display_name: null`.
+- Only `RuneScapeProfileType.STANDARD` on a world that is neither tournament
+  nor no-save reports, and never with hash -1. A members world sends
+  `member`; any other world sends `unknown`, because membership days are not
+  settled at login.
+- The hash goes out as the canonical decimal string and nowhere else:
+  `CharacterDetectionRequest.toString` omits it, and no file, credential,
+  Linked device or Plugin session holds a current Character.
+- An observation is answered once per origin, Account and Linked device. A
+  renewal sends nothing more; a new binding clears the card's Character and
+  sends again; the login screen forgets it. 401 and 403 go to the session and
+  the next connected view sends again; 429, 503, 5xx and network failures
+  retry after `Retry-After` or 15 seconds, at most `MAX_ATTEMPTS` sends; any
+  other refusal or a malformed answer (including a `website_path` off the
+  connected origin) is not retried.
+- The Connection card names the Character only while `CONNECTED`; an
+  unlinked one reads "Not linked" and says to confirm it on the website.
+
 **Offer Tracker.** See `CONTEXT.md`. It records only into a connected
 partition (`PartitionedOfferEvidence`): one per Account, Linked device and
 character, under `~/.runelite/flipcopilot/authenticated`. With no connected

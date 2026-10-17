@@ -178,6 +178,16 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// detectionLimiterConfig is POST /api/character-detections' allowance: 30
+	// per minute with burst 10, keyed by the Principal's Account so every
+	// RuneLite window of one Account shares it. A Plugin detects once per
+	// login and again on a world hop, so the burst covers several windows
+	// logging in together. Its own registry, so detection and every other
+	// budget cannot exhaust each other.
+	detectionLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 30), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 	// clientErrorLimiterConfig bounds POST /api/client-errors per trusted
 	// client address. The client sends at most a handful of reports per
 	// document, so the budget only binds a caller forwarding junk to the
@@ -197,8 +207,8 @@ var (
 // Browser preview of one such request, one for the public,
 // form-encoded PKCE code exchange, two for Offer uploads, one for
 // preferences writes, one for new Recommendation requests, and one for
-// Decision requests, one for on-demand Quotes, and one for browser failure
-// reports.
+// Decision requests, one for on-demand Quotes, one for Character detections,
+// and one for browser failure reports.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -221,6 +231,7 @@ type limiters struct {
 	recommend      *ratelimit.Registry
 	decisions      *ratelimit.Registry
 	quotes         *ratelimit.Registry
+	detections     *ratelimit.Registry
 	clientErrors   *ratelimit.Registry
 	emailHashKey   []byte
 }
@@ -243,6 +254,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
 		decisions:      ratelimit.NewRegistry(decisionLimiterConfig),
 		quotes:         ratelimit.NewRegistry(quoteLimiterConfig),
+		detections:     ratelimit.NewRegistry(detectionLimiterConfig),
 		clientErrors:   ratelimit.NewRegistry(clientErrorLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}

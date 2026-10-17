@@ -646,7 +646,7 @@ func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
 
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
-// upgrade it through v14, v15, v16, v17, v18, v19 and v20, say so on stderr only, keep (and backfill)
+// upgrade it through v14, v15, v16, v17, v18, v19, v20 and v21, say so on stderr only, keep (and backfill)
 // its rows, and give every existing Account exactly one version-1 Personal
 // preferences row copied from the operator's configuration. Opening it again
 // changes nothing.
@@ -681,11 +681,11 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v20-*")
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v21-*")
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v20-<timestamp>", backups, err)
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v21-<timestamp>", backups, err)
 	}
-	if !contains(res.Stderr, "from schema version 13 to 20") || !contains(res.Stderr, filepath.Base(backups[0])) {
+	if !contains(res.Stderr, "from schema version 13 to 21") || !contains(res.Stderr, filepath.Base(backups[0])) {
 		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
 	}
 	if contains(res.Stdout, "upgraded") {
@@ -695,8 +695,8 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var version int
 	var state string
-	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 20 {
-		t.Errorf("user_version = %d (%v), want 20", version, err)
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 21 {
+		t.Errorf("user_version = %d (%v), want 21", version, err)
 	}
 	if err := got.QueryRow(`SELECT first_state FROM ge_offers WHERE uuid = 'adopted-1'`).Scan(&state); err != nil || state != "BUYING" {
 		t.Errorf("adopted offer after upgrade: first_state = %q (%v), want BUYING", state, err)

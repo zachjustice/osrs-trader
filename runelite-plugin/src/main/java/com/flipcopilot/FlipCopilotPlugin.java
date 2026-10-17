@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.CharacterDetectionRequest;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ActiveOffer;
@@ -43,6 +44,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Clock;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.ArrayList;
@@ -66,6 +68,8 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
+import net.runelite.api.Player;
+import net.runelite.api.WorldType;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
@@ -78,6 +82,7 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
+import net.runelite.client.config.RuneScapeProfileType;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
@@ -110,6 +115,9 @@ public class FlipCopilotPlugin extends Plugin
 	// internal/tradelog/web/scheduler.go) is noticed even while the
 	// operator does nothing at all.
 	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
+	// Ticks a login waits for the local player's name before it reports the
+	// Character without one.
+	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
 
 	// A recommendations response's numbers are marked stale once its
 	// score_generated_at_ms is older than this. Matches
@@ -292,6 +300,14 @@ public class FlipCopilotPlugin extends Plugin
 	// highlighters through LastBuyPriceCache, the Stats card); null until the
 	// session starts.
 	private PersonalPortfolio personalPortfolio;
+	// Reports the logged-in Character to the connected Account and names the
+	// server's answer on the connection card; null until the session starts.
+	private CharacterDetector characterDetector;
+	// A validated login (or the plugin starting in the game) whose Character
+	// is not reported yet, and the ticks it has waited for a name. Client
+	// thread only.
+	private boolean characterDetectionPending;
+	private int characterDetectionTicks;
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -665,6 +681,14 @@ public class FlipCopilotPlugin extends Plugin
 		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
+		// Enabled mid-game: no login transition follows, so this is the login.
+		clientThread.invokeLater(() -> {
+			if (client.getGameState() == GameState.LOGGED_IN)
+			{
+				characterDetectionPending = true;
+				characterDetectionTicks = 0;
+			}
+		});
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -728,6 +752,7 @@ public class FlipCopilotPlugin extends Plugin
 		startPersonalQuotes();
 		startEvidenceDelivery();
 		startPersonalPortfolio();
+		startCharacterDetector();
 		PluginSession session = pluginSession;
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
@@ -975,6 +1000,17 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
+	private void startCharacterDetector()
+	{
+		characterDetector = new CharacterDetector(apiClient, pluginSession, SwingUtilities::invokeLater,
+			Scheduler.of(sessionExecutor), detection -> {
+				if (panel != null)
+				{
+					panel.showCharacter(detection);
+				}
+			});
+	}
+
 	/**
 	 * Builds the authenticated Portfolio path and routes {@link LastBuyPriceCache}
 	 * and the Stats card through it.
@@ -1135,6 +1171,10 @@ public class FlipCopilotPlugin extends Plugin
 	private void onSessionView(SessionView view)
 	{
 		panel.showSession(view);
+		if (characterDetector != null)
+		{
+			characterDetector.sessionChanged();
+		}
 		boolean newlyConnected;
 		long check;
 		synchronized (characterCheckLock)
@@ -1376,6 +1416,11 @@ public class FlipCopilotPlugin extends Plugin
 			goldKnown = false;
 			resetClientGeState();
 			offerTracker.characterLogout();
+			characterDetectionPending = false;
+			if (characterDetector != null)
+			{
+				characterDetector.logout();
+			}
 			SwingUtilities.invokeLater(this::clearCharacterNotice);
 		}
 		if (isNewLogin(previous, current))
@@ -1389,6 +1434,8 @@ public class FlipCopilotPlugin extends Plugin
 				settleCharacter(check);
 			}
 			clientThread.invokeLater(this::readCurrentInventory);
+			characterDetectionPending = true;
+			characterDetectionTicks = 0;
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
 			SwingUtilities.invokeLater(this::handleLogin);
@@ -1610,6 +1657,63 @@ public class FlipCopilotPlugin extends Plugin
 	static String characterIdentity(long accountHash, String username)
 	{
 		return accountHash != -1 ? "account:" + accountHash : username;
+	}
+
+	/**
+	 * Client thread. Reports the logged-in Character once per validated login,
+	 * from a tick in the game: never at the login transition itself, and never
+	 * because an account hash is present, which it can be outside a Game
+	 * session. The name can load a few ticks after login, so the report waits
+	 * for one and then goes without it; a missing name never makes the server
+	 * link another Character.
+	 */
+	private void detectCharacterIfPending()
+	{
+		if (!characterDetectionPending || client.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+		Player player = client.getLocalPlayer();
+		String name = player == null ? null : player.getName();
+		if (name == null && ++characterDetectionTicks < CHARACTER_NAME_WAIT_TICKS)
+		{
+			return;
+		}
+		characterDetectionPending = false;
+		EnumSet<WorldType> worldTypes = client.getWorldType();
+		CharacterDetector detector = characterDetector;
+		if (worldTypes == null || detector == null)
+		{
+			return;
+		}
+		CharacterDetectionRequest request = characterDetection(RuneScapeProfileType.getCurrent(client), worldTypes,
+			client.getAccountHash(), name);
+		if (request != null)
+		{
+			detector.observe(request);
+		}
+	}
+
+	/**
+	 * What a login reports, or null when it reports nothing. Only the standard
+	 * profile on an ordinary world resolves to a Character: seasonal, Deadman,
+	 * beta and other modes keep their own economies, and a tournament or
+	 * no-save world keeps nothing. A login without an account hash (-1) has no
+	 * binding. A members world proves membership, since an F2P account cannot
+	 * enter one; a free world proves nothing, and the game's membership days
+	 * are not settled at login, so membership stays unknown there. Pure.
+	 */
+	@Nullable
+	static CharacterDetectionRequest characterDetection(RuneScapeProfileType profile, Set<WorldType> worldTypes,
+		long accountHash, @Nullable String name)
+	{
+		if (profile != RuneScapeProfileType.STANDARD || worldTypes.contains(WorldType.TOURNAMENT_WORLD)
+			|| worldTypes.contains(WorldType.NOSAVE_MODE) || accountHash == -1)
+		{
+			return null;
+		}
+		return new CharacterDetectionRequest(accountHash, name, worldTypes.contains(WorldType.MEMBERS)
+			? CharacterDetectionRequest.MEMBER : CharacterDetectionRequest.UNKNOWN);
 	}
 
 	/**
@@ -1975,6 +2079,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		detectCharacterIfPending();
 		if (!goldKnown)
 		{
 			readCurrentInventory();
@@ -2603,6 +2708,11 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			personalPortfolio.reset();
 			personalPortfolio = null;
+		}
+		if (characterDetector != null)
+		{
+			characterDetector.logout();
+			characterDetector = null;
 		}
 		if (personalQuotes != null)
 		{

@@ -1,0 +1,14 @@
+{
+  "outcome": "assigned",
+  "character": {
+    "character_id": "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93",
+    "display_label": "Zezima",
+    "is_primary": true,
+    "linked_at_ms": 1787273000000,
+    "membership": "member",
+    "membership_observed_at_ms": 1787273010000,
+    "access": "active",
+    "slot_kind": "free"
+  },
+  "website_path": null
+}

@@ -33,7 +33,8 @@ import (
 // the same reason even though nothing writes it yet), the two credential
 // stores browser_sessions and account_actions, and step 05's Plugin
 // authorization and session tables: plugin_authorizations, plugin_sessions,
-// and plugin_access_tokens; and issue #139's user_preferences.
+// and plugin_access_tokens; issue #139's user_preferences; and the
+// Character links, Primary selection, slots and assignments.
 //
 // browser_sessions, account_actions and plugin_authorizations are reached
 // through UNSCOPED repositories rather than through ForUser, because the
@@ -46,7 +47,8 @@ var personalTables = []string{
 	"recommendations", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
 	"plugin_devices", "browser_sessions", "account_actions",
 	"plugin_sessions", "plugin_access_tokens", "plugin_authorizations",
-	"user_preferences"}
+	"user_preferences",
+	"characters", "primary_characters", "character_slots", "character_assignments"}
 
 // personalSQL matches a statement that names a personal table directly,
 // through any of the clauses that can reach one.

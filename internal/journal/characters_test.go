@@ -1,0 +1,139 @@
+package journal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// The Character tables' guarantees that hold even for SQL that bypasses the
+// repository. Detection behavior is covered at the HTTP seam
+// (internal/tradelog/web/character_detection_api_test.go).
+
+func detectFirst(t *testing.T, u *UserJournal, hash string) *Character {
+	t.Helper()
+	h, err := ParseAccountHash(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := u.Characters().Detect(context.Background(), CharacterDetection{AccountHash: h, Membership: MembershipUnknown, NowMs: 10})
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if res.Outcome != DetectionAssigned || !res.Linked {
+		t.Fatalf("first detection = %+v, want a new assigned link", res)
+	}
+	return res.Character
+}
+
+func TestCharacterTablesRefuseCrossAccountReferences(t *testing.T) {
+	j := newTestJournal(t)
+	a := newTestAccount(t, j, "acct-a")
+	b := newTestAccount(t, j, "acct-b")
+	charA := detectFirst(t, a, "1001")
+	detectFirst(t, b, "2002")
+	var slotB string
+	if err := j.db.QueryRow(`SELECT slot_id FROM character_slots WHERE user_id = 'acct-b'`).Scan(&slotB); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, stmt := range map[string]string{
+		"assign A's Character to B's slot": fmt.Sprintf(`INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('x', 'acct-b', '%s', '%s', 1)`, slotB, charA.CharacterID),
+		"make A's Character B's Primary": fmt.Sprintf(`UPDATE primary_characters SET character_id = '%s' WHERE user_id = 'acct-b'`, charA.CharacterID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(stmt); err == nil {
+				t.Fatal("the schema accepted a reference across Accounts")
+			}
+		})
+	}
+}
+
+func TestCharacterCapacityInvariantsHoldInTheSchema(t *testing.T) {
+	j := newTestJournal(t)
+	a := newTestAccount(t, j, "acct-a")
+	b := newTestAccount(t, j, "acct-b")
+	first := detectFirst(t, a, "1001")
+	if _, err := j.db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		VALUES ('second', 'acct-a', 1002, 'unknown', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
+		VALUES ('bought', 'acct-a', 'purchased', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	var free string
+	if err := j.db.QueryRow(`SELECT slot_id FROM character_slots WHERE user_id = 'acct-a' AND kind = 'free'`).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := map[string]string{
+		"a second effective assignment for one Character": fmt.Sprintf(`INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('x', 'acct-a', 'bought', '%s', 3)`, first.CharacterID),
+		"a second Character on one slot": fmt.Sprintf(`INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('x', 'acct-a', '%s', 'second', 3)`, free),
+		"a second free slot": `INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('free2', 'acct-a', 'free', 3)`,
+		"the same binding twice in one Account": `INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+			VALUES ('dup', 'acct-a', 1001, 'unknown', 3)`,
+		"the unavailable hash": `INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+			VALUES ('none', 'acct-a', -1, 'unknown', 3)`,
+		"a known membership without its observation time": `INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+			VALUES ('m', 'acct-a', 1003, 'member', 3)`,
+	}
+	for name, stmt := range refused {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(stmt); err == nil {
+				t.Fatal("the schema accepted it")
+			}
+		})
+	}
+
+	t.Run("an ended assignment frees the Character and the slot", func(t *testing.T) {
+		if _, err := j.db.Exec(`UPDATE character_assignments SET ended_at_ms = 20 WHERE user_id = 'acct-a'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.db.Exec(fmt.Sprintf(`INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('again', 'acct-a', '%s', 'second', 21)`, free)); err != nil {
+			t.Fatalf("a slot whose assignment ended must take another Character: %v", err)
+		}
+	})
+
+	t.Run("another Account may bind the same identity", func(t *testing.T) {
+		if c := detectFirst(t, b, "1001"); c.CharacterID == first.CharacterID {
+			t.Error("two Accounts share one Character")
+		}
+	})
+}
+
+func TestParseAccountHashAcceptsOnlyCanonicalLongs(t *testing.T) {
+	for _, ok := range []string{"0", "1", "-2", "9223372036854775807", "-9223372036854775808"} {
+		if _, err := ParseAccountHash(ok); err != nil {
+			t.Errorf("ParseAccountHash(%q) = %v, want accepted", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "-1", "-0", "01", "+5", " 5", "5 ", "1e3", "0x10", "1.0",
+		"9223372036854775808", "-9223372036854775809"} {
+		if _, err := ParseAccountHash(bad); err == nil {
+			t.Errorf("ParseAccountHash(%q) accepted a non-canonical or unavailable hash", bad)
+		}
+	}
+}
+
+func TestAccountHashNeverFormatsItsValue(t *testing.T) {
+	h, err := ParseAccountHash("7364519283746501928")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detection := CharacterDetection{AccountHash: h, DisplayName: "Zezima", Membership: MembershipMember}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		if out := fmt.Sprintf(format, detection); strings.Contains(out, "7364519283746501928") {
+			t.Errorf("%s printed the hash: %s", format, out)
+		}
+	}
+	if out, err := json.Marshal(detection); err == nil {
+		t.Errorf("a detection carrying a hash serialized: %s", out)
+	}
+}

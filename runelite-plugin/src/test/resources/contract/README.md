@@ -3,7 +3,8 @@
 Golden request and response bodies for the authenticated Plugin routes
 (`POST /api/offers`, `POST /api/offer-observations`, `GET /api/slots`,
 `POST /api/recommendations`, `GET /api/quote/{item_id}`,
-`POST /api/decisions`, `GET /api/last-buy/{item_id}`, `GET /api/flips`) and the shared `{detail, code}` error body.
+`POST /api/decisions`, `GET /api/last-buy/{item_id}`, `GET /api/flips`,
+`POST /api/character-detections`) and the shared `{detail, code}` error body.
 Every side checks them, so none can drift alone. `last-buy-response*.json`
 and `flips-response.json` (issue #195) have no Java DTO yet; the Go server
 and the live e2e comparison hold them:
@@ -18,14 +19,15 @@ and the live e2e comparison hold them:
   exactly each `*-response.json`.
 - `e2e/cli_web_plugin_dto_contract_test.go` (Go) drives a compiled `flip web`
   over HTTPS as a bearer-authenticated Plugin and compares what the live
-  recommendation, Quote and Decision routes actually return with these
-  fixtures: the same member set, the same JSON type per member, and null
+  recommendation, Quote, Decision and Character detection routes actually
+  return with these fixtures: the same member set, the same JSON type per member, and null
   only where a fixture shows null.
 
 A fixture spells a member that is a whole number without a fraction
 (`"qty": 12000`) and one that may be fractional with one (`"net_unit": 2.5`);
 both the Java DTO's type and the live comparison read that spelling.
 A member that is `null` in any fixture of one response (the Quote has a
-plan and a no-plan variant) is nullable in that response.
+plan and a no-plan variant; a detection is assigned, inactive or needs
+confirmation) is nullable in that response.
 
 Change a fixture only together with every side.

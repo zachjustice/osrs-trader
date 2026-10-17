@@ -72,11 +72,33 @@ public class PluginDtoContractTest
 	}
 
 	@Test
+	public void characterDetectionDeclaresExactlyTheServedResponseInEveryOutcome() throws Exception
+	{
+		List<JsonObject> bodies = List.of(fixtureObject("character-detection-response.json"),
+			fixtureObject("character-detection-response-inactive.json"),
+			fixtureObject("character-detection-response-confirmation.json"));
+		assertDeclares(CharacterDetection.class, bodies);
+
+		List<JsonObject> characters = new ArrayList<>();
+		for (JsonObject body : bodies)
+		{
+			if (body.get("character").isJsonObject())
+			{
+				characters.add(body.getAsJsonObject("character"));
+			}
+		}
+		assertTrue("the fixtures must show an assigned and an inactive Character", characters.size() == 2);
+		assertDeclares(CharacterDetection.Character.class, characters);
+	}
+
+	@Test
 	public void requestDtosSerializeExactlyTheStrictBodies() throws Exception
 	{
 		Gson gson = new Gson();
 		assertEquals(fixtureObject("recommendation-request.json"),
 			gson.toJsonTree(new RecommendationRequest(1_000_000, 3, Set.of(561), Set.of(new ActiveOffer(2, 554, true)), 240)));
+		assertEquals(fixtureObject("character-detection-request.json"), gson.toJsonTree(
+			new CharacterDetectionRequest(7364519283746501928L, "Zezima", CharacterDetectionRequest.MEMBER)));
 		assertEquals(fixtureObject("decision-request.json"), gson.toJsonTree(new DecisionSubmission(
 			"6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", 42, 555, DecisionSubmission.ACCEPT, 4, 7, 12_000, 2.5)));
 	}
@@ -133,6 +155,11 @@ public class PluginDtoContractTest
 		if (type == List.class)
 		{
 			assertTrue(where + " is a JSON array", value.isJsonArray());
+			return;
+		}
+		if (type.getEnclosingClass() == field.getDeclaringClass())
+		{
+			assertTrue(where + " is a JSON object", value.isJsonObject());
 			return;
 		}
 		assertTrue(where + " is a JSON primitive", value.isJsonPrimitive());

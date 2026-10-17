@@ -1,0 +1,311 @@
+package com.flipcopilot.auth;
+
+import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
+import static com.flipcopilot.auth.SessionHarness.me;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import com.flipcopilot.CharacterDetector;
+import com.flipcopilot.api.CharacterDetection;
+import com.flipcopilot.api.CharacterDetectionRequest;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.auth.SessionHarness.Reply;
+import com.flipcopilot.auth.SessionHarness.Seen;
+import com.flipcopilot.auth.SessionView.Phase;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.function.BooleanSupplier;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+/**
+ * Character detection over the Plugin session, end to end through
+ * {@link SessionHarness}: the real session, real OkHttp calls to a scripted
+ * loopback server, and the scheduler under the test's hand. The plugin calls
+ * {@link CharacterDetector#sessionChanged} on every Sidebar view; {@link #views}
+ * does the same here.
+ */
+public class CharacterDetectorTest
+{
+	private static final String DETECT = "/api/character-detections";
+	private static final long HASH = 7364519283746501928L;
+
+	@Rule
+	public final TemporaryFolder temp = new TemporaryFolder();
+
+	private SessionHarness h;
+	private CharacterDetector detector;
+	/** What the card was told, in order; a null entry clears it. */
+	private final List<CharacterDetection> shown = new CopyOnWriteArrayList<>();
+	private int fed;
+
+	@Before
+	public void setUp() throws Exception
+	{
+		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
+		h.start();
+		detector = new CharacterDetector(new FlipApiClient(h.http, new Gson()), h.session, h.ui, h.scheduler,
+			detection -> shown.add(detection == null ? NONE : detection));
+		h.server.byDefault(DETECT, new Reply(200, fixture("character-detection-response.json")));
+	}
+
+	@After
+	public void tearDown()
+	{
+		h.close();
+	}
+
+	private static final CharacterDetection NONE = new CharacterDetection();
+
+	@Test
+	public void detectionCarriesTheBearerAndTheStrictBodyAndTheCardGetsTheCharacter() throws Exception
+	{
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, " Zezima ", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		awaitShown(c -> c != NONE);
+
+		Seen seen = h.server.requests(DETECT).get(0);
+		assertEquals("POST", seen.method);
+		assertTrue(seen.authorization.startsWith("Bearer "));
+		assertNull(seen.cookie);
+		assertNull(seen.query);
+		assertEquals(new JsonParser().parse(fixture("character-detection-request.json")),
+			new JsonParser().parse(seen.body));
+		CharacterDetection answer = last();
+		assertEquals(CharacterDetection.ASSIGNED, answer.outcome());
+		assertEquals("Zezima", answer.character().displayLabel());
+		assertNull(answer.websitePath());
+	}
+
+	@Test
+	public void aMissingNameIsSentAsNullAndMembershipAsObserved() throws Exception
+	{
+		connect();
+		detector.observe(new CharacterDetectionRequest(1001, null, CharacterDetectionRequest.UNKNOWN));
+		h.untilRequested(DETECT, 1);
+		JsonObject body = new JsonParser().parse(h.server.requests(DETECT).get(0).body).getAsJsonObject();
+		assertTrue("display_name is present and null, never omitted", body.has("display_name"));
+		assertTrue(body.get("display_name").isJsonNull());
+		assertEquals("1001", body.get("account_hash").getAsString());
+		assertEquals("unknown", body.get("membership").getAsString());
+		assertEquals("standard", body.get("profile_type").getAsString());
+	}
+
+	@Test
+	public void anObservationBeforeConnectGoesOutOnceConnectedAndARenewalSendsNothingMore() throws Exception
+	{
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.settle();
+		assertEquals("nothing goes out without a session", 0, h.server.requests(DETECT).size());
+
+		connect();
+		h.untilRequested(DETECT, 1);
+		awaitShown(c -> c != NONE);
+
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		views();
+		h.settle();
+		assertEquals("the same binding already has its answer", 1, h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void confirmationNeededReachesTheCardWithoutACharacter() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		connect();
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		awaitShown(c -> c != NONE);
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertNull(last().character());
+		assertEquals("/account", last().websitePath());
+	}
+
+	@Test
+	public void a401RenewsTheSessionAndAsksAgainUnderTheSuccessor() throws Exception
+	{
+		h.server.script(DETECT, new Reply(401, "{\"detail\":\"no\",\"code\":\"authentication_required\"}"));
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		views();
+		h.untilRequested(DETECT, 2);
+		awaitShown(c -> c != NONE);
+
+		List<Seen> sent = h.server.requests(DETECT);
+		assertNotEquals("the retry carries the renewed bearer", sent.get(0).authorization, sent.get(1).authorization);
+		assertEquals(sent.get(0).body, sent.get(1).body);
+		assertEquals(CharacterDetection.ASSIGNED, last().outcome());
+	}
+
+	@Test
+	public void anUnavailableServerIsAskedAgainAfterItsRetryAfter() throws Exception
+	{
+		h.server.script(DETECT, new Reply(429, "{\"detail\":\"slow\",\"code\":\"rate_limited\"}")
+			.header("Retry-After", "7"));
+		connect();
+		int scheduled = h.scheduler.tasks.size();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		await(() -> h.scheduler.tasks.size() > scheduled, "no retry was scheduled");
+		assertEquals(Duration.ofSeconds(7), h.scheduler.delays.get(scheduled));
+		assertEquals("nothing goes out before the deadline", 1, h.server.requests(DETECT).size());
+
+		h.scheduler.tasks.get(scheduled).run();
+		h.untilRequested(DETECT, 2);
+		awaitShown(c -> c != NONE);
+	}
+
+	@Test
+	public void aRefusedOrMalformedAnswerIsNotSentAgain() throws Exception
+	{
+		h.server.script(DETECT, new Reply(422, "{\"detail\":\"no\",\"code\":\"unsupported_profile_type\"}"));
+		connect();
+		int scheduled = h.scheduler.tasks.size();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		views();
+		settleFor(Duration.ofMillis(300));
+		assertEquals(1, h.server.requests(DETECT).size());
+		assertEquals("no retry is scheduled", scheduled, h.scheduler.tasks.size());
+
+		// A website action must stay on the connected origin.
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")
+			.replace("\"/account\"", "\"https://elsewhere.example/account\"")));
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		h.untilRequested(DETECT, 2);
+		settleFor(Duration.ofMillis(300));
+		assertTrue("an off-origin website action names nothing: " + shown, shown.stream().allMatch(c -> c == NONE));
+	}
+
+	@Test
+	public void aGameLogoutClearsTheCardAndALateAnswerIsDropped() throws Exception
+	{
+		CountDownLatch release = new CountDownLatch(1);
+		Reply held = new Reply(200, fixture("character-detection-response.json"));
+		held.hold = release;
+		h.server.script(DETECT, held);
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+
+		detector.logout();
+		release.countDown();
+		settleFor(Duration.ofMillis(300));
+		assertTrue("the answer for a Character no longer in the game names nothing: " + shown,
+			shown.stream().allMatch(c -> c == NONE));
+	}
+
+	@Test
+	public void anotherAccountClearsTheCharacterAndIsAskedForItsOwn() throws Exception
+	{
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE);
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.connect();
+		h.approve("code-" + h.browser.opened.size());
+		SessionView view = h.until(v -> v.phase() == Phase.CONNECTED || v.phase() == Phase.DEVICE_CHANGED);
+		if (view.phase() == Phase.DEVICE_CHANGED)
+		{
+			h.session.acceptDeviceChange();
+			h.until(v -> v.phase() == Phase.CONNECTED && "Op Beta".equals(v.accountName()));
+		}
+		int before = shown.size();
+		views();
+		h.untilRequested(DETECT, 2);
+		awaitShown(c -> c != NONE && CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome()));
+		assertEquals("the first Account's Character is cleared before the second is asked", NONE, shown.get(before));
+	}
+
+	@Test
+	public void theRequestNeverPrintsTheAccountHash()
+	{
+		CharacterDetectionRequest request = new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER);
+		assertFalse(request.toString().contains(String.valueOf(HASH)));
+	}
+
+	// --- helpers --------------------------------------------------------------
+
+	private void connect() throws Exception
+	{
+		h.connectAndApprove(Phase.CONNECTED);
+		views();
+	}
+
+	/** Hands every Sidebar view since the last call to the detector, as the plugin's onSessionView does. */
+	private void views()
+	{
+		while (fed < h.views.size())
+		{
+			fed++;
+			detector.sessionChanged();
+		}
+	}
+
+	private CharacterDetection last()
+	{
+		return shown.get(shown.size() - 1);
+	}
+
+	private void awaitShown(java.util.function.Predicate<CharacterDetection> done) throws InterruptedException
+	{
+		await(() -> !shown.isEmpty() && done.test(last()), "the card never got " + shown);
+	}
+
+	private void await(BooleanSupplier done, String failure) throws InterruptedException
+	{
+		long giveUp = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		h.settle();
+		while (!done.getAsBoolean())
+		{
+			if (System.nanoTime() > giveUp)
+			{
+				throw new AssertionError(failure);
+			}
+			h.work.runNext(Duration.ofMillis(10));
+			h.ui.runNext(Duration.ofMillis(10));
+			h.settle();
+		}
+	}
+
+	/** Lets late replies land: runs hops for {@code duration}. */
+	private void settleFor(Duration duration) throws InterruptedException
+	{
+		long until = System.nanoTime() + duration.toNanos();
+		while (System.nanoTime() < until)
+		{
+			h.work.runNext(Duration.ofMillis(10));
+			h.ui.runNext(Duration.ofMillis(10));
+			h.settle();
+		}
+	}
+
+	private static String fixture(String name) throws IOException
+	{
+		try (InputStream in = CharacterDetectorTest.class.getResourceAsStream("/contract/" + name))
+		{
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+}
