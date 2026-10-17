@@ -920,6 +920,25 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
+	public void aFailedRequestStillRotatesTheNextPassPastItsCharacter() throws Exception
+	{
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
+		api.clearDetectedCharacter();
+		h.server.script(PATH, new Reply(503, "{\"detail\":\"no\",\"code\":\"unavailable\"}"));
+
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(List.of(PATH), uploads());
+
+		assertEquals(Outcome.DELIVERED, pass().outcome());
+		assertEquals("the retry serves B before A is tried again", List.of(PATH, PATH_B, PATH), uploads());
+		List<Seen> sent = h.server.requests(PATH);
+		assertEquals("A's events go out unchanged", observationsText(sent.get(0)), observationsText(sent.get(1)));
+		assertTrue(queued().isEmpty());
+		assertTrue(queued(CHARACTER_B).isEmpty());
+	}
+
+	@Test
 	public void aRefusalForOneCharacterLetsTheOthersDrainAndIsRetried() throws Exception
 	{
 		recordQueued(SessionHarness.CHARACTER, 1);

@@ -518,6 +518,9 @@ public final class EvidenceDelivery
 	private void send(EvidenceBatch built)
 	{
 		pass.batches++;
+		// Set before the request so any outcome rotates the next pass past this partition: a Character whose
+		// batch keeps failing must not hold every other Character's evidence behind it.
+		lastServed = pass.partition.characterId;
 		long sent = ++flight;
 		long wait = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, pass.deadlineMs - clock.millis()));
 		timeout = scheduler.schedule(() -> hop(() -> timedOut(sent)), Duration.ofMillis(wait));
@@ -553,7 +556,6 @@ public final class EvidenceDelivery
 		PartitionedOfferEvidence.Partition served = pass.partition;
 		Outcome stop = apply(built, response);
 		releaseLease();
-		lastServed = served.characterId;
 		if (stop == null)
 		{
 			pass.turns.addLast(served);
@@ -700,9 +702,7 @@ public final class EvidenceDelivery
 				case MALFORMED_RESPONSE:
 					// About this partition's Character or batch alone: the others go on.
 					log.info("Offer observation batch kept queued for its Character: error={}", failure.toString());
-					PartitionedOfferEvidence.Partition refused = pass.partition;
 					releaseLease();
-					lastServed = refused.characterId;
 					pass.hold(Outcome.RETRY);
 					sendNext();
 					return;
