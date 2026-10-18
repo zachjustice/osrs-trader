@@ -126,6 +126,25 @@ type session struct {
 // cleans up everything it created on any failure, so a caller only has to
 // call close() on success.
 func startSession(opts options) (*session, error) {
+	return startSessionWithPort(opts, freePortOn)
+}
+
+func startSessionWithPort(opts options, portOn func(string) (string, error)) (*session, error) {
+	_, requestedPort, parseErr := net.SplitHostPort(opts.Addr)
+	autoPort := opts.Addr == "" || (parseErr == nil && requestedPort == "0")
+	const maxAttempts = 4
+	// Another launcher can take an ephemeral port after it is selected but
+	// before flip web binds it. A fresh workdir lets the whole attempt retry.
+	for attempt := 1; ; attempt++ {
+		s, err := startSessionOnce(opts, portOn)
+		if err == nil || !autoPort || opts.Dir != "" ||
+			!strings.Contains(err.Error(), "bind: address already in use") || attempt >= maxAttempts {
+			return s, err
+		}
+	}
+}
+
+func startSessionOnce(opts options, portOn func(string) (string, error)) (*session, error) {
 	log := opts.Log
 	if log == nil {
 		log = io.Discard
@@ -223,7 +242,7 @@ func startSession(opts options) (*session, error) {
 	// wants: a fixed port can still be held by a stale launcher from an
 	// earlier run, which is the commonest way a QA boot fails.
 	if port == "0" {
-		if port, err = freePortOn(host); err != nil {
+		if port, err = portOn(host); err != nil {
 			return nil, err
 		}
 		addr = net.JoinHostPort(host, port)
