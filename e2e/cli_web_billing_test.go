@@ -38,9 +38,9 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	live := newPageFixtures("billing-responses.json", nil)
 	a := loginFollowing(t, proc, recEmailA)
-	billing := func(name string) e2eBilling {
+	billing := func(client *http.Client, name string) e2eBilling {
 		t.Helper()
-		resp, err := a.Get(proc.BaseURL + "/api/billing")
+		resp, err := client.Get(proc.BaseURL + "/api/billing")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,12 +58,11 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 		return got
 	}
 
-	unopened := billing("unopened")
+	unopened := billing(a, "unopened")
 	if unopened.Plan != "free" || unopened.Allowance == nil || unopened.Allowance.Uses != 0 ||
 		unopened.Allowance.Limit != 10 || unopened.Allowance.WindowEndMs != nil {
 		t.Fatalf("billing before advice = %+v", unopened)
 	}
-
 	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
 	rec := waitForSnapshot(t, a, proc.BaseURL, body)
 	end := recScoreMs + 24*60*60*1000
@@ -84,7 +83,7 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 	item := rec.Items[0].ItemID
 	mustUploadParents(t, proc, token, e2eParent("acted-on", "BUYING", 0, map[string]any{"item_id": item, "slot": 0}))
 	mustUploadParents(t, proc, token, e2eParent("acted-on", "BOUGHT", 100, map[string]any{"item_id": item, "slot": 0}))
-	used := billing("one_use")
+	used := billing(a, "one_use")
 	if used.Allowance == nil || used.Allowance.Uses != 1 || used.Allowance.WindowEndMs == nil || *used.Allowance.WindowEndMs != end {
 		t.Fatalf("billing after one acted-on idea = %+v", used)
 	}
@@ -103,7 +102,7 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	paid := billing("paid_one_use")
+	paid := billing(a, "paid_one_use")
 	if paid.Plan != "paid" || paid.Allowance == nil || paid.Allowance.Uses != 1 || paid.Allowance.WindowEndMs == nil || *paid.Allowance.WindowEndMs != end {
 		t.Fatalf("billing after assigning purchased Character = %+v", paid)
 	}
@@ -115,18 +114,34 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 		t.Fatal("the next Recommendation has no idea to act on")
 	}
 	mustUploadParents(t, proc, token, e2eParent("acted-on-with-paid-slot", "BUYING", 0, map[string]any{"item_id": next.Items[0].ItemID, "slot": 1}))
-	paid = billing("paid_two_uses")
+	paid = billing(a, "paid_two_uses")
 	if paid.Plan != "paid" || paid.Allowance == nil || paid.Allowance.Uses != 2 || paid.Allowance.WindowEndMs == nil || *paid.Allowance.WindowEndMs != end {
 		t.Fatalf("billing after free Character's use with purchased slot assigned = %+v", paid)
 	}
 
 	b := loginFollowing(t, proc, recEmailB)
-	resp, err := b.Get(proc.BaseURL + "/api/billing")
-	if err != nil {
+	db = harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		VALUES ('free-character-b', ?, '8', 'unknown', 2)`, recUserB); err != nil {
 		t.Fatal(err)
 	}
-	if raw := readAndClose(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"window_end_ms":null`) {
-		t.Errorf("another Account's billing = %d %s, want its own unopened window", resp.StatusCode, raw)
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
+		VALUES ('free-slot-b', ?, 'free', 2)`, recUserB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+		VALUES ('free-assignment-b', ?, 'free-slot-b', 'free-character-b', 2)`, recUserB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
+		VALUES ('paid-slot-b', ?, 'purchased', 2)`, recUserB); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	paidUnopened := billing(b, "paid_unopened")
+	if paidUnopened.Plan != "paid" || paidUnopened.Allowance == nil || paidUnopened.Allowance.Uses != 0 ||
+		paidUnopened.Allowance.Limit != 10 || paidUnopened.Allowance.WindowEndMs != nil {
+		t.Fatalf("paid billing before free advice = %+v", paidUnopened)
 	}
 	live.require(t)
 }

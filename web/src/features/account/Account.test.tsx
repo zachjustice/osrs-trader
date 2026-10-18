@@ -776,7 +776,7 @@ it('clears submitted passwords and superseded success notices without discarding
 function renderCharacters(
   characters: () => Response,
   me: 'me' | 'me_pending' = 'me',
-  billing: 'one_use' | 'paid_two_uses' | 'unopened' = 'one_use',
+  billing: 'one_use' | 'paid_two_uses' | 'paid_unopened' | 'unopened' = 'one_use',
 ) {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
@@ -877,19 +877,21 @@ it('shows the free-slot allowance in Characters and billing on a paid plan', asy
   }
 })
 
-it('explains an unopened Usage window without a reset time', async () => {
+it('explains the free-slot advice that opens an unopened paid Usage window', async () => {
   const view = renderCharacters(
     () => response(getFixture(charactersFixtures, 'listed')),
     'me',
-    'unopened',
+    'paid_unopened',
   )
   await view.show()
 
   const billing = screen.getByRole('region', { name: 'Plan and billing' })
   const shown = await within(billing).findByText(
-    /Your next advice request starts a 24-hour window\./,
+    'Paid plan. Free slot: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
   )
-  expect(shown.textContent).toContain('Free tier: 10 acted-on ideas')
+  expect(shown.textContent).toBe(
+    'Paid plan. Free slot: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
+  )
   expect(shown.querySelector('time')).toBeNull()
 })
 

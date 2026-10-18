@@ -35,6 +35,18 @@
       "plan": "paid"
     }
   },
+  "paid_unopened": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "billing_notice": null,
+      "plan": "paid"
+    }
+  },
   "unopened": {
     "status": 200,
     "body": {
