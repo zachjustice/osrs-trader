@@ -123,11 +123,11 @@ func TestWebFailsClosedWithoutSecurityConfig(t *testing.T) {
 }
 
 // TestWebDeclaresNoLegacyFlags pins the absence of the --user/--host/--port
-// flags this command used to carry.
-// There is no owner or bind address to select on the command line at all
-// now -- both come from FLIP_WEB_* environment variables (web.go) -- so an
-// argv naming one is simply an unknown-flag parse error, not a case this
-// command's own RunE needs to special-case.
+// flags this command used to carry. There is no owner or bind address to
+// select on the command line at all now -- both come from FLIP_WEB_*
+// environment variables (web.go) -- so an argv naming one is simply an
+// unknown-flag parse error, not a case this command's own RunE needs to
+// special-case.
 func TestWebDeclaresNoLegacyFlags(t *testing.T) {
 	for _, name := range []string{"user", "host", "port"} {
 		if flag := newWebCmd().Flags().Lookup(name); flag != nil {

@@ -15,10 +15,9 @@ import (
 // and between which two addresses.
 //
 // FormerAddress is here for exactly one reason -- the advisory a committed
-// change sends to the address it replaced.
-// That address stops existing in the database the moment this commits, so
-// it has to come back out of the same transaction that overwrote it or it
-// is simply gone.
+// change sends to the address it replaced. That address stops existing in
+// the database the moment this commits, so it has to come back out of the
+// same transaction that overwrote it or it is simply gone.
 type EmailChange struct {
 	UserID auth.UserID
 	// FormerAddress is the display form of the address this change

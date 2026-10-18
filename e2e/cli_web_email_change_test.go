@@ -414,8 +414,8 @@ func TestWebEmailChangeRaceForOneAddressHasOneWinner(t *testing.T) {
 	}
 }
 
-// TestWebEmailChangeIsUnavailableWithoutMailConfiguration pins api.md's
-// "missing transport gives uniform 503" at the compiled binary: a
+// TestWebEmailChangeIsUnavailableWithoutMailConfiguration pins that a
+// missing mail transport gives a uniform 503 at the compiled binary: a
 // deployment with no FLIP_MAIL_* settings still starts and serves
 // everything else.
 func TestWebEmailChangeIsUnavailableWithoutMailConfiguration(t *testing.T) {

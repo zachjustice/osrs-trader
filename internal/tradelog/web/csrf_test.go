@@ -9,9 +9,9 @@ import (
 )
 
 // TestCSRFTokenEndpoint pins GET /api/auth/csrf's exact documented
-// contract: a 200 with a
-// nonempty csrf_token, and a Set-Cookie for the separately named,
-// secure/HttpOnly/SameSite=Lax CSRF cookie -- never a browser session.
+// contract: a 200 with a nonempty csrf_token, and a Set-Cookie for the
+// separately named, secure/HttpOnly/SameSite=Lax CSRF cookie -- never a
+// browser session.
 func TestCSRFTokenEndpoint(t *testing.T) {
 	s := secureTestServer(t)
 	rr := httptest.NewRecorder()

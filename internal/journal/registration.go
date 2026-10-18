@@ -9,8 +9,8 @@ package journal
 // because the branch IS the security property. "Is this address already
 // registered?" is answerable only under the write lock -- between a SELECT and
 // an INSERT, another registration can land -- and the answer must never reach
-// the response (api.md step 04: registration returns "202 Message, same for a
-// new or existing valid address"). Keeping the decision inside the transaction
+// the response, which is the same 202 Message for a new or an existing valid
+// address. Keeping the decision inside the transaction
 // means the handler never holds the answer in the first place, so there is
 // nothing for it to leak.
 //
@@ -91,11 +91,10 @@ var registrationEventTypes = map[string]bool{
 // event's metadata: which endpoint asked, never who or from where.
 //
 // It exists because the two events above are each written by more than one
-// route -- POST /api/auth/register and
-// POST /api/auth/email/verification both issue a verification -- and an audit
-// trail that could not tell them apart would lose the one fact worth keeping.
-// It is fixed vocabulary chosen by the caller in code, never text from a
-// request.
+// route -- POST /api/auth/register and POST /api/auth/email/verification both
+// issue a verification -- and an audit trail that could not tell them apart
+// would lose the one fact worth keeping. It is fixed vocabulary chosen by the
+// caller in code, never text from a request.
 type registrationSource string
 
 const (
@@ -111,9 +110,9 @@ const (
 // registrationMetadata IS the allowlist for a registration event's
 // security_events.metadata_json, exactly as lifecycleMetadata is for
 // its own: a closed struct whose fields are filled
-// from this package and the caller's fixed vocabulary, so "never raw request
-// bodies, email, credentials, IPs, or cookies" (schema.md step 01) holds by
-// construction rather than by review. In particular it records no address:
+// from this package and the caller's fixed vocabulary, so it never holds raw
+// request bodies, email, credentials, IPs, or cookies, by construction rather
+// than by review. In particular it records no address:
 // the subject_user_id column already identifies whose Account this was, and
 // the address is reachable from there without copying it into an audit row.
 type registrationMetadata struct {

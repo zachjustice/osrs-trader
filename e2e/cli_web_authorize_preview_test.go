@@ -77,9 +77,10 @@ func seedPreviewDevice(t *testing.T, w *harness.Workdir, deviceID, userID string
 }
 
 // TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints
-// covers two Accounts with same and foreign device hints: one Account's own device hint resolves to reauthorization, the
-// SAME hint means nothing at all when previewed by the OTHER Account, and
-// an unknown UUID looks identical to a foreign one.
+// covers two Accounts with same and foreign device hints: one Account's own
+// device hint resolves to reauthorization, the SAME hint means nothing at
+// all when previewed by the OTHER Account, and an unknown UUID looks
+// identical to a foreign one.
 func TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints(t *testing.T) {
 	t.Parallel()
 	w := seedPreviewWorkdir(t)

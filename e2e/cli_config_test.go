@@ -35,12 +35,11 @@ func TestConfigUnknownKey(t *testing.T) {
 	}
 }
 
-// TestConfigRemovedKey: a key that existed on main but was relocated to a
-// code constant (internal/config's RemovedKeys) must fail with a message
-// pointing at WHERE the value went, not just "unknown" -- this is the
-// operator-facing contract that stops a stale config.yaml from silently
-// dropping intent. Cover both a
-// deleted-with-no-replacement key (`rho`) and a relocated one
+// TestConfigRemovedKey: a key that existed on main but was relocated to a code
+// constant (internal/config's RemovedKeys) must fail with a message pointing
+// at WHERE the value went, not just "unknown" -- this is the operator-facing
+// contract that stops a stale config.yaml from silently dropping intent. Cover
+// both a deleted-with-no-replacement key (`rho`) and a relocated one
 // (`lookback_hours` -> internal/evaluate.LookbackHours) since the message body
 // differs between the two.
 func TestConfigRemovedKey(t *testing.T) {

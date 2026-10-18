@@ -134,13 +134,13 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * Shown next to the eyebrow once the last POST /api/recommendations
-	 * response's `score_generated_at_ms` is older than
-	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only:
-	 * it never dims or
-	 * hides the numbers themselves, it just tells the operator the score run
-	 * behind them is old. {@link #setStale} toggles it; the plugin recomputes
-	 * the age on a timer (see FlipCopilotPlugin.renderStaleness) so the badge
-	 * can appear even between responses, not only when a fresh one lands.
+	 * response's `score_generated_at_ms` is older than {@code
+	 * FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only: it never
+	 * dims or hides the numbers themselves, it just tells the operator the
+	 * score run behind them is old. {@link #setStale} toggles it; the plugin
+	 * recomputes the age on a timer (see FlipCopilotPlugin.renderStaleness)
+	 * so the badge can appear even between responses, not only when a fresh
+	 * one lands.
 	 */
 	private final JLabel staleBadge = new JLabel("STALE");
 

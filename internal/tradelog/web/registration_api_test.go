@@ -298,8 +298,8 @@ func TestRegisterRetryResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
 
 // -- enumeration safety -----------------------------------------------------
 
-// TestRegisterRevealsNothingAboutAnyExistingAccount is the criterion the
-// widest part of this ticket exists for. A free address, a pending Account's
+// TestRegisterRevealsNothingAboutAnyExistingAccount pins enumeration
+// safety. A free address, a pending Account's
 // address, and an active, deactivated or disabled Account's address all
 // answer identically -- same status, same bytes -- and the three Accounts
 // that were not pending are untouched.

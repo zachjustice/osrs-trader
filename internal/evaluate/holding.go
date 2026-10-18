@@ -15,13 +15,11 @@ import (
 //
 // Levels are priced on the CLEANED ask with vol*recency (LevelHalfLifeH)
 // weights, like Evaluate. AdviseHolding picks the q on QGrid maximizing
-// net * p_sell.
-// windowH is the window the sell TouchWithin is priced over, passed
-// explicitly rather than read off cfg so no caller can silently pick a
-// trade-horizon tier for this question -- the web scheduler scores several
-// tiers from one config, and a hidden
-// cfg.HorizonHours read here would answer under whichever one happened to
-// be resolved.
+// net * p_sell. windowH is the window the sell TouchWithin is priced over,
+// passed explicitly rather than read off cfg so no caller can silently pick
+// a trade-horizon tier for this question -- the web scheduler scores
+// several tiers from one config, and a hidden cfg.HorizonHours read here
+// would answer under whichever one happened to be resolved.
 //
 // KNOWN, DELIBERATELY UNFIXED: callers pass the BUY horizon, not the sell
 // window, so this prices the sell question over the buy leg's deadline.

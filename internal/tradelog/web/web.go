@@ -92,9 +92,7 @@ type Config struct {
 	// a legitimate state rather than a startup failure: `flip web` serves
 	// its whole existing surface without ever sending a message, and only
 	// the lifecycle routes that must prove something through email answer
-	// 503 (api.md step 04: "SMTP configuration is mandatory for
-	// registration to become available; missing transport gives uniform
-	// 503"). A test substitutes a mail.Sink for the transport.
+	// a uniform 503. A test substitutes a mail.Sink for the transport.
 	Mail mail.Service
 
 	// GitSHA is the commit of the running binary -- cmd/flip's own gitSHA()
@@ -410,9 +408,7 @@ func (s *Server) routes() {
 	// will. It REFUSES a cookie (and any Authorization header) rather than
 	// ignoring one, so "does not use cookie identity" is a check, not an
 	// omission -- and with no cookie-authenticated action to protect, a CSRF
-	// token would guard nothing (api.md: "Token acquisition endpoints using
-	// form-encoded public-client grants do not accept browser cookies and do
-	// not use cookie identity").
+	// token would guard nothing.
 	s.register("POST /api/auth/token", PolicyPublic, s.handleTokenExchange)
 	// The refresh-credential logout (token_revoke_api.go). Public and
 	// without CSRF for the same reasons: the refresh credential in the body is
@@ -447,12 +443,11 @@ func (s *Server) routes() {
 	// capability), and takes no CSRF token on that branch at all
 	// (csrfUnlessPlugin) since a bearer request carries no cookie to protect.
 	s.register("POST /api/auth/logout", PolicyBrowserOrPlugin, s.csrfUnlessPlugin(s.handleLogout))
-	// The bearer authentication: GET /api/me additionally accepts a
-	// Plugin bearer token, any scope (PolicyBrowserOrPlugin) -- api.md:
-	// "GET /api/me | Browser; later Plugin". Every other Browser route above
-	// and below stays PolicyBrowser/PolicyVerifiedBrowser: a Plugin
-	// credential is an alternative to a Browser session only on the routes
-	// that explicitly name it.
+	// The bearer authentication: GET /api/me additionally accepts a Plugin
+	// bearer token, any scope (PolicyBrowserOrPlugin). Every other Browser
+	// route above and below stays PolicyBrowser/PolicyVerifiedBrowser: a
+	// Plugin credential is an alternative to a Browser session only on the
+	// routes that explicitly name it.
 	s.register("GET /api/me", PolicyBrowserOrPlugin, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))
 	// The email change (email_change_api.go). The request is
@@ -532,12 +527,11 @@ func (s *Server) routes() {
 	// guidance; GET and PUT /api/preferences stay verified-only.
 	s.registerPage("/settings", PolicyBrowserPage)
 
-	// The read side of Personal preferences; the PUT
-	// replaces the record behind the verified-Browser policy plus CSRF, with
-	// no Plugin alternative. A Plugin holding
-	// recommendations:read may read it too; the handler binds to the Principal
-	// either credential resolved. Preferences are the Account's, shared by
-	// its Characters.
+	// The read side of Personal preferences; the PUT replaces the record
+	// behind the verified-Browser policy plus CSRF, with no Plugin
+	// alternative. A Plugin holding recommendations:read may read it too;
+	// the handler binds to the Principal either credential resolved.
+	// Preferences are the Account's, shared by its Characters.
 	s.registerBrowserOrPluginScope("GET /api/preferences", journal.PluginScopeRecommendationsRead, s.handlePreferences)
 	s.register("PUT /api/preferences", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handlePutPreferences))
 
@@ -547,14 +541,14 @@ func (s *Server) routes() {
 	// credential: each route keeps the policy, scope and CSRF handling it
 	// had before Characters existed.
 	const prefix = "/api/characters/{character_id}"
-	// The owned Offer ledger (offers_api.go): a verified
-	// Browser caller reaches these three through SecureHandler, and each
-	// reads or writes ONLY the Portfolio of the Principal that policy layer
-	// authorized. The override write is CSRF-protected here, innermost of
-	// the policy middleware, so authentication and current Account
-	// eligibility are checked before the token is (see csrf.go).
-	// A Plugin holding trades:read reads its own last-buy price and
-	// Flips too; both handlers bind to the Principal either credential resolved.
+	// The owned Offer ledger (offers_api.go): a verified Browser caller reaches
+	// these three through SecureHandler, and each reads or writes ONLY the
+	// Portfolio of the Principal that policy layer authorized. The override
+	// write is CSRF-protected here, innermost of the policy middleware, so
+	// authentication and current Account eligibility are checked before the
+	// token is (see csrf.go). A Plugin holding trades:read reads its own
+	// last-buy price and Flips too; both handlers bind to the Principal either
+	// credential resolved.
 	s.registerBrowserOrPluginScope("GET "+prefix+"/last-buy/{item_id}", journal.PluginScopeTradesRead, s.handleLastBuy)
 	s.register("GET "+prefix+"/offers", PolicyVerifiedBrowser, s.handleGetOffers)
 	s.register("PUT "+prefix+"/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
@@ -587,8 +581,8 @@ func (s *Server) routes() {
 			wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations))))
 
 	// The offer uploads stay PolicyPlugin, unlike quote/decisions/
-	// recommendations above: api.md scopes both to Plugin bearer
-	// credentials only, with the fixed offers:write scope.
+	// recommendations above: both accept Plugin bearer credentials only,
+	// with the fixed offers:write scope.
 	s.registerPluginScope("POST "+prefix+"/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
 	s.registerPluginScope("POST "+prefix+"/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET "+prefix+"/slots", journal.PluginScopeTradesRead, s.handleGetSlots)

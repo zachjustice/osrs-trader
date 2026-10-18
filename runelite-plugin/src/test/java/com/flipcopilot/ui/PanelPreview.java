@@ -114,9 +114,10 @@ public class PanelPreview
 		}
 		else if ("stale".equals(mode))
 		{
-			// The "STALE" badge next to the eyebrow, shown once the last response's
-			// generated_at is more than FlipCopilotPlugin.STALE_AFTER_SECONDS
-			// old -- the numbers themselves are untouched.
+			// The "STALE" badge next to the eyebrow, shown once the last
+			// response's generated_at is more than
+			// FlipCopilotPlugin.STALE_AFTER_SECONDS old -- the numbers
+			// themselves are untouched.
 			panel.showCandidate(item);
 			panel.setStale(true);
 		}

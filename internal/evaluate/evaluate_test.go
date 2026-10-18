@@ -122,12 +122,12 @@ func (c evaluateFixtureCase) toConfig() *config.Config {
 // synthetic-boundary scenarios (the fixture cases cover: a real item that
 // clears EVERY check, one that fails min_profit at the real default floor,
 // extreme /latest prices that remain informational, the
-// no-snapshot/missing-snapshot/far-future staleness
-// states, a fully empty series, and a lenient-cfg flip of exactly one
-// check) and asserts the FULL check table -- every Check's name and
-// pass/fail, IN ORDER -- plus the underlying facts (half-life, drift,
-// coverage, and every field of the chosen Quote). Every filter decision
-// must stay auditable through `flip explain`, so this test does not stop at Rejected().
+// no-snapshot/missing-snapshot/far-future staleness states, a fully empty
+// series, and a lenient-cfg flip of exactly one check) and asserts the FULL
+// check table -- every Check's name and pass/fail, IN ORDER -- plus the
+// underlying facts (half-life, drift, coverage, and every field of the
+// chosen Quote). Every filter decision must stay auditable through
+// `flip explain`, so this test does not stop at Rejected().
 func TestEvaluateFullCheckTable(t *testing.T) {
 	var cases []evaluateFixtureCase
 	loadFixture(t, "evaluate_cases.json", &cases)

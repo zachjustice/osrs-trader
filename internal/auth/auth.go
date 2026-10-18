@@ -1,10 +1,10 @@
 // Package auth is the identity and credential foundation: typed
-// identity/error concepts and Argon2id
-// password hashing, purpose-scoped single-use Account-action credentials,
-// and the PKCE-code and Plugin credential vocabulary (AuthorizationCode and
-// PluginAccessToken; see authorization_code.go and plugin_token.go), with no
-// CLI command, repository write path, or HTTP surface of its own (those are
-// built on top of this package).
+// identity/error concepts and Argon2id password hashing, purpose-scoped
+// single-use Account-action credentials, and the PKCE-code and Plugin
+// credential vocabulary (AuthorizationCode and PluginAccessToken; see
+// authorization_code.go and plugin_token.go), with no CLI command,
+// repository write path, or HTTP surface of its own (those are built on top
+// of this package).
 //
 // Every credential here shares the secret/digest boundary: the
 // plaintext lives only in the caller that issued it, internal/journal stores

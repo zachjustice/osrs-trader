@@ -2,12 +2,12 @@ package mail
 
 // limits.go is the bounded abuse gate for public sends: three attempts per
 // rolling hour, limited independently by trusted client address and by a
-// keyed normalized-email hash. It
-// wires internal/ratelimit's bounded, keyed registries exactly the way
-// internal/tradelog/web's limits.go wires login's -- two independent
-// registries, both of which must admit an attempt -- so the token-bucket
-// arithmetic and eviction/capacity bounds live in one place
-// (internal/ratelimit) rather than being reimplemented here.
+// keyed normalized-email hash. It wires internal/ratelimit's bounded, keyed
+// registries exactly the way internal/tradelog/web's limits.go wires
+// login's -- two independent registries, both of which must admit an
+// attempt -- so the token-bucket arithmetic and eviction/capacity bounds
+// live in one place (internal/ratelimit) rather than being reimplemented
+// here.
 import (
 	"crypto/hmac"
 	"crypto/sha256"

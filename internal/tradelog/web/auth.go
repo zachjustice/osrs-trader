@@ -2,8 +2,8 @@ package web
 
 // auth.go is the Browser login/logout/identity surface: POST
 // /api/auth/login, GET /api/me and POST /api/auth/logout (GET
-// /api/auth/csrf is in csrf.go), plus the Principal-resolution helper policy.go's PolicyBrowser case calls on
-// every request.
+// /api/auth/csrf is in csrf.go), plus the Principal-resolution helper
+// policy.go's PolicyBrowser case calls on every request.
 import (
 	"context"
 	"encoding/json"
@@ -55,13 +55,13 @@ func sessionLoaded(ctx context.Context) bool {
 // authenticateBrowser resolves ctx's loaded session (see
 // sessionLoadMiddleware) to its CURRENT Account row, reloaded from the
 // journal on every call rather than trusted from session-cached claims, so
-// a status, role or verification change applies on the next request. It returns
-// (nil, nil) -- not an error -- for every case that must answer 401
+// a status, role or verification change applies on the next request. It
+// returns (nil, nil) -- not an error -- for every case that must answer 401
 // indistinguishably: no session, a session with no attached owner (a
 // pre-auth CSRF/login session), an owner the journal no longer has, or an
-// owner whose status is disabled/deactivated. A PENDING account is eligible here; the
-// distinct pending-vs-verified gate is isVerifiedActive, checked separately
-// by callers that need it.
+// owner whose status is disabled/deactivated. A PENDING account is eligible
+// here; the distinct pending-vs-verified gate is isVerifiedActive, checked
+// separately by callers that need it.
 func (s *Server) authenticateBrowser(ctx context.Context) (*journal.User, error) {
 	userID := s.sessions.GetString(ctx, sessionValueUserID)
 	if userID == "" {
@@ -166,7 +166,7 @@ func (s *Server) commitSession(ctx context.Context, w http.ResponseWriter) error
 
 // -- wire types ---------------------------------------------------------
 
-// userJSON is api.md's shared User type.
+// userJSON is the shared User type.
 type userJSON struct {
 	UserID        string `json:"user_id"`
 	Email         string `json:"email"`

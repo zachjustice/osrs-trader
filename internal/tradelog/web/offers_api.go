@@ -45,7 +45,7 @@ import (
 
 // -- GET /api/offers ---------------------------------------------------------
 
-// offerJSON is api.md step 03's Offer type: one ge_offers row of the
+// offerJSON is the Offer type: one ge_offers row of the
 // caller's Portfolio flattened with its current override (null if none).
 //
 // The field set is exact and closed. Nullable columns are always PRESENT as
@@ -140,7 +140,7 @@ type characterOffersResponse struct {
 
 // -- GET /api/last-buy/{item_id} ---------------------------------------------
 
-// lastBuyResponse is api.md step 03's exact body: the echoed item id and a
+// lastBuyResponse is the exact body: the echoed item id and a
 // nullable price, nothing else.
 type lastBuyResponse struct {
 	CharacterID  string `json:"character_id,omitempty"`
@@ -197,9 +197,8 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 // JSON object with exactly one field. UnmarshalJSON rejects unknown and
 // duplicate fields, while DisallowUnknownFields retains the same rule at the
 // outer decoder, so `user_id`, `owner` or any other attempt to supply
-// authority is a 422 rather than a silently ignored extra key (api.md's common rule:
-// "`user_id` or `device_id` in a body/query never supplies authority.
-// Reject them on new write DTOs").
+// authority is a 422 rather than a silently ignored extra key: a body or
+// query never supplies authority.
 //
 // Override is json.RawMessage rather than *string so the handler can tell
 // apart the three cases a plain *string -- or even a *json.RawMessage --
@@ -228,7 +227,7 @@ func (r *setOverrideRequest) UnmarshalJSON(data []byte) error {
 	})
 }
 
-// setOverrideResponse is api.md step 03's exact body: the target UUID and
+// setOverrideResponse is the exact body: the target UUID and
 // the accepted nullable override, nothing else.
 type setOverrideResponse struct {
 	CharacterID string  `json:"character_id,omitempty"`
@@ -280,7 +279,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// api.md requires a nonempty UUID path, and net/http's {uuid} wildcard
+	// The UUID path must be nonempty, and net/http's {uuid} wildcard
 	// is what enforces it: the pattern does not match an empty path segment,
 	// so "/api/overrides/" never reaches this handler at all. There is
 	// deliberately no empty-string branch here -- it would be unreachable,
@@ -495,11 +494,12 @@ func validOverrideList() string {
 	return strings.Join(quoted, ", ")
 }
 
-// positiveItemIDPathParam parses api.md's "positive integer path" item id.
-// It is parseIntPathParam (web.go) plus the one thing this route's contract
-// adds: strictly greater than zero. Delegating rather than re-parsing keeps
-// the two agreeing about everything else -- no sign, no leading zeros, no
-// trailing garbage -- so a future fix to that parsing reaches both.
+// positiveItemIDPathParam parses the item id path parameter, a positive
+// integer. It is parseIntPathParam (web.go) plus the one thing this route's
+// contract adds: strictly greater than zero. Delegating rather than
+// re-parsing keeps the two agreeing about everything else -- no sign, no
+// leading zeros, no trailing garbage -- so a future fix to that parsing
+// reaches both.
 func positiveItemIDPathParam(r *http.Request) (int64, bool) {
 	n, ok := parseIntPathParam(r, "item_id")
 	if !ok || n <= 0 {

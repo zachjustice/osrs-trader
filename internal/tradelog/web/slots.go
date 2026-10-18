@@ -1,9 +1,10 @@
 package web
 
 // slots.go is GET /api/slots: which Offers the server believes occupy each
-// of the eight Grand Exchange slots. A verified Plugin with trades:read reads
-// exactly its own Character's occupancy; the request carries no query and no body, so nothing
-// the caller sends can select an owner or filter the answer.
+// of the eight Grand Exchange slots. A verified Plugin with trades:read
+// reads exactly its own Character's occupancy; the request carries no query
+// and no body, so nothing the caller sends can select an owner or filter
+// the answer.
 //
 // An Offer occupies its slot while it has that slot, has not departed and is
 // not a duplicate. A terminal Offer nobody has collected still occupies. An

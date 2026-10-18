@@ -27,9 +27,8 @@ import (
 // Portfolio only accounts for these resources. It does not decide which
 // candidate gets a slot, does not touch market data, and does not run the
 // fill simulation -- that event ordering is replay_events.go's
-// orchestration. Every
-// method here is a pure state transition: given the same starting state and
-// the same call, the result is always the same.
+// orchestration. Every method here is a pure state transition: given the
+// same starting state and the same call, the result is always the same.
 type Portfolio struct {
 	cash     int64
 	nSlots   int

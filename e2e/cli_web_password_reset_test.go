@@ -1,9 +1,9 @@
 package e2e
 
-// POST /api/auth/password/reset-request and
-// POST /api/auth/password/reset, driven end to end against the compiled
-// `flip web` binary over real HTTPS, with a real SMTP capture server
-// (harness/smtp.go) receiving the mail the process actually sends.
+// POST /api/auth/password/reset-request and POST /api/auth/password/reset,
+// driven end to end against the compiled `flip web` binary over real HTTPS,
+// with a real SMTP capture server (harness/smtp.go) receiving the mail the
+// process actually sends.
 //
 // internal/tradelog/web/password_reset_api_test.go already covers the
 // handlers' own logic against a hermetic in-process Sink. What only a

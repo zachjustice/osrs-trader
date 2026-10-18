@@ -172,9 +172,9 @@ func TestPluginCredentialsAuthenticateRefusesRevokedDevice(t *testing.T) {
 }
 
 // TestPluginCredentialsAuthenticateReloadsCurrentAccountState pins that
-// nothing is cached: an Account that becomes
-// ineligible AFTER a token was minted must lose access on the very next
-// request, without the session or token themselves changing at all.
+// nothing is cached: an Account that becomes ineligible AFTER a token was
+// minted must lose access on the very next request, without the session or
+// token themselves changing at all.
 func TestPluginCredentialsAuthenticateReloadsCurrentAccountState(t *testing.T) {
 	j := newTestJournal(t)
 	newTestAccount(t, j, "alice")

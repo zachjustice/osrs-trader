@@ -8,15 +8,15 @@ import (
 	"fmt"
 )
 
-// offer_observations.go is the durable acknowledgement of Offer
-// Observation batches. One batch
-// carries normalized Parents and cumulative Observations from one Linked
-// device; MergeObservationBatch merges the Parents exactly as MergeParents
-// does, then stores every new Observation immutably and merges each trusted
-// one into its Offer through the same monotonic rule -- all in one immediate
-// transaction that rechecks the writer first, and returns nothing until it
-// commits. A caller may therefore remove every acknowledged event from its
-// durable outbox: acknowledged means retained, and retained means committed.
+// offer_observations.go is the durable acknowledgement of Offer Observation
+// batches. One batch carries normalized Parents and cumulative Observations
+// from one Linked device; MergeObservationBatch merges the Parents exactly
+// as MergeParents does, then stores every new Observation immutably and
+// merges each trusted one into its Offer through the same monotonic rule --
+// all in one immediate transaction that rechecks the writer first, and
+// returns nothing until it commits. A caller may therefore remove every
+// acknowledged event from its durable outbox: acknowledged means retained,
+// and retained means committed.
 //
 // Identity of evidence:
 //

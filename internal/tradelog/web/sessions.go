@@ -26,8 +26,8 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// sessionIdleTimeout and sessionAbsoluteLifetime are api.md step 03's fixed
-// Browser session bounds: "24h idle and 30d absolute expiry". Both are
+// sessionIdleTimeout and sessionAbsoluteLifetime are the fixed Browser
+// session bounds: 24h idle and 30d absolute expiry. Both are
 // SCS's own SessionManager knobs (IdleTimeout, Lifetime) -- see
 // newSessionManager -- so the arithmetic that combines them (the effective
 // expiry is min(absolute deadline, now+idle), recomputed every Commit) is
@@ -37,9 +37,9 @@ const (
 	sessionAbsoluteLifetime = 30 * 24 * time.Hour
 )
 
-// browserSessionCookieName is defined in policy.go (T1); reused here as the
-// SCS cookie name so the value T1's ambiguous-credential check recognizes is
-// the exact same cookie this file issues.
+// browserSessionCookieName is defined in policy.go; reused here as the SCS
+// cookie name so the value policy.go's ambiguous-credential check recognizes
+// is the exact same cookie this file issues.
 
 // sessionValueUserID and sessionValueAuthenticatedAtMs are the two
 // scs.SessionManager values login's Put calls set together, and the

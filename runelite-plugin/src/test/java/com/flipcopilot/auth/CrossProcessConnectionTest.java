@@ -546,7 +546,7 @@ public class CrossProcessConnectionTest
 		assertEquals(1, refreshes().size());
 	}
 
-	// -- log out ---------------------------------------------------------------
+	// -- log out -------------------------------------------------------------
 
 	@Test
 	public void logoutWaitsForAPeersRefreshAndRemovesTheCredentialItRotated() throws Exception

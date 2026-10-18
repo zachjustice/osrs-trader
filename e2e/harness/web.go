@@ -127,8 +127,8 @@ const OfflineAPIBase = "http://127.0.0.1:1"
 // about a configuration that should fail closed belongs on RunRawEnv
 // instead (see this file's package doc comment), not here.
 //
-// The process and its journal.db (if any -- a healthy T1 server never
-// creates one, see docs/architecture.md) are cleaned up automatically.
+// The process and its journal.db (if any -- the server opens one only on
+// the first request that needs it) are cleaned up automatically.
 func (w *Workdir) StartWeb(t *testing.T, env map[string]string) *WebProcess {
 	t.Helper()
 	return w.StartWebAt(t, FreeLoopbackAddr(t), env)

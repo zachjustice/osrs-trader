@@ -1,20 +1,19 @@
 package e2e
 
-// Reauthorizing an EXISTING Linked device through loopback PKCE,
-// driven end to end against the compiled `flip web` binary over real HTTPS.
-// Other tests prove the fresh-device happy path, the foreign/
-// unknown-hint refusal at approval (cli_web_authorize_decision_test.go), the
-// "none"/"reauthorization" preview states for an UNREVOKED device
-// (cli_web_authorize_preview_test.go), and that a lifecycle revocation's own
-// recovery path re-links a device (cli_web_plugin_lifecycle_revocation_test.go).
-// What this file adds is the returning installation:
-// a device that accumulated historical session churn and was explicitly
-// revoked, previewed as "revoked" rather than merely "reauthorization",
-// restored by an explicit approval that preserves its identity, exchanged
-// for exactly one new usable session while every older credential and code
-// stays dead, all without rewriting a single row of Portfolio evidence --
-// plus the active-session-capacity accounting a reused hint is and is not
-// exempt from.
+// Reauthorizing an EXISTING Linked device through loopback PKCE, driven end to
+// end against the compiled `flip web` binary over real HTTPS. Other tests prove
+// the fresh-device happy path, the foreign/unknown-hint refusal at approval
+// (cli_web_authorize_decision_test.go), the "none"/"reauthorization" preview
+// states for an UNREVOKED device (cli_web_authorize_preview_test.go), and that
+// a lifecycle revocation's own recovery path re-links a device
+// (cli_web_plugin_lifecycle_revocation_test.go). What this file adds is the
+// returning installation: a device that accumulated historical session churn
+// and was explicitly revoked, previewed as "revoked" rather than merely
+// "reauthorization", restored by an explicit approval that preserves its
+// identity, exchanged for exactly one new usable session while every older
+// credential and code stays dead, all without rewriting a single row of
+// Portfolio evidence -- plus the active-session-capacity accounting a reused
+// hint is and is not exempt from.
 
 import (
 	"crypto/sha256"
@@ -458,14 +457,14 @@ func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevi
 // That cap is 20 active Browser and Plugin session families per Account
 // (journal.MaxActiveSessionsPerAccount), not a device count. There is
 // deliberately no Linked-device limit in the contract or the schema: a
-// Linked device is durable
-// installation identity, not a revocable access period, and revoked device
-// rows are retained on purpose (internal/journal/plugin_devices.go), so a
-// roster count is not a capacity budget at all. "Reuse does not consume the
-// cap" therefore has exactly two observable meanings, and both are asserted
-// below: reuse never appends a device row to the roster, and reuse spends
-// only the one family slot its own new session occupies -- which is why
-// closing device1's own session is what frees room for its replacement.
+// Linked device is durable installation identity, not a revocable access
+// period, and revoked device rows are retained on purpose
+// (internal/journal/plugin_devices.go), so a roster count is not a capacity
+// budget at all. "Reuse does not consume the cap" therefore has exactly two
+// observable meanings, and both are asserted below: reuse never appends a
+// device row to the roster, and reuse spends only the one family slot its
+// own new session occupies -- which is why closing device1's own session is
+// what frees room for its replacement.
 func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t *testing.T) {
 	t.Parallel()
 	w := seedPreviewPortfolioWorkdir(t)

@@ -1,8 +1,7 @@
 package web
 
-// observations_upload.go is POST /api/offer-observations: the
-// authenticated, durably acknowledged Offer Observation batch.
-// A verified Plugin with
+// observations_upload.go is POST /api/offer-observations: the authenticated,
+// durably acknowledged Offer Observation batch. A verified Plugin with
 // offers:write posts exactly {batch_id, sent_at_ms, offers, observations};
 // journal.Offers.MergeObservationBatch merges the Parents, stores each new
 // Observation immutably, and merges the trusted ones, in one transaction.
@@ -29,7 +28,7 @@ import (
 )
 
 const (
-	// maxObservationUploadObservations is api.md step 06's per-envelope cap;
+	// maxObservationUploadObservations is the per-envelope cap;
 	// the body and Parent caps are shared with POST /api/offers.
 	maxObservationUploadObservations = 5000
 

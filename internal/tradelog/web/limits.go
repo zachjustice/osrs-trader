@@ -34,12 +34,12 @@ var (
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// actionRedeemLimiterConfig bounds the PUBLIC endpoints that consume a
-	// single-use Account action token, keyed by trusted client address
-	// (POST /api/auth/email/change-confirm and the verification
-	// and reset redemptions). It is looser
-	// than login's because a person following a mailed link may legitimately
-	// retry a few times, and because the token's own 256 bits -- not this
-	// limiter -- are what put forging one out of reach.
+	// single-use Account action token, keyed by trusted client address (POST
+	// /api/auth/email/change-confirm and the verification and reset
+	// redemptions). It is looser than login's because a person following a
+	// mailed link may legitimately retry a few times, and because the
+	// token's own 256 bits -- not this limiter -- are what put forging one
+	// out of reach.
 	actionRedeemLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
@@ -122,10 +122,10 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
-	// step 06's Offer upload budgets: 36/min with burst 12 per
-	// Linked device, and 60/min per Account, both shared by POST /api/offers
-	// and POST /api/offer-observations and both of which must admit an upload.
+	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are the Offer
+	// upload budgets: 36/min with burst 12 per Linked device, and 60/min per
+	// Account, both shared by POST /api/offers and POST
+	// /api/offer-observations and both of which must admit an upload.
 	uploadDeviceLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 36), Burst: 12,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,

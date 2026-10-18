@@ -53,7 +53,8 @@ func (f recordingFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID a
 	return err
 }
 
-// failingFamily is the injected revoker failure: a family that refuses after earlier ones have already written.
+// failingFamily is the injected revoker failure: a family that refuses after
+// earlier ones have already written.
 type failingFamily struct {
 	err error
 }

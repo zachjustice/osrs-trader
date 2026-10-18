@@ -200,8 +200,9 @@ func TestPluginBearerRefusesMalformedUnknownAndMissingCredentialsUniformly(t *te
 	}
 }
 
-// TestPluginBearerRefusesInsufficientScope pins the 403 half: a token that authenticates successfully but was
-// never granted offers:write must not reach the write handler.
+// TestPluginBearerRefusesInsufficientScope pins the 403 half: a token that
+// authenticates successfully but was never granted offers:write must not
+// reach the write handler.
 func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("e3e3e3e3-e3e3-4e3e-8e3e-e3e3e3e3e3e3")
@@ -289,11 +290,10 @@ func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
 	}
 }
 
-// TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest pins that nothing
-// is cached: a one-hour token never becomes
-// self-authorizing merely because its expiry has not arrived -- revoking the
-// Plugin session it belongs to must deny the very next request, well before
-// that expiry.
+// TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest pins that
+// nothing is cached: a one-hour token never becomes self-authorizing merely
+// because its expiry has not arrived -- revoking the Plugin session it
+// belongs to must deny the very next request, well before that expiry.
 func TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4")

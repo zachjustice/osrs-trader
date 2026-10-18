@@ -38,9 +38,10 @@ import (
 // tlweb.LoadSecurityConfig rather than flags, because flags are visible in a
 // process listing and secret values must never appear in command output.
 // LoadSecurityConfig fails closed -- before this command opens anything or
-// binds a port -- on any missing or malformed setting, and does so
-// identically whether FLIP_WEB_ADDR names a loopback address or a public one. There is no unauthenticated mode: the
-// retired FLIP_WEB_LOCAL_USER_ID is refused by LoadSecurityConfig, not ignored.
+// binds a port -- on any missing or malformed setting, and does so identically
+// whether FLIP_WEB_ADDR names a loopback address or a public one. There is no
+// unauthenticated mode: the retired FLIP_WEB_LOCAL_USER_ID is refused by
+// LoadSecurityConfig, not ignored.
 //
 // Account lifecycle mail reads its own FLIP_MAIL_* variables
 // through mail.LoadOptionalConfig, which is optional at startup and
@@ -87,7 +88,7 @@ func runWeb(cmd *cobra.Command) error {
 	// Mail is optional at startup and mandatory per route: a deployment
 	// that sets no FLIP_MAIL_* variable at all runs normally and answers
 	// 503 on the Account lifecycle routes that must prove something through
-	// email (api.md step 04), while one that sets SOME of them fails closed
+	// email, while one that sets SOME of them fails closed
 	// here like every other malformed deployment setting.
 	mailCfg, mailConfigured, err := mail.LoadOptionalConfig(os.Getenv)
 	if err != nil {

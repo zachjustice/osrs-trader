@@ -52,22 +52,22 @@ import org.slf4j.LoggerFactory;
  * request ends in {@link SessionView.Outcome#RECOVERY_INTERRUPTED}. Shutdown keeps
  * it.
  *
- * <b>Log out</b> stops personal work and drops every callback
- * at once, then, under the shared lock and behind any refresh of this or
- * another process, records a logout tombstone and removes the saved
- * credential ({@link SavedConnections#logout}). Once the Sidebar shows the
- * logout and the file is gone, the removed refresh credential revokes its
- * family on the server ({@link FamilyRevoker}) -- with no live access
- * credential, and even when it is the consumed predecessor of a refresh whose
- * answer never arrived; with nothing saved, the held bearer ends its session
- * instead. No credential is kept for a later attempt: a failure leaves this
- * process logged out and reports {@link SessionView.Outcome#LOGOUT_UNCONFIRMED}.
- * Another process observes the tombstone before its next personal request
- * ({@link #authorization()}), binding or refresh, and logs out too. If the
- * tombstone cannot be read, personal work stops with a storage failure,
- * without claiming logout or remote revocation. A request already in flight
- * may finish. A Connect begun before the logout installs
- * nothing and ends its own server session; one begun after it connects.
+ * <b>Log out</b> stops personal work and drops every callback at once, then,
+ * under the shared lock and behind any refresh of this or another process,
+ * records a logout tombstone and removes the saved credential ({@link
+ * SavedConnections#logout}). Once the Sidebar shows the logout and the file is
+ * gone, the removed refresh credential revokes its family on the server ({@link
+ * FamilyRevoker}) -- with no live access credential, and even when it is the
+ * consumed predecessor of a refresh whose answer never arrived; with nothing
+ * saved, the held bearer ends its session instead. No credential is kept for a
+ * later attempt: a failure leaves this process logged out and reports {@link
+ * SessionView.Outcome#LOGOUT_UNCONFIRMED}. Another process observes the
+ * tombstone before its next personal request ({@link #authorization()}),
+ * binding or refresh, and logs out too. If the tombstone cannot be read,
+ * personal work stops with a storage failure, without claiming logout or remote
+ * revocation. A request already in flight may finish. A Connect begun before
+ * the logout installs nothing and ends its own server session; one begun after
+ * it connects.
  *
  * <b>Other RuneLite processes</b> share the saved connection of
  * one installation, each with its own in-memory access credential; a peer's

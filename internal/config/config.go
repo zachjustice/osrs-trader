@@ -1,8 +1,8 @@
 // Package config is the operator configuration surface for the flip
 // engine.
 //
-// The operator surface -- the set of keys a YAML file may set -- is a
-// fixed list (OperatorKeys): every strategy value is a named code constant in its
+// The operator surface -- the set of keys a YAML file may set -- is a fixed
+// list (OperatorKeys): every strategy value is a named code constant in its
 // owning package (Hampel window/k in series, queue share and the Wilson z
 // in estimators, the q-grid and prefilter thresholds in evaluate, the tax
 // rate/cap/min-price in taxes, ...), never a tunable config key. Changing
@@ -50,9 +50,9 @@ type Holding struct {
 	AvgCost float64 `yaml:"avg_cost"`
 }
 
-// OperatorKeys is the complete operator surface: the ONLY keys a YAML file / operator may set. Everything else
-// on Config is infrastructure plumbing (paths), not something a config.yaml
-// may name.
+// OperatorKeys is the complete operator surface: the ONLY keys a YAML file
+// / operator may set. Everything else on Config is infrastructure plumbing
+// (paths), not something a config.yaml may name.
 var OperatorKeys = map[string]struct{}{
 	"available_gold":                {},
 	"n_slots":                       {},

@@ -16,10 +16,10 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Covers the skip-set and pin rules. Deliberately no FlipCopilotPlugin, no RuneLite Client --
- * RecommendationSession is Swing/RuneLite-free by design (see its own class
- * comment) so this stays a plain unit test, same style as
- * ui/StatsLedgerTest.java and highlight/BreakEvenTest.java.
+ * Covers the skip-set and pin rules. Deliberately no FlipCopilotPlugin, no
+ * RuneLite Client -- RecommendationSession is Swing/RuneLite-free by design
+ * (see its own class comment) so this stays a plain unit test, same style
+ * as ui/StatsLedgerTest.java and highlight/BreakEvenTest.java.
  */
 public class RecommendationSessionTest
 {
@@ -191,11 +191,11 @@ public class RecommendationSessionTest
 		assertEquals(Arrays.asList(1, 2), skipped);
 	}
 
-	// -- startNewSession: the skip set clears at login; a world hop must NOT
-	// clear it (the world-hop half of this
-	// rule is FlipCopilotPlugin.isNewLogin, covered in
-	// FlipCopilotPluginTest -- this covers what a real login DOES do to the
-	// session once FlipCopilotPlugin decides to call it) --
+	// -- startNewSession: the skip set clears at login; a world hop must
+	// NOT clear it (the world-hop half of this rule is
+	// FlipCopilotPlugin.isNewLogin, covered in FlipCopilotPluginTest --
+	// this covers what a real login DOES do to the session once
+	// FlipCopilotPlugin decides to call it) --
 
 	@Test
 	public void startNewSessionClearsTheSkipSetAndThePin()
@@ -212,7 +212,8 @@ public class RecommendationSessionTest
 		assertNull(session.pinnedItem());
 	}
 
-	// -- The trade-horizon tier switch. FlipCopilotPlugin.selectTradeHorizonTier drops the whole showing
+	// -- The trade-horizon tier switch.
+	// FlipCopilotPlugin.selectTradeHorizonTier drops the whole showing
 	// session by calling startNewSession(), so what a tier switch does to the
 	// skip set and the pin is exactly what these cover. Written as its own
 	// test rather than leaning on the login one above because the two are

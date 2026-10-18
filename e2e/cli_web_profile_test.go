@@ -24,7 +24,7 @@ const (
 	profileEmailB = "profile-b@example.com"
 )
 
-// wantUserKeys is api.md's User type, exactly. A new field, a dropped
+// wantUserKeys is the documented User type, exactly. A new field, a dropped
 // field, or a renamed one all fail the exact-shape assertions below.
 var wantUserKeys = []string{"display_name", "email", "email_verified", "role", "status", "user_id"}
 
@@ -260,14 +260,13 @@ func TestWebProfileUpdatePersistsAcrossRestart(t *testing.T) {
 }
 
 // TestWebProfileUpdateDoesNotRevokeSessionsOrActions pins what a profile
-// change leaves alone: it
-// must not end any OTHER live Browser session for the same Account, and
-// must not touch an outstanding Account action (a pending email
-// verification or password reset link) either. Both are proven at the
-// process boundary -- a second live session's own request, and the
-// account_actions row read directly from journal.db -- because neither is
-// observable from a single httptest.ResponseRecorder call the way the unit
-// suite's session-only check is.
+// change leaves alone: it must not end any OTHER live Browser session for
+// the same Account, and must not touch an outstanding Account action (a
+// pending email verification or password reset link) either. Both are
+// proven at the process boundary -- a second live session's own request,
+// and the account_actions row read directly from journal.db -- because
+// neither is observable from a single httptest.ResponseRecorder call the
+// way the unit suite's session-only check is.
 func TestWebProfileUpdateDoesNotRevokeSessionsOrActions(t *testing.T) {
 	t.Parallel()
 	w := seedProfileWorkdir(t)

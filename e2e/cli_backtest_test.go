@@ -193,9 +193,9 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// input-order allocation and changes both the aggregate P&L and drawdown.
 	//
 	// Re-baselined again for causal sell inventory (SimulateFlip no longer
-	// lets a sell bucket clear units bought later). Exactly three trades in this
-	// replay sell less than they used to, and nothing else moved: no trace
-	// line appeared or disappeared, so selection is unchanged.
+	// lets a sell bucket clear units bought later). Exactly three trades in
+	// this replay sell less than they used to, and nothing else moved: no
+	// trace line appeared or disappeared, so selection is unchanged.
 	//
 	//	cycle 1787193900 Iron ore    sold 5578 -> 5538   pnl 11156 -> 11036
 	//	cycle 1787193900 Hammer      sold   13 ->    5   pnl   357 ->   285
@@ -255,9 +255,9 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// 1787165100, before any cycle has booked a profit.
 	//
 	// Re-baselined a fourth time for sequential buy-then-sell (ADR-0010). A
-	// trade's sell
-	// offer is no longer placed at its buy's first fill in a second slot; it
-	// is placed when the buy CLOSES, in the slot the buy releases.
+	// trade's sell offer is no longer placed at its buy's first fill in a
+	// second slot; it is placed when the buy CLOSES, in the slot the buy
+	// releases.
 	//
 	// Selection does not change at all: the same 24 trades are chosen at the
 	// same 11 cycles in the same order, so no trace line appeared or
@@ -819,12 +819,11 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 // candidate schedule, and must be able to PROVE it with one field rather than
 // with a count of its union.
 //
-// Keyed on the exact cycle start, the candidate schedule moved with the
-// horizon -- the parameter the sweep varies -- and six arms over one real span
-// produced three different universes.
-// Both pins must be supplied:
-// unpinned, the epoch range falls back to the decision grid, which legitimately
-// differs between the arms.
+// Keyed on the exact cycle start, the candidate schedule moved with the horizon
+// -- the parameter the sweep varies -- and six arms over one real span produced
+// three different universes. Both pins must be supplied: unpinned, the epoch
+// range falls back to the decision grid, which legitimately differs between the
+// arms.
 func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
 	t.Parallel()
 	const (

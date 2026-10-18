@@ -1,22 +1,22 @@
 package web
 
 // security.go is the deployment/transport boundary every route shares: a
-// canonical HTTPS origin, the secure-cookie and
-// CSRF signing keys, and the set of immediate peers this process trusts to
-// supply forwarded-header data. None of it belongs in config.OperatorKeys
-// (that surface is fixed trading-strategy knobs, not deployment secrets), so it is its own type, sourced from
-// environment variables the operator sets outside any checked-in file, and
-// validated once at startup: missing or malformed settings fail closed,
-// before a listener binds, exactly like the refusal this replaces used to
-// fail before opening a journal.
+// canonical HTTPS origin, the secure-cookie and CSRF signing keys, and the
+// set of immediate peers this process trusts to supply forwarded-header
+// data. None of it belongs in config.OperatorKeys (that surface is fixed
+// trading-strategy knobs, not deployment secrets), so it is its own type,
+// sourced from environment variables the operator sets outside any
+// checked-in file, and validated once at startup: missing or malformed
+// settings fail closed, before a listener binds, exactly like the refusal
+// this replaces used to fail before opening a journal.
 //
 // Loopback development cannot relax production checks, which is why there
-// is exactly one validation path
-// here, not a --dev flag that skips it. Binding 127.0.0.1 does not change
-// which environment variables are required or how they are checked; an
-// operator who wants to run this locally sets a real (self-signed is fine)
-// certificate, a real origin naming that address, and real random keys,
-// the same as production. See e2e's web harness for how tests do this.
+// is exactly one validation path here, not a --dev flag that skips it.
+// Binding 127.0.0.1 does not change which environment variables are
+// required or how they are checked; an operator who wants to run this
+// locally sets a real (self-signed is fine) certificate, a real origin
+// naming that address, and real random keys, the same as production. See
+// e2e's web harness for how tests do this.
 import (
 	"crypto/tls"
 	"encoding/hex"
@@ -51,26 +51,23 @@ type SecurityConfig struct {
 	scheme string
 	host   string
 
-	// TLSCertFile/TLSKeyFile are PEM file paths. HTTPS is mandatory (api.md
-	// "Common rules": "HTTPS and same-origin web deployment") -- there is no
-	// plaintext bind mode.
+	// TLSCertFile/TLSKeyFile are PEM file paths. HTTPS is mandatory -- there
+	// is no plaintext bind mode.
 	TLSCertFile string
 	TLSKeyFile  string
 
-	// CookieHashKey is a general-purpose 32-byte deployment secret reserved
-	// by T1 for step 03's T2 to put to its first
-	// real use. The Browser session cookie itself needs no signing key --
+	// CookieHashKey is a general-purpose 32-byte deployment secret. The
+	// Browser session cookie itself needs no signing key --
 	// github.com/alexedwards/scs/v2's tokens are opaque random values
-	// authenticated by a server-side lookup, not a signed cookie -- so T2
-	// instead uses this key as the keyed-hash secret for the login rate
-	// limiter's "server-keyed hash of normalized email" identity (see
-	// limits.go's hashedEmailKey): a limiter keyed by that hash can never be
-	// reversed back to a raw address without this key, so limiter state
-	// never retains one.
+	// authenticated by a server-side lookup, not a signed cookie -- so this
+	// key is the keyed-hash secret for the login rate limiter's
+	// "server-keyed hash of normalized email" identity (see limits.go's
+	// hashedEmailKey): a limiter keyed by that hash can never be reversed
+	// back to a raw address without this key, so limiter state never
+	// retains one.
 	CookieHashKey []byte
 
 	// CSRFKey is gorilla/csrf's 32-byte authentication key (see csrf.go).
-	// Unlike CookieHashKey, T1 uses this one directly: GET /api/auth/csrf.
 	CSRFKey []byte
 
 	// TrustedProxies are the immediate peers (by exact address or CIDR)
@@ -103,8 +100,8 @@ func (e *SecurityConfigError) Error() string {
 }
 
 // Environment variable names for LoadSecurityConfig. Deliberately not CLI
-// flags: flags are visible in a process listing (`ps`), and the acceptance
-// criteria require secret values to never appear in command output.
+// flags: flags are visible in a process listing (`ps`), and secret values
+// must never appear in command output.
 const (
 	envAddr           = "FLIP_WEB_ADDR"
 	envOrigin         = "FLIP_WEB_ORIGIN"

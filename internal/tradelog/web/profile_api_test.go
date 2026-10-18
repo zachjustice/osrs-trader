@@ -305,7 +305,7 @@ func TestUpdateProfileDoesNotRevokeSessionsOrChangeOtherFields(t *testing.T) {
 	}
 
 	// A profile change must not revoke the OTHER live session for the same
-	// Account (api.md's rule: no credential family revocation here).
+	// Account: a profile change revokes no credential family.
 	rr := second.do(http.MethodGet, "/api/me", nil, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("second client GET /api/me after first's profile update = %d, want 200 (no revocation): %s",

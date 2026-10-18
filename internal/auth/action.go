@@ -13,10 +13,9 @@ import (
 // address can do nothing else, in particular not reset a password.
 //
 // The four values here are exactly account_actions.purpose's CHECK
-// constraint. They are
-// declared together so the table reaches its shared target shape once,
-// rather than gaining a value per lifecycle feature -- but "declared" is not
-// "issued": see Issuable.
+// constraint. They are declared together so the table reaches its shared
+// target shape once, rather than gaining a value per lifecycle feature --
+// but "declared" is not "issued": see Issuable.
 type ActionPurpose string
 
 const (
@@ -42,8 +41,9 @@ const (
 // impossible to answer inconsistently.
 type actionPolicy struct {
 	// lifetime is how long after creation a token of this purpose remains
-	// redeemable: a day for the registration journey a person may finish tomorrow,
-	// half an hour for the two that transfer control of an identity.
+	// redeemable: a day for the registration journey a person may finish
+	// tomorrow, half an hour for the two that transfer control of an
+	// identity.
 	lifetime time.Duration
 	// requiresTarget is whether the action names an email address of its
 	// own, separate from the Account's authoritative one. A change of email

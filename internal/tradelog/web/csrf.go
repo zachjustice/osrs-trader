@@ -1,21 +1,19 @@
 package web
 
 // csrf.go owns GET /api/auth/csrf and the shared mutation middleware. The
-// token endpoint is Public (see policy.go) and must stay safe to
-// call from anywhere without ever creating an authenticated session or
-// revealing account state -- it
-// only establishes pre-authentication CSRF state.
+// token endpoint is Public (see policy.go) and must stay safe to call from
+// anywhere without ever creating an authenticated session or revealing
+// account state -- it only establishes pre-authentication CSRF state.
 //
-// gorilla/csrf is wrapped
-// around each cookie-mutation handler, not the whole mux. That is deliberate:
-// protected mutation routes must check authentication and current
-// eligibility BEFORE CSRF (api.md step 03's ordering rule), and
-// gorilla/csrf's middleware validates the token unconditionally for every
-// unsafe method it wraps. Wrapping the whole mux would put CSRF outside
-// (i.e. before) this package's own auth check for every future protected
-// write, backwards from the required order. Composing csrf.Protect per-route,
-// innermost of the policy middleware, keeps that order for login, logout, and
-// targeted session revocation.
+// gorilla/csrf is wrapped around each cookie-mutation handler, not the whole
+// mux. That is deliberate: protected mutation routes must check
+// authentication and current eligibility BEFORE CSRF, and gorilla/csrf's
+// middleware validates the token unconditionally for every unsafe method it
+// wraps. Wrapping the whole mux would put CSRF outside (i.e. before) this
+// package's own auth check for every future protected write, backwards from
+// the required order. Composing csrf.Protect per-route, innermost of the
+// policy middleware, keeps that order for login, logout, and targeted session
+// revocation.
 import (
 	"bytes"
 	"io"
@@ -25,9 +23,9 @@ import (
 )
 
 // csrfCookieName is a separately named cookie, distinct from the
-// browser-session cookie
-// (browserSessionCookieName), using the same __Host- prefix (Secure,
-// Path=/, no Domain -- enforced by the browser, not just by convention).
+// browser-session cookie (browserSessionCookieName), using the same __Host-
+// prefix (Secure, Path=/, no Domain -- enforced by the browser, not just by
+// convention).
 const csrfCookieName = "__Host-flip_csrf"
 
 // newCSRFMiddleware builds the gorilla/csrf middleware from the process's
@@ -84,11 +82,11 @@ func limitBodyBeforeCSRF(limit int64) func(http.Handler) http.Handler {
 // csrfUnlessPlugin wraps next with the shared CSRF middleware, except for a
 // request policyMiddleware has already resolved to a Plugin bearer Principal
 // (pluginAuthFromContext), which carries no cookie or CSRF state at all and
-// must not be asked for a token it can never present, so a bearer
-// POST /api/auth/logout needs no CSRF token. This composes AFTER the policy switch attaches the Principal (see
-// SecureHandler's middleware order), so the branch below is deciding between
-// two already-authenticated credential kinds, never skipping authentication
-// itself.
+// must not be asked for a token it can never present, so a bearer POST
+// /api/auth/logout needs no CSRF token. This composes AFTER the policy
+// switch attaches the Principal (see SecureHandler's middleware order), so
+// the branch below is deciding between two already-authenticated credential
+// kinds, never skipping authentication itself.
 func (s *Server) csrfUnlessPlugin(next http.HandlerFunc) http.HandlerFunc {
 	protected := wrapHandlerFunc(s.csrf, next)
 	return func(w http.ResponseWriter, r *http.Request) {

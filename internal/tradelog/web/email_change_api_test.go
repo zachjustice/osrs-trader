@@ -293,10 +293,10 @@ func TestASecondRequestSupersedesTheFirstWhetherOrNotItsTargetIsClaimed(t *testi
 	}
 }
 
-// TestANewerRequestSupersedesTheOlderRegardlessOfTarget is api.md's
-// "Resending supersedes older unconsumed tokens of the same purpose",
-// held across DIFFERENT targets: a mistyped
-// address named once must not stay confirmable.
+// TestANewerRequestSupersedesTheOlderRegardlessOfTarget pins that a resend
+// supersedes older unconsumed tokens of the same purpose, even across
+// DIFFERENT targets: a mistyped address named once must not stay
+// confirmable.
 func TestANewerRequestSupersedesTheOlderRegardlessOfTarget(t *testing.T) {
 	s, sink := emailChangeServer(t)
 	c := loggedIn(t, s, emailChangeOwner)
@@ -380,10 +380,10 @@ func TestEmailChangeRequestRequiresCSRFAuthenticationAndJSON(t *testing.T) {
 	}
 }
 
-// TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport is
-// api.md's "missing transport gives uniform 503", and pins that the
-// refusal comes BEFORE anything is written: no action is left behind for a
-// link that could never be delivered.
+// TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport pins the
+// uniform 503 for a missing transport, and that the refusal comes BEFORE
+// anything is written: no action is left behind for a link that could
+// never be delivered.
 func TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport(t *testing.T) {
 	s, _ := emailChangeServer(t)
 	s.mail = mail.Service{}

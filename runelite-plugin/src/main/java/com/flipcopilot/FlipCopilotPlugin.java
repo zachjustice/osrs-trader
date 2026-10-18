@@ -113,12 +113,12 @@ import okhttp3.OkHttpClient;
 public class FlipCopilotPlugin extends Plugin
 {
 	// Polls POST /api/recommendations. Recommendations are also fetched on
-	// every event that can change the advice -- the panel opening, a skip, an offer placed/filled/cancelled, and
-	// login (see every fetchRecommendations() call site below) -- so this
-	// interval only has to be a catch-all: it makes sure a new shared Market
-	// Snapshot (every MarketSnapshotIntervalSeconds in
-	// internal/tradelog/web/scheduler.go) is noticed even while the
-	// operator does nothing at all.
+	// every event that can change the advice -- the panel opening, a skip,
+	// an offer placed/filled/cancelled, and login (see every
+	// fetchRecommendations() call site below) -- so this interval only has
+	// to be a catch-all: it makes sure a new shared Market Snapshot (every
+	// MarketSnapshotIntervalSeconds in internal/tradelog/web/scheduler.go)
+	// is noticed even while the operator does nothing at all.
 	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
 	// Ticks a login waits for the local player's name before it reports the
 	// Character without one.
@@ -415,9 +415,9 @@ public class FlipCopilotPlugin extends Plugin
 	// came back empty" without a client-thread reader, so plain volatile is enough.
 	private volatile int currentRemainingSlots = Integer.MAX_VALUE;
 
-	// The plugin's own skip set and pinned candidate. EDT-only, like currentItems above --
-	// see RecommendationSession's own class doc comment for the full
-	// threading rule.
+	// The plugin's own skip set and pinned candidate. EDT-only, like
+	// currentItems above -- see RecommendationSession's own class doc
+	// comment for the full threading rule.
 	private final RecommendationSession session = new RecommendationSession();
 
 	// score_generated_at_ms (as unix seconds) of the last POST
@@ -459,13 +459,13 @@ public class FlipCopilotPlugin extends Plugin
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
 	// the `holding` field of every POST /api/recommendations request
 	// (fetchRecommendations), so the SERVER excludes them from the
-	// portfolio: the server must not suggest them at all. Local mode only: an authenticated poll
-	// sends the complete active Offer snapshot instead. Recomputed by
-	// refreshClientGeState (client thread, cheap: 8 slots) on every GameTick
-	// and GE offer change, before the refresh those changes request goes
-	// out, so it already reflects the transition that asked for it.
-	// volatile so fetchRecommendations (EDT) can read it safely, same
-	// cross-thread discipline as viewingItemId.
+	// portfolio: the server must not suggest them at all. Local mode only:
+	// an authenticated poll sends the complete active Offer snapshot
+	// instead. Recomputed by refreshClientGeState (client thread, cheap: 8
+	// slots) on every GameTick and GE offer change, before the refresh those
+	// changes request goes out, so it already reflects the transition that
+	// asked for it. volatile so fetchRecommendations (EDT) can read it
+	// safely, same cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
 
 	// How many of the 8 GE slots the game client itself shows empty, sent as
@@ -2695,10 +2695,10 @@ public class FlipCopilotPlugin extends Plugin
 	 * Updates currentGoldCount from the player's real inventory coin count
 	 * whenever it changes -- the figure every POST /api/recommendations request
 	 * sizes against, sent even when unchanged (there is no separate push to
-	 * suppress here, only this local field write). Fires on every inventory change, not just coin
-	 * pickups/spends -- {@code ItemContainer.count(int)} is cheap (one
-	 * linear scan of a ~28-slot array) so re-checking on an unrelated item
-	 * move is not worth guarding against.
+	 * suppress here, only this local field write). Fires on every inventory
+	 * change, not just coin pickups/spends -- {@code ItemContainer.count(int)}
+	 * is cheap (one linear scan of a ~28-slot array) so re-checking on an
+	 * unrelated item move is not worth guarding against.
 	 */
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
@@ -2742,16 +2742,15 @@ public class FlipCopilotPlugin extends Plugin
 	 * Refreshes the live GE read, which re-queries on the next tick when the
 	 * change placed, finished, cancelled or collected an Offer -- "the
 	 * operator places an offer" and "an offer fills or the operator cancels
-	 * it", two of the events that can change the advice. A partial
-	 * fill changes no advice and sends nothing. Also
-	 * unpins if a buy offer for the pinned candidate appears:
-	 * placing a buy for the item on screen is a clearer "I'm done with this
-	 * one" signal than remembering to press Skip (preserves the old
-	 * auto-advance behaviour), and the item is about to be excluded from the
-	 * next response (as `holding` while buying, or as accepted after an
-	 * instant fill), so unpinning here means the next response's first item
-	 * is shown immediately instead
-	 * of a stale card sitting on an item the operator is already buying.
+	 * it", two of the events that can change the advice. A partial fill
+	 * changes no advice and sends nothing. Also unpins if a buy offer for
+	 * the pinned candidate appears: placing a buy for the item on screen is
+	 * a clearer "I'm done with this one" signal than remembering to press
+	 * Skip (preserves the old auto-advance behaviour), and the item is about
+	 * to be excluded from the next response (as `holding` while buying, or
+	 * as accepted after an instant fill), so unpinning here means the next
+	 * response's first item is shown immediately instead of a stale card
+	 * sitting on an item the operator is already buying.
 	 *
 	 * This same branch is also the Decision's "accept" signal. It deliberately
 	 * keys on the pinned item and buy state, not an EMPTY -> BUYING history or
@@ -2932,10 +2931,11 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			return;
 		}
-		// Once the pinned item has dropped out of a response, session carries an on-demand
-		// quote for it (fetchPinnedItemQuote) -- prefer that over the last
-		// known ShortlistItem so the numbers (and rejection reason) stay as
-		// fresh as possible without ever blanking the card.
+		// Once the pinned item has dropped out of a response, session
+		// carries an on-demand quote for it (fetchPinnedItemQuote) --
+		// prefer that over the last known ShortlistItem so the numbers (and
+		// rejection reason) stay as fresh as possible without ever blanking
+		// the card.
 		ItemQuote pinnedQuote = session.pinnedItemQuote();
 		if (pinnedQuote != null)
 		{

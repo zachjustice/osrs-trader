@@ -97,10 +97,10 @@ func TestWebRefusesTheRemovedLocalUserSetting(t *testing.T) {
 	}
 }
 
-// TestWebFailsClosedOnEachMissingOrMalformedSetting is the acceptance
-// criterion that this is not one flag away from being lifted: every
-// individual required setting, missing or malformed on its own (with every
-// other setting otherwise valid), fails the whole startup.
+// TestWebFailsClosedOnEachMissingOrMalformedSetting pins that this is not
+// one flag away from being lifted: every individual required setting,
+// missing or malformed on its own (with every other setting otherwise
+// valid), fails the whole startup.
 func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

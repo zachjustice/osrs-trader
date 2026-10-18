@@ -343,13 +343,13 @@ func TestPluginRoutesRequireOneValidScopeAtRegistration(t *testing.T) {
 }
 
 // TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check:
-// every pattern routes() adds to
-// s.policies must resolve to one of the named policies, never the
-// zero value. Since NewServer calls routes() unconditionally, this would
-// already fail loudly (register's panic) the moment any test in this
-// package builds a server -- this test additionally pins the SET of
-// routes and their policies directly, so a future route added straight to
-// routes() without register() (bypassing the panic) is still caught here.
+// every pattern routes() adds to s.policies must resolve to one of the
+// named policies, never the zero value. Since NewServer calls routes()
+// unconditionally, this would already fail loudly (register's panic) the
+// moment any test in this package builds a server -- this test additionally
+// pins the SET of routes and their policies directly, so a future route
+// added straight to routes() without register() (bypassing the panic) is
+// still caught here.
 func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	want := map[string]RoutePolicy{
@@ -532,14 +532,13 @@ func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t 
 	})
 }
 
-// TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
-// criterion's core, kept current as each slice lands: every non-public
-// route is unreachable through the real production entry point to a caller
-// presenting NO credentials at all. Routes whose policy now has a real
-// check (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because
-// there is no session; Plugin routes, which check a bearer token instead,
-// are refused the same way without one.
-// Both must look identical from outside, which is what this asserts.
+// TestSecureHandlerDeniesEveryNonPublicPolicy pins that every non-public route
+// is unreachable through the real production entry point to a caller
+// presenting NO credentials at all. Routes whose policy has a real check
+// (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because there
+// is no session; Plugin routes, which check a bearer token instead, are
+// refused the same way without one. Both must look identical from outside,
+// which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)
 	routes := []struct{ method, path string }{

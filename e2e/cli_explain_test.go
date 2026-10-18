@@ -213,17 +213,16 @@ func TestExplainCheckOrder(t *testing.T) {
 	}
 }
 
-// TestExplainThresholds pins the evaluate() constants that TestExplainCheckOrder
-// leaves totally unpinned. Six of evaluate()'s eleven checks
-// -- coverage, staleness, volume_concentration, liquidity, min_qty, half_life
-// -- fail on ZERO items across the whole 52-item fixture, so nothing in this
-// suite currently notices if their thresholds move: MinCoverage could go
-// 0.10 -> 0.5, MaxStalenessMin 60 -> 30, MaxBucketVolumeFrac 0.30 -> 0.05
-// (internal/evaluate's constants.go, whose doc comments flag these as
-// "frozen at a value that differs from what config.Default() would
-// suggest" -- see evaluate.go's package doc -- the ones a reimplementer is
-// most likely to copy wrong from the obvious config default) and the whole
-// suite would still pass.
+// TestExplainThresholds pins the evaluate() constants that
+// TestExplainCheckOrder leaves totally unpinned. Six of evaluate()'s eleven
+// checks -- coverage, staleness, volume_concentration, liquidity, min_qty,
+// half_life -- fail on ZERO items across the whole 52-item fixture, so nothing
+// in this suite currently notices if their thresholds move: MinCoverage could
+// go 0.10 -> 0.5, MaxStalenessMin 60 -> 30, MaxBucketVolumeFrac 0.30 -> 0.05
+// (internal/evaluate's constants.go, whose doc comments flag these as "frozen
+// at a value that differs from what config.Default() would suggest" -- see
+// evaluate.go's package doc -- the ones a reimplementer is most likely to copy
+// wrong from the obvious config default) and the whole suite would still pass.
 //
 // `explain --json`'s `detail` strings literally embed three of these six
 // thresholds verbatim: coverage's "(min 0.1)" is MIN_COVERAGE, staleness's

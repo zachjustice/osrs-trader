@@ -183,8 +183,8 @@ const SchemaVersion = 24
 // refused write.
 const MaxSafeInteger int64 = 9007199254740991
 
-// identitySchema is the account identity and bootstrap tables. Every personal table's user_id
-// references users(user_id) from here.
+// identitySchema is the account identity and bootstrap tables. Every
+// personal table's user_id references users(user_id) from here.
 //
 // email is the display copy of whatever the operator typed (trimmed only);
 // email_key is internal/auth's normalized form (trimmed + lowercased, see
@@ -236,8 +236,9 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 );
 `
 
-// ownedSchema is every personal table in its Account-owned shape, plus plugin_devices, the
-// Linked-device parent Plugin authorizations and sessions use.
+// ownedSchema is every personal table in its Account-owned shape, plus
+// plugin_devices, the Linked-device parent Plugin authorizations and
+// sessions use.
 //
 // Three structural rules run through all of it, and each one is load-bearing
 // rather than stylistic:
@@ -497,9 +498,9 @@ CREATE TABLE IF NOT EXISTS notified_fills (
 // asks SCS to hash the presented cookie value before it ever reaches this
 // table (scs.SessionManager.HashTokenInStore), so a stolen copy of
 // journal.db contains nothing that can authenticate a request. session_id
-// is a separate, safe-to-display identifier for the session-listing endpoint
-// (T3) -- it is generated once at creation and never
-// derived from the token.
+// is a separate, safe-to-display identifier for the session-listing
+// endpoint -- it is generated once at creation and never derived from the
+// token.
 //
 // user_id is nullable ONLY for the short-lived pre-authentication state a
 // caller accumulates before login (CSRF token issuance, an abandoned login
@@ -539,9 +540,9 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
     ON browser_sessions (expires_at_ms);
 `
 
-// actionSchema is account_actions, the single-use credential behind every Account lifecycle
-// transition that has to be proven through email -- verifying an address,
-// resetting a forgotten password, adopting a new one.
+// actionSchema is account_actions, the single-use credential behind every
+// Account lifecycle transition that has to be proven through email --
+// verifying an address, resetting a forgotten password, adopting a new one.
 //
 // Like browser_sessions this table stores token_hash and never a token, so
 // a stolen copy of journal.db redeems nothing. The difference is that a
@@ -572,17 +573,16 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     meaning exactly one thing -- a bearer redeemed this -- and leaves a
 //     superseded token immediately eligible for the same post-expiry purge
 //     as any other dead one. Redemption treats expired, superseded and
-//     revoked identically anyway; api.md step 04 requires a submitter not be
-//     able to tell them apart.
+//     revoked identically anyway, so a submitter cannot tell them apart.
 //   - expires_at_ms >= created_at_ms is what keeps that collapse honest. An
 //     action may be ended the instant it was created, but never earlier: a
 //     clock that ran backwards between creating an action and ending it is
 //     refused loudly here rather than stored as a row whose own history
 //     does not make sense.
 //
-// The (user_id, purpose, expires_at_ms) index is the one schema.md names,
-// and it is what supersession and revocation read: both select one
-// Account's live actions, either of one purpose or of all of them.
+// The (user_id, purpose, expires_at_ms) index is what supersession and
+// revocation read: both select one Account's live actions, either of one
+// purpose or of all of them.
 const actionSchema = `
 CREATE TABLE IF NOT EXISTS account_actions (
     action_id        TEXT NOT NULL PRIMARY KEY,

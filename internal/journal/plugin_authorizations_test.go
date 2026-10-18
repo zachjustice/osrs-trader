@@ -581,9 +581,10 @@ func TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
-// TestPreviewIsNonMutatingAndRepeatable pins that repeated preview is byte-for-byte non-mutating: no approval, denial,
-// owner binding, device create/rename/restore, session creation, or code
-// issue, however many times it is called.
+// TestPreviewIsNonMutatingAndRepeatable pins that repeated preview is
+// byte-for-byte non-mutating: no approval, denial, owner binding, device
+// create/rename/restore, session creation, or code issue, however many
+// times it is called.
 func TestPreviewIsNonMutatingAndRepeatable(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)

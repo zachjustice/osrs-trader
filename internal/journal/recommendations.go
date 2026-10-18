@@ -97,8 +97,7 @@ const (
 	// different than they did in stratum 9, and the candidate population
 	// changed as well -- a new `expected_fill` check rejects orders the market
 	// is not expected to supply one whole unit of. These rows grade on their
-	// own.
-	// 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg;
+	// own. 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg;
 	// this is its money-side twin.
 	//
 	// `e_profit` split all-or-nothing at p_sell_lcb: the whole position sold,
@@ -464,15 +463,15 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 // this returns never sends advice that is not committed.
 //
 // rec.RequestKey and rec.RequestHash are required and resolved inside the
-// same BEGIN IMMEDIATE transaction, before anything is written. A key this Account already committed with the same hash returns
-// that commit's stored response with Replayed set and writes nothing;
-// render is not called. The same key with a different hash is
-// ErrRequestKeyConflict. Because the write lock is taken before the key is
-// read, concurrent first attempts with one key serialize: exactly one
-// inserts, and every later one -- in this process or another on the same
-// journal -- reads its commit instead of reaching the unique index. The key,
-// its hash, the response and the Suggestions are therefore only ever
-// stored together.
+// same BEGIN IMMEDIATE transaction, before anything is written. A key this
+// Account already committed with the same hash returns that commit's stored
+// response with Replayed set and writes nothing; render is not called. The
+// same key with a different hash is ErrRequestKeyConflict. Because the write
+// lock is taken before the key is read, concurrent first attempts with one
+// key serialize: exactly one inserts, and every later one -- in this process
+// or another on the same journal -- reads its commit instead of reaching the
+// unique index. The key, its hash, the response and the Suggestions are
+// therefore only ever stored together.
 //
 // rec.ResponseJSON must be nil.
 func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,

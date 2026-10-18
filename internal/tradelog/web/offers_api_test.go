@@ -246,7 +246,7 @@ func rowByUUID(rows []map[string]any, uuid string) map[string]any {
 
 // -- authorization ----------------------------------------------------------
 
-// ledgerRoutes is every route this slice restored, with a body for the one
+// ledgerRoutes is every ledger route, with a body for the one
 // that takes one. Used by the authorization cases, which must hold
 // identically for reads and the write.
 var ledgerRoutes = []struct {
@@ -330,9 +330,9 @@ func TestOwnedLedgerRefusesEverySessionThatIsNotVerifiedAndActive(t *testing.T) 
 	}
 }
 
-// TestVerifyingAnAccountUpgradesAccessOnTheNextRequest is api.md step 03's
-// "Successful verification upgrades access on the next request by reading
-// current account status": the same session, unchanged and never
+// TestVerifyingAnAccountUpgradesAccessOnTheNextRequest pins that successful
+// verification upgrades access on the next request, because every request
+// reads the current Account status: the same session, unchanged and never
 // re-established, goes from 403 to 200.
 func TestVerifyingAnAccountUpgradesAccessOnTheNextRequest(t *testing.T) {
 	s := secureTestServer(t)
@@ -369,7 +369,7 @@ func setAccountStatus(t *testing.T, journalPath string, userID auth.UserID, stat
 
 // -- GET /api/offers --------------------------------------------------------
 
-// wantOfferKeys is api.md step 03's Offer type, exactly. Sorted, because
+// wantOfferKeys is the Offer type, exactly. Sorted, because
 // the assertion compares the whole set: a new field, a dropped field, an
 // abbreviated plugin alias ("b", "cQIT"), an old seconds-granularity
 // timestamp name, or an ownership column all fail here.
@@ -677,7 +677,7 @@ func TestOverridePersistsAcrossRestart(t *testing.T) {
 }
 
 // TestForeignAndMissingOverrideTargetsAreIndistinguishable is the membership
-// oracle this slice must not have. "a-only" exists in journal.db but not in
+// oracle these routes must not have. "a-only" exists in journal.db but not in
 // B's Portfolio; "never-existed" exists nowhere. Every probe B can make --
 // valid body, malformed body, oversized body, bad override value -- must
 // answer byte-identically for both.
@@ -893,7 +893,7 @@ func TestOverrideRequiresCSRF(t *testing.T) {
 
 // TestOverrideIsRateLimitedPerAccount pins that the shared authenticated
 // mutation limiter (limits.go, 30/minute/Account) covers this write too,
-// with the Retry-After api.md requires.
+// with the required Retry-After.
 func TestOverrideIsRateLimitedPerAccount(t *testing.T) {
 	_, a, b := ledgerServer(t)
 

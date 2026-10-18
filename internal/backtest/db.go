@@ -287,8 +287,7 @@ func (w *topVolumeWindow) topN(n int) []int64 {
 // candidate universe -- and with it Result.UniverseSize -- move with the
 // horizon, which is precisely the parameter a horizon sweep varies. Six
 // arms over one span produced three different universes and the sweep's
-// comparability check refused to summarise them.
-// Hourly keying is what
+// comparability check refused to summarise them. Hourly keying is what
 // buildHistoricalAdmission already does for --universe prefilter, and the
 // two modes must agree or a sweep cannot compare across them.
 //

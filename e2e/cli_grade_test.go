@@ -303,13 +303,12 @@ func TestGradePending(t *testing.T) {
 	}
 }
 
-// TestGradeCalibrationStratifiedBySemantics: two Recommendations journaled under
-// DIFFERENT `recommendations.semantics` values must never be blended into one
-// calibration summary: calibration slices by recommendations.semantics. We
-// seed one filled
-// suggestion under semantics=6 and one under a fake older semantics=3, and
-// assert the JSON carries two separate calibration entries, each scoring
-// exactly its own row.
+// TestGradeCalibrationStratifiedBySemantics: two Recommendations journaled
+// under DIFFERENT `recommendations.semantics` values must never be blended into
+// one calibration summary: calibration slices by recommendations.semantics. We
+// seed one filled suggestion under semantics=6 and one under a fake older
+// semantics=3, and assert the JSON carries two separate calibration entries,
+// each scoring exactly its own row.
 func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)

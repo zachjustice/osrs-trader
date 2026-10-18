@@ -148,8 +148,8 @@ func TestTokenExchangeReturnsTheExactClosedCredentialShape(t *testing.T) {
 	}
 }
 
-// TestTokenExchangeSanitizesEveryGrantFailureIdentically is the acceptance
-// criterion's core: replay, an unknown code, a malformed code, the wrong
+// TestTokenExchangeSanitizesEveryGrantFailureIdentically pins that replay,
+// an unknown code, a malformed code, the wrong
 // verifier, a redirect mismatch, an expired code, a revoked device, and an
 // ineligible Account produce ONE response -- same status, same code, same
 // description -- so a caller holding part of a binding cannot learn which
@@ -580,11 +580,12 @@ func TestTokenExchangeIsRateLimitedPerClientAddress(t *testing.T) {
 
 // TestTokenExchangeCredentialAuthenticatesAsPluginNeverAsBrowserIdentity pins
 // both halves of "no Browser identity" for the credential this route mints.
-// GET /api/me accepts a bearer, so the token DOES authenticate -- but only as a Plugin Principal on the routes that
-// explicitly accept one (PolicyBrowserOrPlugin), never as a substitute
-// Browser session: a strictly-Browser route (PolicyBrowser) consults only the
-// cookie, never Authorization, so the identical bearer credential is refused
-// there exactly as no credential at all would be.
+// GET /api/me accepts a bearer, so the token DOES authenticate -- but only as
+// a Plugin Principal on the routes that explicitly accept one
+// (PolicyBrowserOrPlugin), never as a substitute Browser session: a
+// strictly-Browser route (PolicyBrowser) consults only the cookie, never
+// Authorization, so the identical bearer credential is refused there exactly
+// as no credential at all would be.
 func TestTokenExchangeCredentialAuthenticatesAsPluginNeverAsBrowserIdentity(t *testing.T) {
 	s, client := previewServer(t)
 	code, redirect := approvedCode(t, s, client)

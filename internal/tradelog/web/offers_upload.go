@@ -1,11 +1,10 @@
 package web
 
-// offers_upload.go is POST /api/offers: the authenticated,
-// normalized Parent upload. A
-// verified Plugin with offers:write posts exactly {offers: Parent[]}; each
-// Parent is merged monotonically into the Character's Offer by
-// journal.Offers.MergeParents, so the same set of Parents produces the same
-// Offers whatever order or device they arrive from.
+// offers_upload.go is POST /api/offers: the authenticated, normalized
+// Parent upload. A verified Plugin with offers:write posts exactly {offers:
+// Parent[]}; each Parent is merged monotonically into the Character's Offer
+// by journal.Offers.MergeParents, so the same set of Parents produces the
+// same Offers whatever order or device they arrive from.
 //
 // The Account and Linked device that own a write are the Plugin Principal
 // policy.go authorized -- never anything in the body, which carries no owner
@@ -24,8 +23,8 @@ import (
 )
 
 const (
-	// maxOfferUploadBodyBytes and maxOfferUploadParents are api.md step 06's
-	// fixed upload limits.
+	// maxOfferUploadBodyBytes and maxOfferUploadParents are the fixed upload
+	// limits.
 	maxOfferUploadBodyBytes = 1 << 20
 	maxOfferUploadParents   = 1000
 

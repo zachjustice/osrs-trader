@@ -200,13 +200,12 @@ const (
 	// Negative: a stuck position is worth less than what was paid for it.
 	//
 	// It is the median realized mark-out on stuck positions, measured on
-	// the three training splits of the 2026-08 fill-model experiment.
-	// The three splits produced -0.0245 /
-	// -0.0248 / -0.0246 independently, so the single constant is not a
-	// simplification of a varying quantity -- the quantity is flat. A
-	// per-liquidity-quintile variant was validated too and lost to this
-	// flat one in all three windows, so no fitting machinery ships with
-	// it.
+	// the three training splits of the 2026-08 fill-model experiment. The
+	// three splits produced -0.0245 /-0.0248 / -0.0246 independently, so
+	// the single constant is not a simplification of a varying quantity --
+	// the quantity is flat. A per-liquidity-quintile variant was validated
+	// too and lost to this flat one in all three windows, so no fitting
+	// machinery ships with it.
 	//
 	// The distribution is one-sided, which is what motivates charging it
 	// at all: the median is -2.33% while the p90 is exactly +0.00%. A

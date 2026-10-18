@@ -1,13 +1,13 @@
 package e2e
 
-// Plugin Log out with a refresh credential (ADR 0012), against the
-// compiled `flip web`. A Plugin whose access credential expired, or whose
-// last refresh committed without its answer arriving, holds only the refresh
-// credential on disk; POST /api/auth/revoke must still end the family for
-// every RuneLite process sharing it. The Plugin's own tests drive the shared
-// lock, the logout tombstone and the races between processes against a
-// scripted server (runelite-plugin SharedLogoutTest, CrossProcessConnectionTest);
-// this pins the server contract those rely on.
+// Plugin Log out with a refresh credential (ADR 0012), against the compiled
+// `flip web`. A Plugin whose access credential expired, or whose last refresh
+// committed without its answer arriving, holds only the refresh credential on
+// disk; POST /api/auth/revoke must still end the family for every RuneLite
+// process sharing it. The Plugin's own tests drive the shared lock, the logout
+// tombstone and the races between processes against a scripted server
+// (runelite-plugin SharedLogoutTest, CrossProcessConnectionTest); this pins the
+// server contract those rely on.
 
 import (
 	"net/http"

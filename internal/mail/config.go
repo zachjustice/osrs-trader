@@ -128,7 +128,7 @@ var requiredEnv = []string{
 //
 // It reports configured=false only when NOT ONE FLIP_MAIL_* variable is
 // set -- an unambiguous "this deployment does not send mail", which
-// api.md step 04 answers with a uniform 503 on the routes that need one.
+// the routes that need mail answer with a uniform 503.
 // A deployment that set SOME of them is a misconfiguration, not a choice,
 // and gets LoadConfig's ordinary fail-closed error: silently running
 // without mail because a password was missing is exactly the failure an

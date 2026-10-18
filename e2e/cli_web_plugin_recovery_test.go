@@ -71,7 +71,7 @@ func strictTokenAnswer(t *testing.T, body string) tokenSuccessBody {
 	return answer
 }
 
-// TestWebPluginRecoversALostRefreshAcrossServerRestarts is the ticket's
+// TestWebPluginRecoversALostRefreshAcrossServerRestarts is the end-to-end
 // demonstration: the response to a committed refresh is lost, both the
 // server and the Plugin restart, and the retry with the saved request ID
 // recovers the same successor without the Browser -- inside the access

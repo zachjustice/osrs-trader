@@ -111,10 +111,10 @@ func e2eDeleteDevice(t *testing.T, client *http.Client, baseURL, id string) *htt
 }
 
 // TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF is the bearer half of
-// revocation: a real Plugin credential minted through the loopback PKCE flow can
-// log itself out with no CSRF token at all, and the same token immediately
-// stops authenticating, including after restarting the compiled process
-// against the same journal.
+// revocation: a real Plugin credential minted through the loopback PKCE
+// flow can log itself out with no CSRF token at all, and the same token
+// immediately stops authenticating, including after restarting the compiled
+// process against the same journal.
 func TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF(t *testing.T) {
 	t.Parallel()
 	w := seedPreviewWorkdir(t)

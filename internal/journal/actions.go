@@ -87,8 +87,8 @@ type NewAction struct {
 // consumed, and "the Account is no longer eligible for what this token
 // authorizes" all collapse into it.
 //
-// That collapse is the contract, not a convenience. api.md step 04 requires
-// a submitter to be unable to tell those cases apart, because each
+// That collapse is the contract, not a convenience. A submitter must be
+// unable to tell those cases apart, because each
 // distinction is a probe: whether an address is registered, whether an
 // Account is disabled, whether a link has been used. Callers must map it to
 // one generic response and must not branch on anything finer, because there
@@ -253,11 +253,10 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 }
 
 // writeIssuedAction supersedes and inserts on a connection the CALLER has
-// already opened a transaction on. Issue is the standalone form, which is
-// the whole of what this slice needs; the seam exists because the next one
-// does not stop here. The registration must create an Account, its
-// password credential, and its first verification action in ONE transaction,
-// so it cannot call a method that begins a second.
+// already opened a transaction on. Issue is the standalone form; this seam
+// exists because registration must create an Account, its password
+// credential, and its first verification action in ONE transaction, so it
+// cannot call a method that begins a second.
 func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
 	if err := expireLiveActions(ctx, conn, issued.UserID, &issued.Purpose, issued.CreatedAtMs); err != nil {
 		return err

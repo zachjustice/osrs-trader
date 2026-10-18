@@ -460,9 +460,8 @@ const pluginBearerPrefix = "Bearer "
 // collapsing a missing header, a malformed scheme, and every outcome
 // journal.ErrInvalidPluginAccessToken already collapses (malformed, unknown,
 // expired, revoked) into one response, so those are indistinguishable from
-// outside this package. A valid
-// credential whose scope does not cover the route is the one case that
-// reaches its own answer, 403 insufficient_scope.
+// outside this package. A valid credential whose scope does not cover the
+// route is the one case that reaches its own answer, 403 insufficient_scope.
 func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, requiredScope string) (*journal.User, pluginAuthInfo, bool) {
 	header, _, single := authorizationHeader(r)
 	if !single || !strings.HasPrefix(header, pluginBearerPrefix) {
@@ -578,7 +577,7 @@ func isUnknownPageNavigation(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// isVerifiedActive is api.md step 03's "verified active Account" gate: an
+// isVerifiedActive is the "verified active Account" gate: an
 // active, email-verified Account, and nothing else -- pending, disabled and
 // deactivated all fail it, exactly as PolicyVerifiedBrowser requires.
 func isVerifiedActive(u *journal.User) bool {
@@ -587,8 +586,7 @@ func isVerifiedActive(u *journal.User) bool {
 
 // isAuthPath marks the explicit authentication entry points (currently
 // just /api/auth/csrf) so their responses get no-store/Vary treatment even
-// though they are Public -- api.md's common rule calls these out
-// specifically ("Set Cache-Control: no-store on personal/auth responses").
+// though they are Public: personal and auth responses are never cached.
 func isAuthPath(path string) bool {
 	return len(path) >= len("/api/auth/") && path[:len("/api/auth/")] == "/api/auth/"
 }

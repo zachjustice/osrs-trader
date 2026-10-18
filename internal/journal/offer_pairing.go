@@ -8,11 +8,11 @@ import (
 )
 
 // offer_pairing.go is the pairing of adopted Offers with late posted
-// evidence. The Grand Exchange
-// exposes no Offer identifier, so a device that logs in and finds an Offer it
-// cannot continue records it as `adopted` under a UUID of its own. When the
-// device that watched it being placed later delivers its `posted` evidence,
-// both UUIDs describe one physical order and must be counted once.
+// evidence. The Grand Exchange exposes no Offer identifier, so a device that
+// logs in and finds an Offer it cannot continue records it as `adopted` under
+// a UUID of its own. When the device that watched it being placed later
+// delivers its `posted` evidence, both UUIDs describe one physical order and
+// must be counted once.
 //
 // Pairing is decided exactly once per Offer, when a Parent first establishes
 // it and before that request's Observations are stored. The arrival's side

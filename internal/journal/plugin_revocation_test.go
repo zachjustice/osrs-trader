@@ -250,7 +250,7 @@ func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 }
 
 // TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance pins the
-// central distinction this slice draws: revoking a device tombstones every
+// central distinction: revoking a device tombstones every
 // Plugin session minted for it, atomically, while
 // keeping the device row (and its history) intact for a later re-approval.
 func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testing.T) {

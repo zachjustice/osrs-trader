@@ -31,9 +31,9 @@ var ErrSessionLimitReached = errors.New("journal: account already holds the maxi
 var ErrSessionRevoked = errors.New("journal: session has been revoked")
 
 // Sessions owns every query against browser_sessions, the durable store
-// behind the Browser login. Like Accounts, it is unscoped: a session's owner is exactly what a
-// caller is trying to establish by presenting a token, so there is no
-// Account to bind it to in advance.
+// behind the Browser login. Like Accounts, it is unscoped: a session's
+// owner is exactly what a caller is trying to establish by presenting a
+// token, so there is no Account to bind it to in advance.
 //
 // It never returns a token or its hash to a caller; nothing here is a
 // generic key-value store. Find, Commit, and Revoke mirror
@@ -295,9 +295,8 @@ func countSessionCapacity(ctx context.Context, q capacityQuerier, userID auth.Us
 // token is a no-op success -- matching scs.Store.Delete's documented
 // contract ("If the token does not exist then Delete should be a no-op").
 // The row and its data are retained (a tombstone, not a delete) through
-// absolute expiry. Nothing reclaims these rows yet; the future owner-agnostic
-// expiry-sweep slice will remove them, per schema.md step 03: "Use a
-// revocation tombstone until absolute expiry."
+// absolute expiry, so a revoked token stays refused until it would have
+// expired anyway. Nothing reclaims these rows yet.
 func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) error {
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE browser_sessions SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE token_hash = ?`,

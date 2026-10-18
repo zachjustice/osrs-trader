@@ -145,9 +145,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The 15-128 character rule is auth.ValidatePassword's, not this route's:
-	// api.md step 04 states it once for every endpoint that stores a chosen
-	// password, so registration and reset enforce the same function rather
-	// than a copy of these bounds.
+	// it holds for every endpoint that stores a chosen password, so
+	// registration and reset enforce the same function rather than a copy of
+	// these bounds.
 	if err := auth.ValidatePassword(newPassword); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
 		return

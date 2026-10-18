@@ -31,7 +31,7 @@ import (
 // personalTables are the tables whose rows belong to one Account. They are
 // the seven trading tables, plus plugin_devices (personal for
 // the same reason even though nothing writes it yet), the two credential
-// stores browser_sessions and account_actions, and step 05's Plugin
+// stores browser_sessions and account_actions, and the Plugin
 // authorization and session tables: plugin_authorizations, plugin_sessions,
 // and plugin_access_tokens; user_preferences; and the
 // Character links, Primary selection, slots and assignments.

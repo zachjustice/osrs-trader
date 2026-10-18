@@ -154,9 +154,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// Every policy this route applies is the shared one
 	// accounts.ValidateRegistration composes, and it costs nothing -- so it
 	// runs before the send budget, which in turn runs before the Argon2id work
-	// inside Prepare. A field error may be explained (api.md: "Field errors may
-	// explain syntax"); each of these describes only what the submitter just
-	// typed about themselves and says nothing about any stored Account.
+	// inside Prepare. A field error may explain syntax; each of these
+	// describes only what the submitter just typed about themselves and says
+	// nothing about any stored Account.
 	valid, err := accounts.ValidateRegistration(accounts.RegistrationRequest{
 		Email: email, Password: password, DisplayName: displayName,
 	})

@@ -105,8 +105,7 @@ func wantDisplayNameReason(reason InvalidDisplayNameReason) func(*testing.T, err
 
 // TestValidateRegistrationKeepsThePasswordByteForByte proves the submitted
 // password reaches the hash unedited: surrounding spaces are content, not
-// whitespace to trim (api.md step 04: "permit spaces/paste, and are not
-// trimmed").
+// whitespace to trim.
 func TestValidateRegistrationKeepsThePasswordByteForByte(t *testing.T) {
 	req := validRegistration()
 	req.Password = "  spaces are content  "

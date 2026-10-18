@@ -165,15 +165,15 @@ func (c Charge) PerUnit(s panel.Sample, byFlow bool) float64 {
 // which is the property a re-implemented copy could never guarantee.
 //
 // The weight is (1 - p_sell_lcb), the never-reached branch alone: the
-// shipped Quote charges
-// TWO mark-out rates: StuckMarkoutFrac against a position whose sell price
-// was never reached, and the cheaper PartialMarkoutFrac against inventory
-// left over when it was reached and the depth ran out. This arm fits its
-// fraction on rows that sold NOTHING (see FitCharge/stuck rows), so the
-// population it speaks for is exactly the never-reached branch, and
-// (1 - p_sell_lcb) is exactly that branch's weight. Widening the weight to
-// the whole unsold quantity would apply a fully-stuck estimate to partial
-// leftovers, which is the mistake the second rate exists to correct.
+// shipped Quote charges TWO mark-out rates: StuckMarkoutFrac against a
+// position whose sell price was never reached, and the cheaper
+// PartialMarkoutFrac against inventory left over when it was reached and
+// the depth ran out. This arm fits its fraction on rows that sold NOTHING
+// (see FitCharge/stuck rows), so the population it speaks for is exactly
+// the never-reached branch, and (1 - p_sell_lcb) is exactly that branch's
+// weight. Widening the weight to the whole unsold quantity would apply a
+// fully-stuck estimate to partial leftovers, which is the mistake the
+// second rate exists to correct.
 //
 // Slot hours are NOT touched: the stuck branch already pays for its time
 // there, and this experiment tests the missing MONEY, not a re-timing of

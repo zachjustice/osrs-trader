@@ -751,9 +751,10 @@ func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 
 	// ...and the same transaction recorded that it happened. Verification
 	// marks the action consumed, sets email_verified_at_ms, activates,
-	// touches the Account timestamp and records the success event; a transition that changed an
-	// Account's status while writing nothing to the audit trail would satisfy
-	// four fifths of that and look exactly like success.
+	// touches the Account timestamp and records the success event; a
+	// transition that changed an Account's status while writing nothing to
+	// the audit trail would satisfy four fifths of that and look exactly like
+	// success.
 	var eventType, actor, subject, outcome, metadata string
 	var occurredAtMs int64
 	if err := j.db.QueryRow(

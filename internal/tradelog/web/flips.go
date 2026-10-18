@@ -297,8 +297,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 
 // -- GET /api/top-items ---------------------------------------------------
 
-// topItemsResponse is api.md step 03's exact body: the ranked items and
-// nothing else.
+// topItemsResponse is the exact body: the ranked items and nothing else.
 type topItemsResponse struct {
 	CharacterID string             `json:"character_id,omitempty"`
 	Items       []matching.TopItem `json:"items"`

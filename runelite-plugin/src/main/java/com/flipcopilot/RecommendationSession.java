@@ -109,10 +109,8 @@ class RecommendationSession
 	/**
 	 * The operator skipped the pinned item: add it to the skip set (so the
 	 * next request excludes it) and clear the pin, so the next
-	 * {@link #applyResponse} adopts that response's first item -- "The
-	 * plugin shows the FIRST item the server returns. A skip adds an ID to
-	 * the skip set and re-queries." A no-op on the skip set
-	 * itself if nothing is currently pinned.
+	 * {@link #applyResponse} adopts that response's first item. A no-op on
+	 * the skip set itself if nothing is currently pinned.
 	 */
 	void skip()
 	{
@@ -253,8 +251,8 @@ class RecommendationSession
 	 * else the live {@link #pinnedItem()} (the common case, and also the
 	 * dropped-but-not-yet-requoted case). Once a quote has landed it is
 	 * authoritative and pinnedItem's now-stale numbers are never used again
-	 * for this pin, even though pinnedItem itself is left untouched (Change
-	 * 4: the card must never blank). Returns null if nothing is pinned, or
+	 * for this pin, even though pinnedItem itself is left untouched (the card
+	 * must never blank). Returns null if nothing is pinned, or
 	 * if the only thing known about the pin is a quote missing any of
 	 * buy/sell/qty ({@link ItemQuote#hasQuote()} false) or net_unit (checked
 	 * separately -- hasQuote() doesn't cover it) -- callers must not post a

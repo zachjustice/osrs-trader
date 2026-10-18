@@ -63,9 +63,8 @@ import (
 const pluginRedirectCallbackPath = "/callback"
 
 // pluginLoopbackHosts is the only two hosts a redirect_uri may name:
-// numeric IPv4 and IPv6
-// loopback, never a DNS name (not even "localhost"), never a wildcard, and
-// never any other address in the loopback block.
+// numeric IPv4 and IPv6 loopback, never a DNS name (not even "localhost"),
+// never a wildcard, and never any other address in the loopback block.
 var pluginLoopbackHosts = map[string]bool{"127.0.0.1": true, "::1": true}
 
 // pluginAuthorizeKnownParams is every protocol parameter this endpoint
@@ -208,12 +207,12 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // validPluginLoopbackRedirectURI is the redirect-parser security boundary.
-// It accepts only a numeric
-// loopback host, a nonzero port, and the exact fixed callback path, and
-// refuses userinfo, a fragment, a query string, an opaque (no-authority)
-// form, and any scheme other than plain loopback HTTP -- the Plugin's local
-// listener has no certificate to terminate TLS with, and HTTPS is this
-// deployment's requirement for every NON-loopback hop, not this one.
+// It accepts only a numeric loopback host, a nonzero port, and the exact
+// fixed callback path, and refuses userinfo, a fragment, a query string, an
+// opaque (no-authority) form, and any scheme other than plain loopback HTTP
+// -- the Plugin's local listener has no certificate to terminate TLS with,
+// and HTTPS is this deployment's requirement for every NON-loopback hop,
+// not this one.
 //
 // EscapedPath, not Path, is compared against the fixed path: EscapedPath
 // returns the request's own raw encoding when that encoding is valid for

@@ -91,16 +91,15 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 	}
 }
 
-// TestBuildTopVolumeScheduleExcludesFutureVolume pins no lookahead: an early
-// epoch's
-// top-volume schedule must not change when a bucket timestamped after that
-// epoch is later appended to the store, and a later epoch whose own
-// trailing lookback window reaches that bucket must rank it in.
+// TestBuildTopVolumeScheduleExcludesFutureVolume pins no lookahead: an
+// early epoch's top-volume schedule must not change when a bucket
+// timestamped after that epoch is later appended to the store, and a later
+// epoch whose own trailing lookback window reaches that bucket must rank it
+// in.
 //
-// The keying moved from the exact cycle start to the hourly epoch,
-// so these timestamps are
-// hour-aligned and the exclusive right edge is now [lo, epoch-1]. The
-// property being asserted is unchanged.
+// The keying moved from the exact cycle start to the hourly epoch, so these
+// timestamps are hour-aligned and the exclusive right edge is now [lo,
+// epoch-1]. The property being asserted is unchanged.
 //
 // Item 1 gets the larger volume at firstTS, so it ranks first for an early
 // epoch whose lookback window is [firstTS, earlyEpoch-1]. Item 2 then gets a
@@ -376,8 +375,7 @@ func containsID(ids []int64, want int64) bool {
 // sweep's comparability check rests on: over one pinned span, every arm must
 // be OFFERED the same items, whatever cfg.HorizonHours is. Keyed on the exact
 // cycle start, six arms over the sweep's own span produced three different
-// universes; keyed on the
-// hourly epoch they produce one.
+// universes; keyed on the hourly epoch they produce one.
 //
 // It walks the same three steps runDBWithStart does -- buildDecisionGrid,
 // scheduleEpochRange, buildTopVolumeSchedule -- because that composition is

@@ -31,10 +31,10 @@ func logoutAsPlugin(s *Server, token string) *httptest.ResponseRecorder {
 }
 
 // TestPluginLogoutRevokesOnlyItsOwnSessionWithNoCSRFRequired pins the
-// bearer half: a Plugin logout takes no CSRF
-// token (a bearer request carries no cookie to protect), ends its own
-// session so the same token immediately stops authenticating, and never
-// touches the Linked device or any other session.
+// bearer half: a Plugin logout takes no CSRF token (a bearer request
+// carries no cookie to protect), ends its own session so the same token
+// immediately stops authenticating, and never touches the Linked device or
+// any other session.
 func TestPluginLogoutRevokesOnlyItsOwnSessionWithNoCSRFRequired(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("70707070-7070-4707-8707-707070707070")
@@ -242,7 +242,7 @@ func TestDevicesListIncludesRevokedAndRejectsForeignOrMissingIDs(t *testing.T) {
 }
 
 // TestDeviceDeleteCascadesToPluginSessionsAndRequiresCSRF pins the central
-// distinction this slice draws: revoking a device ends every Plugin session
+// distinction: revoking a device ends every Plugin session
 // minted for it (the bearer stops authenticating on the very next request),
 // while the device row itself is retained; and the mutation requires CSRF,
 // unlike a bearer-authenticated Plugin logout.
@@ -276,11 +276,11 @@ func TestDeviceDeleteCascadesToPluginSessionsAndRequiresCSRF(t *testing.T) {
 	}
 }
 
-// TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession pins that
-// last-seen updates occur only after successful authenticated use: a real
-// bearer request through SecureHandler
-// visibly advances both the Plugin session's and the Linked device's
-// last_seen_at_ms as observed through the ordinary read APIs.
+// TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession pins
+// that last-seen updates occur only after successful authenticated use: a
+// real bearer request through SecureHandler visibly advances both the
+// Plugin session's and the Linked device's last_seen_at_ms as observed
+// through the ordinary read APIs.
 func TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession(t *testing.T) {
 	s := secureTestServer(t)
 	const owner = auth.UserID("78787870-7878-4787-8787-787878787870")

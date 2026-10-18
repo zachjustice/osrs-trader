@@ -188,9 +188,8 @@ var ErrUnknownLifecycleEvent = errors.New("journal: unknown account lifecycle ev
 // lifecycleMetadata IS the allowlist for a lifecycle event's
 // security_events.metadata_json, in the same way registrationMetadata is for
 // the registration events: a closed struct whose only field is filled from the
-// registry rather than from a caller, so "never raw request bodies, email,
-// credentials, IPs, or cookies" (schema.md step 01) holds by construction
-// and not by review.
+// registry rather than from a caller, so it never holds raw request bodies,
+// email, credentials, IPs, or cookies, by construction and not by review.
 type lifecycleMetadata struct {
 	// RevokedFamilies is which credential families this change closed, so
 	// an audit trail records the fact rather than implying it from the
@@ -204,9 +203,8 @@ type lifecycleMetadata struct {
 //
 // actor and subject are both the Account itself: every transition that comes
 // through here is self-service, proven by a token the Account received or a
-// session it holds. The administrator-actor transitions of api.md step 12
-// are a different event with a different actor, and will say so explicitly
-// rather than reusing this.
+// session it holds. An administrator-actor transition is a different event
+// with a different actor and must not reuse this.
 //
 // request_id stays NULL, exactly as the registration events' does. Nothing in
 // this build correlates a durable write with an HTTP request, and inventing

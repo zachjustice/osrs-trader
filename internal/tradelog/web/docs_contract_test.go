@@ -283,7 +283,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	// The redemption: one member, required, and NO documented
 	// 503 -- unlike the two routes that send, this one needs no transport, so
 	// a generated client must not be told to expect one. Its success is a 200
-	// Message rather than a 204: api.md step 04 pins the body.
+	// Message rather than a 204: the body is part of the contract.
 	verifyPath, ok := paths["/api/auth/email/verify"].(map[string]any)
 	if !ok || verifyPath["post"] == nil {
 		t.Fatal("swagger paths are missing POST /api/auth/email/verify")
@@ -380,9 +380,8 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("OfferDoc required fields = %v, want all %v -- a nullable field is present as null, never omitted",
 			required, wantOfferProperties)
 	}
-	// api.md step 13: "separate CSRF header documentation". The mutation
-	// documents X-CSRF-Token as its own parameter, not folded into the
-	// cookie scheme.
+	// The mutation documents X-CSRF-Token as its own parameter, not folded
+	// into the cookie scheme.
 	var sawCSRFHeader bool
 	for _, parameter := range overridePath["put"].(map[string]any)["parameters"].([]any) {
 		p, _ := parameter.(map[string]any)
@@ -549,8 +548,9 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok || browserSession["type"] != "apiKey" || browserSession["in"] != "header" || browserSession["name"] != "Cookie" {
 		t.Errorf("BrowserSession = %v, want Swagger 2.0 Cookie-header apiKey", browserSession)
 	}
-	// PluginBearer is a real scheme, documented as an apiKey in the Authorization header (Swagger
-	// 2.0 cannot express "Bearer <token>" natively either).
+	// PluginBearer is a real scheme, documented as an apiKey in the
+	// Authorization header (Swagger 2.0 cannot express "Bearer <token>"
+	// natively either).
 	pluginBearer, ok := securityDefinitions["PluginBearer"].(map[string]any)
 	if !ok || pluginBearer["type"] != "apiKey" || pluginBearer["in"] != "header" || pluginBearer["name"] != "Authorization" {
 		t.Errorf("PluginBearer = %v, want Swagger 2.0 Authorization-header apiKey", pluginBearer)
@@ -635,11 +635,12 @@ func loadSwaggerSpec(t *testing.T) map[string]any {
 // included), PolicyVerifiedBrowser (the same cookie plus a verified active
 // Account -- an additional constraint on the same credential, spelled out in
 // each operation's @Description rather than as a second Swagger 2.0 scheme,
-// which cannot express it), and PolicyBrowserOrPlugin (GET /api/me, which accepts a Browser cookie as one of two independent
-// credentials -- see TestPluginRoutesDocumentThePluginBearerRequirement for
-// its other half). Page policies are not JSON API operations and Swagger's
-// own operational routes do not describe themselves in the generated
-// document, so neither belongs in this check.
+// which cannot express it), and PolicyBrowserOrPlugin (GET /api/me, which
+// accepts a Browser cookie as one of two independent credentials -- see
+// TestPluginRoutesDocumentThePluginBearerRequirement for its other half).
+// Page policies are not JSON API operations and Swagger's own operational
+// routes do not describe themselves in the generated document, so neither
+// belongs in this check.
 func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 	s := newTestServer(t, nil, nil)
@@ -675,12 +676,12 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 
 // TestPluginRoutesDocumentThePluginBearerRequirement is
 // TestBrowserRoutesDocumentTheBrowserSessionRequirement's counterpart for
-// the bearer scheme: every PolicyPlugin route (the fixed-scope
-// offer-upload routes), PolicyBrowserOrPlugin's GET /api/me (any scope) and
+// the bearer scheme: every PolicyPlugin route (the fixed-scope offer-upload
+// routes), PolicyBrowserOrPlugin's GET /api/me (any scope) and
 // PolicyPluginSession's Character detection must document a PluginBearer
-// requirement, and no other route may -- a
-// route the policy registry does not check a bearer token for must not
-// promise a generated client that it accepts one.
+// requirement, and no other route may -- a route the policy registry does
+// not check a bearer token for must not promise a generated client that it
+// accepts one.
 func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 	s := newTestServer(t, nil, nil)
@@ -759,8 +760,7 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 	}
 
 	// The wire shape is closed: an omitempty on a nullable field would make
-	// it disappear from a response instead of appearing as null, which
-	// api.md forbids ("nullable fields are present as null").
+	// it disappear from a response instead of appearing as null.
 	offerType := reflect.TypeOf(offerJSON{})
 	for i := 0; i < offerType.NumField(); i++ {
 		field := offerType.Field(i)

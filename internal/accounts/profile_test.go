@@ -36,7 +36,7 @@ func TestValidateProfileDisplayNameBoundaries(t *testing.T) {
 
 func TestValidateProfileDisplayNameCountsRunesNotBytes(t *testing.T) {
 	// 80 multi-byte runes must be accepted even though the byte length
-	// exceeds 80 -- api.md's bound is "80 chars", not 80 bytes.
+	// exceeds 80 -- the bound is 80 characters, not 80 bytes.
 	eighty := strings.Repeat("é", 80)
 	if _, err := ValidateProfileDisplayName(eighty); err != nil {
 		t.Fatalf("80-rune multi-byte name rejected: %v", err)

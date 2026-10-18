@@ -1,7 +1,8 @@
 package e2e
 
-// Recommendation idempotency at the compiled HTTPS boundary. These tests use the real
-// journal, production scheduler, Browser and Plugin credentials, and restart.
+// Recommendation idempotency at the compiled HTTPS boundary. These tests use
+// the real journal, production scheduler, Browser and Plugin credentials, and
+// restart.
 
 import (
 	"encoding/json"

@@ -15,11 +15,11 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
 )
 
-// TestRecencyHalfLifeSweep sweeps the recency half-life. It rebuilds the panel for every cell
-// because recency weighting can change the quote's price, size, rejection,
-// and therefore its label. All cells still share one pinned tick set and the
-// widest outcome span, and every result is evaluated on the same three
-// disjoint, embargoed temporal folds.
+// TestRecencyHalfLifeSweep sweeps the recency half-life. It rebuilds the
+// panel for every cell because recency weighting can change the quote's
+// price, size, rejection, and therefore its label. All cells still share one
+// pinned tick set and the widest outcome span, and every result is evaluated
+// on the same three disjoint, embargoed temporal folds.
 //
 // The driver is env-gated through panel.Env, so an ordinary go test never
 // opens the operator databases. Run it with one scratch output directory:

@@ -28,16 +28,15 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 /**
- * Log out of a connection that several RuneLite processes of one
- * installation share, each a {@link SessionHarness} over the
- * same hint file and connections directory and one scripted server that
- * rotates, recovers and revokes like the real one. Log out revokes the
- * family with the saved refresh credential whatever the access credential's
- * state, a consumed predecessor included; every process observes the logout
- * before its next personal request or refresh; a Connect begun before it
- * installs nothing; a Connect after it is kept; and nothing restores the
- * connection after a restart, offline or not. {@code CrossProcessConnectionTest}
- * proves the same rules across real JVMs.
+ * Log out of a connection that several RuneLite processes of one installation
+ * share, each a {@link SessionHarness} over the same hint file and connections
+ * directory and one scripted server that rotates, recovers and revokes like the
+ * real one. Log out revokes the family with the saved refresh credential
+ * whatever the access credential's state, a consumed predecessor included;
+ * every process observes the logout before its next personal request or
+ * refresh; a Connect begun before it installs nothing; a Connect after it is
+ * kept; and nothing restores the connection after a restart, offline or not.
+ * {@code CrossProcessConnectionTest} proves the same rules across real JVMs.
  */
 public class SharedLogoutTest
 {

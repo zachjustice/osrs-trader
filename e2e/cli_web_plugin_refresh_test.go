@@ -121,7 +121,7 @@ func journalCount(t *testing.T, w *harness.Workdir, query string, args ...any) i
 	return n
 }
 
-// TestWebPluginReconnectsSilentlyAfterARestart is the ticket's demonstration:
+// TestWebPluginReconnectsSilentlyAfterARestart is the end-to-end demonstration:
 // Connect, shut down, restart after the access credential expired, refresh
 // without the Browser, bind through /api/me, and read personal data.
 func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {

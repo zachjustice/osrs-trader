@@ -137,11 +137,11 @@ type Credential struct {
 // LookupCredentialByEmail returns the Account and stored password hash for
 // emailKey (internal/auth.NormalizeEmail's lookup form), or (nil, nil) if no
 // Account has that email_key. A LEFT JOIN against password_credentials
-// deliberately never fails this lookup outright -- password_credentials has
-// no row until step 04 backs a self-registered Account with one -- so a
-// found User with a nil Hash is a real, distinguishable state; login treats
-// it exactly like a wrong password rather than a lookup error, per
-// api.md's rule that absent credentials must not be observable.
+// deliberately never fails this lookup outright when an Account has no
+// password_credentials row, so a found User with a nil Hash is a real,
+// distinguishable state; login treats it exactly like a wrong password
+// rather than a lookup error, because an absent credential must not be
+// observable.
 func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error) {
 	if emailKey == "" {
 		return nil, nil
@@ -225,8 +225,8 @@ func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, er
 // It answers a BOOLEAN deliberately, and no Account projection: its one
 // caller is the email-change request, which must behave identically
 // whether a proposed address is free, held by a stranger, or the caller's
-// own current one (api.md step 04: "Never expose whether a proposed new
-// address is already registered"). A caller that could see WHOSE it is
+// own current one, because whether a proposed address is already
+// registered must never be exposed. A caller that could see WHOSE it is
 // would eventually be tempted to say so.
 //
 // This is not the authority on a contested address, and must not be used as

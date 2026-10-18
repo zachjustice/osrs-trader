@@ -16,9 +16,7 @@ package web
 //     the Account" must mean the CODE and nothing else, so a request that
 //     also carries a session is ambiguous by construction. It takes no CSRF
 //     token for the same reason -- there is no cookie-authenticated action
-//     here to protect (api.md: "Token acquisition endpoints using
-//     form-encoded public-client grants do not accept browser cookies and do
-//     not use cookie identity").
+//     here to protect.
 //   - It does not authenticate the client. Both accepted IDs are PUBLIC
 //     capability names, not secrets, and a public client that shipped a secret
 //     inside a RuneLite plugin jar would be handing it to every user. An
@@ -155,15 +153,14 @@ type oauthErrorBody struct {
 // credential, its type, its whole-second remaining lifetime, the granted
 // scope, and the refresh credential that replaces any presented one. There is
 // deliberately no Account id, device id, session id or request id -- a Plugin
-// needs none of them to use the credential, and GET /api/me (which accepts
-// a bearer) is how identity is learned.
-// token_type, scope and refresh_token are always present. access_token and
-// expires_in are present together on every answer except a refresh recovery
-// whose access credential has already expired: that answer
-// omits both rather than advertise a credential that cannot be used.
-// There is deliberately no example value for either credential: a
-// realistic-looking credential in a published contract is one a reader may
-// try, and one a scanner may flag.
+// needs none of them to use the credential, and GET /api/me (which accepts a
+// bearer) is how identity is learned. token_type, scope and refresh_token are
+// always present. access_token and expires_in are present together on every
+// answer except a refresh recovery whose access credential has already
+// expired: that answer omits both rather than advertise a credential that
+// cannot be used. There is deliberately no example value for either
+// credential: a realistic-looking credential in a published contract is one a
+// reader may try, and one a scanner may flag.
 type tokenResponse struct {
 	AccessToken  string `json:"access_token,omitempty"`
 	TokenType    string `json:"token_type" binding:"required" enums:"Bearer"`
@@ -486,8 +483,8 @@ func (s *Server) writeTokenMiddlewareError(w http.ResponseWriter, r *http.Reques
 }
 
 // writeOAuthRetryAfter is writeRetryAfter in this route's own error schema:
-// api.md's "abuse limits may return 429 with Retry-After" applies to the
-// token endpoints too, but an OAuth client parses `error`, not `code`.
+// abuse limits may return 429 with Retry-After on the token endpoints too,
+// but an OAuth client parses `error`, not `code`.
 func writeOAuthRetryAfter(w http.ResponseWriter, d time.Duration) {
 	seconds := int((d + time.Second - 1) / time.Second)
 	if seconds < 1 {

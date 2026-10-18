@@ -215,8 +215,8 @@ type Quote struct {
 // stored slot time would survive that scaling unrecomputed. That is
 // harmless only while the time is independent of Qty, and it stops being
 // harmless the moment the buy leg's time depends on how many units were
-// ordered. Computing on demand from
-// the stored inputs means a scaled copy cannot carry a stale answer.
+// ordered. Computing on demand from the stored inputs means a scaled copy
+// cannot carry a stale answer.
 //
 // A missing median -> conservatively the whole window. With neither median
 // present this reduces to HorizonH + SellWindowH exactly, whatever the
@@ -265,9 +265,8 @@ func (q Quote) buyLegHours() float64 {
 //
 // The defect is real. Measured on the operator's own terminal sell orders
 // over 2026-08, the first-touch charge understates the sell leg by 1.5x at
-// ten thousand units and above. SellH
-// is computed, carried on the Quote and printed by `flip explain`, so the
-// measurement is available and auditable.
+// ten thousand units and above. SellH is computed, carried on the Quote and
+// printed by `flip explain`, so the measurement is available and auditable.
 //
 // It did not ship because it lost, consistently, and the experiment that
 // says so is the same harness the buy-leg change was validated on: charging

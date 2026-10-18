@@ -88,10 +88,9 @@ func countPluginAuthorizations(t *testing.T, w *harness.Workdir) int {
 }
 
 // TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts covers IPv4 and
-// IPv6 redirects at dynamic ports: every
-// numeric loopback redirect_uri, whatever ephemeral port the Plugin's local
-// listener happened to bind, is accepted and persisted byte for byte as one
-// unowned, pending request.
+// IPv6 redirects at dynamic ports: every numeric loopback redirect_uri,
+// whatever ephemeral port the Plugin's local listener happened to bind, is
+// accepted and persisted byte for byte as one unowned, pending request.
 func TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)

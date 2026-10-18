@@ -18,9 +18,9 @@ const InvalidDisplayNameReasonControlCharacter InvalidDisplayNameReason = "contr
 // ValidateProfileDisplayName applies PUT /api/me/profile's label policy:
 // trim surrounding whitespace, require something left, reject any Unicode
 // control character, and bound the result to MaxProfileDisplayNameChars
-// characters (runes, not bytes -- api.md's "80 chars" is a character count).
-// The result is neither lowercased nor unique: a display name is a
-// non-unique presentation label, not an identifier.
+// characters (runes, not bytes). The result is neither lowercased nor
+// unique: a display name is a non-unique presentation label, not an
+// identifier.
 func ValidateProfileDisplayName(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

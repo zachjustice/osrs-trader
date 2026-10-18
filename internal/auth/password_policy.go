@@ -18,10 +18,10 @@ package auth
 import "unicode/utf8"
 
 // MinPasswordChars and MaxPasswordChars bound a chosen password in Unicode
-// characters -- runes, not bytes, per api.md's "15-128 Unicode characters".
-// MaxPasswordChars is far below MaxPasswordBytes on purpose: 128 characters
-// cannot exceed 512 bytes even when every one of them is a 4-byte rune, so
-// this bound is reached long before hashing's.
+// characters -- runes, not bytes. MaxPasswordChars is far below
+// MaxPasswordBytes on purpose: 128 characters cannot exceed 512 bytes even
+// when every one of them is a 4-byte rune, so this bound is reached long
+// before hashing's.
 const (
 	MinPasswordChars = 15
 	MaxPasswordChars = 128
@@ -33,9 +33,9 @@ const (
 // Unlike accounts.ValidateProfileDisplayName it returns no normalized value,
 // because there is none: a password is accepted byte for byte. Leading and
 // trailing spaces are content, not whitespace to be trimmed, and nothing here
-// case-folds, NFC-normalizes, or rejects a character class -- api.md's
-// "permit spaces/paste, and are not trimmed". A caller that trimmed the value
-// before calling this would be storing a credential its owner cannot retype.
+// case-folds, NFC-normalizes, or rejects a character class, so a pasted
+// password is accepted as is. A caller that trimmed the value before calling
+// this would be storing a credential its owner cannot retype.
 func ValidatePassword(password string) error {
 	chars := utf8.RuneCountInString(password)
 	if chars < MinPasswordChars {

@@ -6,31 +6,32 @@ import (
 	"time"
 )
 
-// TestSessionManagerIsConfiguredToApiMdsFixedBounds pins the one fact this
+// TestSessionManagerIsConfiguredToFixedBounds pins the one fact this
 // package is actually responsible for regarding session lifetime: that
-// NewServer wires scs.SessionManager with api.md step 03's exact 24h idle /
-// 30d absolute bounds, HashTokenInStore, and the documented __Host- cookie
-// attributes. The arithmetic that COMBINES IdleTimeout and Lifetime into an
-// effective per-Commit expiry (min(absolute deadline, now+idle), never
-// extending the absolute bound) is github.com/alexedwards/scs/v2's own,
-// already covered by its own upstream test suite -- this package trusts
-// that reviewed, pinned dependency rather than re-deriving its arithmetic
-// under a second, hand-rolled test clock. What IS this package's own responsibility, and what this
-// test pins, is that the configuration hook is actually set correctly.
-func TestSessionManagerIsConfiguredToApiMdsFixedBounds(t *testing.T) {
+// NewServer wires scs.SessionManager with the exact 24h idle /30d absolute
+// bounds, HashTokenInStore, and the documented __Host- cookie attributes.
+// The arithmetic that COMBINES IdleTimeout and Lifetime into an effective
+// per-Commit expiry (min(absolute deadline, now+idle), never extending the
+// absolute bound) is github.com/alexedwards/scs/v2's own, already covered
+// by its own upstream test suite -- this package trusts that reviewed,
+// pinned dependency rather than re-deriving its arithmetic under a second,
+// hand-rolled test clock. What IS this package's own responsibility, and
+// what this test pins, is that the configuration hook is actually set
+// correctly.
+func TestSessionManagerIsConfiguredToFixedBounds(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 
 	if s.sessions.IdleTimeout != sessionIdleTimeout {
 		t.Errorf("IdleTimeout = %v, want %v", s.sessions.IdleTimeout, sessionIdleTimeout)
 	}
 	if s.sessions.IdleTimeout != 24*time.Hour {
-		t.Errorf("IdleTimeout = %v, want exactly 24h per api.md step 03", s.sessions.IdleTimeout)
+		t.Errorf("IdleTimeout = %v, want exactly 24h", s.sessions.IdleTimeout)
 	}
 	if s.sessions.Lifetime != sessionAbsoluteLifetime {
 		t.Errorf("Lifetime = %v, want %v", s.sessions.Lifetime, sessionAbsoluteLifetime)
 	}
 	if s.sessions.Lifetime != 30*24*time.Hour {
-		t.Errorf("Lifetime = %v, want exactly 30d per api.md step 03", s.sessions.Lifetime)
+		t.Errorf("Lifetime = %v, want exactly 30d", s.sessions.Lifetime)
 	}
 	if !s.sessions.HashTokenInStore {
 		t.Error("HashTokenInStore = false, want true (hash every presented token before lookup/write)")
