@@ -776,7 +776,8 @@ it('clears submitted passwords and superseded success notices without discarding
 function renderCharacters(
   characters: () => Response,
   me: 'me' | 'me_pending' = 'me',
-  billing: 'one_use' | 'paid_two_uses' | 'paid_unopened' | 'unopened' = 'one_use',
+  billing:
+    'one_use' | 'paid_two_uses' | 'paid_unopened' | 'unopened' = 'one_use',
 ) {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
