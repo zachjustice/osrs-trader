@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,155 @@ func TestCheckoutRequestStaysIdenticalAcrossLostWriteAndConcurrentRetry(t *testi
 	}
 	if p.CheckoutExpiresAtMs-nowMS() < 39*60*1000 {
 		t.Fatalf("insufficient Checkout expiry buffer: %d", p.CheckoutExpiresAtMs-nowMS())
+	}
+}
+
+func TestCheckoutCreationCrossingRecoveryCutoffKeepsPurchasePending(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var pause sync.Once
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/checkout/sessions" {
+			pause.Do(func() { close(started) })
+			<-release
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	owner := ownerOf(t, s.journalPath)
+	repo := owner.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	createdAt := time.Now().Unix()
+	p, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", s.security.Origin, createdAt*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customer, err := s.billing.CreateCustomer(t.Context(), string(testOwnerID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), customer); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+8*60, 10))
+	type checkoutResult struct {
+		checkout billing.Checkout
+		err      error
+	}
+	result := make(chan checkoutResult, 1)
+	go func() {
+		checkout, err := s.ensureBillingCheckout(t.Context(), owner, p)
+		result <- checkoutResult{checkout, err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("Checkout creation did not reach Stripe")
+	}
+	// The first request is still at Stripe when the next sweep crosses the
+	// creation cutoff, with no Session yet visible to FindCheckout.
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+10*60, 10))
+	reconcileErr := s.reconcileBilling(t.Context(), owner, "")
+	during, snapshotErr := repo.Snapshot(t.Context())
+	_, secondErr := repo.StartPurchase(t.Context(), "another-purchase", plan, "", s.security.Origin, nowMS())
+	close(release)
+	first := <-result
+	if reconcileErr != nil || snapshotErr != nil {
+		t.Fatalf("reconcile while Checkout was paused: %v; snapshot: %v", reconcileErr, snapshotErr)
+	}
+	if len(during.Purchases) != 1 || during.Purchases[0].Status != "pending" {
+		t.Fatalf("purchase while Checkout was paused: %+v", during.Purchases)
+	}
+	if secondErr != journal.ErrBillingPurchasePending {
+		t.Fatalf("second purchase = %v, want pending purchase conflict", secondErr)
+	}
+	if first.err != nil || first.checkout.ID == "" {
+		t.Fatalf("first Checkout creation = %+v", first)
+	}
+	after, err := repo.Snapshot(t.Context())
+	if err != nil || after.Purchases[0].SessionID != first.checkout.ID || after.Purchases[0].Status != "pending" || len(fake.Snapshot().Sessions) != 1 {
+		t.Fatalf("Session was not recoverable: %+v, %v", after, err)
+	}
+}
+
+func TestCheckoutAtExpiryRechecksStripeBeforeAbandoning(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+	var hideNextLookup atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/checkout/sessions" && hideNextLookup.CompareAndSwap(true, false) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"object":"list","data":[],"has_more":false,"url":"/v1/checkout/sessions"}`)
+			return
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	owner := ownerOf(t, s.journalPath)
+	repo := owner.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	createdAt := time.Now().Unix()
+	p, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", s.security.Origin, createdAt*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customer, err := s.billing.CreateCustomer(t.Context(), string(testOwnerID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), customer); err != nil {
+		t.Fatal(err)
+	}
+	path := "/billing?purchase=" + p.ID
+	created, err := s.billing.CreateCheckout(t.Context(), billing.CheckoutRequest{AccountRef: string(testOwnerID), PurchaseID: p.ID, CustomerID: customer, Plan: plan, SuccessURL: s.security.Origin + path, CancelURL: s.security.Origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+40*60, 10))
+	hideNextLookup.Store(true)
+	recovered, err := s.ensureBillingCheckout(t.Context(), owner, p)
+	if err != nil || recovered.ID != created.ID {
+		t.Fatalf("Checkout at expiry = %+v, %v; want recovered Session %s", recovered, err, created.ID)
+	}
+	if hideNextLookup.Load() {
+		t.Fatal("first Stripe lookup was not exercised")
+	}
+	after, err := repo.Snapshot(t.Context())
+	if err != nil || len(after.Purchases) != 1 || after.Purchases[0].Status != "pending" || after.Purchases[0].SessionID != created.ID {
+		t.Fatalf("recovered purchase at expiry: %+v, %v", after, err)
+	}
+}
+
+func TestUnstartedCheckoutAbandonsAfterFixedExpiry(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	defer provider.Close()
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	owner := ownerOf(t, s.journalPath)
+	repo := owner.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	createdAt := time.Now().Unix()
+	p, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", "https://example.com", createdAt*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+40*60, 10))
+	if _, err := s.ensureBillingCheckout(t.Context(), owner, p); err != journal.ErrBillingPurchaseUnavailable {
+		t.Fatalf("expired Checkout = %v, want purchase unavailable", err)
+	}
+	after, err := repo.Snapshot(t.Context())
+	if err != nil || len(after.Purchases) != 1 || after.Purchases[0].Status != "abandoned" {
+		t.Fatalf("unstarted purchase after expiry: %+v, %v", after, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "replacement-key", plan, "", "https://example.com", nowMS()); err != nil {
+		t.Fatalf("replacement purchase after expiry: %v", err)
 	}
 }
 

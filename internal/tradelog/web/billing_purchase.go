@@ -229,24 +229,35 @@ func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJourn
 		return billing.Checkout{}, err
 	}
 	if checkout.ID == "" {
-		// A newly created Session needs at least Stripe's minimum lifetime.
-		// If recovery starts too late, close the unstarted intent so the
-		// Account can choose a new purchase instead of remaining blocked.
-		if p.CheckoutExpiresAtMs <= nowMS()+31*60*1000 {
-			if err := repo.AbandonUnstartedPurchase(ctx, p.ID); err != nil {
+		now := nowMS()
+		// Another request can still be creating a Session until the fixed
+		// expiry. Check Stripe again at expiry before releasing the intent.
+		if now >= p.CheckoutExpiresAtMs {
+			checkout, err = s.billing.FindCheckout(ctx, a.CustomerID, p.ID)
+			if err != nil {
 				return billing.Checkout{}, err
 			}
+			if checkout.ID == "" {
+				if err := repo.AbandonExpiredUnstartedPurchase(ctx, p.ID, now); err != nil {
+					return billing.Checkout{}, err
+				}
+				return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
+			}
+		} else if p.CheckoutExpiresAtMs <= now+31*60*1000 {
+			// New Sessions need at least Stripe's minimum lifetime, but an
+			// existing creation can still finish and be recovered.
 			return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
-		}
-		plan := billing.Plan{Characters: p.Characters, Interval: p.Interval}
-		origin := p.CheckoutOrigin
-		if origin == "" {
-			origin = s.security.Origin
-		}
-		path := "/billing?purchase=" + p.ID
-		checkout, err = s.billing.CreateCheckout(ctx, billing.CheckoutRequest{AccountRef: string(j.UserID()), PurchaseID: p.ID, CustomerID: a.CustomerID, Plan: plan, SuccessURL: origin + path, CancelURL: origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)})
-		if err != nil {
-			return billing.Checkout{}, err
+		} else {
+			plan := billing.Plan{Characters: p.Characters, Interval: p.Interval}
+			origin := p.CheckoutOrigin
+			if origin == "" {
+				origin = s.security.Origin
+			}
+			path := "/billing?purchase=" + p.ID
+			checkout, err = s.billing.CreateCheckout(ctx, billing.CheckoutRequest{AccountRef: string(j.UserID()), PurchaseID: p.ID, CustomerID: a.CustomerID, Plan: plan, SuccessURL: origin + path, CancelURL: origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)})
+			if err != nil {
+				return billing.Checkout{}, err
+			}
 		}
 	}
 	if err := repo.SetCheckout(ctx, p.ID, checkout.ID, checkout.URL); err != nil {

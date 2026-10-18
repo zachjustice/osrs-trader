@@ -189,8 +189,8 @@ func (b *BillingRepository) SetCheckout(ctx context.Context, purchaseID, session
 	})
 }
 
-func (b *BillingRepository) AbandonUnstartedPurchase(ctx context.Context, purchaseID string) error {
-	_, err := b.db.ExecContext(ctx, `UPDATE billing_purchases SET status='abandoned' WHERE user_id=? AND purchase_id=? AND status='pending' AND session_id IS NULL`, b.userID, purchaseID)
+func (b *BillingRepository) AbandonExpiredUnstartedPurchase(ctx context.Context, purchaseID string, nowMs int64) error {
+	_, err := b.db.ExecContext(ctx, `UPDATE billing_purchases SET status='abandoned' WHERE user_id=? AND purchase_id=? AND status='pending' AND session_id IS NULL AND checkout_expires_at_ms<=?`, b.userID, purchaseID, nowMs)
 	return err
 }
 
