@@ -55,10 +55,11 @@ so no caller can leave half an invariant behind.
 - **Account actions** name the change they authorize from a closed set
   (`ActivateVerifiedAccount`, `ReplacePasswordHash`, ...) rather than taking a
   callback with a `*sql.Tx`, which would let handler code write `users` again.
-- **Credential changes revoke in the same transaction.** Password reset,
-  password change and email change wrap themselves in
-  `RevokingEveryCredential`, so there is no instant where the new password is
-  live and an old session still is. The registry in `revocation.go` includes
+- **Credential changes revoke in the same transaction.** Password reset and
+  email change redeem their action under `RevokingEveryCredential`; password
+  change proves the current password instead and calls the same revocation
+  inside its own transaction. Either way there is no instant where the new
+  password is live and an old session still is. The registry in `revocation.go` includes
   approved-but-unredeemed PKCE codes: they hold no session yet, but can mint
   one, so leaving them out would undo the reset.
 - **Offer uploads** merge, pair duplicates and link accepted Decisions under one
