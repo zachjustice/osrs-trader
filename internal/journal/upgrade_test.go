@@ -462,6 +462,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	22: seedV22Rows,
 	23: seedV23Rows,
 	24: seedV24Rows,
+	25: seedV25Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -621,6 +622,25 @@ func seedV24Rows(t *testing.T, db *sql.DB) {
 	for _, stmt := range []string{
 		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms, cooldown_ends_at_ms) VALUES ('slot2', 'u1', 'purchased', 40, 90)`,
 		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms, retired_at_ms) VALUES ('slot3', 'u1', 'purchased', 40, 60)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// seedV25Rows adds a Usage window with one idea acted on through the v22
+// buy Offer to the v24 rows.
+func seedV25Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV24Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, 86400005)`,
+		`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms)
+			VALUES ('u1', 5, 'c1', 561, 10, 10)`,
+		`INSERT INTO usage_uses (user_id, window_opened_at_ms, character_id, item_id, recorded_at_ms) VALUES ('u1', 5, 'c1', 561, 11)`,
+		`INSERT INTO usage_allocated_buys (user_id, character_id, offer_uuid, window_opened_at_ms, item_id, allocated_at_ms)
+			VALUES ('u1', 'c1', 'offer-1', 5, 561, 11)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)

@@ -161,6 +161,11 @@ export const allowanceSchema = z.object({
   limit: z.number().int().positive(),
   window_end_ms: z.number().int().safe().nullable(),
 })
+export const billingSchema = z.object({
+  plan: z.enum(['free', 'paid']),
+  billing_notice: billingNoticeSchema,
+  allowance: allowanceSchema.nullable(),
+})
 export const characterSchema = z.object({
   access_decision: accessDecisionSchema,
   billing_notice: billingNoticeSchema,

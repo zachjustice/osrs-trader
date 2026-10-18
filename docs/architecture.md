@@ -69,9 +69,13 @@ so no caller can leave half an invariant behind.
   live and an old session still is. The registry in `revocation.go` includes
   approved-but-unredeemed PKCE codes: they hold no session yet, but can mint
   one, so leaving them out would undo the reset.
-- **Offer uploads** merge, pair duplicates and link accepted Decisions under one
+- **Offer uploads** merge, pair duplicates, link accepted Decisions and
+  allocate newly received counted buys to Free tier ideas under one
   `BEGIN IMMEDIATE`, so a concurrent upload from another device cannot
-  interleave.
+  interleave or count a buy twice.
+- **Free tier advice** opens the Account's Usage window and records its ideas
+  under one `BEGIN IMMEDIATE`; a trigger refuses overlapping windows, so racing
+  first requests share one window.
 - **The first Character link** creates the link, makes it the Primary character
   and assigns the free slot under one `BEGIN IMMEDIATE`, so two RuneLite windows
   detecting different Characters at once connect exactly one; the other needs

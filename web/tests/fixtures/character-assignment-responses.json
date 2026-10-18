@@ -9,7 +9,11 @@
           "reassignment_deadline_ms": null,
           "state": "free"
         },
-        "allowance": null,
+        "allowance": {
+          "limit": 10,
+          "uses": 0,
+          "window_end_ms": null
+        },
         "billing_notice": null,
         "character_id": "character-main",
         "display_label": "Zezima",
@@ -33,7 +37,11 @@
           "reassignment_deadline_ms": null,
           "state": "free"
         },
-        "allowance": null,
+        "allowance": {
+          "limit": 10,
+          "uses": 0,
+          "window_end_ms": null
+        },
         "billing_notice": null,
         "character_id": "character-alt",
         "display_label": "Alt",

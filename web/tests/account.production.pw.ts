@@ -130,7 +130,10 @@ test('Account manages identity and timezone without inventing membership', async
     page.getByRole('button', { name: 'Cancel membership' }),
   ).toBeDisabled()
   await expect(page.getByText('Coming later', { exact: true })).toBeVisible()
-  await expect(page.locator('#membership')).not.toContainText(/free|\$|£|€/i)
+  await expect(page.locator('#billing')).toContainText(
+    'Free tier: 10 acted-on ideas per Usage window.',
+  )
+  await expect(page.locator('#billing')).not.toContainText(/\$|£|€/)
 
   await open(page, 'email')
   await page.locator('#email').getByLabel('Email address').fill(changedEmail)

@@ -82,7 +82,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/authorize"} {
+	for _, path := range []string{"/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/billing", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -378,6 +378,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/sessions":                                      PolicyBrowser,
 		"DELETE /api/sessions/{id}":                              PolicyBrowser,
 		"GET /api/characters":                                    PolicyVerifiedBrowser,
+		"GET /api/billing":                                       PolicyVerifiedBrowser,
 		"GET /api/character-connections/{handle}":                PolicyVerifiedBrowser,
 		"POST /api/character-connections/{handle}/confirm":       PolicyVerifiedBrowser,
 		"GET /characters/confirm":                                PolicyBrowserPage,
@@ -406,6 +407,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /account/email":                                     PolicyBrowserPage,
 		"GET /history":                                           PolicyBrowserPage,
 		"GET /settings":                                          PolicyBrowserPage,
+		"GET /billing":                                           PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":                            PolicyPublic,
 		"GET /api/offers":                                        PolicyPublic,
 		"PUT /api/overrides/{uuid}":                              PolicyPublic,
@@ -744,7 +746,7 @@ func TestOrdinaryPageShellsKeepNoReferrer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/history", "/settings", "/account", "/account/sessions", "/account/devices",
+	for _, path := range []string{"/", "/history", "/settings", "/billing", "/account", "/account/sessions", "/account/devices",
 		"/account/profile", "/account/password", "/account/email", "/login", "/register", "/verify-email",
 		"/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate"} {
 		rr := httptest.NewRecorder()

@@ -221,6 +221,9 @@ type Character struct {
 	// held slot's while active, or the earliest slot blocking an inactive
 	// Character's switch while its cooldown runs.
 	ReassignmentDeadlineMs *int64
+	// FreeUsage is the Account's Free allowance while the Character holds the
+	// free slot, nil otherwise.
+	FreeUsage *FreeUsage
 }
 
 // CharacterSlot is one Character slot the Account can assign now; a retired
@@ -272,6 +275,9 @@ type CharacterList struct {
 	Slots         []CharacterSlot
 	SlotCapacity  int
 	SlotsAssigned int
+	// FreeUsage is the Account's current Usage window, whichever Character
+	// holds the free slot.
+	FreeUsage FreeUsage
 }
 
 // DetectionOutcome is what a detection did for the Account.
@@ -327,7 +333,8 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 	if err != nil {
 		return CharacterList{}, err
 	}
-	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(), SlotsAssigned: state.assigned()}, nil
+	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(),
+		SlotsAssigned: state.assigned(), FreeUsage: state.usage}, nil
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
@@ -483,6 +490,7 @@ type slotState struct {
 	slots      []CharacterSlot
 	freeExists bool
 	nowMs      int64
+	usage      FreeUsage
 }
 
 // loadSlotState reads the Account's assignable slots with their holders and
@@ -522,6 +530,9 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	}
 	if err := rows.Err(); err != nil {
 		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
+	}
+	if out.usage, err = readFreeUsage(ctx, q, userID, nowMs); err != nil {
+		return slotState{}, err
 	}
 	return out, nil
 }
@@ -636,6 +647,10 @@ func queryCharacters(ctx context.Context, q rowQuerier, state slotState, suffix 
 		ch.Access, ch.ReassignmentDeadlineMs = state.access(ch.CharacterID)
 		if slot, ok := state.heldBy(ch.CharacterID); ok {
 			ch.SlotKind = slot.Kind
+			if slot.Kind == SlotFree {
+				usage := state.usage
+				ch.FreeUsage = &usage
+			}
 		}
 		out = append(out, ch)
 	}

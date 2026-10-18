@@ -76,6 +76,12 @@ slot's first switch through the compiled HTTPS site and checks the deadline on
 Characters. `e2e/setup.sh` supplies the binary, page shells and Chromium used
 by this journey on a fresh checkout.
 
+The Free allowance journey checks the billing destination's unopened Usage
+window, then has `tools/seed-usage-idea` record one served idea in the
+disposable journal, since a QA deployment has no market to advise from. The
+authorized Plugin's buy, repeated and filled, goes through the compiled upload,
+and `/billing` and Characters show one use and the window's reset time.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

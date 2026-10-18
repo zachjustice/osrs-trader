@@ -16,7 +16,11 @@
       "reason": null
     },
     "billing_notice": null,
-    "allowance": null
+    "allowance": {
+      "uses": 0,
+      "limit": 10,
+      "window_end_ms": null
+    }
   },
   "connection_handle": null,
   "website_path": null

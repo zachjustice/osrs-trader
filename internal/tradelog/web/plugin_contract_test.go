@@ -154,6 +154,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 
 	assertSameJSON(t, "recommendation-response.json", recommendationResponse{
 		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
 		CharacterID:    contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
 		HorizonMinutes: 240, PreferencesVersion: 3,
 		Items: []recommendationItem{
@@ -167,6 +168,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	})
 	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
 		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
 		Buy: int64p(4), Sell: int64p(7), Qty: int64p(12_000), NetUnit: float64p(2.5), EProfit: float64p(29_500.5),
 		Score: float64p(1250.75), FullQty: int64p(20_000), LiveCapped: true,
@@ -215,7 +217,7 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 		Character: &journal.Character{
 			CharacterID: "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", DisplayName: "Zezima", Primary: true,
 			LinkedAtMs: 1_787_273_000_000, Membership: journal.MembershipMember, MembershipObservedAtMs: &observed,
-			Access: journal.AccessActive, SlotKind: journal.SlotFree,
+			Access: journal.AccessActive, SlotKind: journal.SlotFree, FreeUsage: &journal.FreeUsage{},
 		},
 	}))
 	assertSameJSON(t, "character-detection-response-inactive.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{

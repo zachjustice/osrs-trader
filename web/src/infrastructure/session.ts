@@ -17,6 +17,7 @@ import {
   historySchema,
   linkedDevicesSchema,
   charactersSchema,
+  billingSchema,
   characterAssignmentSchema,
   characterConnectionSchema,
   primaryCharacterSchema,
@@ -570,6 +571,22 @@ export class Session {
       retry: retryRead,
     })
   }
+  // Uses change as the Plugin's evidence arrives, so every read is fresh.
+  billingOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'billing'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/billing',
+          billingSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
   // A connection that is confirmed, conflicting or unavailable has nothing
   // left to resume, so it stops outranking ordinary sign-in destinations.
   characterConnectionOptions(handle: string) {
@@ -882,6 +899,7 @@ export type AccountSession = Pick<
   | 'sessionsOptions'
   | 'devicesOptions'
   | 'charactersOptions'
+  | 'billingOptions'
   | 'characterConnectionOptions'
   | 'confirmCharacterConnection'
   | 'assignCharacter'

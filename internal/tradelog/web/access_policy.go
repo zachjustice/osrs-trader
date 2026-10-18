@@ -14,7 +14,17 @@ func decisionForCharacter(c journal.Character) access.Contract {
 		Assignment:             access.Assignment(c.SlotKind),
 		InactiveReason:         access.Reason(c.Access),
 		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
+		Allowance:              allowanceOf(c.FreeUsage),
 	})
+}
+
+// allowanceOf is the Free allowance a client shows for usage; nil usage is
+// unmetered.
+func allowanceOf(usage *journal.FreeUsage) *access.Allowance {
+	if usage == nil {
+		return nil
+	}
+	return &access.Allowance{Uses: usage.Uses, Limit: access.FreeAllowanceLimit, WindowEndMs: usage.WindowEndMs}
 }
 
 func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {

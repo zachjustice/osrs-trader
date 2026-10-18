@@ -1,0 +1,26 @@
+{
+  "one_use": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 1,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
+      "plan": "free"
+    }
+  },
+  "unopened": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "billing_notice": null,
+      "plan": "free"
+    }
+  }
+}
