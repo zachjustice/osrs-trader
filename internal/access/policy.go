@@ -35,14 +35,14 @@ const (
 // Allowance and BillingNotice are separate facts so later policy inputs can
 // include metering and subscription state without changing advice callers.
 type Allowance struct {
-	Uses        int    `json:"uses"`
-	Limit       int    `json:"limit"`
-	WindowEndMs *int64 `json:"window_end_ms"`
+	Uses        int    `json:"uses" binding:"required"`
+	Limit       int    `json:"limit" binding:"required"`
+	WindowEndMs *int64 `json:"window_end_ms" binding:"required" extensions:"x-nullable"`
 }
 
 type BillingNotice struct {
-	Kind       string `json:"kind"`
-	DeadlineMs *int64 `json:"deadline_ms"`
+	Kind       string `json:"kind" binding:"required" enums:"payment_pending,payment_failed,renewal_grace"`
+	DeadlineMs *int64 `json:"deadline_ms" binding:"required" extensions:"x-nullable"`
 }
 
 type Input struct {
@@ -54,9 +54,9 @@ type Input struct {
 }
 
 type Decision struct {
-	State                  State   `json:"state"`
+	State                  State   `json:"state" binding:"required"`
 	Reason                 *Reason `json:"reason" binding:"required" extensions:"x-nullable"`
-	ReassignmentDeadlineMs *int64  `json:"reassignment_deadline_ms"`
+	ReassignmentDeadlineMs *int64  `json:"reassignment_deadline_ms" binding:"required" extensions:"x-nullable"`
 }
 
 type Contract struct {

@@ -239,10 +239,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if current.AccessDecision.State != decision.AccessDecision.State {
-		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request a fresh Quote.")
-		return
-	}
+	response.AccessDecision = current.AccessDecision
+	response.BillingNotice = current.BillingNotice
+	response.Allowance = current.Allowance
 	writeJSON(w, http.StatusOK, response)
 }
 
