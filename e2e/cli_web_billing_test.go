@@ -121,18 +121,6 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 
 	b := loginFollowing(t, proc, recEmailB)
 	db = harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
-		VALUES ('free-character-b', ?, '8', 'unknown', 2)`, recUserB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
-		VALUES ('free-slot-b', ?, 'free', 2)`, recUserB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
-		VALUES ('free-assignment-b', ?, 'free-slot-b', 'free-character-b', 2)`, recUserB); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
 		VALUES ('paid-slot-b', ?, 'purchased', 2)`, recUserB); err != nil {
 		t.Fatal(err)

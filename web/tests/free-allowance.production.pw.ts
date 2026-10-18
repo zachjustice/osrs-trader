@@ -61,7 +61,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   await page.goto('/billing')
   const plan = page.getByRole('region', { name: 'Plan and billing' })
   await expect(plan).toContainText(
-    'Free tier: 10 acted-on ideas per Usage window. Your next advice request starts a 24-hour window.',
+    'Free tier: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
   )
   await expect(plan.locator('time')).toHaveCount(0)
   expect(await billing(page)).toEqual({
