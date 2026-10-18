@@ -1,0 +1,40 @@
+{
+  "character_id": "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93",
+  "user_id": "f0000000-0000-4000-8000-0000000166a1",
+  "recommendation_id": 43,
+  "score_generated_at_ms": 1787273002000,
+  "requested_at_ms": 1787273010123,
+  "horizon_minutes": 240,
+  "preferences_version": 3,
+  "items": [],
+  "sell_guidance": [
+    {
+      "item_id": 555,
+      "name": "Water rune",
+      "units": 12000,
+      "active_buy_offers": 0,
+      "sell": 7
+    },
+    {
+      "item_id": 561,
+      "name": "Nature rune",
+      "units": 0,
+      "active_buy_offers": 1,
+      "sell": null
+    }
+  ],
+  "remaining_gold": 904000,
+  "remaining_slots": 1,
+  "open_offers": 4,
+  "access_decision": {
+    "state": "free_exhausted",
+    "reassignment_deadline_ms": null,
+    "reason": null
+  },
+  "billing_notice": null,
+  "allowance": {
+    "uses": 11,
+    "limit": 10,
+    "window_end_ms": 1787359402000
+  }
+}

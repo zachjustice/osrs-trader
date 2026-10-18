@@ -204,7 +204,7 @@ func TestPortfolioIsReachedOnlyThroughAnOwnedAccount(t *testing.T) {
 
 	allowed := map[string]bool{
 		"UserID": true, "CharacterPortfolio": true, "SelectCharacter": true, "Preferences": true,
-		"PluginDevices": true, "UpdateDisplayName": true, "Characters": true,
+		"PluginDevices": true, "UpdateDisplayName": true, "Characters": true, "Billing": true,
 	}
 	account := reflect.TypeOf((*UserJournal)(nil))
 	got := map[string]bool{}

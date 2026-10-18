@@ -193,7 +193,8 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	}
 	live := decodeContractObject(t, "recommendation response", []byte(raw))
 	fixture := decodeContractObject(t, "recommendation-response.json", pluginContractBody(t, "recommendation-response.json"))
-	requireShapeOfFixtures(t, "recommendation response", live, fixture)
+	exhaustedFixture := decodeContractObject(t, "recommendation-response-exhausted.json", pluginContractBody(t, "recommendation-response-exhausted.json"))
+	requireShapeOfFixtures(t, "recommendation response", live, fixture, exhaustedFixture)
 	requireCharacter("recommendation response", live)
 	requireNoRetiredAliases(t, "recommendation response", live)
 	liveItems := fixtureItems(t, live)
@@ -212,6 +213,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	// -- GET .../quote/{item_id}: with a plan, and with none --------------------
 	quotePlan := decodeContractObject(t, "quote-response.json", pluginContractBody(t, "quote-response.json"))
 	quoteNone := decodeContractObject(t, "quote-response-no-plan.json", pluginContractBody(t, "quote-response-no-plan.json"))
+	quoteExhausted := decodeContractObject(t, "quote-response-exhausted.json", pluginContractBody(t, "quote-response-exhausted.json"))
 	// The plan members are all null or all present; each live Quote must be the
 	// variant its item was chosen for, and the two items together must cover both.
 	planMembers := []string{"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"}
@@ -232,7 +234,7 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 			t.Fatalf("GET %s = %d: %s", path, status, body)
 		}
 		quote := decodeContractObject(t, what, []byte(body))
-		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone)
+		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone, quoteExhausted)
 		requireCharacter(what, quote)
 		requireNoRetiredAliases(t, what, quote)
 		for _, member := range planMembers {

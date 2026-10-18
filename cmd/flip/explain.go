@@ -119,10 +119,11 @@ type jsonExplainContext struct {
 }
 
 type savedCharacterContext struct {
-	RecommendationID int64  `json:"recommendation_id"`
-	Membership       string `json:"membership"`
-	F2PWorld         bool   `json:"f2p_world"`
-	UsableSlots      int    `json:"usable_slots"`
+	RecommendationID int64          `json:"recommendation_id"`
+	Membership       string         `json:"membership"`
+	F2PWorld         bool           `json:"f2p_world"`
+	UsableSlots      int            `json:"usable_slots"`
+	AccessDecision   map[string]any `json:"access_decision,omitempty"`
 }
 
 func planSourceJSON(s evaluate.PlanSource) string {
@@ -236,6 +237,9 @@ func newExplainCmd() *cobra.Command {
 		if view.Saved != nil {
 			fmt.Printf("Recommendation %d context: membership %s, F2P world %t, usable Slots %d\n",
 				view.Saved.RecommendationID, view.Saved.Membership, view.Saved.F2PWorld, view.Saved.UsableSlots)
+			if state, ok := view.Saved.AccessDecision["state"].(string); ok {
+				fmt.Printf("Recommendation %d access decision: %s\n", view.Saved.RecommendationID, state)
+			}
 		}
 		fmt.Printf("%s (id %d, limit %d) — %s\n", ev.Item.Name, ev.Item.ID, ev.Item.Limit, wikiURL(ev.Item.ID))
 		fmt.Printf("Coverage: bid %.0f%%, ask %.0f%% (mean-reversion fit: %s)\n",
@@ -333,6 +337,9 @@ func savedExplainContext(cfg *config.Config, user, character string, id int64) (
 		return nil, err
 	}
 	context.RecommendationID = id
+	if decision, ok := rec.Config["access_decision"].(map[string]any); ok {
+		context.AccessDecision = decision
+	}
 	return &context, nil
 }
 

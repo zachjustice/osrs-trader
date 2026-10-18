@@ -121,6 +121,17 @@
   "quote_admitted": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -143,6 +154,7 @@
       "score": 34811.41334386745,
       "score_generated_at_ms": 1787273002000,
       "sell": 6,
+      "sell_guidance": null,
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
@@ -156,6 +168,17 @@
   "quote_live_capped": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
         "gold"
@@ -180,12 +203,24 @@
       "score": 0,
       "score_generated_at_ms": 1787273002000,
       "sell": 6,
+      "sell_guidance": null,
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
   "quote_no_plan": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "buy": null,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -208,6 +243,7 @@
       "score": null,
       "score_generated_at_ms": 1787273002000,
       "sell": null,
+      "sell_guidance": null,
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
@@ -221,6 +257,17 @@
   "quote_partially_capped": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
         "gold"
@@ -245,6 +292,7 @@
       "score": 14.106539699672759,
       "score_generated_at_ms": 1787273002000,
       "sell": 6,
+      "sell_guidance": null,
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
@@ -261,6 +309,17 @@
   "quote_rejected": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "buy": 2,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -283,6 +342,7 @@
       "score": 11760.516172318123,
       "score_generated_at_ms": 1787273002000,
       "sell": 3,
+      "sell_guidance": null,
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
@@ -296,6 +356,17 @@
   "recommendations": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [
@@ -371,12 +442,24 @@
       "remaining_slots": 8,
       "requested_at_ms": 1787273002000,
       "score_generated_at_ms": 1787273002000,
+      "sell_guidance": [],
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },
   "recommendations_empty": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
+      "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [],
@@ -387,6 +470,7 @@
       "remaining_slots": 8,
       "requested_at_ms": 1787273002000,
       "score_generated_at_ms": 1787273002000,
+      "sell_guidance": [],
       "user_id": "18518518-5185-4185-8185-000000000185"
     }
   },

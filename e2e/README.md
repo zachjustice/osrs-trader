@@ -76,6 +76,18 @@ slot's first switch through the compiled HTTPS site and checks the deadline on
 Characters. `e2e/setup.sh` supplies the binary, page shells and Chromium used
 by this journey on a fresh checkout.
 
+The billing journey starts `cmd/fakestripe` through `tools/qa -stripe-bin`,
+then drives the compiled HTTPS site through signup, verification, annual
+pricing, a declined card, a pending Checkout return, and a signed payment
+confirmation. `e2e/setup.sh` builds the fake binary with `flip`; the default
+e2e suite starts one isolated fake for each browser viewport.
+
+The Free allowance journey checks Account's billing panel and its unopened
+Usage window, then has `tools/seed-usage-idea` record one served idea in the
+disposable journal, since a QA deployment has no market to advise from. The
+authorized Plugin's buy, repeated and filled, goes through the compiled upload,
+and Account and Characters show one use and the window's reset time.
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute

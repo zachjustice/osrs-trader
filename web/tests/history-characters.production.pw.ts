@@ -37,17 +37,19 @@ test('History selects one Character per document through the compiled HTTPS depl
   const characters = z
     .object({
       characters: z.array(
-        z.object({
-          character_id: z.string(),
-          display_label: z.string(),
-          is_primary: z.boolean(),
-          linked_at_ms: z.number(),
-          membership: z.enum(['member', 'f2p', 'unknown']),
-          membership_observed_at_ms: z.number().nullable(),
-          access: z.enum(['active', 'no_capacity', 'unassigned']),
-          slot_kind: z.enum(['free', 'purchased']).nullable(),
-          reassignment_deadline_ms: z.number().nullable(),
-        }),
+        z
+          .object({
+            character_id: z.string(),
+            display_label: z.string(),
+            is_primary: z.boolean(),
+            linked_at_ms: z.number(),
+            membership: z.enum(['member', 'f2p', 'unknown']),
+            membership_observed_at_ms: z.number().nullable(),
+            access: z.enum(['active', 'no_capacity', 'unassigned']),
+            slot_kind: z.enum(['free', 'purchased']).nullable(),
+            reassignment_deadline_ms: z.number().nullable(),
+          })
+          .passthrough(),
       ),
       slot_capacity: z.number(),
       slots_assigned: z.number(),
@@ -73,6 +75,11 @@ test('History selects one Character per document through the compiled HTTPS depl
     display_label: 'Inactive alt',
     is_primary: false,
     access: 'no_capacity' as const,
+    access_decision: {
+      state: 'inactive' as const,
+      reason: 'no_capacity' as const,
+      reassignment_deadline_ms: null,
+    },
     slot_kind: null,
   }
   await page.context().route('**/api/characters', async (route) => {

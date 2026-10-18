@@ -1152,6 +1152,326 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/billing": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. allowance is the Account-wide Free allowance consumed by advice for the Character on the free slot, on either plan: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. Advice for Characters on purchased slots is unmetered. billing_notice is null until billing exists. The Account comes only from the Principal. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Read the Account's billing summary",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.billingResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/checkout": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Start hosted Stripe Checkout",
+                "parameters": [
+                    {
+                        "description": "Purchase",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/contexts": {
+            "post": {
+                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preserve a visitor's purchase choice across signup",
+                "parameters": [
+                    {
+                        "description": "Purchase choice",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/contexts/{handle}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. Invalid and expired contexts, and contexts naming a Character outside the authenticated Account, answer the same 404.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Restore a purchase choice after signup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque purchase handle",
+                        "name": "handle",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/portal": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The portal configuration enables payment method update and invoice history only; subscription changes stay in the website.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Open payment details and invoices",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The server verifies the configured Stripe Price and computes the charge. Anonymous selection uses the published price list. A purchase takes effect only after payment confirmation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preview a Character capacity purchase",
+                "parameters": [
+                    {
+                        "description": "Plan",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.billingPreviewRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.billingPreview"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/purchases/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. The opaque purchase id is resolved only within the caller's Account. Poll this resource while the purchase is pending.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Read a pending purchase",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Purchase id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/purchases/{id}/reconcile": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. A return from Checkout grants nothing. The server reads current Stripe state and applies only a confirmed payment; the pending purchase may also be reconciled without this request.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Reconcile a returned Checkout purchase",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Purchase id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/stripe-webhook": {
+            "post": {
+                "description": "Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Receive signed Stripe events",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/character-connections/{handle}": {
             "get": {
                 "security": [
@@ -1316,7 +1636,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state (unassigned, cooldown or no_capacity, with the earliest purchased slot deadline that blocks its switch when one runs) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state (unassigned, cooldown or no_capacity, with the earliest purchased slot deadline that blocks its switch when one runs) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The Character carries access_decision, billing_notice and allowance from the shared advice policy. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1391,7 +1711,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as unassigned when a slot it could take now is open, cooldown when every open slot is a purchased slot another Character held last whose Reassignment cooldown still runs, or no_capacity when no slot is open), the kind of slot it holds (null when inactive) and its reassignment deadline (when the held slot's cooldown ends while active, when the earliest blocking purchased slot's cooldown ends while inactive; null otherwise). Also the Account's assignable slots -- the free slot first, then purchased slots by creation, each with its holder, its last holder and its running cooldown's end; retired slots are left out until restored -- the slot capacity, how many slots are assigned, and how long a cooldown lasts once a switch starts it. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as unassigned when a slot it could take now is open, cooldown when every open slot is a purchased slot another Character held last whose Reassignment cooldown still runs, or no_capacity when no slot is open), the kind of slot it holds (null when inactive) and its reassignment deadline (when the held slot's cooldown ends while active, when the earliest blocking purchased slot's cooldown ends while inactive; null otherwise). Each Character also carries access_decision, billing_notice and allowance from the shared advice policy. Also the Account's assignable slots -- the free slot first, then purchased slots by creation, each with its holder, its last holder and its running cooldown's end; retired slots are left out until restored -- the slot capacity, how many slots are assigned, and how long a cooldown lasts once a switch starts it. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2029,7 +2349,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offers.",
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offers. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2185,7 +2505,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Character's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations.",
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Character's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2384,7 +2704,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Character's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Character's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty \u003e 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write, and its access decision in the same transaction. If the state changes before delivery, the response is 409 access_changed. A free_exhausted Character (ten or more uses in the current window) gets no plan: buy, qty, net_unit, e_profit, score, full_qty, rejected and insta_buy are null, capacity_reasons is [], remaining_buy_limit is 0 and no idea is recorded. For an item whose allocated buys still need action (see the Recommendation route), sell is the proposed sell price and sell_guidance carries that item's entry; any other item also gets null insta_sell and null sell_guidance. sell_guidance is null whenever buy advice is allowed. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2485,6 +2805,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.errorBody"
                         }
                     },
+                    "409": {
+                        "description": "the Character's access state changed while serving the Quote (access_changed); request fresh advice",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
@@ -2522,7 +2848,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for new or replayed advice; a linked inactive Character receives 403 character_inactive. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2596,7 +2922,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused); nothing is saved",
+                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3814,6 +4140,111 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "access.Allowance": {
+            "type": "object",
+            "required": [
+                "limit",
+                "uses",
+                "window_end_ms"
+            ],
+            "properties": {
+                "limit": {
+                    "type": "integer"
+                },
+                "uses": {
+                    "type": "integer"
+                },
+                "window_end_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                }
+            }
+        },
+        "access.BillingNotice": {
+            "type": "object",
+            "required": [
+                "deadline_ms",
+                "kind"
+            ],
+            "properties": {
+                "deadline_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "payment_pending",
+                        "payment_failed",
+                        "renewal_grace"
+                    ]
+                }
+            }
+        },
+        "access.Decision": {
+            "type": "object",
+            "required": [
+                "reason",
+                "reassignment_deadline_ms",
+                "state"
+            ],
+            "properties": {
+                "reason": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Reason"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "reassignment_deadline_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "state": {
+                    "$ref": "#/definitions/access.State"
+                }
+            }
+        },
+        "access.Reason": {
+            "type": "string",
+            "enum": [
+                "unassigned",
+                "no_capacity",
+                "cooldown"
+            ],
+            "x-enum-varnames": [
+                "ReasonUnassigned",
+                "ReasonNoCapacity",
+                "ReasonCooldown"
+            ]
+        },
+        "access.State": {
+            "type": "string",
+            "enum": [
+                "free",
+                "paid",
+                "inactive",
+                "free_exhausted"
+            ],
+            "x-enum-varnames": [
+                "StateFree",
+                "StatePaid",
+                "StateInactive",
+                "StateFreeExhausted"
+            ]
+        },
+        "billing.Interval": {
+            "type": "string",
+            "enum": [
+                "monthly",
+                "annual"
+            ],
+            "x-enum-varnames": [
+                "Monthly",
+                "Annual"
+            ]
+        },
         "web.AssignmentRequestDoc": {
             "type": "object",
             "required": [
@@ -5304,6 +5735,94 @@ const docTemplate = `{
                 }
             }
         },
+        "web.billingPreview": {
+            "type": "object",
+            "required": [
+                "amount_cents",
+                "characters",
+                "currency",
+                "effective",
+                "interval"
+            ],
+            "properties": {
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "characters": {
+                    "type": "integer"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "effective": {
+                    "type": "string"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                }
+            }
+        },
+        "web.billingPreviewRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.billingResponse": {
+            "type": "object",
+            "required": [
+                "allowance",
+                "billing_notice",
+                "plan"
+            ],
+            "properties": {
+                "allowance": {
+                    "description": "The Account's free-slot allowance, including when it holds paid capacity.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "capacity": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "pending_purchase_id": {
+                    "type": "string"
+                },
+                "period_end_ms": {
+                    "type": "integer"
+                },
+                "plan": {
+                    "description": "free while the Account holds no purchased Character slot.",
+                    "type": "string",
+                    "enum": [
+                        "free",
+                        "paid"
+                    ]
+                }
+            }
+        },
         "web.capacityReason": {
             "type": "string",
             "enum": [
@@ -5474,6 +5993,9 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "access",
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "character_id",
                 "display_label",
                 "is_primary",
@@ -5493,6 +6015,25 @@ const docTemplate = `{
                         "cooldown",
                         "no_capacity"
                     ]
+                },
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
                 },
                 "character_id": {
                     "type": "string"
@@ -5619,6 +6160,37 @@ const docTemplate = `{
                 "slots_assigned": {
                     "description": "How many of those slots hold a Character now.",
                     "type": "integer"
+                }
+            }
+        },
+        "web.checkoutRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "context": {
+                    "type": "string"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "mutation_key": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.checkoutResponse": {
+            "type": "object",
+            "properties": {
+                "purchase_id": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
                 }
             }
         },
@@ -5852,9 +6424,60 @@ const docTemplate = `{
                 }
             }
         },
+        "web.purchaseContextRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.purchaseContextResponse": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "context": {
+                    "type": "string"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.purchaseResponse": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "purchase_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "web.quoteResponse": {
             "type": "object",
             "required": [
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "buy",
                 "capacity_reasons",
                 "character_id",
@@ -5877,9 +6500,29 @@ const docTemplate = `{
                 "score",
                 "score_generated_at_ms",
                 "sell",
+                "sell_guidance",
                 "user_id"
             ],
             "properties": {
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "buy": {
                     "type": "integer",
                     "x-nullable": true
@@ -5961,6 +6604,14 @@ const docTemplate = `{
                     "type": "integer",
                     "x-nullable": true
                 },
+                "sell_guidance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.sellGuidance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "user_id": {
                     "type": "string"
                 }
@@ -6036,6 +6687,9 @@ const docTemplate = `{
         "web.recommendationResponse": {
             "type": "object",
             "required": [
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "character_id",
                 "horizon_minutes",
                 "items",
@@ -6046,9 +6700,29 @@ const docTemplate = `{
                 "remaining_slots",
                 "requested_at_ms",
                 "score_generated_at_ms",
+                "sell_guidance",
                 "user_id"
             ],
             "properties": {
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "character_id": {
                     "type": "string"
                 },
@@ -6081,6 +6755,12 @@ const docTemplate = `{
                 },
                 "score_generated_at_ms": {
                     "type": "integer"
+                },
+                "sell_guidance": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.sellGuidance"
+                    }
                 },
                 "user_id": {
                     "type": "string"
@@ -6148,6 +6828,34 @@ const docTemplate = `{
                 },
                 "token": {
                     "type": "string"
+                }
+            }
+        },
+        "web.sellGuidance": {
+            "type": "object",
+            "required": [
+                "active_buy_offers",
+                "item_id",
+                "name",
+                "sell",
+                "units"
+            ],
+            "properties": {
+                "active_buy_offers": {
+                    "type": "integer"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "sell": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "units": {
+                    "type": "integer"
                 }
             }
         },

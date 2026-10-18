@@ -17,6 +17,12 @@ import {
   historySchema,
   linkedDevicesSchema,
   charactersSchema,
+  billingSchema,
+  billingPreviewSchema,
+  billingContextSchema,
+  checkoutSchema,
+  purchaseSchema,
+  portalSchema,
   characterAssignmentSchema,
   characterConnectionSchema,
   primaryCharacterSchema,
@@ -41,6 +47,8 @@ export type SessionSnapshot = {
   user: User | null
 }
 export type Credentials = { email: string; password: string }
+export type Capacity = 1 | 3 | 5 | 7
+export type BillingInterval = 'monthly' | 'annual'
 export type HistorySnapshot = z.infer<typeof historySchema>
 // One date and item selection; custom dates are inclusive Account-local
 // YYYY-MM-DD values the server resolves in the Account's saved zone.
@@ -570,6 +578,155 @@ export class Session {
       retry: retryRead,
     })
   }
+  // Uses change as the Plugin's evidence arrives, so every read is fresh.
+  billingOptions() {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'billing'],
+      queryFn: ({ signal }) =>
+        this.read(
+          '/api/billing',
+          billingSchema,
+          this.captureGeneration(generation),
+          signal,
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  billingPreviewOptions(characters: Capacity, interval: BillingInterval) {
+    const generation = this.state.generation
+    return queryOptions({
+      enabled: this.state.status === 'verified',
+      queryKey: ['billing-preview', generation, characters, interval],
+      queryFn: ({ signal }) =>
+        this.http.request(
+          '/api/billing/preview',
+          billingPreviewSchema,
+          this.captureGeneration(generation),
+          {
+            method: 'POST',
+            personal: true,
+            body: { characters, interval },
+            signal,
+          },
+        ),
+      staleTime: 60_000,
+      retry: retryRead,
+    })
+  }
+  async createBillingContext(
+    characters: Capacity,
+    interval: BillingInterval,
+    targetCharacterId?: string,
+  ) {
+    const lease = this.capture()
+    return this.http.request(
+      '/api/billing/contexts',
+      billingContextSchema,
+      lease,
+      {
+        method: 'POST',
+        body: {
+          characters,
+          interval,
+          ...(targetCharacterId
+            ? { target_character_id: targetCharacterId }
+            : {}),
+        },
+      },
+    )
+  }
+  billingContextOptions(handle: string) {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'billing-context', handle],
+      queryFn: async ({ signal }) => {
+        try {
+          return await this.read(
+            '/api/billing/contexts/' + encodeURIComponent(handle),
+            billingContextSchema,
+            this.captureGeneration(generation),
+            signal,
+          )
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'context_unavailable')
+            forgetPluginContext(handle)
+          throw error
+        }
+      },
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  purchaseOptions(id: string) {
+    const generation = this.state.generation
+    return queryOptions({
+      queryKey: ['personal', generation, 'billing-purchase', id],
+      queryFn: ({ signal }) =>
+        this.http.request(
+          '/api/billing/purchases/' + encodeURIComponent(id) + '/reconcile',
+          purchaseSchema,
+          this.captureGeneration(generation),
+          { method: 'POST', personal: true, signal },
+        ),
+      staleTime: 0,
+      refetchInterval: (query) =>
+        query.state.data?.status === 'pending' ? 3000 : false,
+      retry: retryRead,
+    })
+  }
+  async startCheckout(input: {
+    characters?: Capacity
+    interval?: BillingInterval
+    context?: string
+    targetCharacterId?: string
+    mutationKey: string
+  }) {
+    const lease = this.capture()
+    let checkout
+    try {
+      checkout = await this.http.request(
+        '/api/billing/checkout',
+        checkoutSchema,
+        lease,
+        {
+          method: 'POST',
+          personal: true,
+          body: {
+            mutation_key: input.mutationKey,
+            ...(input.context
+              ? { context: input.context }
+              : {
+                  characters: input.characters,
+                  interval: input.interval,
+                  ...(input.targetCharacterId
+                    ? { target_character_id: input.targetCharacterId }
+                    : {}),
+                }),
+          },
+        },
+      )
+    } catch (error) {
+      if (
+        input.context &&
+        error instanceof ApiError &&
+        error.code === 'context_unavailable'
+      )
+        forgetPluginContext(input.context)
+      throw error
+    }
+    this.http.assertCurrent(lease)
+    if (input.context) forgetPluginContext(input.context)
+    return checkout
+  }
+  async billingPortal() {
+    const lease = this.capture()
+    return this.http.request('/api/billing/portal', portalSchema, lease, {
+      method: 'POST',
+      personal: true,
+    })
+  }
   // A connection that is confirmed, conflicting or unavailable has nothing
   // left to resume, so it stops outranking ordinary sign-in destinations.
   characterConnectionOptions(handle: string) {
@@ -882,6 +1039,13 @@ export type AccountSession = Pick<
   | 'sessionsOptions'
   | 'devicesOptions'
   | 'charactersOptions'
+  | 'billingOptions'
+  | 'billingPreviewOptions'
+  | 'createBillingContext'
+  | 'billingContextOptions'
+  | 'purchaseOptions'
+  | 'startCheckout'
+  | 'billingPortal'
   | 'characterConnectionOptions'
   | 'confirmCharacterConnection'
   | 'assignCharacter'

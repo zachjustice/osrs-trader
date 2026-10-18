@@ -378,17 +378,25 @@ type ServedRecommendation struct {
 // ServedRecommendationDraft is built only after an absent request key has
 // been confirmed under the journal's write lock. Build must not access the
 // journal: it may inspect a market snapshot and take an allowance token.
+//
+// Meter, when set, records the response's ideas for the Free tier in the
+// same transaction, so a replay never meters again; Render then receives the
+// Account's usage afterwards (nil when the Character is not on the free slot,
+// or when Meter is nil).
 type ServedRecommendationDraft struct {
 	Record      RecommendationRecord
 	Suggestions []Suggestion
-	Render      func(recommendationID int64) ([]byte, error)
+	Meter       *AdviceMeter
+	Render      func(recommendationID int64, usage *FreeUsage) ([]byte, error)
 }
 
 // ServeRecommendation serializes the key check, creation work and commit
 // across every process sharing this journal. Build is never called for a
-// committed key; if it fails, the transaction rolls back without a row.
-func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
-	build func() (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
+// committed key; if it fails, the transaction rolls back without a row. Build
+// receives the AdviceGate read in the same transaction at nowMs, so the
+// access it serves under is the access it commits under.
+func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
+	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	if requestKey == "" || requestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
@@ -406,7 +414,11 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 			served = *prior
 			return nil
 		}
-		draft, err := build()
+		gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
+		if err != nil {
+			return err
+		}
+		draft, err := build(gate)
 		if err != nil {
 			return err
 		}
@@ -426,7 +438,13 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 		if err := u.insertSuggestions(ctx, conn, recommendationID, draft.Suggestions); err != nil {
 			return err
 		}
-		response, err := draft.Render(recommendationID)
+		var usage *FreeUsage
+		if draft.Meter != nil {
+			if usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, *draft.Meter); err != nil {
+				return err
+			}
+		}
+		response, err := draft.Render(recommendationID, usage)
 		if err != nil {
 			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
 		}
@@ -489,8 +507,11 @@ func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec Recommen
 	if _, err := validRecommendationRecord(rec); err != nil {
 		return ServedRecommendation{}, err
 	}
-	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, func() (ServedRecommendationDraft, error) {
-		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: render}, nil
+	now := func() int64 { return rec.CreatedAtMs }
+	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, now, func(AdviceGate) (ServedRecommendationDraft, error) {
+		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: func(id int64, _ *FreeUsage) ([]byte, error) {
+			return render(id)
+		}}, nil
 	})
 }
 

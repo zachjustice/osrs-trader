@@ -71,7 +71,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/", "/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/assets/shell.js"} {
+	for _, path := range []string{"/", "/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/billing", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
@@ -378,6 +378,15 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/sessions":                                      PolicyBrowser,
 		"DELETE /api/sessions/{id}":                              PolicyBrowser,
 		"GET /api/characters":                                    PolicyVerifiedBrowser,
+		"GET /api/billing":                                       PolicyVerifiedBrowser,
+		"POST /api/billing/preview":                              PolicyVerifiedBrowser,
+		"POST /api/billing/contexts":                             PolicyPublic,
+		"GET /api/billing/contexts/{handle}":                     PolicyVerifiedBrowser,
+		"GET /api/billing/purchases/{id}":                        PolicyVerifiedBrowser,
+		"POST /api/billing/checkout":                             PolicyVerifiedBrowser,
+		"POST /api/billing/purchases/{id}/reconcile":             PolicyVerifiedBrowser,
+		"POST /api/billing/portal":                               PolicyVerifiedBrowser,
+		"POST /api/billing/stripe-webhook":                       PolicyStripeSignature,
 		"GET /api/character-connections/{handle}":                PolicyVerifiedBrowser,
 		"POST /api/character-connections/{handle}/confirm":       PolicyVerifiedBrowser,
 		"GET /characters/confirm":                                PolicyBrowserPage,
@@ -406,6 +415,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /account/email":                                     PolicyBrowserPage,
 		"GET /history":                                           PolicyBrowserPage,
 		"GET /settings":                                          PolicyBrowserPage,
+		"GET /billing":                                           PolicyPublic,
 		"GET /api/last-buy/{item_id}":                            PolicyPublic,
 		"GET /api/offers":                                        PolicyPublic,
 		"PUT /api/overrides/{uuid}":                              PolicyPublic,
@@ -744,7 +754,7 @@ func TestOrdinaryPageShellsKeepNoReferrer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/history", "/settings", "/account", "/account/sessions", "/account/devices",
+	for _, path := range []string{"/", "/history", "/settings", "/billing", "/account", "/account/sessions", "/account/devices",
 		"/account/profile", "/account/password", "/account/email", "/login", "/register", "/verify-email",
 		"/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate"} {
 		rr := httptest.NewRecorder()

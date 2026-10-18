@@ -15,6 +15,7 @@ import {
   prepareDocumentNavigation,
   rememberAuthorization,
   rememberConnection,
+  rememberPurchase,
   rememberReturn,
   returnSearch,
   safeReturnPath,
@@ -33,6 +34,7 @@ import {
 import { Authorize } from '../features/authorization/Authorize'
 import { ConfirmCharacter } from '../features/characters/ConfirmCharacter'
 import { Account } from '../features/account/Account'
+import { Billing } from '../features/billing/Billing'
 import { History } from '../features/history/History'
 import { Shell } from './Shell'
 import { Recovery } from './RecoveryBoundary'
@@ -233,6 +235,46 @@ export function createAppRouter(
     path: '/reactivate',
     component: Reactivate,
   })
+  const billing = createRoute({
+    getParentRoute: () => root,
+    path: '/billing',
+    validateSearch: (search: Record<string, unknown>) => ({
+      purchase_context:
+        authorizationHandle(search.purchase_context) ?? undefined,
+      purchase: authorizationHandle(search.purchase) ?? undefined,
+    }),
+    beforeLoad: ({ search }) => {
+      if (search.purchase_context) rememberPurchase(search.purchase_context)
+    },
+    component: function BillingRoute() {
+      const { purchase_context: context, purchase } = billing.useSearch()
+      const { session: current, loadDocument } = billing.useRouteContext()
+      const router = useRouter()
+      const identity = useIdentity()
+      return (
+        <Billing
+          session={current}
+          status={
+            identity.status === 'verified'
+              ? 'verified'
+              : identity.status === 'pending'
+                ? 'pending'
+                : 'anonymous'
+          }
+          context={context ?? null}
+          purchase={purchase ?? null}
+          onContext={(handle) => {
+            const destination =
+              '/billing?purchase_context=' + encodeURIComponent(handle)
+            router
+              .navigate({ to: '/register', search: { return_to: destination } })
+              .catch(() => {})
+          }}
+          onCheckout={loadDocument}
+        />
+      )
+    },
+  })
   const oldAccountPages = (
     [
       ['/account/identity', 'profile'],
@@ -260,6 +302,7 @@ export function createAppRouter(
       login,
       history,
       account,
+      billing,
       authorize,
       confirmCharacter,
       register,

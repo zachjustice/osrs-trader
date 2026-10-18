@@ -4,6 +4,17 @@
     "body": {
       "character": {
         "access": "active",
+        "access_decision": {
+          "reason": null,
+          "reassignment_deadline_ms": null,
+          "state": "free"
+        },
+        "allowance": {
+          "limit": 10,
+          "uses": 0,
+          "window_end_ms": null
+        },
+        "billing_notice": null,
         "character_id": "character-bravo",
         "display_label": "Unnamed character",
         "is_primary": false,
@@ -39,6 +50,13 @@
     "body": {
       "character": {
         "access": "no_capacity",
+        "access_decision": {
+          "reason": "no_capacity",
+          "reassignment_deadline_ms": null,
+          "state": "inactive"
+        },
+        "allowance": null,
+        "billing_notice": null,
         "character_id": "character-alt",
         "display_label": "Alt",
         "is_primary": false,
@@ -74,6 +92,13 @@
     "body": {
       "character": {
         "access": "active",
+        "access_decision": {
+          "reason": null,
+          "reassignment_deadline_ms": 1802592000000,
+          "state": "paid"
+        },
+        "allowance": null,
+        "billing_notice": null,
         "character_id": "character-charlie",
         "display_label": "Charlie",
         "is_primary": false,

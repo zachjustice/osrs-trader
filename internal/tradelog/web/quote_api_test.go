@@ -26,9 +26,9 @@ import (
 
 // quoteKeys is the exact member set of a 200 body.
 var quoteKeys = []string{
-	"character_id", "user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
+	"access_decision", "allowance", "billing_notice", "character_id", "user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",
-	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons",
+	"last_sell_price", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit", "capacity_reasons", "sell_guidance",
 }
 
 // quotePath is the Quote route of item under owner's Character.

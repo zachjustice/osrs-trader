@@ -19,8 +19,8 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
-      auth, accounts, preferences, mail, errorreport, taxes, config, ratelimit,
-      tradelog/flipcopilot
+      auth, accounts, access, preferences, mail, errorreport, taxes, config,
+      ratelimit, tradelog/flipcopilot
 ```
 
 - `snapshot` never imports `journal` or `preferences`, so a Market Snapshot
@@ -28,6 +28,9 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
 - `mail` never imports `tradelog/web`. A primitive below the HTTP layer
   duplicates small policies (canonical-origin validation) rather than import
   upward.
+- `access` decides one owned Character's advice from journal facts the caller
+  reads first. Every advice route, the Character DTO and detection share it,
+  and the HTTP API alone applies it: CLI research is unmetered.
 - Primitives hold no `*sql.DB`, so their rules are testable without a database;
   `journal` writes what they validate or hash.
 - `dbboundary` has no production caller on purpose: its reflection tests prove
@@ -62,9 +65,14 @@ so no caller can leave half an invariant behind.
   password is live and an old session still is. The registry in `revocation.go` includes
   approved-but-unredeemed PKCE codes: they hold no session yet, but can mint
   one, so leaving them out would undo the reset.
-- **Offer uploads** merge, pair duplicates and link accepted Decisions under one
+- **Offer uploads** merge, pair duplicates, link accepted Decisions and
+  allocate newly received counted buys to Free tier ideas under one
   `BEGIN IMMEDIATE`, so a concurrent upload from another device cannot
-  interleave.
+  interleave or count a buy twice.
+- **Free tier advice** reads the Account's use count, decides exhaustion, opens
+  the Usage window and records its ideas under one `BEGIN IMMEDIATE`; a trigger
+  refuses overlapping windows, so racing first requests share one window, and
+  no use can land between the access decision and the advice it shapes.
 - **The first Character link** creates the link, makes it the Primary character
   and assigns the free slot under one `BEGIN IMMEDIATE`, so two RuneLite windows
   detecting different Characters at once connect exactly one; the other needs

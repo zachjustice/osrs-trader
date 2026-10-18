@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { QueryObserver } from '@tanstack/react-query'
 import { createSession } from './session'
 import type { Session } from './session'
-import { pendingPluginContext, rememberAuthorization } from './navigation'
+import {
+  pendingPluginContext,
+  rememberAuthorization,
+  rememberPurchase,
+  signInDestination,
+} from './navigation'
 import {
   getFixture,
   response,
@@ -18,6 +24,247 @@ import { preferencesSchema, sessionsSchema } from './schemas'
 import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
+
+const billingID = '12345678-1234-4234-8234-123456789abc'
+const purchaseHandle = '22345678-1234-4234-8234-123456789abc'
+
+describe('billing transport and Account lifetime', () => {
+  it('sends the verified preview and Checkout through CSRF and validates their responses', async () => {
+    const fetcher = vi.fn<typeof fetch>((path) => {
+      if (path === '/api/me') return Promise.resolve(fixture('me'))
+      if (path === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (path === '/api/billing/preview')
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              characters: 3,
+              interval: 'annual',
+              amount_cents: 2000,
+              currency: 'usd',
+              effective: 'after payment confirmation',
+            }),
+          ),
+        )
+      if (path === '/api/billing/checkout')
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              purchase_id: billingID,
+              url: 'https://checkout.example/session',
+            }),
+          ),
+        )
+      throw new Error('Unexpected request')
+    })
+    const session = createSession({ fetcher })
+    await session.resolveIdentity()
+    expect(
+      (
+        await session.queryClient.fetchQuery(
+          session.billingPreviewOptions(3, 'annual'),
+        )
+      ).amount_cents,
+    ).toBe(2000)
+    window.localStorage.clear()
+    rememberPurchase(purchaseHandle)
+    await session.startCheckout({
+      context: purchaseHandle,
+      mutationKey: 'purchase-key',
+    })
+    expect(signInDestination('/account')).toBe('/account')
+    for (const path of ['/api/billing/preview', '/api/billing/checkout']) {
+      const request = fetcher.mock.calls.find(([input]) => input === path)?.[1]
+      expect(request).toMatchObject({
+        method: 'POST',
+        headers: { 'X-CSRF-Token': 'fixture-csrf-token' },
+      })
+    }
+    expect(
+      fetcher.mock.calls.find(([path]) => path === '/api/billing/preview')?.[1]
+        ?.body,
+    ).toBe('{"characters":3,"interval":"annual"}')
+  })
+
+  it('rejects malformed billing successes and errors, and forgets unavailable contexts', async () => {
+    let reply = new Response('{}')
+    const fetcher = vi.fn<typeof fetch>((path) => {
+      if (path === '/api/me') return Promise.resolve(fixture('me'))
+      if (path === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      return Promise.resolve(reply.clone())
+    })
+    const session = createSession({ fetcher })
+    await session.resolveIdentity()
+    reply = new Response(
+      '{"plan":"free","allowance":"bad","billing_notice":null}',
+    )
+    await expect(
+      session.queryClient.fetchQuery(session.billingOptions()),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response(
+      '{"characters":3,"interval":"annual","amount_cents":"bad","currency":"usd","effective":"after payment confirmation"}',
+    )
+    await expect(
+      session.queryClient.fetchQuery(
+        session.billingPreviewOptions(3, 'annual'),
+      ),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response('{"context":"bad","characters":3,"interval":"annual"}')
+    await expect(
+      session.createBillingContext(3, 'annual'),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response('{"context":"bad","characters":3,"interval":"annual"}')
+    await expect(
+      session.queryClient.fetchQuery(
+        session.billingContextOptions(purchaseHandle),
+      ),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response(
+      '{"purchase_id":"bad","url":"https://checkout.example"}',
+    )
+    await expect(
+      session.startCheckout({
+        characters: 3,
+        interval: 'annual',
+        mutationKey: 'purchase-key',
+      }),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response('{"detail":42}', { status: 409 })
+    await expect(
+      session.startCheckout({
+        characters: 3,
+        interval: 'annual',
+        mutationKey: 'purchase-key',
+      }),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response(
+      '{"purchase_id":"bad","status":"pending","characters":3,"interval":"annual"}',
+    )
+    await expect(
+      session.queryClient.fetchQuery(session.purchaseOptions(billingID)),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response('{"detail":42}', { status: 503 })
+    await expect(
+      session.queryClient.fetchQuery(session.purchaseOptions(billingID)),
+    ).rejects.toMatchObject({ kind: 'malformed' })
+    reply = new Response('{"url":17}')
+    await expect(session.billingPortal()).rejects.toMatchObject({
+      kind: 'malformed',
+    })
+    window.localStorage.clear()
+    rememberPurchase(purchaseHandle)
+    reply = new Response(
+      '{"code":"context_unavailable","detail":"Purchase context is unavailable."}',
+      { status: 404 },
+    )
+    await expect(
+      session.queryClient.fetchQuery(
+        session.billingContextOptions(purchaseHandle),
+      ),
+    ).rejects.toMatchObject({ code: 'context_unavailable' })
+    expect(signInDestination('/account')).toBe('/account')
+    rememberPurchase(purchaseHandle)
+    await expect(
+      session.startCheckout({
+        context: purchaseHandle,
+        mutationKey: 'purchase-key',
+      }),
+    ).rejects.toMatchObject({ code: 'context_unavailable' })
+    expect(signInDestination('/account')).toBe('/account')
+  })
+
+  it('rejects Checkout and reconciliation results after Account retirement', async () => {
+    for (const operation of ['checkout', 'reconcile'] as const) {
+      let release: (value: Response) => void = () => {
+        throw new Error('request not started')
+      }
+      const fetcher = vi.fn<typeof fetch>((path) => {
+        if (path === '/api/me') return Promise.resolve(fixture('me'))
+        if (path === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+        return new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      })
+      const session = createSession({ fetcher })
+      await session.resolveIdentity()
+      const pending =
+        operation === 'checkout'
+          ? session.startCheckout({
+              characters: 1,
+              interval: 'monthly',
+              mutationKey: 'purchase-key',
+            })
+          : session.queryClient.fetchQuery(session.purchaseOptions(billingID))
+      const path =
+        operation === 'checkout'
+          ? '/api/billing/checkout'
+          : '/api/billing/purchases/' + billingID + '/reconcile'
+      await vi.waitFor(() =>
+        expect(fetcher.mock.calls.some(([input]) => input === path)).toBe(true),
+      )
+      const rejected =
+        operation === 'checkout'
+          ? expect(pending).rejects.toMatchObject({ kind: 'cancelled' })
+          : expect(pending).rejects.toMatchObject({ message: 'CancelledError' })
+      session.retire('anonymous')
+      release(
+        new Response(
+          JSON.stringify(
+            operation === 'checkout'
+              ? {
+                  purchase_id: billingID,
+                  url: 'https://checkout.example/session',
+                }
+              : {
+                  purchase_id: billingID,
+                  status: 'completed',
+                  characters: 1,
+                  interval: 'monthly',
+                },
+          ),
+        ),
+      )
+      await rejected
+      expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+    }
+  })
+
+  it('polls only while a purchase remains pending', async () => {
+    let status = 'pending'
+    const fetcher = vi.fn<typeof fetch>((path) => {
+      if (path === '/api/me') return Promise.resolve(fixture('me'))
+      if (path === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (path === '/api/billing/purchases/' + billingID + '/reconcile')
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              purchase_id: billingID,
+              status,
+              characters: 1,
+              interval: 'monthly',
+            }),
+          ),
+        )
+      throw new Error('Unexpected request')
+    })
+    const session = createSession({ fetcher })
+    await session.resolveIdentity()
+    const options = session.purchaseOptions(billingID)
+    await session.queryClient.fetchQuery(options)
+    const query = new QueryObserver(
+      session.queryClient,
+      options,
+    ).getCurrentQuery()
+    if (typeof options.refetchInterval !== 'function')
+      throw new Error('Missing purchase polling policy')
+    expect(options.refetchInterval(query)).toBe(3000)
+    status = 'completed'
+    await session.queryClient.invalidateQueries({ queryKey: options.queryKey })
+    await session.queryClient.fetchQuery(options)
+    expect(options.refetchInterval(query)).toBe(false)
+    session.retire('anonymous')
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+  })
+})
 
 it('reads History through the selected Character and keys the snapshot beneath it', async () => {
   const fetcher = vi.fn<typeof fetch>((input) => {

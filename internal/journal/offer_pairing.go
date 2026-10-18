@@ -163,7 +163,7 @@ func (s *Offers) batchEstablishingEvidence(ctx context.Context, conn *sql.Conn, 
 // storedEvidence applies the batch without pairing and reads back each
 // fresh Offer's establishingEvidence; its caller discards the writes.
 func (s *Offers) storedEvidence(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, fresh []string, nowMs int64) (map[string]establishingEvidence, error) {
-	if _, err := s.applyBatch(context.WithValue(ctx, dryRunKey{}, true), conn, writer, parents, observations, nil, nowMs); err != nil {
+	if _, _, err := s.applyBatch(context.WithValue(ctx, dryRunKey{}, true), conn, writer, parents, observations, nil, nowMs); err != nil {
 		return nil, err
 	}
 	out := make(map[string]establishingEvidence, len(fresh))

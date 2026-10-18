@@ -49,7 +49,17 @@ public class PluginDtoContractTest
 	public void recommendationSetDeclaresExactlyTheServedResponse() throws Exception
 	{
 		JsonObject body = fixtureObject("recommendation-response.json");
-		assertDeclares(RecommendationSet.class, List.of(body));
+		JsonObject exhausted = fixtureObject("recommendation-response-exhausted.json");
+		assertDeclares(RecommendationSet.class, List.of(body, exhausted));
+		assertDeclares(AccessDecision.class, List.of(body.getAsJsonObject("access_decision"),
+			exhausted.getAsJsonObject("access_decision")));
+		List<JsonObject> guidance = new ArrayList<>();
+		exhausted.getAsJsonArray("sell_guidance").forEach(entry -> guidance.add(entry.getAsJsonObject()));
+		guidance.add(fixtureObject("quote-response-exhausted.json").getAsJsonObject("sell_guidance"));
+		assertTrue("the fixtures must show a nullable sell price", guidance.size() >= 2);
+		assertDeclares(SellGuidance.class, guidance);
+		assertDeclares(AccessDecision.Allowance.class, List.of(body.getAsJsonObject("allowance"),
+			fixtureObject("character-detection-response.json").getAsJsonObject("character").getAsJsonObject("allowance")));
 
 		JsonArray items = body.getAsJsonArray("items");
 		List<JsonObject> rows = new ArrayList<>();
@@ -61,8 +71,13 @@ public class PluginDtoContractTest
 	@Test
 	public void personalQuoteDeclaresExactlyTheServedResponseInBothVariants() throws Exception
 	{
-		assertDeclares(PersonalQuote.class,
-			List.of(fixtureObject("quote-response.json"), fixtureObject("quote-response-no-plan.json")));
+		assertDeclares(PersonalQuote.class, List.of(fixtureObject("quote-response.json"),
+			fixtureObject("quote-response-no-plan.json"), fixtureObject("quote-response-exhausted.json")));
+		assertDeclares(AccessDecision.class,
+			List.of(fixtureObject("quote-response.json").getAsJsonObject("access_decision"),
+				fixtureObject("quote-response-no-plan.json").getAsJsonObject("access_decision")));
+		assertDeclares(AccessDecision.Allowance.class,
+			List.of(fixtureObject("quote-response.json").getAsJsonObject("allowance")));
 	}
 
 	@Test
@@ -90,6 +105,9 @@ public class PluginDtoContractTest
 		}
 		assertTrue("the fixtures must show an assigned, an inactive and a cooling-down Character", characters.size() == 3);
 		assertDeclares(CharacterDetection.Character.class, characters);
+		List<JsonObject> decisions = new ArrayList<>();
+		characters.forEach(character -> decisions.add(character.getAsJsonObject("access_decision")));
+		assertDeclares(AccessDecision.class, decisions);
 	}
 
 	@Test
@@ -158,7 +176,8 @@ public class PluginDtoContractTest
 			assertTrue(where + " is a JSON array", value.isJsonArray());
 			return;
 		}
-		if (type.getEnclosingClass() == field.getDeclaringClass())
+		if (type == AccessDecision.class || type == AccessDecision.Allowance.class || type == SellGuidance.class
+			|| type == AccessDecision.BillingNotice.class || type.getEnclosingClass() == field.getDeclaringClass())
 		{
 			assertTrue(where + " is a JSON object", value.isJsonObject());
 			return;

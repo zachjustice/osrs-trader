@@ -146,19 +146,19 @@ it('shows signed-in Account holders Home with History and Account, never the ret
     expect(screen.queryByRole('link', { name: retired })).toBeNull()
 })
 
-it('presents membership as unavailable without a price or a working purchase control', async () => {
+it('offers a purchase path with the published starting price', async () => {
   await renderHome('me_anonymous')
   const pricing = document.getElementById('pricing')
   if (!pricing) throw new Error('missing membership section')
   const section = within(pricing)
   expect(
-    section.getByText("Paid memberships aren't available yet."),
+    section.getByText('One Character starts at $1 a month or $10 a year.'),
   ).toBeTruthy()
-  const purchase = section.getByRole('button', { name: 'Get membership' })
-  expect(purchase.hasAttribute('disabled')).toBe(true)
-  expect(purchase.closest('form')).toBeNull()
-  expect(section.getByText('Coming later')).toBeTruthy()
-  expect(pricing.textContent).not.toMatch(/\d\s*(gp|USD|\$|£|€)|\$\d|£\d|€\d/i)
+  expect(
+    section
+      .getByRole('link', { name: 'Choose membership' })
+      .getAttribute('href'),
+  ).toBe('/billing')
 })
 
 it('does not offer an install link without a confirmed distribution', async () => {

@@ -143,11 +143,15 @@ func (s *Offers) mergeParents(ctx context.Context, writer *ParentWriter, parents
 		if err != nil {
 			return err
 		}
+		var established []string
 		for idx, in := range parents {
 			e := evidence[in.UUID]
-			reason, err := s.mergeParentConn(ctx, conn, w, in, &e, nowMs)
+			reason, isNew, err := s.mergeParentConn(ctx, conn, w, in, &e, nowMs)
 			if err != nil {
 				return err
+			}
+			if isNew {
+				established = append(established, in.UUID)
 			}
 			if reason != "" {
 				result.Unresolved++
@@ -157,9 +161,12 @@ func (s *Offers) mergeParents(ctx context.Context, writer *ParentWriter, parents
 			result.Accepted++
 		}
 		if writer == nil {
-			return nil // an import is history, not a Decision's Offer.
+			return nil // an import is history, neither a Decision's Offer nor a use.
 		}
-		return s.linkAcceptedDecisions(ctx, conn, parents, result.Reasons)
+		if err := s.linkAcceptedDecisions(ctx, conn, parents, result.Reasons); err != nil {
+			return err
+		}
+		return s.allocateEstablishedBuys(ctx, conn, established, nowMs)
 	})
 	if err != nil {
 		return ParentMergeResult{}, err
@@ -195,27 +202,28 @@ func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer Paren
 // paired duplicate, its counted Offer), or (returning a non-empty reason)
 // leaves it untouched because the Parent contradicts it. batch is what the
 // request carrying in leaves of in's Offer once stored (see pairEstablished);
-// nil establishes it without pairing.
-func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, batch *establishingEvidence, nowMs int64) (string, error) {
+// nil establishes it without pairing. established reports that this call
+// first stored the Offer.
+func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, batch *establishingEvidence, nowMs int64) (reason string, established bool, err error) {
 	existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !found {
 		if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if batch == nil {
-			return "", nil
+			return "", true, nil
 		}
-		return "", s.pairEstablished(ctx, conn, writer.DeviceID, in, *batch)
+		return "", true, s.pairEstablished(ctx, conn, writer.DeviceID, in, *batch)
 	}
 	plan, reason, err := s.planEvidence(ctx, conn, existing, in)
 	if err != nil || reason != "" {
-		return reason, err
+		return reason, false, err
 	}
 	_, err = s.writeEvidence(ctx, conn, writer.DeviceID, plan)
-	return "", err
+	return "", false, err
 }
 
 // writeMerged stores an Offer's advanced facts and makes deviceID its latest

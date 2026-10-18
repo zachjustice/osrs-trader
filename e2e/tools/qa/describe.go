@@ -27,13 +27,14 @@ import (
 // because they are this launcher's own client-side values and a caller needs
 // them to finish the token exchange.
 type environment struct {
-	BaseURL     string `json:"base_url"`
-	CertFile    string `json:"cert_file"`
-	Dir         string `json:"dir"`
-	JournalPath string `json:"journal_path"`
-	FlipBin     string `json:"flip_bin"`
-	WebDist     string `json:"web_dist"`
-	MailAddr    string `json:"mail_addr"`
+	BaseURL       string `json:"base_url"`
+	FakeStripeURL string `json:"fake_stripe_url,omitempty"`
+	CertFile      string `json:"cert_file"`
+	Dir           string `json:"dir"`
+	JournalPath   string `json:"journal_path"`
+	FlipBin       string `json:"flip_bin"`
+	WebDist       string `json:"web_dist"`
+	MailAddr      string `json:"mail_addr"`
 	// DirRemovedOnExit is false under -keep and for a caller-named -dir.
 	DirRemovedOnExit bool              `json:"dir_removed_on_exit"`
 	Plugin           pluginEnvironment `json:"plugin"`
@@ -54,6 +55,7 @@ type pluginEnvironment struct {
 func (s *session) environment() environment {
 	return environment{
 		BaseURL:          s.BaseURL,
+		FakeStripeURL:    s.FakeStripeURL,
 		CertFile:         s.CertFile,
 		Dir:              s.Dir,
 		JournalPath:      s.JournalPath,
@@ -82,6 +84,7 @@ func (e environment) describe(w io.Writer) {
 	fmt.Fprintf(w, "\nflip QA environment\n\n")
 	writeAligned(w, "  ", [][2]string{
 		{"server", e.BaseURL},
+		{"fake Stripe", e.FakeStripeURL},
 		{"certificate", e.CertFile},
 		{"workdir", e.Dir},
 		{"journal", e.JournalPath},
