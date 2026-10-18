@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
-import { safeMessage } from '../../infrastructure/api'
+import { ApiError, safeMessage } from '../../infrastructure/api'
 import { forgetPluginContext } from '../../infrastructure/navigation'
 import type { AccountSession } from '../../infrastructure/session'
 
@@ -537,6 +537,15 @@ function IncreasePacks({
           submitting.current = false
           setPending(false)
           setFailure(safeMessage(error))
+          if (
+            error instanceof ApiError &&
+            error.status === 422 &&
+            error.code === 'invalid_increase'
+          ) {
+            key.current = crypto.randomUUID()
+            submittedDate.current = null
+            quote.refetch().catch(() => {})
+          }
         },
       )
   }

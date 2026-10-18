@@ -197,6 +197,31 @@ func TestPaidAccountPreviewsAndConfirmsPackIncrease(t *testing.T) {
 			if got := billingOf(t, client); got.Capacity != 5 {
 				t.Fatalf("duplicate reconcile: %+v", got)
 			}
+			previousInvoices := make(map[string]bool, len(state.Invoices))
+			for _, invoice := range state.Invoices {
+				previousInvoices[invoice.ID] = true
+			}
+			later := post("/api/billing/increases/preview", `{"characters":7}`)
+			var laterQuote struct {
+				AmountCents int64 `json:"amount_cents"`
+			}
+			if later.Code != http.StatusOK || json.Unmarshal(later.Body.Bytes(), &laterQuote) != nil {
+				t.Fatalf("later quote: %d %s", later.Code, later.Body.String())
+			}
+			laterIncrease := increasePost(7, "after-balance-settlement")
+			if laterIncrease.Code != http.StatusOK {
+				t.Fatalf("later increase: %d %s", laterIncrease.Code, laterIncrease.Body.String())
+			}
+			state = fake.Snapshot()
+			var latestAmount int64
+			for _, invoice := range state.Invoices {
+				if !previousInvoices[invoice.ID] {
+					latestAmount = invoice.Amount
+				}
+			}
+			if laterQuote.AmountCents != latestAmount+nearQuote.AmountCents {
+				t.Fatalf("later quote %d excludes balance %d from proration %d", laterQuote.AmountCents, nearQuote.AmountCents, latestAmount)
+			}
 		})
 	}
 }

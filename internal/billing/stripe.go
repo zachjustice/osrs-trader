@@ -330,9 +330,7 @@ func (c *Client) PreviewIncrease(ctx context.Context, subscriptionID string, qua
 	if !found {
 		return IncreaseQuote{}, errors.New("billing: preview has no increase proration")
 	}
-	if invoice.StartingBalance < 0 {
-		amount += invoice.StartingBalance
-	}
+	amount += invoice.StartingBalance
 	if amount < 0 {
 		amount = 0
 	}
