@@ -378,10 +378,16 @@ type ServedRecommendation struct {
 // ServedRecommendationDraft is built only after an absent request key has
 // been confirmed under the journal's write lock. Build must not access the
 // journal: it may inspect a market snapshot and take an allowance token.
+//
+// Meter, when set, records the response's ideas for the Free tier in the
+// same transaction, so a replay never meters again; Render then receives the
+// Account's usage afterwards (nil when the Character is not on the free slot,
+// or when Meter is nil).
 type ServedRecommendationDraft struct {
 	Record      RecommendationRecord
 	Suggestions []Suggestion
-	Render      func(recommendationID int64) ([]byte, error)
+	Meter       *AdviceMeter
+	Render      func(recommendationID int64, usage *FreeUsage) ([]byte, error)
 }
 
 // ServeRecommendation serializes the key check, creation work and commit
@@ -426,7 +432,13 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 		if err := u.insertSuggestions(ctx, conn, recommendationID, draft.Suggestions); err != nil {
 			return err
 		}
-		response, err := draft.Render(recommendationID)
+		var usage *FreeUsage
+		if draft.Meter != nil {
+			if usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, *draft.Meter); err != nil {
+				return err
+			}
+		}
+		response, err := draft.Render(recommendationID, usage)
 		if err != nil {
 			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
 		}
@@ -490,7 +502,9 @@ func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec Recommen
 		return ServedRecommendation{}, err
 	}
 	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, func() (ServedRecommendationDraft, error) {
-		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: render}, nil
+		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: func(id int64, _ *FreeUsage) ([]byte, error) {
+			return render(id)
+		}}, nil
 	})
 }
 

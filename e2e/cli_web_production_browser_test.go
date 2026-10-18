@@ -58,11 +58,14 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build e2e/tools/qa: %v\n%s", err, output)
 	}
-	seedBin := filepath.Join(t.TempDir(), "seed-character-slot")
-	seedBuild := exec.Command("go", "build", "-o", seedBin, "./tools/seed-character-slot")
-	seedBuild.Dir = filepath.Join(root, "e2e")
-	if output, err := seedBuild.CombinedOutput(); err != nil {
-		t.Fatalf("build slot seed helper: %v\n%s", err, output)
+	seeds := map[string]string{}
+	for _, tool := range []string{"seed-character-slot", "seed-usage-idea"} {
+		seeds[tool] = filepath.Join(t.TempDir(), tool)
+		seedBuild := exec.Command("go", "build", "-o", seeds[tool], "./tools/"+tool)
+		seedBuild.Dir = filepath.Join(root, "e2e")
+		if output, err := seedBuild.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", tool, err, output)
+		}
 	}
 
 	for _, spec := range specs {
@@ -74,7 +77,13 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 				artifacts := filepath.Join(root, "web", "test-results", "production", name, project)
 				browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--project", project, "--output", artifacts, filepath.Base(spec))
 				browser.Dir = filepath.Join(root, "web")
-				browser.Env = withEnv(withEnv(withEnv(withEnv(os.Environ(), "FLIP_QA_BASE_URL", baseURL), "FLIP_QA_EVENTS", events), "FLIP_QA_JOURNAL", journalPath), "FLIP_QA_SEED_SLOT", seedBin)
+				browser.Env = os.Environ()
+				for name, value := range map[string]string{
+					"FLIP_QA_BASE_URL": baseURL, "FLIP_QA_EVENTS": events, "FLIP_QA_JOURNAL": journalPath,
+					"FLIP_QA_SEED_SLOT": seeds["seed-character-slot"], "FLIP_QA_SEED_IDEA": seeds["seed-usage-idea"],
+				} {
+					browser.Env = withEnv(browser.Env, name, value)
+				}
 				if output, err := browser.CombinedOutput(); err != nil {
 					t.Fatalf("production %s/%s browser journey: %v\n%s\nQA diagnostics:\n%s", name, project, err, output, diagnostics.String())
 				}

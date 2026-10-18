@@ -93,7 +93,7 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty > 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -235,6 +235,17 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		OpenOffers: portfolio.openOffers, RemainingBuyLimit: capacity.buyLimit,
 	}
 	response.applyPlan(personal, profile, capacity)
+	var ideas []int64
+	if response.offersNewBuy() {
+		ideas = []int64{ev.Item.ID}
+	}
+	if decision.AccessDecision.State == access.StateFree {
+		if _, err := pf.MeterAdvice(r.Context(), journal.AdviceMeter{ServedAtMs: nowMS(), Ideas: ideas}); err != nil {
+			s.logger.Printf("flip web: meter quote: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not quote the item")
+			return
+		}
+	}
 	current, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
@@ -313,6 +324,13 @@ func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profi
 	}
 	q.Qty, q.EProfit, q.Score = &qty, &eProfit, &score
 	q.LiveCapped = qty != fullQty
+}
+
+// offersNewBuy reports whether the Quote is a buy plan: an unrejected proposal
+// with quantity this Character can buy now. A held item or one in an active
+// Offer of the game read is sized to zero, so it is never one.
+func (q *quoteResponse) offersNewBuy() bool {
+	return q.Rejected == nil && q.Qty != nil && *q.Qty > 0
 }
 
 // decodeQuoteRequest validates the whole request before anything personal is

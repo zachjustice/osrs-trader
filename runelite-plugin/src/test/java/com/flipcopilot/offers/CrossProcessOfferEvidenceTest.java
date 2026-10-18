@@ -76,10 +76,15 @@ public class CrossProcessOfferEvidenceTest
 	public void twoRecordersAndADelivererOnOnePartitionLoseAndRepeatNothing() throws Exception
 	{
 		Path removedLog = temp.getRoot().toPath().resolve("removed.txt");
-		Peer first = peer("record", "1000", "60");
-		Peer second = peer("record", "2000", "60");
+		Path startRecording = temp.getRoot().toPath().resolve("record");
+		Peer first = peer("record", "1000", "60", startRecording.toString());
+		Peer second = peer("record", "2000", "60", startRecording.toString());
 		Peer deliverer = peer("acknowledge", "100", removedLog.toString());
 		Files.createFile(barrier);
+		// A Character cannot have two game sessions; finish both synthetic logins before concurrent recording.
+		first.awaitLine("READY"::equals);
+		second.awaitLine("READY"::equals);
+		Files.createFile(startRecording);
 		first.exits(0);
 		second.exits(0);
 		deliverer.exits(0);

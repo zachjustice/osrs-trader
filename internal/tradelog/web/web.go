@@ -535,6 +535,10 @@ func (s *Server) routes() {
 	// shell admits a pending Account, which the client shows verification
 	// guidance; GET and PUT /api/preferences stay verified-only.
 	s.registerPage("/settings", PolicyBrowserPage)
+	// The billing destination the Plugin opens for the Free allowance. Its
+	// shell admits a pending Account like /settings; GET /api/billing stays
+	// verified-only.
+	s.registerPage("/billing", PolicyBrowserPage)
 
 	// Issue #139: the read side of Personal preferences; issue #140's PUT
 	// replaces the record behind the verified-Browser policy plus CSRF, with
@@ -615,6 +619,10 @@ func (s *Server) routes() {
 	// The Account's linked Characters (characters_api.go): a verified Browser
 	// reads only the Characters of its own Account, so a read needs no CSRF.
 	s.register("GET /api/characters", PolicyVerifiedBrowser, s.handleListCharacters)
+
+	// The billing summary (billing_api.go) is the Account's own, read by its
+	// verified Browser alone; a read needs no CSRF.
+	s.register("GET /api/billing", PolicyVerifiedBrowser, s.handleBilling)
 
 	// A pending connection (character_connections_api.go) is read and
 	// confirmed only by the verified Browser of the Account whose Plugin

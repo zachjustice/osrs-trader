@@ -1145,6 +1145,61 @@
                 }
             }
         },
+        "/api/billing": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. allowance is the Account-wide Free allowance consumed by advice for the Character on the free slot, on either plan: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. Advice for Characters on purchased slots is unmetered. billing_notice is null until billing exists. The Account comes only from the Principal. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Read the Account's billing summary",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.billingResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/character-connections/{handle}": {
             "get": {
                 "security": [
@@ -2022,7 +2077,7 @@
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offers.",
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate (an event of an Offer that several adopted or posted Offers could duplicate) -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offers. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2178,7 +2233,7 @@
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations.",
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2377,7 +2432,7 @@
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty \u003e 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2515,7 +2570,7 @@
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5386,6 +5441,41 @@
                 },
                 "request_id": {
                     "type": "string"
+                }
+            }
+        },
+        "web.billingResponse": {
+            "type": "object",
+            "required": [
+                "allowance",
+                "billing_notice",
+                "plan"
+            ],
+            "properties": {
+                "allowance": {
+                    "description": "The Account's free-slot allowance, including when it holds paid capacity.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "plan": {
+                    "description": "free while the Account holds no purchased Character slot.",
+                    "type": "string",
+                    "enum": [
+                        "free",
+                        "paid"
+                    ]
                 }
             }
         },

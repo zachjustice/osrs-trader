@@ -126,7 +126,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [],
@@ -168,7 +172,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
@@ -205,7 +213,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "buy": null,
       "capacity_reasons": [],
@@ -247,7 +259,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
@@ -294,7 +310,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "buy": 2,
       "capacity_reasons": [],
@@ -336,7 +356,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
@@ -424,7 +448,11 @@
         "reassignment_deadline_ms": null,
         "state": "free"
       },
-      "allowance": null,
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": 1787359402000
+      },
       "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,

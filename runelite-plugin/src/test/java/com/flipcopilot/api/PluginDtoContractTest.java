@@ -51,6 +51,8 @@ public class PluginDtoContractTest
 		JsonObject body = fixtureObject("recommendation-response.json");
 		assertDeclares(RecommendationSet.class, List.of(body));
 		assertDeclares(AccessDecision.class, List.of(body.getAsJsonObject("access_decision")));
+		assertDeclares(AccessDecision.Allowance.class, List.of(body.getAsJsonObject("allowance"),
+			fixtureObject("character-detection-response.json").getAsJsonObject("character").getAsJsonObject("allowance")));
 
 		JsonArray items = body.getAsJsonArray("items");
 		List<JsonObject> rows = new ArrayList<>();
@@ -67,6 +69,8 @@ public class PluginDtoContractTest
 		assertDeclares(AccessDecision.class,
 			List.of(fixtureObject("quote-response.json").getAsJsonObject("access_decision"),
 				fixtureObject("quote-response-no-plan.json").getAsJsonObject("access_decision")));
+		assertDeclares(AccessDecision.Allowance.class,
+			List.of(fixtureObject("quote-response.json").getAsJsonObject("allowance")));
 	}
 
 	@Test

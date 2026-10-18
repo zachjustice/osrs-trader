@@ -23,6 +23,12 @@ type LinkedDevice = Awaited<
   >
 >['devices'][number]
 
+type Billing = Awaited<
+  ReturnType<
+    NonNullable<ReturnType<AccountSession['billingOptions']>['queryFn']>
+  >
+>
+
 type AccountCharacter = Awaited<
   ReturnType<
     NonNullable<ReturnType<AccountSession['charactersOptions']>['queryFn']>
@@ -712,6 +718,73 @@ function characterFailure(error: unknown) {
   return safeMessage(error)
 }
 
+function allowanceText(billing: Billing) {
+  const allowance = billing.allowance
+  if (!allowance)
+    return { summary: 'Free-slot allowance is unavailable.', resetsAt: null }
+  const label = billing.plan === 'paid' ? 'Paid plan. Free slot' : 'Free tier'
+  if (allowance.window_end_ms === null)
+    return {
+      summary: `${label}: ${allowance.limit} acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.`,
+      resetsAt: null,
+    }
+  return {
+    summary: `${label}: ${allowance.uses} of ${allowance.limit} acted-on ideas used.`,
+    resetsAt: allowance.window_end_ms,
+  }
+}
+
+// The Account's one allowance, shared by its Characters. Characters and the
+// billing destination both show it from the same read.
+function FreeAllowance({
+  session,
+  timezone,
+}: {
+  session: AccountSession
+  timezone: string | undefined
+}) {
+  const billing = useQuery(session.billingOptions())
+  function retry() {
+    billing.refetch().catch(() => {})
+  }
+  if (billing.isPending)
+    return (
+      <p className="field-help" role="status">
+        Loading your allowance…
+      </p>
+    )
+  if (!billing.data)
+    return (
+      <ReadFailure label="Your allowance" error={billing.error} retry={retry} />
+    )
+  const text = allowanceText(billing.data)
+  return (
+    <>
+      {billing.isError && (
+        <ReadFailure
+          label="Your allowance"
+          error={billing.error}
+          receivedAt={billing.dataUpdatedAt}
+          retry={retry}
+        />
+      )}
+      <p className="field-help">
+        {text.summary}
+        {text.resetsAt !== null && (
+          <>
+            {' '}
+            Resets{' '}
+            <time dateTime={new Date(text.resetsAt).toISOString()}>
+              {timestamp(text.resetsAt, timezone)}
+            </time>
+            .
+          </>
+        )}
+      </p>
+    </>
+  )
+}
+
 function Characters({
   session,
   timezone,
@@ -810,7 +883,11 @@ function Characters({
     characters.refetch().catch(() => {})
   }
   return (
-    <section id="characters" className="account-section">
+    <section
+      id="characters"
+      className="account-section"
+      aria-labelledby="characters-title"
+    >
       <h2 id="characters-title">Characters</h2>
       {!verified ? (
         <p className="field-help">
@@ -824,6 +901,7 @@ function Characters({
         </p>
       ) : characters.data ? (
         <>
+          <FreeAllowance session={session} timezone={timezone} />
           {characters.isError && (
             <ReadFailure
               label="Characters"
@@ -1349,11 +1427,23 @@ export function Account({
           timezone={preferences.data?.display.timezone}
           pendingAccount={identity.status === 'pending'}
         />
-        <section id="membership" className="account-section">
-          <h2 id="membership-title">Membership</h2>
-          <p className="field-help">
-            Membership controls are not available yet.
-          </p>
+        <section
+          id="billing"
+          className="account-section"
+          aria-labelledby="billing-title"
+        >
+          <h2 id="billing-title">Plan and billing</h2>
+          {identity.status === 'verified' ? (
+            <FreeAllowance
+              session={session}
+              timezone={preferences.data?.display.timezone}
+            />
+          ) : (
+            <p className="field-help">
+              Verify your email to see your plan and allowance.
+            </p>
+          )}
+          <p className="field-help">Purchases are not available yet.</p>
           <div className="page-actions">
             <Button disabled>Manage billing</Button>
             <Button disabled variant="secondary">

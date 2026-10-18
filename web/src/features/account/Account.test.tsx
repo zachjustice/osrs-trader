@@ -9,6 +9,7 @@ import { createSession } from '../../infrastructure/session'
 import {
   accountFixtures,
   accountSessionsFixtures,
+  billingFixtures,
   characterAssignmentFixtures,
   charactersFixtures,
   getFixture,
@@ -589,6 +590,8 @@ it('recovers from timezone read failures and saves the refreshed preferences', a
     }
     if (path === '/api/characters')
       return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing')
+      return Promise.resolve(response(getFixture(billingFixtures, 'unopened')))
     throw new Error('Unexpected request')
   })
   const session = createSession({ fetcher })
@@ -773,6 +776,8 @@ it('clears submitted passwords and superseded success notices without discarding
 function renderCharacters(
   characters: () => Response,
   me: 'me' | 'me_pending' = 'me',
+  billing:
+    'one_use' | 'paid_two_uses' | 'paid_unopened' | 'unopened' = 'one_use',
 ) {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
@@ -782,6 +787,8 @@ function renderCharacters(
         response(getFixture(preferencesFixtures, 'preferences')),
       )
     if (path === '/api/characters') return Promise.resolve(characters())
+    if (path === '/api/billing')
+      return Promise.resolve(response(getFixture(billingFixtures, billing)))
     throw new Error('Unexpected request')
   })
   const session = createSession({ fetcher })
@@ -826,7 +833,67 @@ it('lists every Character with its status, last-known membership and slot use', 
     'Membership (last known): Unknown. Not observed yet',
   )
   expect(inactive.textContent).not.toContain('(Primary)')
+  expect(
+    await screen.findAllByText(/Free tier: 1 of 10 acted-on ideas used./),
+  ).toHaveLength(2)
   expect(screen.getByText(/1 of 1 Character slot in use/)).toBeTruthy()
+})
+
+it('shows the Free allowance and its reset in Characters and billing', async () => {
+  const view = renderCharacters(() =>
+    response(getFixture(charactersFixtures, 'listed')),
+  )
+  await view.show()
+
+  const characters = await screen.findByRole('region', { name: 'Characters' })
+  const billing = screen.getByRole('region', { name: 'Plan and billing' })
+  for (const section of [characters, billing]) {
+    const shown = await within(section).findByText(
+      /Free tier: 1 of 10 acted-on ideas used\. Resets/,
+    )
+    expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
+      new Date(1787359402000).toISOString(),
+    )
+  }
+})
+
+it('shows the free-slot allowance in Characters and billing on a paid plan', async () => {
+  const view = renderCharacters(
+    () => response(getFixture(charactersFixtures, 'listed')),
+    'me',
+    'paid_two_uses',
+  )
+  await view.show()
+
+  const characters = await screen.findByRole('region', { name: 'Characters' })
+  const billing = screen.getByRole('region', { name: 'Plan and billing' })
+  for (const section of [characters, billing]) {
+    const shown = await within(section).findByText(
+      /Paid plan\. Free slot: 2 of 10 acted-on ideas used\. Resets/,
+    )
+    expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
+      new Date(1787359402000).toISOString(),
+    )
+    expect(shown.textContent).not.toContain('unlimited')
+  }
+})
+
+it('explains the free-slot advice that opens an unopened paid Usage window', async () => {
+  const view = renderCharacters(
+    () => response(getFixture(charactersFixtures, 'listed')),
+    'me',
+    'paid_unopened',
+  )
+  await view.show()
+
+  const billing = screen.getByRole('region', { name: 'Plan and billing' })
+  const shown = await within(billing).findByText(
+    'Paid plan. Free slot: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
+  )
+  expect(shown.textContent).toBe(
+    'Paid plan. Free slot: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
+  )
+  expect(shown.querySelector('time')).toBeNull()
 })
 
 it('shows a slot reassignment deadline only when the Character has one', async () => {
@@ -958,6 +1025,8 @@ function renderCharacterActions(
       return Promise.resolve(
         response(getFixture(preferencesFixtures, 'preferences')),
       )
+    if (path === '/api/billing')
+      return Promise.resolve(response(getFixture(billingFixtures, 'one_use')))
     const list =
       path === '/api/characters' &&
       (lists.length > 1 ? lists.shift() : lists[0])
