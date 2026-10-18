@@ -45,7 +45,8 @@ public final class OfferEvidencePeer
 		switch (mode)
 		{
 			case "record":
-				record(root, Integer.parseInt(args[3]), Integer.parseInt(args[4]));
+				record(root, Integer.parseInt(args[3]), Integer.parseInt(args[4]),
+					args.length > 5 ? Path.of(args[5]) : null);
 				break;
 			case "acknowledge":
 				acknowledge(root, Integer.parseInt(args[3]), Path.of(args[4]));
@@ -77,7 +78,7 @@ public final class OfferEvidencePeer
 	 * posted in slot 0 and collected, two observations. "RECORDED i" goes out
 	 * once both of Offer i's appends have returned, so they are durable.
 	 */
-	private static void record(Path root, int firstItem, int count) throws Exception
+	private static void record(Path root, int firstItem, int count, Path startRecording) throws Exception
 	{
 		OfferTracker tracker = new OfferTracker(null, null);
 		tracker.configureAuthenticated(root);
@@ -103,6 +104,15 @@ public final class OfferEvidencePeer
 		for (int slot = 0; slot < 8; slot++)
 		{
 			tracker.handleOfferChange(slot, offer(GrandExchangeOfferState.EMPTY, 0), false);
+		}
+		if (startRecording != null)
+		{
+			System.out.println("READY");
+			System.out.flush();
+			while (!Files.exists(startRecording))
+			{
+				Thread.sleep(1);
+			}
 		}
 		for (int i = 0; i < count; i++)
 		{
