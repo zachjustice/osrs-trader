@@ -1,0 +1,41 @@
+package web
+
+import (
+	"net/http"
+
+	"github.com/zachjustice/osrs-trader/internal/access"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+)
+
+// decisionForCharacter uses the same policy for lists, detection and advice.
+// Journal state is always read within the Principal's Account first.
+func decisionForCharacter(c journal.Character) access.Contract {
+	return access.Decide(access.Input{
+		Assignment:             access.Assignment(c.SlotKind),
+		InactiveReason:         access.Reason(c.Access),
+		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
+	})
+}
+
+func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {
+	listed, err := j.Characters().List(r.Context(), nowMS())
+	if err != nil {
+		s.logger.Printf("flip web: check character access: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not check Character access")
+		return access.Contract{}, false
+	}
+	for _, c := range listed.Characters {
+		if c.CharacterID == pf.CharacterID() {
+			decision := decisionForCharacter(c)
+			if !decision.AllowsAdvice() {
+				writeErrorCode(w, http.StatusForbidden, "character_inactive", "This Character needs an assignment to receive advice.")
+				return decision, false
+			}
+			return decision, true
+		}
+	}
+	// ownedPortfolio already resolved this Character. A missing row here means
+	// it was deleted while this request was being served.
+	writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
+	return access.Contract{}, false
+}

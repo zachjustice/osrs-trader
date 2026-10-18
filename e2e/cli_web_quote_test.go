@@ -42,32 +42,38 @@ const (
 // e2eQuote mirrors the documented 200 body; decoding refuses any other
 // member, and every nullable one is a pointer so null is distinguishable.
 type e2eQuote struct {
-	CharacterID        string   `json:"character_id"`
-	UserID             string   `json:"user_id"`
-	ScoreGeneratedAtMs int64    `json:"score_generated_at_ms"`
-	ItemID             int64    `json:"item_id"`
-	Name               string   `json:"name"`
-	Buy                *int64   `json:"buy"`
-	Sell               *int64   `json:"sell"`
-	Qty                *int64   `json:"qty"`
-	NetUnit            *float64 `json:"net_unit"`
-	EProfit            *float64 `json:"e_profit"`
-	Score              *float64 `json:"score"`
-	FullQty            *int64   `json:"full_qty"`
-	LiveCapped         bool     `json:"live_capped"`
-	CapacityReasons    []string `json:"capacity_reasons"`
-	Rejected           *string  `json:"rejected"`
-	InstaBuy           *int64   `json:"insta_buy"`
-	InstaSell          *int64   `json:"insta_sell"`
-	LastBuyPrice       *int64   `json:"last_buy_price"`
-	LastSellPrice      *int64   `json:"last_sell_price"`
-	RemainingGold      int64    `json:"remaining_gold"`
-	RemainingSlots     int      `json:"remaining_slots"`
-	OpenOffers         int      `json:"open_offers"`
-	RemainingBuyLimit  int64    `json:"remaining_buy_limit"`
+	AccessDecision     map[string]any `json:"access_decision"`
+	BillingNotice      any            `json:"billing_notice"`
+	Allowance          any            `json:"allowance"`
+	CharacterID        string         `json:"character_id"`
+	UserID             string         `json:"user_id"`
+	ScoreGeneratedAtMs int64          `json:"score_generated_at_ms"`
+	ItemID             int64          `json:"item_id"`
+	Name               string         `json:"name"`
+	Buy                *int64         `json:"buy"`
+	Sell               *int64         `json:"sell"`
+	Qty                *int64         `json:"qty"`
+	NetUnit            *float64       `json:"net_unit"`
+	EProfit            *float64       `json:"e_profit"`
+	Score              *float64       `json:"score"`
+	FullQty            *int64         `json:"full_qty"`
+	LiveCapped         bool           `json:"live_capped"`
+	CapacityReasons    []string       `json:"capacity_reasons"`
+	Rejected           *string        `json:"rejected"`
+	InstaBuy           *int64         `json:"insta_buy"`
+	InstaSell          *int64         `json:"insta_sell"`
+	LastBuyPrice       *int64         `json:"last_buy_price"`
+	LastSellPrice      *int64         `json:"last_sell_price"`
+	RemainingGold      int64          `json:"remaining_gold"`
+	RemainingSlots     int            `json:"remaining_slots"`
+	OpenOffers         int            `json:"open_offers"`
+	RemainingBuyLimit  int64          `json:"remaining_buy_limit"`
 }
 
 var e2eQuoteKeys = []string{
+	"access_decision",
+	"billing_notice",
+	"allowance",
 	"character_id",
 	"user_id", "score_generated_at_ms", "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit",
 	"score", "full_qty", "live_capped", "rejected", "insta_buy", "insta_sell", "last_buy_price",

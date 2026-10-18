@@ -15,6 +15,13 @@
       "characters": [
         {
           "access": "active",
+          "access_decision": {
+            "reason": null,
+            "reassignment_deadline_ms": null,
+            "state": "free"
+          },
+          "allowance": null,
+          "billing_notice": null,
           "character_id": "character-main",
           "display_label": "Zezima",
           "is_primary": true,
@@ -26,6 +33,13 @@
         },
         {
           "access": "no_capacity",
+          "access_decision": {
+            "reason": "no_capacity",
+            "reassignment_deadline_ms": null,
+            "state": "inactive"
+          },
+          "allowance": null,
+          "billing_notice": null,
           "character_id": "character-alt",
           "display_label": "Unnamed character",
           "is_primary": false,

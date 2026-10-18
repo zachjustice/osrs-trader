@@ -1316,7 +1316,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state (unassigned, cooldown or no_capacity, with the earliest purchased slot deadline that blocks its switch when one runs) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
+                "description": "Plugin bearer only: a live Plugin session for a verified, active Account, with any scope (like GET /api/me it resolves the caller and needs no capability). A Browser session is 401. No query parameters. Content-Type must be application/json. The body is exactly account_hash (the canonical decimal spelling of RuneLite's account hash as a JSON string: a signed 64-bit integer, no leading zeros, plus sign, whitespace or \"-0\", and never the unavailable value \"-1\"; otherwise 422 invalid_account_hash), profile_type (only \"standard\"; otherwise 422 unsupported_profile_type), display_name (the observed name or null) and membership (\"member\", \"f2p\" or \"unknown\"). Outcomes: a linked Character with an assignment is \"assigned\"; a linked Character without one is \"inactive\" with its access state (unassigned, cooldown or no_capacity, with the earliest purchased slot deadline that blocks its switch when one runs) and a website_path, and no assignment changes; an unlinked identity on an Account with no Characters is linked, made the Primary character and assigned the free slot in one transaction (\"assigned\"), and a retry returns the same Character; an unlinked identity on an Account that already has Characters is \"confirmation_needed\": nothing is linked or assigned, and a pending connection bound to the Account and to the detected identity, name and membership opens for 30 minutes, named by an opaque connection_handle (only its digest is stored) and a website_path to the confirmation page that carries it. The handle is not proof of ownership or payment: only the Account's verified Browser can confirm it. Of two different first detections racing, exactly one connects and the other needs confirmation. A detection refreshes the display name and membership; a null name and \"unknown\" membership keep what is stored, and a rename keeps the Character and its assignment. The Character carries access_decision, billing_notice and allowance from the shared advice policy. The account hash never appears in a response. Requests are limited per Account to 30 per minute (burst 10); a limited request is a 429 with Retry-After. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1391,7 +1391,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as unassigned when a slot it could take now is open, cooldown when every open slot is a purchased slot another Character held last whose Reassignment cooldown still runs, or no_capacity when no slot is open), the kind of slot it holds (null when inactive) and its reassignment deadline (when the held slot's cooldown ends while active, when the earliest blocking purchased slot's cooldown ends while inactive; null otherwise). Also the Account's assignable slots -- the free slot first, then purchased slots by creation, each with its holder, its last holder and its running cooldown's end; retired slots are left out until restored -- the slot capacity, how many slots are assigned, and how long a cooldown lasts once a switch starts it. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. Returns every Character linked to the caller's Account, the Primary character first and then by link time, each as the Character DTO: its opaque id, display label (a neutral label until a name is observed), Primary flag, link time, last observed membership with the time it was observed (null while unknown), access state (active, or inactive as unassigned when a slot it could take now is open, cooldown when every open slot is a purchased slot another Character held last whose Reassignment cooldown still runs, or no_capacity when no slot is open), the kind of slot it holds (null when inactive) and its reassignment deadline (when the held slot's cooldown ends while active, when the earliest blocking purchased slot's cooldown ends while inactive; null otherwise). Each Character also carries access_decision, billing_notice and allowance from the shared advice policy. Also the Account's assignable slots -- the free slot first, then purchased slots by creation, each with its holder, its last holder and its running cooldown's end; retired slots are left out until restored -- the slot capacity, how many slots are assigned, and how long a cooldown lasts once a switch starts it. The Account is the caller's alone and the external account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2384,7 +2384,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer \u003e=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2522,7 +2522,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for new or replayed advice; a linked inactive Character receives 403 character_inactive. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Account's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2596,7 +2596,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused); nothing is saved",
+                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3814,6 +3814,98 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "access.Allowance": {
+            "type": "object",
+            "required": [
+                "limit",
+                "uses",
+                "window_end_ms"
+            ],
+            "properties": {
+                "limit": {
+                    "type": "integer"
+                },
+                "uses": {
+                    "type": "integer"
+                },
+                "window_end_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                }
+            }
+        },
+        "access.BillingNotice": {
+            "type": "object",
+            "required": [
+                "deadline_ms",
+                "kind"
+            ],
+            "properties": {
+                "deadline_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "payment_pending",
+                        "payment_failed",
+                        "renewal_grace"
+                    ]
+                }
+            }
+        },
+        "access.Decision": {
+            "type": "object",
+            "required": [
+                "reason",
+                "reassignment_deadline_ms",
+                "state"
+            ],
+            "properties": {
+                "reason": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Reason"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "reassignment_deadline_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "state": {
+                    "$ref": "#/definitions/access.State"
+                }
+            }
+        },
+        "access.Reason": {
+            "type": "string",
+            "enum": [
+                "unassigned",
+                "no_capacity",
+                "cooldown"
+            ],
+            "x-enum-varnames": [
+                "ReasonUnassigned",
+                "ReasonNoCapacity",
+                "ReasonCooldown"
+            ]
+        },
+        "access.State": {
+            "type": "string",
+            "enum": [
+                "free",
+                "paid",
+                "inactive"
+            ],
+            "x-enum-varnames": [
+                "StateFree",
+                "StatePaid",
+                "StateInactive"
+            ]
+        },
         "web.AssignmentRequestDoc": {
             "type": "object",
             "required": [
@@ -5474,6 +5566,9 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "access",
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "character_id",
                 "display_label",
                 "is_primary",
@@ -5493,6 +5588,25 @@ const docTemplate = `{
                         "cooldown",
                         "no_capacity"
                     ]
+                },
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
                 },
                 "character_id": {
                     "type": "string"
@@ -5855,6 +5969,9 @@ const docTemplate = `{
         "web.quoteResponse": {
             "type": "object",
             "required": [
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "buy",
                 "capacity_reasons",
                 "character_id",
@@ -5880,6 +5997,25 @@ const docTemplate = `{
                 "user_id"
             ],
             "properties": {
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "buy": {
                     "type": "integer",
                     "x-nullable": true
@@ -6036,6 +6172,9 @@ const docTemplate = `{
         "web.recommendationResponse": {
             "type": "object",
             "required": [
+                "access_decision",
+                "allowance",
+                "billing_notice",
                 "character_id",
                 "horizon_minutes",
                 "items",
@@ -6049,6 +6188,25 @@ const docTemplate = `{
                 "user_id"
             ],
             "properties": {
+                "access_decision": {
+                    "$ref": "#/definitions/access.Decision"
+                },
+                "allowance": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.Allowance"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "billing_notice": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/access.BillingNotice"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "character_id": {
                     "type": "string"
                 },

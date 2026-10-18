@@ -145,7 +145,26 @@ export const linkedDevicesSchema = z.object({
   devices: z.array(linkedDeviceSchema),
 })
 export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
+export const accessDecisionSchema = z.object({
+  state: z.enum(['free', 'paid', 'inactive']),
+  reason: z.enum(['unassigned', 'no_capacity', 'cooldown']).nullable(),
+  reassignment_deadline_ms: z.number().int().safe().nullable(),
+})
+export const billingNoticeSchema = z
+  .object({
+    kind: z.enum(['payment_pending', 'payment_failed', 'renewal_grace']),
+    deadline_ms: z.number().int().safe().nullable(),
+  })
+  .nullable()
+export const allowanceSchema = z.object({
+  uses: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  window_end_ms: z.number().int().safe().nullable(),
+})
 export const characterSchema = z.object({
+  access_decision: accessDecisionSchema,
+  billing_notice: billingNoticeSchema,
+  allowance: allowanceSchema.nullable(),
   character_id: z.string().min(1),
   display_label: z.string().min(1),
   is_primary: z.boolean(),

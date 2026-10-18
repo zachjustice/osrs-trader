@@ -121,6 +121,13 @@
   "quote_admitted": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -156,6 +163,13 @@
   "quote_live_capped": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
         "gold"
@@ -186,6 +200,13 @@
   "quote_no_plan": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": null,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -221,6 +242,13 @@
   "quote_partially_capped": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [
         "gold"
@@ -261,6 +289,13 @@
   "quote_rejected": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 2,
       "capacity_reasons": [],
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -296,6 +331,13 @@
   "recommendations": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [
@@ -377,6 +419,13 @@
   "recommendations_empty": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
       "horizon_minutes": 240,
       "items": [],
