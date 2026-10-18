@@ -9,7 +9,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
-// upgradeV14ToV15 adds user_preferences (issue #139) and gives every existing
+// upgradeV14ToV15 adds user_preferences and gives every existing
 // Account its version-1 row, so a missing row afterwards is an integrity error
 // rather than a case a reader has to handle. The DDL and INSERT below are
 // frozen at version 15: do not edit them to follow later schema changes; add a

@@ -53,8 +53,7 @@ func (f recordingFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID a
 	return err
 }
 
-// failingFamily is the injected revoker failure of issue #72's acceptance
-// criteria: a family that refuses after earlier ones have already written.
+// failingFamily is the injected revoker failure: a family that refuses after earlier ones have already written.
 type failingFamily struct {
 	err error
 }
@@ -342,7 +341,7 @@ func TestRevokedSessionsAndActionsSurviveAReopen(t *testing.T) {
 	}
 }
 
-// TestAnInFlightSessionSaveCannotSurviveAFamilyRevocation is issue #29's
+// TestAnInFlightSessionSaveCannotSurviveAFamilyRevocation is the session
 // tombstone contract re-proved against the new revocation path: a request
 // that loaded its session before the credential change and saves after it
 // must be refused, not silently resurrected with a fresh expiry.
@@ -612,9 +611,9 @@ func newRevocableTestJournal(t *testing.T) *Journal {
 	return j
 }
 
-// revokingTransitions is every revoking transition this build has. Issues
-// #12 and #13 add deactivation, administrator disable, deletion, and
-// explicit administrative revocation; each one belongs HERE, so that every
+// revokingTransitions is every revoking transition this build has. A new
+// one (deactivation, administrator disable, deletion, explicit
+// administrative revocation) belongs HERE, so that every
 // family's table picks it up at once instead of one of them silently losing
 // coverage.
 //

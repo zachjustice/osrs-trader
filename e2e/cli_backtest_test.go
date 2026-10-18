@@ -193,8 +193,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// input-order allocation and changes both the aggregate P&L and drawdown.
 	//
 	// Re-baselined again for causal sell inventory (SimulateFlip no longer
-	// lets a sell bucket clear units bought later --
-	// plans/done/2026_08_30-test-simulate-causal-inventory.md). Exactly three trades in this
+	// lets a sell bucket clear units bought later). Exactly three trades in this
 	// replay sell less than they used to, and nothing else moved: no trace
 	// line appeared or disappeared, so selection is unchanged.
 	//
@@ -205,8 +204,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// Those pnl deltas sum to -757, which is exactly Total's move.
 	//
 	// Re-baselined a third time for the persistent cross-cycle portfolio
-	// (ADR-0010, causal cross-cycle replay policy;
-	// plans/done/2026_08_30-test-backtest-persistent-resources.md). The replay no longer
+	// (ADR-0010, causal cross-cycle replay policy). The replay no longer
 	// hands every cycle a fresh 8 slots and a fresh 50M: one portfolio now
 	// carries slots, reserved gold and realized cash across the whole grid,
 	// and a trade's P&L is credited when the gold actually moves rather than
@@ -256,8 +254,8 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// mark-out (-7,690), terminal at 1787172000 and so charged to cycle
 	// 1787165100, before any cycle has booked a profit.
 	//
-	// Re-baselined a fourth time for sequential buy-then-sell (ADR-0010;
-	// plans/done/2026_09_09-replay-sequential-buy-then-sell.md). A trade's sell
+	// Re-baselined a fourth time for sequential buy-then-sell (ADR-0010). A
+	// trade's sell
 	// offer is no longer placed at its buy's first fill in a second slot; it
 	// is placed when the buy CLOSES, in the slot the buy releases.
 	//
@@ -475,7 +473,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	// names the last bucket any offer ACTUALLY reached, which here is 2,100s
 	// (7 buckets) short of the grid's theoretical edge. The replay reads
 	// strictly less data than before, never more, so this cannot hide
-	// lookahead (plans/done/2026_08_30-test-backtest-no-lookahead.md).
+	// lookahead.
 	if mw[1] != "1787261100" {
 		t.Errorf("max window ts: got %s, want 1787261100 (last bucket an offer window actually reached)", mw[1])
 	}
@@ -823,8 +821,8 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 //
 // Keyed on the exact cycle start, the candidate schedule moved with the
 // horizon -- the parameter the sweep varies -- and six arms over one real span
-// produced three different universes
-// (plans/done/2026_09_09-sweep-top-volume-identity.md). Both pins must be supplied:
+// produced three different universes.
+// Both pins must be supplied:
 // unpinned, the epoch range falls back to the decision grid, which legitimately
 // differs between the arms.
 func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {

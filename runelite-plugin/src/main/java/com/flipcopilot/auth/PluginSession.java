@@ -52,7 +52,7 @@ import org.slf4j.LoggerFactory;
  * request ends in {@link SessionView.Outcome#RECOVERY_INTERRUPTED}. Shutdown keeps
  * it.
  *
- * <b>Log out</b> (issue #236) stops personal work and drops every callback
+ * <b>Log out</b> stops personal work and drops every callback
  * at once, then, under the shared lock and behind any refresh of this or
  * another process, records a logout tombstone and removes the saved
  * credential ({@link SavedConnections#logout}). Once the Sidebar shows the
@@ -69,7 +69,7 @@ import org.slf4j.LoggerFactory;
  * may finish. A Connect begun before the logout installs
  * nothing and ends its own server session; one begun after it connects.
  *
- * <b>Other RuneLite processes</b> (issue #234) share the saved connection of
+ * <b>Other RuneLite processes</b> share the saved connection of
  * one installation, each with its own in-memory access credential; a peer's
  * refresh never ends this one. Connect reads the saved revision on the
  * storage executor when it begins and holds no lock while the Browser is

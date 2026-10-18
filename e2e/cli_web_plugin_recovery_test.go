@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #233 (ADR 0012): recovery of an interrupted refresh, driven against
+// Recovery of an interrupted refresh (ADR 0012), driven against
 // the compiled `flip web` binary. The test client plays a Plugin whose
 // refresh committed on the server but whose answer was lost (the response
 // never arrived, or RuneLite crashed before saving it): it kept the old

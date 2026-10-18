@@ -3,7 +3,7 @@
 // template new Accounts copy.
 //
 // The value and its rules live apart from internal/journal so the read route
-// (issue #139) and the write route (issue #140) validate through the same
+// and the write route validate through the same
 // code, and so the journal can refuse corrupt stored data with the same
 // checks it uses to refuse a bad write.
 //

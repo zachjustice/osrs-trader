@@ -1,13 +1,10 @@
 package web
 
-// offers_api_test.go covers issue #31 (T4)'s owned Offer ledger through
+// offers_api_test.go covers the owned Offer ledger through
 // SecureHandler -- the real entry point, with real cookie-backed sessions
 // (authClient, see auth_test.go) rather than an injected Principal.
 //
-// That is deliberate and a change from how this package tested personal
-// handlers before: until #31 these routes were denied by the policy layer,
-// so the only way to reach them was the raw, policy-free Handler(). Now
-// that a verified caller genuinely reaches them, the interesting failures
+// That is deliberate: the interesting failures
 // -- a pending Account, a revoked session, a CSRF token from someone else's
 // cookie jar, one Account's UUID mutated from another's session -- only
 // exist on the SecureHandler path. web_test.go and portfolio_test.go keep

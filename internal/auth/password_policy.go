@@ -7,16 +7,13 @@ package auth
 // ever stored, while this rule is the product policy one Account must satisfy
 // at the moment it picks a new secret.
 //
-// It lives here rather than in the route that first needed it because
-// plans/userlogin/contracts/api.md step 04 states it once for the whole step:
-// "Passwords accept 15-128 Unicode characters, permit spaces/paste, and are
-// not trimmed; cap encoded bytes before hashing." PUT /api/me/password
-// (issue #76) is simply the first endpoint to enforce it; POST
-// /api/auth/register, the public POST /api/auth/password/reset, and
-// POST /api/auth/reactivate must all enforce the identical rule, and a rule
-// with four enforcers needs one home. Issue #74 settled the directly
-// comparable display-name policy the same way
-// (accounts.ValidateProfileDisplayName).
+// A password accepts 15-128 Unicode characters, permits spaces and paste,
+// and is not trimmed; its encoded bytes are capped before hashing. The rule
+// lives here rather than in a route because PUT /api/me/password,
+// POST /api/auth/register, the public POST /api/auth/password/reset, and
+// POST /api/auth/reactivate must all enforce it identically, and a rule
+// with four enforcers needs one home. The display-name policy
+// (accounts.ValidateProfileDisplayName) is settled the same way.
 
 import "unicode/utf8"
 

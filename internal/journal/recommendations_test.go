@@ -639,7 +639,7 @@ func assertServedWhole(t *testing.T, j *Journal, u *UserJournal, key string, ser
 	}
 }
 
-// -- served recommendations: idempotency (issue #159) ------------------------
+// -- served recommendations: idempotency -------------------------------------
 
 func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")

@@ -1,9 +1,9 @@
 package web
 
-// password_reset_api_test.go covers issue #78's two endpoints through
+// password_reset_api_test.go covers the two endpoints through
 // SecureHandler with a hermetic mail.Sink: POST /api/auth/password/reset-request
 // and POST /api/auth/password/reset. It follows the same shape
-// email_change_api_test.go uses for issue #75's request/confirm pair, since
+// email_change_api_test.go uses for the request/confirm pair, since
 // both features compose the same journal.AccountActions machinery.
 
 import (
@@ -409,9 +409,8 @@ func TestPasswordResetEnforcesNewPasswordBoundariesBeforeHashing(t *testing.T) {
 	}
 }
 
-// TestPasswordResetRechecksAccountEligibilityAtRedemption is issue #5's
-// "Password reset checks the current Account status again during
-// redemption": a token issued while active must not restore an Account
+// TestPasswordResetRechecksAccountEligibilityAtRedemption pins that a reset
+// checks the current Account status again at redemption: a token issued while active must not restore an Account
 // that became deactivated or disabled in the meantime, and a pending
 // Account's status must not move just because it redeemed a reset.
 func TestPasswordResetRechecksAccountEligibilityAtRedemption(t *testing.T) {

@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #232 (ADR 0012): the refresh_token grant of POST /api/auth/token,
+// The refresh_token grant of POST /api/auth/token (ADR 0012),
 // driven against the compiled `flip web` binary over real HTTPS. The test
 // client plays the RuneLite Plugin after Connect: it keeps only the refresh
 // credential across a shutdown (the access credential lives in memory), and

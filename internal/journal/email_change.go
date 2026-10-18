@@ -1,6 +1,6 @@
 package journal
 
-// email_change.go is the journal half of issue #75's confirmed email
+// email_change.go is the journal half of the confirmed email
 // change: one call that redeems a change_email token and commits
 // everything that change implies, so no caller has to assemble the pieces
 // (and no caller can assemble them wrongly).
@@ -14,9 +14,8 @@ import (
 // EmailChange is what a confirmed change actually did: whose Account moved,
 // and between which two addresses.
 //
-// FormerAddress is here for exactly one reason -- the advisory issue #5
-// requires a committed change to send to the address it replaced ("On
-// successful email change revoke all sessions and notify the old address").
+// FormerAddress is here for exactly one reason -- the advisory a committed
+// change sends to the address it replaced.
 // That address stops existing in the database the moment this commits, so
 // it has to come back out of the same transaction that overwrote it or it
 // is simply gone.

@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #32 (T5): the derived history -- GET /api/flips, GET /api/timeseries
+// The derived history -- GET /api/flips, GET /api/timeseries
 // and GET /api/top-items -- driven end to end against the compiled `flip web`
 // binary over real HTTPS, by two separately authenticated Accounts on ONE
 // shared journal.db.

@@ -56,7 +56,7 @@ func ValidPluginClientID(id string) bool {
 }
 
 // The four fixed Plugin scopes, exported so a bearer-authenticated route
-// (issue #93's middleware) can name the one it requires without restating
+// (the middleware) can name the one it requires without restating
 // the literal string CanonicalPluginScope already validates against.
 const (
 	PluginScopeRecommendationsRead = "recommendations:read"
@@ -320,7 +320,7 @@ const (
 )
 
 // PluginAuthorizationPreview is the safe, read-only projection Browser
-// preview (issue #90) serves. It embeds the same PluginAuthorization Lookup
+// preview serves. It embeds the same PluginAuthorization Lookup
 // returns -- so it carries no code, verifier, token, or digest either -- plus
 // the one additional fact only a resolved Principal can safely learn: what
 // the request's device hint, if any, means for THAT Principal's own Account.
@@ -574,7 +574,7 @@ func (p *PluginAuthorizations) DenyWithRedirect(ctx context.Context, req DenyPlu
 
 // EventTypePluginAuthorizationDecision and EventTypePluginTokenExchange are
 // the two allowlisted security_events.event_type values this file writes: a
-// Browser decision (issue #91) and a Plugin code exchange (issue #92). They
+// Browser decision and a Plugin code exchange. They
 // are deliberately separate values even though they share one metadata
 // shape, because they are different acts by different callers -- an operator
 // consenting in a browser, and a Plugin redeeming what that consent

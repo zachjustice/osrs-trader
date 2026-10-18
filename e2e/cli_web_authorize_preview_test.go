@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #90: GET /api/auth/authorize/preview, driven end to end against the
+// GET /api/auth/authorize/preview, driven end to end against the
 // compiled `flip web` binary over real HTTPS. internal/tradelog/web's own
 // httptest suite (preview_api_test.go) already pins the handler's logic in
 // detail -- device-hint scoping, the single safe-unavailable outcome, the
@@ -77,8 +77,7 @@ func seedPreviewDevice(t *testing.T, w *harness.Workdir, deviceID, userID string
 }
 
 // TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints
-// covers the acceptance criteria's "two Accounts" and "same/foreign device
-// hints": one Account's own device hint resolves to reauthorization, the
+// covers two Accounts with same and foreign device hints: one Account's own device hint resolves to reauthorization, the
 // SAME hint means nothing at all when previewed by the OTHER Account, and
 // an unknown UUID looks identical to a foreign one.
 func TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints(t *testing.T) {
@@ -137,8 +136,8 @@ func TestWebAuthorizePreviewAcrossTwoAccountsWithSameAndForeignDeviceHints(t *te
 	}
 }
 
-// TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation covers the
-// acceptance criteria's "cold login": the Plugin's external browser creates
+// TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation covers a
+// cold login: the Plugin's external browser creates
 // the request with nobody signed in, an anonymous preview attempt is
 // refused, and the SAME request is previewable once that browser signs in.
 func TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation(t *testing.T) {
@@ -181,7 +180,7 @@ func TestWebAuthorizePreviewSurvivesColdLoginAfterAnonymousCreation(t *testing.T
 }
 
 // TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn covers the
-// acceptance criteria's "registration/verification return": a request
+// return from registration and verification: a request
 // created before anybody exists is still there, and still previewable, once
 // a brand-new caller registers, verifies through a real mailed link, and
 // signs in.

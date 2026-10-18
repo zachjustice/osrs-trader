@@ -17,7 +17,7 @@ import (
 // hangs its "and close everything the old credential opened" on.
 //
 // A password reset, a password change and a confirmed email change all share
-// one requirement (issue #5): the moment the credential or identity moves,
+// one requirement: the moment the credential or identity moves,
 // every access path established under the old one must stop working -- in
 // the SAME transaction, so there is no instant at which the new password is
 // live and an old session still is. Getting that wrong is not a failing
@@ -127,8 +127,8 @@ var credentialFamilyRevokers = []credentialFamilyRevoker{
 //
 // This and recordLifecycleEvent are the seam a lifecycle change authorized
 // by something OTHER than a token uses: the Browser-session password change
-// of issue #76 proves a current password rather than redeeming one, so it
-// will open its own transaction in this package and call these two directly
+// proves a current password rather than redeeming one, so it opens its own
+// transaction in this package and calls these two directly
 // rather than going through RevokingEveryCredential.
 func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) ([]CredentialFamily, error) {
 	if strings.TrimSpace(string(userID)) == "" {
@@ -151,8 +151,8 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 
 // LifecycleEventType is the allowlisted security_events.event_type for an
 // Account lifecycle change that closes every existing credential. It is
-// fixed vocabulary, never caller-supplied text: the password reset (#78), the
-// password change (#76), the confirmed email change (#75), and signing out
+// fixed vocabulary, never caller-supplied text: the password reset, the
+// password change, the confirmed email change, and signing out
 // everywhere, which changes no credential and exists only to close them.
 //
 // The Browser-session transitions redeem no action, but use the same event
@@ -161,7 +161,7 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 // audit path.
 //
 // Email verification is deliberately absent for a different reason.
-// Activating a pending Account (#77) establishes no new credential and
+// Activating a pending Account establishes no new credential and
 // invalidates none, so it records its own event without coming through here.
 type LifecycleEventType string
 

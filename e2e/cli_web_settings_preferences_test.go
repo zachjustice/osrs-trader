@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #190: the server behavior the Personal preferences page at /settings
+// The server behavior the Personal preferences page at /settings
 // relies on, against the compiled `flip web` over real HTTPS -- and the
 // producer of web/tests/fixtures/preferences-responses.json, which
 // web/tests/settings.pw.js imports instead of hand-written literals

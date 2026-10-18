@@ -53,7 +53,7 @@ func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
 		session.JournalPath,
 		session.Plugin.EntryURL(session.BaseURL),
 		session.Plugin.Verifier,
-		// The product limit issue #90 left behind, which a manual QA pass has
+		// Browser preview's same-browser-profile limit, which a manual QA pass has
 		// to know about before it opens a verification link.
 		"browser profile",
 	} {

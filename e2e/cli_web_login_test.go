@@ -10,7 +10,7 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-// Issue #29 (T2): browser login, GET /api/me and logout with durable,
+// Browser login, GET /api/me and logout with durable,
 // cookie-backed sessions, exercised end to end through the compiled `flip
 // web` server -- the same real-HTTPS-process boundary
 // TestWebServesOnlyThePublicSurface already drives (e2e/cli_web_test.go).
@@ -338,7 +338,7 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 const maxActiveSessionsPerAccount = 20
 
 // TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement is the
-// complete issue #30 capacity contract at the compiled-server boundary. It
+// complete session capacity contract at the compiled-server boundary. It
 // creates real cookie-backed credentials (never fabricated database rows),
 // uses process restarts to reset only the in-memory login limiter, races two
 // creations for the final slot, proves a later cap refusal evicts nobody,

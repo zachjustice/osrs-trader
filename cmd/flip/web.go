@@ -22,51 +22,27 @@ import (
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
-// newWebCmd starts the web server. Issue #28 (T1) replaced the old blanket
-// startup refusal with a centralized, default-deny route policy
-// (internal/tradelog/web/policy.go); issue #29 (T2) is the first slice to
-// give that policy a real credential to check; issues #30, #31 and #33 add
-// sessions, owned offers, and protected page/Swagger navigation. This command
-// now serves GET /api/tax-config, GET /api/auth/csrf,
-// POST /api/auth/login, GET /api/me, POST /api/auth/logout, GET /api/sessions,
-// DELETE /api/sessions/{id}, PUT /api/me/profile, POST /api/me/email,
-// the public POST /api/auth/register,
-// POST /api/auth/email/verification, POST /api/auth/email/verify and
-// POST /api/auth/email/change-confirm, and -- to a caller whose
-// Account is active and email-verified -- the owned Offer ledger:
-// GET /api/offers, GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid},
-// and their Personal preferences, GET /api/preferences (issue #139).
-// It also serves the approved data-free page shells and administrator-only
-// Swagger. Every other route stays denied until its own owning slice lands
-// (plans/userlogin/README.md).
+// newWebCmd starts the web server. Every route is classified by the
+// default-deny policy in internal/tradelog/web/policy.go.
 //
-// Deliberately absent, still: any --user flag. The ledger routes above read
-// and write ONE Account's personal rows, and the Account they choose is the
-// authenticated caller's, resolved per request from its Browser session --
-// never a process-wide owner this command could be pointed at. Login, me,
-// logout, and session listing/revocation are already what first make this
-// command open journal.db, lazily, on their first request -- see
-// tlweb.NewServer's doc comment; the ledger routes above are the first
-// CALLER-SCOPED PERSONAL ledger routes, not the first to touch journal.db at
-// all. In normal production mode there is still no startup-time open or
-// local-file import. Issue #158 adds a background scheduler, but an
-// ownerless one: each tick fetches the market once and publishes a shared
-// Market Snapshot per tier (marketScorer), reading and writing no journal
-// row, and POST /api/recommendations derives each caller's Recommendations
-// from it.
+// There is no --user flag: a personal route reads and writes the
+// authenticated caller's Account, resolved per request, never a
+// process-wide owner this command could be pointed at. journal.db opens
+// lazily on the first request that needs it (see tlweb.NewServer), and
+// nothing imports a local file. The background scheduler is ownerless: each
+// tick fetches the market once and publishes a shared Market Snapshot per
+// tier (marketScorer), reading and writing no journal row, and
+// POST /api/recommendations derives each caller's Recommendations from it.
 //
-// Every setting that used to be a flag (--host, --port, --user, the
-// plugin's file paths) is gone. What replaces it is
-// tlweb.LoadSecurityConfig, read entirely from FLIP_WEB_* environment
-// variables rather than flags: flags are visible in a process listing, and
-// the acceptance criteria this command implements require secret values to
-// never appear in command output. LoadSecurityConfig fails closed --
-// before this command opens anything or binds a port -- on any missing or
-// malformed setting, and does so identically whether FLIP_WEB_ADDR names a
-// loopback address or a public one. There is no unauthenticated mode: the
+// Settings come from FLIP_WEB_* environment variables through
+// tlweb.LoadSecurityConfig rather than flags, because flags are visible in a
+// process listing and secret values must never appear in command output.
+// LoadSecurityConfig fails closed -- before this command opens anything or
+// binds a port -- on any missing or malformed setting, and does so
+// identically whether FLIP_WEB_ADDR names a loopback address or a public one. There is no unauthenticated mode: the
 // retired FLIP_WEB_LOCAL_USER_ID is refused by LoadSecurityConfig, not ignored.
 //
-// Account lifecycle mail (issue #75) reads its own FLIP_MAIL_* variables
+// Account lifecycle mail reads its own FLIP_MAIL_* variables
 // through mail.LoadOptionalConfig, which is optional at startup and
 // mandatory per route: setting none of them starts normally and answers the
 // email-dependent routes 503 after saying so on stdout, while setting only

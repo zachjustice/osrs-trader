@@ -14,8 +14,7 @@
 // keeps "nothing else can arrive here" checkable by reading one statement.
 //
 // The durable half lives in internal/journal, which owns every query against
-// journal.db including the identity tables its v7 migration creates (see
-// plans/userlogin/contracts/schema.md step 01). A caller registers through
+// journal.db including the identity tables. A caller registers through
 // journal's unscoped Accounts repository, handing it the RegistrationWrite
 // this package prepares; that type is the seam between the two halves.
 //

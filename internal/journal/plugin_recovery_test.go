@@ -11,7 +11,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// plugin_recovery_test.go covers issue #233: a retry of a committed refresh
+// plugin_recovery_test.go covers recovery: a retry of a committed refresh
 // with its original request ID recovers the same credential pair inside the
 // 24-hour window, and every other retry either revokes the family or is a
 // retryable service failure that changes nothing.

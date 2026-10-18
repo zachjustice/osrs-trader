@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #159 at the compiled HTTPS boundary. These tests use the real
+// Recommendation idempotency at the compiled HTTPS boundary. These tests use the real
 // journal, production scheduler, Browser and Plugin credentials, and restart.
 
 import (

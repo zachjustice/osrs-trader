@@ -127,7 +127,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	}
 }
 
-// TestUnknownPageNavigationGetsTheNotFoundShell pins issue #184's not-found
+// TestUnknownPageNavigationGetsTheNotFoundShell pins the not-found
 // boundary: a browser navigating to a page path no route registers is served
 // the same data-free shell every public page uses, as a 404, so the client
 // router renders its not-found view. It is not a catch-all: an API path, a
@@ -342,8 +342,8 @@ func TestPluginRoutesRequireOneValidScopeAtRegistration(t *testing.T) {
 	}
 }
 
-// TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
-// issue #28's acceptance criteria require: every pattern routes() adds to
+// TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check:
+// every pattern routes() adds to
 // s.policies must resolve to one of the named policies, never the
 // zero value. Since NewServer calls routes() unconditionally, this would
 // already fail loudly (register's panic) the moment any test in this
@@ -472,7 +472,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	// outright, including compatibility registrations.
 	for _, removed := range []string{"POST /api/import", "GET /api/recommendations"} {
 		if _, ok := s.policies[removed]; ok {
-			t.Errorf("route %q is still registered; issue #28 requires it removed", removed)
+			t.Errorf("route %q is still registered; it must be removed outright", removed)
 		}
 	}
 }

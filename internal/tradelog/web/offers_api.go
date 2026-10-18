@@ -1,9 +1,9 @@
 package web
 
-// offers_api.go is issue #31 (T4)'s owned Offer ledger: the three step-03
+// offers_api.go is the owned Offer ledger: the three
 // routes a verified Browser caller reaches through SecureHandler --
 // GET /api/offers, GET /api/last-buy/{item_id} and
-// PUT /api/overrides/{uuid} (plans/userlogin/contracts/api.md step 03).
+// PUT /api/overrides/{uuid}.
 //
 // Every handler here resolves its journal through journalForPrincipal (see
 // web.go), so the Account whose rows it touches is the one policy.go's
@@ -377,7 +377,7 @@ func (s *Server) refreshLedgerSession(r *http.Request, w http.ResponseWriter) {
 }
 
 // ownedJournal is the one place a personal handler obtains a repository --
-// this file's Browser-only routes and, since issue #93, the Plugin-bearer
+// this file's Browser-only routes and the Plugin-bearer
 // offer-upload routes in web.go. It answers the request itself on failure --
 // 401 when nothing authorized the request (unreachable through
 // SecureHandler, see errNoPrincipal), a generic 500 otherwise -- so no

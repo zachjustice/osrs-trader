@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// offer_pairing.go is issue #123's pairing of adopted Offers with late posted
-// evidence (plans/userlogin/contracts/api.md step 06). The Grand Exchange
+// offer_pairing.go is the pairing of adopted Offers with late posted
+// evidence. The Grand Exchange
 // exposes no Offer identifier, so a device that logs in and finds an Offer it
 // cannot continue records it as `adopted` under a UUID of its own. When the
 // device that watched it being placed later delivers its `posted` evidence,

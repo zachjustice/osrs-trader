@@ -13,7 +13,7 @@ import (
 // address can do nothing else, in particular not reset a password.
 //
 // The four values here are exactly account_actions.purpose's CHECK
-// constraint (plans/userlogin/contracts/schema.md step 04). They are
+// constraint. They are
 // declared together so the table reaches its shared target shape once,
 // rather than gaining a value per lifecycle feature -- but "declared" is not
 // "issued": see Issuable.
@@ -30,7 +30,7 @@ const (
 	// before that address becomes its authoritative identity.
 	ActionChangeEmail ActionPurpose = "change_email"
 	// ActionReactivate is reserved for the privacy feature's reactivation
-	// flow (issue #12). The vocabulary and the database constraint carry it
+	// flow. The vocabulary and the database constraint carry it
 	// so the shared table is not altered again later; nothing issues or
 	// redeems it, and Issuable reports false.
 	ActionReactivate ActionPurpose = "reactivate"
@@ -42,8 +42,7 @@ const (
 // impossible to answer inconsistently.
 type actionPolicy struct {
 	// lifetime is how long after creation a token of this purpose remains
-	// redeemable. plans/userlogin/contracts/api.md step 04 fixes these: a
-	// day for the registration journey a person may finish tomorrow,
+	// redeemable: a day for the registration journey a person may finish tomorrow,
 	// half an hour for the two that transfer control of an identity.
 	lifetime time.Duration
 	// requiresTarget is whether the action names an email address of its

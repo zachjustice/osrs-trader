@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// upgradeV17ToV18 adds plugin_refresh_recoveries (issue #233, ADR 0012).
+// upgradeV17ToV18 adds plugin_refresh_recoveries (ADR 0012).
 // Rotations committed before the upgrade have no recovery result, so a
 // retry of one is treated like a retry whose window has ended: it revokes
 // that family and the Plugin reconnects once. The statements are frozen at

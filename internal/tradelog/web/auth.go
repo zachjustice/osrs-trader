@@ -1,9 +1,8 @@
 package web
 
-// auth.go is issue #29 (T2)'s Browser login/logout/identity surface: the
-// three step-03 endpoints POST /api/auth/login, GET /api/me and
-// POST /api/auth/logout (GET /api/auth/csrf already exists, see csrf.go),
-// plus the Principal-resolution helper policy.go's PolicyBrowser case calls on
+// auth.go is the Browser login/logout/identity surface: POST
+// /api/auth/login, GET /api/me and POST /api/auth/logout (GET
+// /api/auth/csrf is in csrf.go), plus the Principal-resolution helper policy.go's PolicyBrowser case calls on
 // every request.
 import (
 	"context"
@@ -29,8 +28,8 @@ type sessionLoadedContextKey struct{}
 // revoked, or otherwise unmatched token all collapse to the SAME outcome
 // here (an empty, brand-new session), by SCS's own Load contract -- which
 // is exactly right, because every one of those cases must be
-// indistinguishable to a caller (issue #29 acceptance criteria: "Missing, malformed, expired,
-// revoked, or Account-ineligible session cookies return 401").
+// indistinguishable to a caller: missing, malformed, expired, revoked and
+// Account-ineligible session cookies all return 401.
 func (s *Server) sessionLoadMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ""
@@ -55,14 +54,12 @@ func sessionLoaded(ctx context.Context) bool {
 
 // authenticateBrowser resolves ctx's loaded session (see
 // sessionLoadMiddleware) to its CURRENT Account row, reloaded from the
-// journal on every call rather than trusted from session-cached claims
-// (issue #29 acceptance criteria: "Authentication middleware reloads the current Account
-// status, role, and verification state on every request"). It returns
+// journal on every call rather than trusted from session-cached claims, so
+// a status, role or verification change applies on the next request. It returns
 // (nil, nil) -- not an error -- for every case that must answer 401
 // indistinguishably: no session, a session with no attached owner (a
 // pre-auth CSRF/login session), an owner the journal no longer has, or an
-// owner whose status is disabled/deactivated (issue #29 acceptance criteria: "Account-ineligible
-// session cookies return 401"). A PENDING account is eligible here; the
+// owner whose status is disabled/deactivated. A PENDING account is eligible here; the
 // distinct pending-vs-verified gate is isVerifiedActive, checked separately
 // by callers that need it.
 func (s *Server) authenticateBrowser(ctx context.Context) (*journal.User, error) {
@@ -112,7 +109,7 @@ func principalFromContext(ctx context.Context) *journal.User {
 // credential kind authorized the request.
 type pluginAuthContextKey struct{}
 
-// pluginAuthInfo is issue #93's Plugin Principal, minus the Account itself
+// pluginAuthInfo is the Plugin Principal, minus the Account itself
 // (withPrincipal already carries that): the Linked device, the Plugin
 // session, and the canonical scope that session was granted. It carries no
 // digest or family internals -- nothing here is a secret.
@@ -479,9 +476,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	// Destroy revokes durable metadata/library state (through this
 	// package's Store.DeleteCtx, which tombstones -- see sessions.go)
-	// BEFORE the cookie is expired below, matching issue #29 acceptance criteria:
-	// "Logout atomically revokes durable metadata and library state before
-	// expiring the cookie."
+	// BEFORE the cookie is expired below, so a logout that fails partway
+	// never leaves a live session behind an expired cookie.
 	if err := s.sessions.Destroy(ctx); err != nil {
 		s.logger.Printf("flip web: revoke session: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not log out")

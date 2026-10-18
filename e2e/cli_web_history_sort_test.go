@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #280: sorted History pages and exact Flip explanations through the
+// Sorted History pages and exact Flip explanations through the
 // compiled `flip web`, and the producer of
 // web/tests/fixtures/history-snapshot-responses.json for the History DOM
 // tests. Regenerate it with

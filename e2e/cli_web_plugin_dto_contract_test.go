@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #166: the guard that compares what the server really serves with the
+// The guard that compares what the server really serves with the
 // RuneLite Plugin's DTOs, restored for the authenticated routes now that they
 // serve that JSON to an authenticated caller.
 //
@@ -343,7 +343,7 @@ func TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads(t *testing.T) {
 // authenticated server still serves none of the shipped Plugin's old
 // contracts -- no GET recommendation route, no comma-separated exclusion, no
 // Decision without its id, no run_id for the recommendation id. Local mode,
-// the only server that ever served them, is gone (issue #205).
+// the only server that ever served them, is gone.
 func TestWebPluginRefusesTheLegacyShapes(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)

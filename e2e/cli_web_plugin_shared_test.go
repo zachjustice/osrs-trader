@@ -1,7 +1,7 @@
 package e2e
 
-// Issue #234 (ADR 0012): several RuneLite processes of one installation share
-// one saved connection. The Plugin's own tests run real JVMs against a
+// Several RuneLite processes of one installation share one saved connection
+// (ADR 0012). The Plugin's own tests run real JVMs against a
 // scripted server (runelite-plugin CrossProcessConnectionTest); this test
 // pins, against the compiled `flip web`, the server behavior those processes
 // rely on: a second and third process join by refreshing the credential on

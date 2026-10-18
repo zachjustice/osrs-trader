@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #236 (ADR 0012): Plugin Log out with a refresh credential, against the
+// Plugin Log out with a refresh credential (ADR 0012), against the
 // compiled `flip web`. A Plugin whose access credential expired, or whose
 // last refresh committed without its answer arriving, holds only the refresh
 // credential on disk; POST /api/auth/revoke must still end the family for

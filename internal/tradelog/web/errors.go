@@ -1,9 +1,8 @@
 package web
 
-// errors.go is the shared {detail, code} error contract from
-// plans/userlogin/contracts/api.md's "Common rules and types": detail is a
+// errors.go is the shared {detail, code} error contract: detail is a
 // safe human-readable message, code is the machine-readable discriminator,
-// and the status code itself follows that file's fixed mapping. writeError
+// and the status code itself follows a fixed mapping. writeError
 // (used throughout this package's existing handlers) keeps its original
 // two-argument shape and derives code from status automatically, so no
 // existing call site needed to change for this issue; writeErrorCode is for

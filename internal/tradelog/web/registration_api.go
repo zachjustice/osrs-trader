@@ -1,6 +1,6 @@
 package web
 
-// registration_api.go is issue #77's POST /api/auth/register: the public
+// registration_api.go is POST /api/auth/register: the public
 // entry point that creates a pending Account and mails it the single-use
 // link that will activate it.
 //

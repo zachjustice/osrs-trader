@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #122: departures and Slot occupancy, driven against the compiled
+// Departures and Slot occupancy, driven against the compiled
 // `flip web` binary over HTTPS with real Plugin bearer credentials. The
 // grammar and ledger rules are pinned underneath in internal/tradelog/web's
 // slots_test.go and internal/journal's offer_observations_test.go; this file

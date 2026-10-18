@@ -420,7 +420,7 @@ var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "s
 	// end for the same index-stability reason as the columns above.
 	"score_generated_at_ms",
 	// semantics, score_age_ms (created_at_ms - score_generated_at_ms, the
-	// scores' freshness) and polling_copy (issue #165: a served row whose
+	// scores' freshness) and polling_copy (a served row whose
 	// Market Snapshot exposure an earlier poll already holds) let a consumer
 	// stratify and deduplicate exactly as `flip grade` does. Appended for
 	// the same reason again.

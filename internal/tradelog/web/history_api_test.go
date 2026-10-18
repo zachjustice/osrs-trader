@@ -1,6 +1,6 @@
 package web
 
-// history_api_test.go pins issue #32 (T5)'s derived-history handlers
+// history_api_test.go pins the derived-history handlers
 // (flips.go) through the raw, policy-free Handler(): authentication before
 // any query parsing, the strict millisecond query grammar, the exact
 // response shapes, the dense-series budget, and -- with two Accounts on one

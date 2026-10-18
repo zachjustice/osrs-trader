@@ -4,8 +4,8 @@ package main
 // session.go because it is a product surface of its own: a manual QA pass is
 // only as good as the instructions in front of it, and two of the notes here
 // exist because the person running it would otherwise be misled -- the
-// self-signed certificate warning, and the same-browser-profile limit issue
-// #90 left behind.
+// self-signed certificate warning, and the same-browser-profile limit of
+// Browser preview.
 
 import (
 	"bytes"

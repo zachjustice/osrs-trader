@@ -1,18 +1,17 @@
 package web
 
-// security.go is the deployment/transport boundary issue #28 establishes
-// for every later slice: a canonical HTTPS origin, the secure-cookie and
+// security.go is the deployment/transport boundary every route shares: a
+// canonical HTTPS origin, the secure-cookie and
 // CSRF signing keys, and the set of immediate peers this process trusts to
 // supply forwarded-header data. None of it belongs in config.OperatorKeys
-// (root CLAUDE.md "Config surface" -- that surface is fixed trading-strategy
-// knobs, not deployment secrets), so it is its own type, sourced from
+// (that surface is fixed trading-strategy knobs, not deployment secrets), so it is its own type, sourced from
 // environment variables the operator sets outside any checked-in file, and
 // validated once at startup: missing or malformed settings fail closed,
 // before a listener binds, exactly like the refusal this replaces used to
 // fail before opening a journal.
 //
-// "Explicit loopback development cannot relax production checks" (issue
-// #28's acceptance criteria) is why there is exactly one validation path
+// Loopback development cannot relax production checks, which is why there
+// is exactly one validation path
 // here, not a --dev flag that skips it. Binding 127.0.0.1 does not change
 // which environment variables are required or how they are checked; an
 // operator who wants to run this locally sets a real (self-signed is fine)
@@ -36,9 +35,8 @@ import (
 // process needs before it may bind a listener. LoadSecurityConfig is the
 // only constructor; there is no zero-value-is-fine default for any field,
 // because there is no safe default for a canonical origin, a signing key,
-// or a trusted-proxy list -- guessing any of them is exactly the
-// authorization-shaped hole root CLAUDE.md and the old
-// ErrAuthenticationRequired refusal both warn about.
+// or a trusted-proxy list -- guessing any of them opens an
+// authorization-shaped hole.
 type SecurityConfig struct {
 	// Addr is the listener bind address, e.g. "127.0.0.1:8443" or
 	// ":8443". Not itself a security setting, but required alongside the
@@ -60,7 +58,7 @@ type SecurityConfig struct {
 	TLSKeyFile  string
 
 	// CookieHashKey is a general-purpose 32-byte deployment secret reserved
-	// by T1 (issue #28) for step 03's T2 (issue #29) to put to its first
+	// by T1 for step 03's T2 to put to its first
 	// real use. The Browser session cookie itself needs no signing key --
 	// github.com/alexedwards/scs/v2's tokens are opaque random values
 	// authenticated by a server-side lookup, not a signed cookie -- so T2
@@ -82,7 +80,7 @@ type SecurityConfig struct {
 	TrustedProxies []netip.Prefix
 
 	// RecoveryKeys is the versioned keyring that encrypts each Plugin refresh
-	// rotation's recovery result (ADR 0012, issue #233). In production it is
+	// rotation's recovery result (ADR 0012). In production it is
 	// the private file named by FLIP_WEB_REFRESH_RECOVERY_KEY_FILE, which must
 	// live outside the journal's directory so journal.db and its backups
 	// never hold the key (CheckRecoveryKeyLocation). Nil makes every refresh

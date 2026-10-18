@@ -152,7 +152,7 @@ type Server struct {
 	// 503 rather than a half-performed operation whose proof cannot be
 	// delivered.
 	mail mail.Service
-	// sessions/limiters back issue #29's Browser login (sessions.go,
+	// sessions/limiters back the Browser login (sessions.go,
 	// limits.go): the SCS session manager over browser_sessions, and the
 	// bounded login/Account-mutation rate-limiter registries. Both are
 	// constructed once in NewServer and live for the server's lifetime,
@@ -195,17 +195,14 @@ type Server struct {
 // keeps non-journal endpoints available when the database is temporarily
 // inaccessible, and -- deliberately -- means a Server whose SecureHandler()
 // never routes a request to a journal-backed handler never opens journal.db
-// at all: no startup import and no journaling scheduler tick, matching issue
-// #28's acceptance criteria that web startup and background work never read
-// the local Offer History File or create personal Recommendations without an
-// authenticated owner. (The scheduler, StartScheduler over a
-// Market, publishes shared Market Snapshots and touches no journal row.) Issue #29 (T2) is the first feature that changes this
-// for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
-// GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
-// /api/sessions/{id} all reach the unscoped identity/session tables (see
-// rawJournal), so a `flip web` process actually serving login opens journal.db
-// from its first such request -- there is still no production startup-time
-// open. The caller must Close the server on shutdown.
+// at all: no startup import and no journaling scheduler tick, so startup
+// and background work never read the local Offer History File or create
+// personal Recommendations without an authenticated owner. (The scheduler,
+// StartScheduler over a Market, publishes shared Market Snapshots and
+// touches no journal row.) Login, identity and session routes reach the
+// unscoped identity/session tables (see rawJournal), so a `flip web`
+// process serving login opens journal.db on its first such request, never
+// at startup. The caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -262,7 +259,7 @@ func NewServer(cfg Config) *Server {
 // of this request -- the Principal policy.go attached to the context after
 // authorizing the request.
 //
-// That is the whole of issue #31's ownership contract. A `flip web` process
+// That is the whole of the ownership contract. A `flip web` process
 // serves every Account from one journal.db and is started with no --user at
 // all, so the owner is resolved here, from an already-authenticated
 // Principal: there is no path from a query parameter, header, body field or
@@ -291,7 +288,7 @@ func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal,
 var errNoPrincipal = errors.New("web: this request has no authenticated Account")
 
 // rawJournal opens (if needed) and returns the server's raw *journal.Journal,
-// unscoped to any Account. It is what issue #29's login/session/identity
+// unscoped to any Account. It is what the login/session/identity
 // code reaches: Accounts and Sessions have no single owner to bind, unlike
 // every personal repository journalForPrincipal hands out. Both methods share
 // the same lazily-opened pool (openJournalLocked) and the same journalMu, so
@@ -366,7 +363,7 @@ func (s *Server) Close() error {
 // real http.Server.
 func (s *Server) Handler() http.Handler { return s.mux }
 
-// routes is the ONE centralized route registry issue #28 requires: every
+// routes is the ONE centralized route registry: every
 // pattern below is classified through register() (policy.go) with an
 // explicit RoutePolicy, and there is no other call to s.mux.HandleFunc/
 // s.mux.Handle anywhere in this package. See policy.go's package doc
@@ -378,9 +375,8 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // policies so missing authentication redirects only browser navigation;
 // API routes continue to return JSON errors regardless of Accept headers.
 //
-// POST /api/import and GET /api/recommendations are gone outright (issue
-// #28's acceptance criteria: "Remove ... including compatibility
-// registrations") -- see recommendations.go's removal.
+// POST /api/import and GET /api/recommendations are gone outright, with no
+// compatibility registration.
 //
 // Every Portfolio route resolves the path's Character inside the caller's
 // Account before it reads or writes trading records. A path matching no
@@ -389,14 +385,14 @@ func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
-	// Issue #89's loopback PKCE authorization entry point
+	// The loopback PKCE authorization entry point
 	// (authorize_api.go). PolicyPublic and unconditionally so -- it is
 	// opened by the RuneLite Plugin's external browser before anybody is
 	// necessarily signed in, never consults a Browser session, and creates
 	// only an unowned pending request. A plain GET, no CSRF: it takes no
 	// cookie-authenticated action to protect.
 	s.register("GET /api/auth/authorize", PolicyPublic, s.handleAuthorize)
-	// Issue #90's read-only preview of that same pending request
+	// The read-only preview of that same pending request
 	// (preview_api.go). PolicyVerifiedBrowser -- unlike the entry point
 	// above, deciding what a caller may learn about a pending request
 	// requires knowing who they are and that their Account clears the same
@@ -406,7 +402,7 @@ func (s *Server) routes() {
 	s.register("GET /api/auth/authorize/preview", PolicyVerifiedBrowser, s.handlePreviewAuthorization)
 	s.register("POST /api/auth/authorize/approve", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleApproveAuthorization)))
 	s.register("POST /api/auth/authorize/deny", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleDenyAuthorization)))
-	// Issue #92's code exchange (token_api.go). PolicyPublic, and with no
+	// The code exchange (token_api.go). PolicyPublic, and with no
 	// CSRF wrapper -- deliberately, in both cases. The credential this route
 	// requires is the authorization code itself plus the PKCE verifier it was
 	// bound to, which is exactly why it cannot be Browser-authenticated: the
@@ -418,7 +414,7 @@ func (s *Server) routes() {
 	// form-encoded public-client grants do not accept browser cookies and do
 	// not use cookie identity").
 	s.register("POST /api/auth/token", PolicyPublic, s.handleTokenExchange)
-	// Issue #236's refresh-credential logout (token_revoke_api.go). Public and
+	// The refresh-credential logout (token_revoke_api.go). Public and
 	// without CSRF for the same reasons: the refresh credential in the body is
 	// the only credential, a cookie or Authorization header is refused, and it
 	// can end only the family that credential belongs to.
@@ -428,30 +424,30 @@ func (s *Server) routes() {
 	// credentials, and its own per-address budget bounds what an anonymous
 	// caller can forward.
 	s.register("POST /api/client-errors", PolicyPublic, s.handleClientError)
-	// Issue #77's registration (registration_api.go). PolicyPublic because
+	// The registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the
 	// request beyond the address it is asked to mail, and creates no session.
 	s.register("POST /api/auth/register", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRegister))
-	// Issue #77's standalone resend (verification_api.go), public for the
+	// The standalone resend (verification_api.go), public for the
 	// same reason and with the same CSRF requirement: it names an address
 	// rather than a caller, and the only thing it can produce is a message to
 	// the address a pending Account already holds.
 	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
-	// Issue #77's redemption (verification_api.go). PolicyPublic like the
+	// The redemption (verification_api.go). PolicyPublic like the
 	// change-confirmation below and for the same reason: whoever opened the
 	// link out of a mailbox is not signed in as anyone, and the redeemed
 	// token -- not a session, a header, or a body field -- is what names the
 	// Account it activates. It creates no session either, so a caller that
 	// DOES hold one is neither required to nor affected by it.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
-	// Issue #95's bearer authentication: POST /api/auth/logout additionally
+	// The bearer authentication: POST /api/auth/logout additionally
 	// accepts a Plugin bearer token (PolicyBrowserOrPlugin, any scope --
 	// ending one's own session, like GET /api/me's identity lookup, is not a
 	// capability), and takes no CSRF token on that branch at all
 	// (csrfUnlessPlugin) since a bearer request carries no cookie to protect.
 	s.register("POST /api/auth/logout", PolicyBrowserOrPlugin, s.csrfUnlessPlugin(s.handleLogout))
-	// Issue #93's bearer authentication: GET /api/me additionally accepts a
+	// The bearer authentication: GET /api/me additionally accepts a
 	// Plugin bearer token, any scope (PolicyBrowserOrPlugin) -- api.md:
 	// "GET /api/me | Browser; later Plugin". Every other Browser route above
 	// and below stays PolicyBrowser/PolicyVerifiedBrowser: a Plugin
@@ -459,7 +455,7 @@ func (s *Server) routes() {
 	// that explicitly name it.
 	s.register("GET /api/me", PolicyBrowserOrPlugin, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))
-	// Issue #75's email change (email_change_api.go). The request is
+	// The email change (email_change_api.go). The request is
 	// PolicyBrowser -- a pending Account may correct the address it is
 	// waiting on a verification link at -- while the confirmation is
 	// PolicyPublic, because whoever follows a link out of a mailbox is not
@@ -467,14 +463,14 @@ func (s *Server) routes() {
 	// the Account. Both are CSRF-protected.
 	s.register("POST /api/me/email", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleRequestEmailChange))
 	s.register("POST /api/auth/email/change-confirm", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleConfirmEmailChange))
-	// Issue #76's password change (password_api.go), PolicyBrowser for the same
+	// The password change (password_api.go), PolicyBrowser for the same
 	// reason as the profile route above: a pending Account must be able to
 	// replace a password it suspects is compromised without first completing a
 	// mail round trip. The handler proves the current password itself.
 	s.register("PUT /api/me/password", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleChangePassword))
 	// A pending Account can evict sessions it does not control.
 	s.register("POST /api/me/sign-out-everywhere", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleSignOutEverywhere))
-	// Issue #78's forgotten-password recovery (password_reset_api.go), both
+	// The forgotten-password recovery (password_reset_api.go), both
 	// PolicyPublic for the same reason the email-change confirmation is:
 	// nobody requesting or redeeming a reset link is signed in as anyone,
 	// and the redeemed token -- not a session -- names the Account.
@@ -482,7 +478,7 @@ func (s *Server) routes() {
 	s.register("POST /api/auth/password/reset", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleResetPassword))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
-	// Issue #95's Linked-device visibility and revocation: GET /api/devices
+	// The Linked-device visibility and revocation: GET /api/devices
 	// is Browser-only (pending Accounts included, matching every other
 	// session-management route), and DELETE /api/devices/{id} additionally
 	// requires CSRF, since -- unlike a Plugin session -- a device has no
@@ -490,22 +486,22 @@ func (s *Server) routes() {
 	s.register("GET /api/devices", PolicyBrowser, s.handleListDevices)
 	s.register("DELETE /api/devices/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteDevice))
 
-	// Issue #33's intentionally small page map. There is no catch-all SPA
+	// The intentionally small page map. There is no catch-all SPA
 	// route: a future page must be registered and classified here before the
 	// build can serve it. Likewise, only Vite's /assets subtree and favicon
 	// are public; source files and arbitrary web/dist paths are unreachable.
 	// A browser navigating to an unregistered page path receives the same
-	// data-free shell as a 404 (serveNotFoundShell, issue #184) so the client
+	// data-free shell as a 404 (serveNotFoundShell) so the client
 	// renders its not-found view; that reaches no handler and never answers
 	// an /api path.
 	s.registerPage("/login", PolicyPublic)
 	s.registerPage("/register", PolicyPublic)
 	s.registerPage("/verify-email", PolicyPublic)
-	// The path the email-change confirmation mail links to (issue #191). Its
+	// The path the email-change confirmation mail links to. Its
 	// token rides in the fragment, which the page strips; the no-referrer
 	// policy in handlePageShell keeps it from any outbound request too.
 	s.registerPage("/change-email/confirm", PolicyPublic)
-	// Issue #193's recovery pages. /reset-password is where the emailed link
+	// The recovery pages. /reset-password is where the emailed link
 	// lands; /reactivate is static and nothing links to it.
 	s.registerPage("/forgot-password", PolicyPublic)
 	s.registerPage("/reset-password", PolicyPublic)
@@ -531,15 +527,15 @@ func (s *Server) routes() {
 	// Character. Like /history it admits a pending Account for verification
 	// guidance; the connection routes behind it are verified-only.
 	s.registerPage("/characters/confirm", PolicyBrowserPage)
-	// The Personal preferences page (issue #190). Like the workspace, its
+	// The Personal preferences page. Like the workspace, its
 	// shell admits a pending Account, which the client shows verification
 	// guidance; GET and PUT /api/preferences stay verified-only.
 	s.registerPage("/settings", PolicyBrowserPage)
 
-	// Issue #139: the read side of Personal preferences; issue #140's PUT
+	// The read side of Personal preferences; the PUT
 	// replaces the record behind the verified-Browser policy plus CSRF, with
-	// no Plugin alternative. Issue #141 lets a Plugin holding
-	// recommendations:read read it too; the handler binds to the Principal
+	// no Plugin alternative. A Plugin holding
+	// recommendations:read may read it too; the handler binds to the Principal
 	// either credential resolved. Preferences are the Account's, shared by
 	// its Characters.
 	s.registerBrowserOrPluginScope("GET /api/preferences", journal.PluginScopeRecommendationsRead, s.handlePreferences)
@@ -551,19 +547,19 @@ func (s *Server) routes() {
 	// credential: each route keeps the policy, scope and CSRF handling it
 	// had before Characters existed.
 	const prefix = "/api/characters/{character_id}"
-	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
+	// The owned Offer ledger (offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each
 	// reads or writes ONLY the Portfolio of the Principal that policy layer
 	// authorized. The override write is CSRF-protected here, innermost of
 	// the policy middleware, so authentication and current Account
 	// eligibility are checked before the token is (see csrf.go).
-	// Issue #195: a Plugin holding trades:read reads its own last-buy price and
+	// A Plugin holding trades:read reads its own last-buy price and
 	// Flips too; both handlers bind to the Principal either credential resolved.
 	s.registerBrowserOrPluginScope("GET "+prefix+"/last-buy/{item_id}", journal.PluginScopeTradesRead, s.handleLastBuy)
 	s.register("GET "+prefix+"/offers", PolicyVerifiedBrowser, s.handleGetOffers)
 	s.register("PUT "+prefix+"/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
 
-	// The derived history (issue #32/T5, flips.go): realized Flips, daily
+	// The derived history (flips.go): realized Flips, daily
 	// cashflow and the item ranking, each FIFO-matched from ONLY the
 	// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
 	s.registerBrowserOrPluginScope("GET "+prefix+"/flips", journal.PluginScopeTradesRead, s.handleFlips)
@@ -571,18 +567,18 @@ func (s *Server) routes() {
 	s.register("GET "+prefix+"/history", PolicyVerifiedBrowser, s.handleHistory)
 	s.register("GET "+prefix+"/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 
-	// Issue #161: the caller's personal Quote for one item (quote_api.go),
+	// The caller's personal Quote for one item (quote_api.go),
 	// for a verified Browser or a Plugin holding recommendations:read. A
 	// read, so neither credential carries a CSRF token.
 	s.registerBrowserOrPluginScope("GET "+prefix+"/quote/{item_id}", journal.PluginScopeRecommendationsRead, s.handleQuote)
-	// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
+	// Owned, idempotent Decisions (decisions.go), for a verified
 	// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
 	// CSRF). recommendations:read alone does not reach it. The Character
 	// is resolved before the body cap, then CSRF runs before the handler.
 	s.registerBrowserOrPluginScope("POST "+prefix+"/decisions", journal.PluginScopeDecisionsWrite,
 		s.withResolvedPortfolio("could not record decision",
 			wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions))))
-	// Issue #158: personal Recommendations (recommendations_api.go), for a
+	// Personal Recommendations (recommendations_api.go), for a
 	// verified Browser plus CSRF or a Plugin holding recommendations:read
 	// (which carries no cookie, so no CSRF). The Character is resolved
 	// before the body cap, then CSRF runs before the handler.
@@ -592,7 +588,7 @@ func (s *Server) routes() {
 
 	// The offer uploads stay PolicyPlugin, unlike quote/decisions/
 	// recommendations above: api.md scopes both to Plugin bearer
-	// credentials only, with the fixed offers:write scope (issue #93).
+	// credentials only, with the fixed offers:write scope.
 	s.registerPluginScope("POST "+prefix+"/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
 	s.registerPluginScope("POST "+prefix+"/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET "+prefix+"/slots", journal.PluginScopeTradesRead, s.handleGetSlots)

@@ -82,8 +82,8 @@ func TestRemovedLocalUserEnvFailsClosed(t *testing.T) {
 	}
 }
 
-// TestWebFailsClosedWithoutSecurityConfig is the structural half of issue
-// #28's startup fail-closed requirement: not just that `flip web` fails
+// TestWebFailsClosedWithoutSecurityConfig is the structural half of failing
+// closed at startup: not just that `flip web` fails
 // without a deployment configuration, but that it fails before it has done
 // anything at all -- no journal, no listener.
 //
@@ -123,7 +123,7 @@ func TestWebFailsClosedWithoutSecurityConfig(t *testing.T) {
 }
 
 // TestWebDeclaresNoLegacyFlags pins the absence of the --user/--host/--port
-// flags this command used to carry (or refuse to carry) before issue #28.
+// flags this command used to carry.
 // There is no owner or bind address to select on the command line at all
 // now -- both come from FLIP_WEB_* environment variables (web.go) -- so an
 // argv naming one is simply an unknown-flag parse error, not a case this

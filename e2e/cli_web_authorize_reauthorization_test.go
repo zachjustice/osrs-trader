@@ -1,13 +1,13 @@
 package e2e
 
-// Issue #97: reauthorizing an EXISTING Linked device through loopback PKCE,
+// Reauthorizing an EXISTING Linked device through loopback PKCE,
 // driven end to end against the compiled `flip web` binary over real HTTPS.
-// Issues #89-#96 already proved the fresh-device happy path, the foreign/
+// Other tests prove the fresh-device happy path, the foreign/
 // unknown-hint refusal at approval (cli_web_authorize_decision_test.go), the
 // "none"/"reauthorization" preview states for an UNREVOKED device
 // (cli_web_authorize_preview_test.go), and that a lifecycle revocation's own
 // recovery path re-links a device (cli_web_plugin_lifecycle_revocation_test.go).
-// What this file adds is the returning-installation story those left open:
+// What this file adds is the returning installation:
 // a device that accumulated historical session churn and was explicitly
 // revoked, previewed as "revoked" rather than merely "reauthorization",
 // restored by an explicit approval that preserves its identity, exchanged
@@ -213,7 +213,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 
 	before := harness.PersonalRowSnapshot(t, db, reauthEvidenceTables)
 
-	// Revoke the device itself (the Browser-driven half of issue #95).
+	// Revoke the device itself from the Browser.
 	if resp := e2eDeleteDevice(t, browserA, proc.BaseURL, deviceID); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("revoke device = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	} else {
@@ -374,7 +374,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 }
 
 // TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevice
-// extends issue #91's own foreign/unknown-hint refusal
+// extends the approval route's foreign/unknown-hint refusal
 // (TestWebPluginDecisionForeignAndUnknownHintsAreIndistinguishable) with the
 // case that gives it teeth: the targeted device belongs to another Account
 // AND is already revoked. A caller who does not own it must see the
@@ -448,19 +448,17 @@ func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevi
 }
 
 // TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap
-// covers issue #97's capacity acceptance criterion: omitting the hint always
+// covers reauthorization capacity: omitting the hint always
 // creates a distinct Linked device, and reusing an owned hint does not grow
 // the device roster -- but the resulting session is still subject to the
 // same Account-wide active-session cap (browser + plugin sessions + approved,
 // unexchanged codes) every other session creation obeys, with no partial
 // state left behind by a refusal.
 //
-// The ticket calls that cap "the 20-device cap", which is loose phrasing for
-// the ONE cap the contract actually fixes: "Limit session lists by a maximum
-// 20 active browser/plugin families per account" (plans/userlogin/contracts/
-// api.md step 03, enforced as journal.MaxActiveSessionsPerAccount). There is
-// deliberately no Linked-device limit anywhere in the contract or the schema,
-// and this ticket does not introduce one -- a Linked device is durable
+// That cap is 20 active Browser and Plugin session families per Account
+// (journal.MaxActiveSessionsPerAccount), not a device count. There is
+// deliberately no Linked-device limit in the contract or the schema: a
+// Linked device is durable
 // installation identity, not a revocable access period, and revoked device
 // rows are retained on purpose (internal/journal/plugin_devices.go), so a
 // roster count is not a capacity budget at all. "Reuse does not consume the

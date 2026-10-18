@@ -1,6 +1,6 @@
 package web
 
-// decisions.go is issue #163's POST /api/decisions: one Account's accept or
+// decisions.go is POST /api/decisions: one Account's accept or
 // skip Decision about a Suggestion it was actually returned, safely retryable,
 // with server-owned provenance.
 //
@@ -122,7 +122,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// takeDecisionBudget charges the Account's decision allowance (issue #163),
+// takeDecisionBudget charges the Account's decision allowance,
 // answering 429 with Retry-After when it is spent. It runs after
 // authorization and before any body or journal work, and counts retries.
 func (s *Server) takeDecisionBudget(w http.ResponseWriter, userID auth.UserID, now time.Time) bool {

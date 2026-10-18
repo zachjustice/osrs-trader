@@ -204,7 +204,7 @@ func TestSameClientIdentifiersMayBeReusedAcrossAccounts(t *testing.T) {
 }
 
 // TestSameEventAndSequenceMayBeReusedAcrossAccountsWithDevices extends the
-// identifier-reuse guarantee to issue #119's device-scoped observation
+// identifier-reuse guarantee to the device-scoped observation
 // uniqueness: two Accounts, each with their OWN Linked device (device_id
 // itself is a global identity -- plugin_devices' primary key -- so unlike an
 // offer uuid or event id it is never reused across Accounts), each reporting
@@ -810,8 +810,8 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 	}
 }
 
-// TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind issue
-// #119's "immutable origin, one-way departed, set-once pairing" and its
+// TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind
+// immutable origin, one-way departed and set-once pairing, and the
 // immutable observation ledger: raw SQL that reverses one is refused, and
 // the forward moves the merge needs still succeed.
 func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
@@ -967,8 +967,8 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 
 // -- observation uniqueness ---------------------------------------------------
 
-// TestObservationUniquenessRules pins issue #119's two partial unique
-// indexes that replaced the pre-#119 single table-wide
+// TestObservationUniquenessRules pins the two partial unique
+// indexes that stand in for a single table-wide
 // UNIQUE(user_id, offer_uuid, offer_seq): network evidence (device_id NOT
 // NULL) is unique per Linked device, so two different devices may each
 // report their own offer_seq 0 for the same Offer, while imported evidence

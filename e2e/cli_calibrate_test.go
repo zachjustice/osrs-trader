@@ -159,7 +159,7 @@ type calibOutJSON struct {
 //   - one CLEAN, scored offer per leg, sized so pred and real cross zero
 //     bias at a DIFFERENT candidate rate on each leg (buy ~0.35, sell
 //     ~0.70) -- the two legs calibrating differently is the entire reason
-//     this command exists (root CLAUDE.md's queue_share entry), so a
+//     this command exists, so a
 //     fixture where they coincided would pass while testing nothing.
 //   - one offer per leg with no item row in its window (a single item row
 //     far in the future), while other items prove global collection there

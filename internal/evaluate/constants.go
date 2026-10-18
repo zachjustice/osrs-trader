@@ -1,7 +1,6 @@
 package evaluate
 
-// --- code constants (were operator config knobs on an earlier version of
-// the tool; see the package doc comment, "Config surface") -----------------
+// --- code constants, not operator config knobs (see the package doc) ------
 //
 // Every value below is a deliberately chosen strategy constant, not an
 // inferred default. Six of them (marked TRAP below) are frozen at a value
@@ -61,8 +60,8 @@ const (
 	// ties up less gold and is exposed to adverse drift for less of the
 	// window, for the same gp/slot-hour.
 	//
-	// The shape it walks over changed when the sell side started saturating
-	// (plans/done/2026_08_26-sell-leg-fill.md). Inside the GE buy limit the objective now
+	// The shape it walks over changed when the sell side started saturating.
+	// Inside the GE buy limit the objective now
 	// has a sharp interior maximum for any item whose sell side is thinner
 	// than its buy side, and that is most of them — the sell capacity is
 	// below the buy capacity for 67% of candidates on the experiment panel.
@@ -201,8 +200,8 @@ const (
 	// Negative: a stuck position is worth less than what was paid for it.
 	//
 	// It is the median realized mark-out on stuck positions, measured on
-	// the three training splits of the 2026-08 fill-model experiment
-	// (plans/done/2026_08_25-markout-charge.md). The three splits produced -0.0245 /
+	// the three training splits of the 2026-08 fill-model experiment.
+	// The three splits produced -0.0245 /
 	// -0.0248 / -0.0246 independently, so the single constant is not a
 	// simplification of a varying quantity -- the quantity is flat. A
 	// per-liquidity-quintile variant was validated too and lost to this
@@ -252,8 +251,7 @@ const (
 	//
 	// Charging the fully-stuck rate against partial leftovers over-penalised
 	// them by roughly 2x, and that over-charge is what made the sell-side
-	// fill model size orders down too hard on its first pass
-	// (plans/done/2026_08_26-sell-leg-fill-log.md).
+	// fill model size orders down too hard on its first pass.
 	//
 	// The two rates cannot be collapsed by "just averaging": which one
 	// applies is decided by an event the quote already prices separately,

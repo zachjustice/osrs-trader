@@ -21,7 +21,7 @@ import (
 // trade-horizon tier for this question -- the web scheduler scores several
 // tiers from one config, and a hidden
 // cfg.HorizonHours read here would answer under whichever one happened to
-// be resolved (plans/done/2026_08_29-trade-horizon-tiers.md, section 2).
+// be resolved.
 //
 // KNOWN, DELIBERATELY UNFIXED: callers pass the BUY horizon, not the sell
 // window, so this prices the sell question over the buy leg's deadline.

@@ -4,11 +4,8 @@ package harness
 // generating a throwaway TLS certificate, resolving a free loopback port,
 // starting the compiled binary as a background process with a complete
 // FLIP_WEB_* environment, and handing the test a cookie-jar-carrying
-// *http.Client to drive it with arbitrary methods and headers. See
-// e2e/cli_web_test.go, which this exists for (issue #28's acceptance
-// criteria: "Extend the compiled-server e2e harness with a test HTTPS
-// front, cookie jars, arbitrary methods and headers, and redirect
-// control").
+// *http.Client to drive it with arbitrary methods, headers and redirect
+// control.
 //
 // RunRawEnv (cli.go) already covers the FAIL-CLOSED half of `flip web`'s
 // contract -- run it to completion with an incomplete/malformed FLIP_WEB_*
@@ -54,8 +51,7 @@ type WebProcess struct {
 	// like a real browser's. Redirects are NOT followed automatically
 	// (CheckRedirect returns http.ErrUseLastResponse), so a test can
 	// inspect a 3xx response directly rather than only its final
-	// destination -- "redirect control" per issue #28's acceptance
-	// criteria.
+	// destination.
 	Client *http.Client
 
 	t *testing.T

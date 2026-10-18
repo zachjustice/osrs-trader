@@ -8,8 +8,8 @@ import (
 	"fmt"
 )
 
-// offer_observations.go is issue #121's durable acknowledgement of Offer
-// Observation batches (plans/userlogin/contracts/api.md step 06). One batch
+// offer_observations.go is the durable acknowledgement of Offer
+// Observation batches. One batch
 // carries normalized Parents and cumulative Observations from one Linked
 // device; MergeObservationBatch merges the Parents exactly as MergeParents
 // does, then stores every new Observation immutably and merges each trusted
@@ -39,7 +39,7 @@ import (
 // retained unresolved as inconsistent_progress; one behind current state is
 // trusted and changes nothing. Unresolved rows never advance an Offer.
 //
-// A `departed` Observation (issue #122) records that an Offer left its slot.
+// A `departed` Observation records that an Offer left its slot.
 // Departure is a permanent fact separate from the outcome: it may omit its
 // cumulative fields, it is retained exactly as sent but never merged as
 // progress, and it sets only ge_offers.departed (which the schema never lets
@@ -49,7 +49,7 @@ import (
 // device saw leave. A departure whose envelope Parent contradicts identity is
 // unresolved like any other Observation and departs nothing.
 //
-// Pairing (issue #123, offer_pairing.go) is decided as each Parent first
+// Pairing (offer_pairing.go) is decided as each Parent first
 // establishes its Offer, before any Observation is stored. An Observation of
 // an ambiguous Offer is retained unresolved as ambiguous_duplicate; one of a
 // paired duplicate merges into its own row and its counted Offer alike, and a

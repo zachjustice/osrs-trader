@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #194: the cross-cutting proof that two Accounts stay apart and that
+// The cross-cutting proof that two Accounts stay apart and that
 // nothing secret reaches the browser, against the compiled `flip web` over
 // real HTTPS -- and the producer of
 // web/tests/fixtures/isolation-responses.json, which web/tests/isolation.pw.js
@@ -13,8 +13,7 @@ package e2e
 // preferences, Offers and Flips, a Recommendation, a Quote, sessions and a
 // Linked device. A third, pending Account records what a pending Browser can
 // still read. The browser suite switches between them; this test pins what
-// only the server can show (issue #194: "where a check is about real
-// cookies, redirects or headers, assert it at the Go e2e level"):
+// only the server can show, in real cookies, redirects and headers:
 //   - every cookie the server sets is HttpOnly, Secure and SameSite=Lax, so
 //     no session or CSRF value is visible to a script;
 //   - every personal read is Cache-Control: no-store and names only its own

@@ -1,6 +1,6 @@
 package web
 
-// quote_api.go is issue #161's GET /api/quote/{item_id}: one Account's
+// quote_api.go is GET /api/quote/{item_id}: one Account's
 // personal Quote for a single item, priced for an explicit Horizon, gold
 // amount and Slot count and filtered and sized by that Account's own Personal
 // preferences and Portfolio. The item may be one the Prefilter never admitted.

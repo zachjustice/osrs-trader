@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #31 (T4): the owned Offer ledger -- GET /api/offers,
+// The owned Offer ledger -- GET /api/offers,
 // GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid} -- driven end
 // to end against the compiled `flip web` binary over real HTTPS, by two
 // separately authenticated Accounts on ONE shared journal.db.

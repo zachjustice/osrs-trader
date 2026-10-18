@@ -17,8 +17,7 @@
 //
 // Every strategy value in this package (the q-grid, prefilter thresholds,
 // coverage/staleness/drift floors, sizing half-lives...) is a named code
-// constant, never an operator-config key (root CLAUDE.md, "Config surface",
-// Rule 4 "no new knobs"). Six of them are frozen at a value that differs
+// constant, never an operator-config key. Six of them are frozen at a value that differs
 // from what config.Default() would suggest, because an operator's
 // config.yaml once pinned that value before the knob was retired into code
 // — changing one of these without checking its own inline "TRAP:" comment

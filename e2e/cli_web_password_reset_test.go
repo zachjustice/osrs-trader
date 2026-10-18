@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #78: POST /api/auth/password/reset-request and
+// POST /api/auth/password/reset-request and
 // POST /api/auth/password/reset, driven end to end against the compiled
 // `flip web` binary over real HTTPS, with a real SMTP capture server
 // (harness/smtp.go) receiving the mail the process actually sends.

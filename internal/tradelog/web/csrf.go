@@ -3,10 +3,10 @@ package web
 // csrf.go owns GET /api/auth/csrf and the shared mutation middleware. The
 // token endpoint is Public (see policy.go) and must stay safe to
 // call from anywhere without ever creating an authenticated session or
-// revealing account state (plans/userlogin/contracts/api.md step 03) -- it
+// revealing account state -- it
 // only establishes pre-authentication CSRF state.
 //
-// gorilla/csrf (plans/userlogin/README.md's pinned choice) is wrapped
+// gorilla/csrf is wrapped
 // around each cookie-mutation handler, not the whole mux. That is deliberate:
 // protected mutation routes must check authentication and current
 // eligibility BEFORE CSRF (api.md step 03's ordering rule), and
@@ -24,8 +24,8 @@ import (
 	"github.com/gorilla/csrf"
 )
 
-// csrfCookieName is the "separately named" cookie the acceptance criteria
-// require: distinct from the future browser-session cookie
+// csrfCookieName is a separately named cookie, distinct from the
+// browser-session cookie
 // (browserSessionCookieName), using the same __Host- prefix (Secure,
 // Path=/, no Domain -- enforced by the browser, not just by convention).
 const csrfCookieName = "__Host-flip_csrf"
@@ -41,7 +41,7 @@ func newCSRFMiddleware(key []byte) func(http.Handler) http.Handler {
 		csrf.Secure(true),
 		csrf.HttpOnly(true),
 		csrf.SameSite(csrf.SameSiteLaxMode),
-		// csrf_invalid is its own 403 code (issue #184) so a client can tell a
+		// csrf_invalid is its own 403 code so a client can tell a
 		// rejected token -- worth one retry with a fresh one -- from a request
 		// that is forbidden outright.
 		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,9 +84,8 @@ func limitBodyBeforeCSRF(limit int64) func(http.Handler) http.Handler {
 // csrfUnlessPlugin wraps next with the shared CSRF middleware, except for a
 // request policyMiddleware has already resolved to a Plugin bearer Principal
 // (pluginAuthFromContext), which carries no cookie or CSRF state at all and
-// must not be asked for a token it can never present -- issue #95's
-// acceptance criterion that a bearer POST /api/auth/logout "requires no
-// CSRF". This composes AFTER the policy switch attaches the Principal (see
+// must not be asked for a token it can never present, so a bearer
+// POST /api/auth/logout needs no CSRF token. This composes AFTER the policy switch attaches the Principal (see
 // SecureHandler's middleware order), so the branch below is deciding between
 // two already-authenticated credential kinds, never skipping authentication
 // itself.

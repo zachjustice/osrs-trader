@@ -57,7 +57,7 @@ func pluginAuthorizationStatus(t *testing.T, j *Journal, requestID string) strin
 }
 
 // TestCreateDiscardsRowsOnlyOnceBothTheRequestAndAnyCodeHaveExpired pins the
-// shared retention predicate (issue #106): request_expires_at_ms <= now AND
+// shared retention predicate: request_expires_at_ms <= now AND
 // (code_expires_at_ms IS NULL OR code_expires_at_ms <= now). A pending or
 // denied row never has a code, so it is eligible the moment its own 30-minute
 // request window closes -- the exact complement of what
@@ -503,7 +503,7 @@ func TestPKCEDeviceHintsAreAccountBound(t *testing.T) {
 
 // -- Preview ------------------------------------------------------------
 
-// TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount pins issue #90's
+// TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount pins the preview's
 // core scoping rule: a requested_device_id hint is resolved against the
 // PRINCIPAL previewing the request, never against the request's own
 // (nonexistent, since a pending row is unowned) owner, and a foreign
@@ -581,8 +581,7 @@ func TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
-// TestPreviewIsNonMutatingAndRepeatable pins the acceptance criterion that
-// repeated preview is byte-for-byte non-mutating: no approval, denial,
+// TestPreviewIsNonMutatingAndRepeatable pins that repeated preview is byte-for-byte non-mutating: no approval, denial,
 // owner binding, device create/rename/restore, session creation, or code
 // issue, however many times it is called.
 func TestPreviewIsNonMutatingAndRepeatable(t *testing.T) {

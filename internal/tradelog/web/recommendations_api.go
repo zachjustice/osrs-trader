@@ -1,6 +1,6 @@
 package web
 
-// recommendations_api.go is issue #158's POST /api/recommendations: one
+// recommendations_api.go is POST /api/recommendations: one
 // Account's Recommendations, derived from the shared Market Snapshot for a
 // tier and filtered and sized by that Account's own Personal preferences
 // and live inputs, saved before they are sent.
@@ -20,7 +20,7 @@ package web
 // (journal.UserJournal.ServeRecommendation), and what is sent is the
 // stored bytes themselves. Any failure is a generic 500 that leaves no row.
 //
-// Issue #159 makes the route safe to retry and fair to share. Every request
+// The route is safe to retry and fair to share. Every request
 // carries an Idempotency-Key UUID, scoped by Account and Character, and is
 // identified by a hash of its normalized inputs plus the Personal preferences
 // version applied (recommendationRequestHash). A key already committed with
@@ -75,7 +75,7 @@ const recommendationsBodyMalformedDetail = "Body must be exactly one JSON object
 	"required active_offers, optionally skip, holding and horizon_minutes, and no other fields."
 
 // idempotencyKeyHeader names the one request header that identifies a
-// logical request (issue #159).
+// logical request.
 const idempotencyKeyHeader = "Idempotency-Key"
 
 // recommendationRequest is a validated request body.
@@ -296,7 +296,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		return journal.ServedRecommendationDraft{
 			Record: journal.RecommendationRecord{
 				CreatedAtMs: requestedAtMs, ScoreGeneratedAtMs: &scoreMs,
-				// Served rows are their own stratum (issue #165).
+				// Served rows are their own stratum.
 				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: journal.SemanticsServedRecommendation,
 				Config: appliedPersonalConfig(tierCfg, personalPrefs, appliedReq, portfolio), PreferencesVersion: &version,
 			},
@@ -410,7 +410,7 @@ func (s *Server) logRecommendationFailure(what string, err error) {
 }
 
 // takeRecommendationBudget charges one new logical request against the
-// Account's allowance (issue #159), answering 429 with Retry-After when it
+// Account's allowance, answering 429 with Retry-After when it
 // is spent. It runs only after a retry has had its chance to be answered
 // from the journal, so a replay is never limited, and before anything is
 // allocated or written, so a limited request saves nothing.

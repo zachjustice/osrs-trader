@@ -179,7 +179,7 @@ func (u *Portfolio) AllDecisions() ([]Decision, error) {
 // now (an offer for an item the operator bought without ever seeing a
 // recommendation for it, or an accept whose uuid was already filled by an
 // earlier upload), or the uuid is a paired or ambiguous duplicate
-// Offer (issue #123): a Decision attaches only to the Offer that is counted
+// Offer: a Decision attaches only to the Offer that is counted
 // for a physical order, never to a second UUID for it.
 //
 // It only ever writes offer_uuid: the Decision's device_id, decided_at_ms and
@@ -254,7 +254,7 @@ func (s *Offers) linkAcceptedDecisions(ctx context.Context, conn *sql.Conn, offe
 	return nil
 }
 
-// -- owned, idempotent Decisions (issue #163) --------------------------------
+// -- owned, idempotent Decisions ---------------------------------------------
 
 var (
 	// ErrSuggestionNotFound is RecordDecision's refusal when this Account has

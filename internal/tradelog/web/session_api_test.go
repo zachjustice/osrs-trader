@@ -334,8 +334,8 @@ func TestSessionMutationRateLimitIsSharedAcrossAccountSessions(t *testing.T) {
 	}
 }
 
-// TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces the
-// race PR #68's review (discussion_r4057383310) identified: a session
+// TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces a
+// race: a session
 // revoked (e.g. from another tab) after sessionLoadMiddleware has already
 // loaded it for this request, but before the handler's own commitSession
 // idle-timeout refresh runs, makes journal.Sessions.Commit return

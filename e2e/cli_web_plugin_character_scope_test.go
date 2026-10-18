@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #304: the Plugin sends its ledger traffic under the Character its
+// The Plugin sends its ledger traffic under the Character its
 // detection resolved, against the compiled `flip web` over HTTPS. A Plugin
 // detects its first Character, uploads an Offer and its Observation under
 // it and reads its slots, last buy price and Flips there; every answer names

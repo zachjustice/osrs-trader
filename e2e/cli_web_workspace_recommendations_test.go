@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #185: the server behavior the trading workspace at / relies on to
+// The server behavior the trading workspace at / relies on to
 // request Recommendations, against the compiled `flip web` over real HTTPS
 // with the frozen testdata/wiki market -- and the producer of
 // web/tests/fixtures/workspace-responses.json, which
@@ -171,7 +171,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	if recs, _ := countRecommendationRows(t, w); recs != 0 {
 		t.Fatalf("a 503 saved %d Recommendations", recs)
 	}
-	// A Quote needs the same usable Snapshot (issue #187).
+	// A Quote needs the same usable Snapshot.
 	status, raw, _ = getQuoteAs(t, browser, proc.BaseURL, recWater, workspaceQuoteQuery)
 	if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
 		t.Fatalf("Quote before the first tick = %d %s, want 503 not_ready", status, raw)
@@ -269,7 +269,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		}
 	}
 
-	// -- Decisions (issue #186): Accept and Skip on the returned Suggestions --
+	// -- Decisions: Accept and Skip on the returned Suggestions --
 	// The page sends exactly the on-screen values; a retry resends the same
 	// decision_id and body, a changed payload under a used id is a 409.
 	accept := got.Items[0]
@@ -331,7 +331,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 	live.record(t, "recommendations_pending", status, raw)
 
-	// -- Quotes (issue #187): transient research on any item ----------------
+	// -- Quotes: transient research on any item -----------------------------
 	// An admitted item with the Account's own last prices, a rejected item
 	// that is still priced, and zero gold, which leaves the plan with no live
 	// capacity. None of them creates a Recommendation or a Suggestion.

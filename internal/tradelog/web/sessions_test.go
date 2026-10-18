@@ -15,9 +15,7 @@ import (
 // extending the absolute bound) is github.com/alexedwards/scs/v2's own,
 // already covered by its own upstream test suite -- this package trusts
 // that reviewed, pinned dependency rather than re-deriving its arithmetic
-// under a second, hand-rolled test clock (plans/userlogin/README.md: "Use
-// its session lifecycle ... instead of creating a custom session
-// protocol"). What IS this package's own responsibility, and what this
+// under a second, hand-rolled test clock. What IS this package's own responsibility, and what this
 // test pins, is that the configuration hook is actually set correctly.
 func TestSessionManagerIsConfiguredToApiMdsFixedBounds(t *testing.T) {
 	s := newTestServer(t, nil, nil)
@@ -35,7 +33,7 @@ func TestSessionManagerIsConfiguredToApiMdsFixedBounds(t *testing.T) {
 		t.Errorf("Lifetime = %v, want exactly 30d per api.md step 03", s.sessions.Lifetime)
 	}
 	if !s.sessions.HashTokenInStore {
-		t.Error("HashTokenInStore = false, want true (issue #29: hash every presented token before lookup/write)")
+		t.Error("HashTokenInStore = false, want true (hash every presented token before lookup/write)")
 	}
 	if s.sessions.Cookie.Name != browserSessionCookieName {
 		t.Errorf("Cookie.Name = %q, want %q", s.sessions.Cookie.Name, browserSessionCookieName)

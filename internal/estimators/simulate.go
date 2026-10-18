@@ -350,9 +350,8 @@ func SimulateSellLeg(s series.MarketSeries, sell int, placedTS float64, windowH 
 // frees its slot at the horizon and has no position to sell, while a buy
 // that touched but did not complete still holds its slot through the sell
 // window for the partial position it did acquire. Collapsing the two into
-// one flag drops the sell leg for exactly the depth failure
-// plans/done/2026_08_26-sell-leg-fill.md exists to price. See the table in
-// plans/done/2026_08_30-sweep-slot-accounting.md.
+// one flag drops the sell leg for exactly the depth failure the sell leg
+// exists to price.
 //
 // "Complete" means the filled fraction reached 1, not that the price was
 // touched. SimulateFlip reports a first touch and a quantity, not the

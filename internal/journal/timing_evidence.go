@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-// timing_evidence.go is issue #125's read for timing and calibration: the
+// timing_evidence.go is the read for timing and calibration: the
 // trusted observations whose intervals can be believed, with every excluded
 // sample counted. The ledger itself is untouched -- raw timestamps and
 // cumulative values stay as stored for audit; only this read filters.

@@ -2,8 +2,8 @@ package main
 
 // plugin.go builds the one input manual QA cannot produce by hand: a valid
 // loopback PKCE authorization request for the fixed public client
-// `flip-runelite`, the entry point issue #89 added and issue #90's Browser
-// preview consumes.
+// `flip-runelite`, the request GET /api/auth/authorize accepts and the
+// Browser preview consumes.
 //
 // The values here are exactly what the RuneLite Plugin would generate before
 // opening the system browser, and the compiled server validates them as
@@ -11,7 +11,7 @@ package main
 // (internal/tradelog/web/authorize_api.go). The verifier is printed alongside
 // the URL rather than embedded in it: it is the half that must never leave
 // the client, and it is what a QA operator needs to finish the exchange by
-// hand against issue #92's token endpoint.
+// hand against POST /api/auth/token.
 
 import (
 	"crypto/rand"
@@ -26,7 +26,7 @@ import (
 
 const (
 	// pluginClientID is the fixed public client id the server accepts; it is
-	// not configurable, per issue #89's "the fixed public client".
+	// not configurable.
 	pluginClientID = "flip-runelite"
 	// pluginCallbackPath is the one local path a loopback redirect_uri may
 	// use, fixed for every Plugin build.
@@ -42,7 +42,7 @@ const (
 type pluginRequest struct {
 	// RedirectURI is the numeric loopback callback the Plugin would listen
 	// on. Nothing listens there during a QA run -- the Plugin side of the
-	// flow (issue #99) is unbuilt -- so approving leaves the code in the
+	// flow is unbuilt -- so approving leaves the code in the
 	// browser's URL bar for the operator to exchange by hand. The port is
 	// reserved so the URI is one the server accepts, and so the failed
 	// navigation is a connection refusal rather than a foreign service.

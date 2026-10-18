@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #95: revoking Plugin access from the Browser and the Plugin, driven
+// Revoking Plugin access from the Browser and the Plugin, driven
 // end to end against the compiled `flip web` binary over real HTTPS.
 // internal/tradelog/web's own httptest suite (plugin_revocation_test.go)
 // already pins the handler logic in detail -- merged session shape, owner
@@ -110,8 +110,8 @@ func e2eDeleteDevice(t *testing.T, client *http.Client, baseURL, id string) *htt
 	return resp
 }
 
-// TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF is the bearer half of issue
-// #95: a real Plugin credential minted through the loopback PKCE flow can
+// TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF is the bearer half of
+// revocation: a real Plugin credential minted through the loopback PKCE flow can
 // log itself out with no CSRF token at all, and the same token immediately
 // stops authenticating, including after restarting the compiled process
 // against the same journal.

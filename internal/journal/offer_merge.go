@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// offer_merge.go is issue #120's monotonic merge of normalized Parent
-// uploads (plans/userlogin/contracts/api.md step 06). An Offer's current
+// offer_merge.go is the monotonic merge of normalized Parent
+// uploads. An Offer's current
 // state is a pure function of the SET of Parents any of the Account's Linked
 // devices have uploaded, whatever the order or device they arrive from:
 //

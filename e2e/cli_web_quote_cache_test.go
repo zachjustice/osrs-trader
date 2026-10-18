@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #162: on-demand Quote evaluation, driven against the compiled
+// On-demand Quote evaluation, driven against the compiled
 // `flip web` binary over real HTTPS. An item the tier's Market Snapshot does
 // not hold is evaluated at most once per market generation however many
 // Accounts ask (the result is a market fact, personalized per request), at

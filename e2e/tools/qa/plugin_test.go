@@ -11,7 +11,7 @@ import (
 // TestPluginRequestIsAVerifiableS256Pair pins the one relationship a QA
 // operator cannot check by eye: the printed code_verifier really is the
 // preimage of the challenge in the printed URL, so the request stays
-// exchangeable once issue #6's token endpoint lands.
+// exchangeable at POST /api/auth/token.
 func TestPluginRequestIsAVerifiableS256Pair(t *testing.T) {
 	req, err := newPluginRequest()
 	if err != nil {

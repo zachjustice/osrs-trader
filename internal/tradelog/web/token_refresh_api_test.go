@@ -1,7 +1,7 @@
 package web
 
 // token_refresh_api_test.go covers the refresh_token grant of POST
-// /api/auth/token (issue #232, ADR 0012) through SecureHandler: its grammar,
+// /api/auth/token (ADR 0012) through SecureHandler: its grammar,
 // its closed success shape, rotation inside one Plugin session, and the one
 // sanitized invalid_grant for every refusal, reuse included. The journal's
 // own tests pin the rotation transaction; e2e/cli_web_plugin_refresh_test.go

@@ -1,6 +1,6 @@
 package web
 
-// observations_upload_test.go is issue #121's POST /api/offer-observations:
+// observations_upload_test.go is the POST /api/offer-observations:
 // the strict batch grammar, per-event results in input order after commit,
 // lost-response retries, and the whole-request failures that carry no
 // acknowledgement. internal/journal's offer_observations_test.go pins the

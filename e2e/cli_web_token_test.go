@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #92: POST /api/auth/token, driven end to end against the compiled
+// POST /api/auth/token, driven end to end against the compiled
 // `flip web` binary over real HTTPS. internal/tradelog/web's own httptest
 // suite (token_api_test.go) already pins this handler's grammar, its single
 // sanitized invalid_grant outcome, the closed credential shape, one-winner
@@ -287,7 +287,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 		t.Errorf("plugin_sessions after replay = %d, %v, want the single original family", sessions, err)
 	}
 
-	// Issue #93: the issued credential now authenticates GET /api/me as the
+	// The issued credential now authenticates GET /api/me as the
 	// approving Account's own Plugin identity -- never a Browser session, and
 	// never any OTHER Account's data.
 	req, err := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/me", nil)

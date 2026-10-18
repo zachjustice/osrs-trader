@@ -1,6 +1,6 @@
 package mail
 
-// sink.go is the hermetic Transport double issue #73 requires: a test
+// sink.go is the hermetic Transport double: a test
 // double that can inspect an intended recipient, message kind, and rendered
 // link without contacting a real recipient. It shares Message.validate with
 // SMTPTransport, so a test exercising rejection behavior against Sink

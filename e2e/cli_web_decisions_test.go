@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #163: POST /api/decisions, driven against the compiled `flip web`
+// POST /api/decisions, driven against the compiled `flip web`
 // binary over real HTTPS. Every Decision here names a Recommendation the same
 // process served from POST /api/recommendations, so what is under test is the
 // whole owned path: Principal -> allowance -> strict body -> the Account's saved

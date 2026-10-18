@@ -194,7 +194,7 @@ func summarize(evs []evaluate.Evaluation) string {
 }
 
 // TestProductionTickFetchesOnceAndScoresEachItemOncePerTier is the
-// production scheduler's cost contract (issue #158): the shared market pass
+// production scheduler's cost contract: the shared market pass
 // behind POST /api/recommendations is one market fetch and one model pass
 // per item per tier, and every tier's Market Snapshot comes out of it
 // under the global admission profile.
@@ -273,8 +273,8 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 	}
 }
 
-// TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline is issue
-// #161's on-demand contract: one item's own fetch and one model pass under
+// TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline is the
+// on-demand contract: one item's own fetch and one model pass under
 // the global profile and the tier's windows, returning the Prefilter evidence
 // an Account's checks read, and nothing else -- no tick fetch, no other
 // item, no published Snapshot.

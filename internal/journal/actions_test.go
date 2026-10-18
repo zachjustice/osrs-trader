@@ -749,10 +749,9 @@ func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 		t.Errorf("(email_verified_at_ms, updated_at_ms) = (%d, %d), want both 1500", verifiedAtMs, updatedAtMs)
 	}
 
-	// ...and the same transaction recorded that it happened. Issue #5's
-	// step-04 contract asks the verification transaction to mark the action
-	// consumed, set email_verified_at_ms, activate, touch the Account
-	// timestamp "and record the success event"; a transition that changed an
+	// ...and the same transaction recorded that it happened. Verification
+	// marks the action consumed, sets email_verified_at_ms, activates,
+	// touches the Account timestamp and records the success event; a transition that changed an
 	// Account's status while writing nothing to the audit trail would satisfy
 	// four fifths of that and look exactly like success.
 	var eventType, actor, subject, outcome, metadata string
@@ -1087,7 +1086,7 @@ func TestRevokeAllSweepsOneAccountsOutstandingActions(t *testing.T) {
 }
 
 // TestSupersedeEndsOnePurposeWithoutMintingAReplacement covers the form
-// issue #75's claimed-address answer needs: a request that declines to mint
+// the claimed-address answer needs: a request that declines to mint
 // still has to end the earlier change_email action, or its survival reports
 // what the generic 202 withheld. Narrower than RevokeAll, which a decision
 // about one email address has no business reaching.
@@ -1241,7 +1240,7 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 			if status != "pending" || verifiedAtMs.Valid {
 				t.Errorf("account = (%s, %v), want the untouched pending and unverified state", status, verifiedAtMs)
 			}
-			// "No success event stands alone" (issue #5): the activation's
+			// "No success event stands alone": the activation's
 			// event is written on this same transaction, so a rollback must
 			// take it with the activation rather than leaving an audit trail
 			// claiming an Account was verified when it was not.

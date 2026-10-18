@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #193: the server behavior the public recovery pages rely on --
+// The server behavior the public recovery pages rely on --
 // /forgot-password, /reset-password, /reactivate and the verification
 // resend -- against the compiled `flip web` over real HTTPS with SMTP
 // capture, and the producer of web/tests/fixtures/recovery-responses.json,

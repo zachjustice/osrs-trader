@@ -1,6 +1,6 @@
 package web
 
-// email_change_api.go is issue #75's two-endpoint email change:
+// email_change_api.go is the two-endpoint email change:
 // POST /api/me/email proposes an address and proves the caller's current
 // password; POST /api/auth/email/change-confirm proves control of that
 // address and makes it authoritative.
@@ -214,9 +214,9 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		// surviving action would answer the question the response refuses
 		// to: propose a second address, then re-test the link already held,
 		// and a link that still works has just reported that the second
-		// address is registered. Superseding on both paths is also what
-		// issue #5 asks for literally -- a newer request supersedes the
-		// prior ones "regardless of target" -- and it costs this caller
+		// address is registered. Superseding on both paths also keeps the
+		// rule that a newer request supersedes the prior ones regardless of
+		// target, and it costs this caller
 		// nothing they did not ask for, since only the Account's own
 		// authenticated owner can reach this line.
 		if err := j.AccountActions().Supersede(r.Context(), principal.UserID, auth.ActionChangeEmail, nowMS()); err != nil {

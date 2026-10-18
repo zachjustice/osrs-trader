@@ -94,9 +94,7 @@ var DefaultExemptIDs = func() map[int]struct{} {
 	return m
 }()
 
-// GE sell-tax constants. These were operator config knobs on main; the
-// rewrite made them code constants (root CLAUDE.md, "Config surface",
-// Rule 4 "no new knobs"). Values match main's frozen effective config.
+// GE sell-tax constants: code constants, not operator config knobs.
 const (
 	TaxRate       float64 = 0.02
 	TaxCapPerItem int     = 5_000_000

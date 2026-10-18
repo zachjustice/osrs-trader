@@ -1,6 +1,6 @@
 package web
 
-// verification_api.go is the two public ends of issue #77's verification
+// verification_api.go is the two public ends of the verification
 // link: POST /api/auth/email/verification asks for one, and
 // POST /api/auth/email/verify redeems it. Registration
 // (registration_api.go) starts the same journey; these two finish it.

@@ -1,6 +1,6 @@
 package web
 
-// preferences_plugin_test.go covers issue #141: GET /api/preferences under
+// preferences_plugin_test.go covers GET /api/preferences under
 // PolicyBrowserOrPluginScope -- a verified Browser, or a Plugin bearer token
 // whose canonical scope includes recommendations:read -- through
 // SecureHandler. The handler is unchanged; what is under test is who the

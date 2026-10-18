@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #75: POST /api/me/email and POST /api/auth/email/change-confirm,
+// POST /api/me/email and POST /api/auth/email/change-confirm,
 // driven end to end against the compiled `flip web` binary over real HTTPS,
 // with a real SMTP capture server (harness/smtp.go) receiving the mail the
 // process actually sends.

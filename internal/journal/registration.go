@@ -1,6 +1,6 @@
 package journal
 
-// registration.go is the journal half of issue #77's two address-claiming
+// registration.go is the journal half of the two address-claiming
 // routes -- POST /api/auth/register and POST /api/auth/email/verification --
 // each one call that turns a submitted address into whatever the current
 // state of that address makes it, and commits all of it or none of it.
@@ -58,7 +58,7 @@ import (
 
 // EventTypeAccountRegistered, EventTypeAccountVerificationRequested and
 // EventTypeAccountVerified are the allowlisted security_events.event_type
-// values the address-claiming routes write: issue #5's "registration
+// values the address-claiming routes write: the "registration
 // creation" and "verification request/redemption".
 //
 // They are NOT LifecycleEventTypes and do not go through
@@ -91,7 +91,7 @@ var registrationEventTypes = map[string]bool{
 // event's metadata: which endpoint asked, never who or from where.
 //
 // It exists because the two events above are each written by more than one
-// route once issue #77 is complete -- POST /api/auth/register and
+// route -- POST /api/auth/register and
 // POST /api/auth/email/verification both issue a verification -- and an audit
 // trail that could not tell them apart would lose the one fact worth keeping.
 // It is fixed vocabulary chosen by the caller in code, never text from a
@@ -253,8 +253,8 @@ func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.Registra
 		write.NowMS, SourceRegistration)
 }
 
-// RequestVerification commits one standalone resend for emailKey -- issue
-// #77's POST /api/auth/email/verification -- and is the two non-creating
+// RequestVerification commits one standalone resend for emailKey --
+// POST /api/auth/email/verification -- and is the two non-creating
 // outcomes of Register, reached for the same reason and through the same
 // write.
 //

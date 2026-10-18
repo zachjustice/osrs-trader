@@ -55,9 +55,7 @@ func (s Side) valid() bool {
 	return s == Bid || s == Ask
 }
 
-// Hampel cleaning constants. These were operator knobs on an earlier
-// version of the tool's Config; per the project's "Config surface" rule
-// they are fixed code constants here, not YAML-tunable.
+// Hampel cleaning constants: fixed code constants, not YAML-tunable.
 const (
 	// HampelWindow is the window size, in buckets, for the rolling Hampel
 	// filter (12 buckets ~= 1h of 5m data).

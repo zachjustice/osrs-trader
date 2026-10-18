@@ -29,7 +29,7 @@ import org.junit.rules.TemporaryFolder;
 
 /**
  * Log out of a connection that several RuneLite processes of one
- * installation share (issue #236), each a {@link SessionHarness} over the
+ * installation share, each a {@link SessionHarness} over the
  * same hint file and connections directory and one scripted server that
  * rotates, recovers and revokes like the real one. Log out revokes the
  * family with the saved refresh credential whatever the access credential's

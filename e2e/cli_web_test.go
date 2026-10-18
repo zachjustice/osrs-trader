@@ -11,17 +11,12 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-// `flip web` used to refuse to start entirely: every route it serves is
-// one Account's Portfolio, and journal.db is shared, so nothing could
-// safely serve them without an authenticated caller. Issue #28 replaces
-// that blanket refusal with a real, running server whose route registry
-// denies everything except two explicitly public routes
-// (GET /api/tax-config, GET /api/auth/csrf) until a later feature adds
-// browser authentication. These tests hold both halves of that contract at
-// the compiled-binary boundary: a deployment configuration that is
-// missing or malformed still fails closed before anything binds or
-// touches a journal, and a complete, valid one serves exactly the public
-// surface and denies everything else over a real HTTPS connection.
+// journal.db is shared by every Account, so `flip web` serves an
+// unauthenticated caller only its explicitly public routes. These tests
+// hold both halves of that contract at the compiled-binary boundary: a
+// deployment configuration that is missing or malformed fails closed before
+// anything binds or touches a journal, and a complete, valid one serves the
+// public surface and denies everything else over a real HTTPS connection.
 
 // -- fail-closed: no complete deployment configuration -----------------------
 
@@ -56,7 +51,7 @@ func TestWebFailsClosedWithNoConfigurationAndCreatesNoJournal(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	// A plugin Offer History File is sitting right there, holding an offer
-	// no journal has ever seen -- issue #28 requires this never gets
+	// no journal has ever seen -- it must never be
 	// imported at all, not even implicitly, since no route reads it.
 	w.WriteTrades(t, harness.PluginJSON([]harness.TradeOffers{{
 		ItemID: 561, Name: "Nature rune",
@@ -135,7 +130,7 @@ func TestWebFailsClosedOnEachMissingOrMalformedSetting(t *testing.T) {
 }
 
 // TestWebFailsClosedOnAnUnsafeRecoveryKeyFile covers the refresh recovery
-// key's own deployment rules (issue #233): a malformed or group-readable file,
+// key's own deployment rules: a malformed or group-readable file,
 // or one inside the journal's directory with journal.db and its backups,
 // stops startup before anything binds, and the error never echoes the key.
 func TestWebFailsClosedOnAnUnsafeRecoveryKeyFile(t *testing.T) {
@@ -229,7 +224,7 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/flips")},
 		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/last-buy/1")},
 		{http.MethodGet, harness.CharacterPath(harness.DefaultOwnerID, "/quote/561")},
-		// Removed outright by issue #28 -- absent, not merely denied, but
+		// Removed outright -- absent, not merely denied, but
 		// unauthenticated either way answers the same 401 as any other
 		// unclassified path (see internal/tradelog/web/policy.go).
 		{http.MethodPost, "/api/import"},

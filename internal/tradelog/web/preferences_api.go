@@ -1,13 +1,12 @@
 package web
 
-// preferences_api.go is issue #139's read side of Personal preferences,
-// GET /api/preferences, and issue #140's write side, PUT /api/preferences
+// preferences_api.go is the read side of Personal preferences,
+// GET /api/preferences, and the write side, PUT /api/preferences
 // (preferences_put.go). The Account comes only from the authenticated
 // Principal; GET accepts no query and no body, and PUT accepts no query, so
 // HTTP input cannot select an owner. It reads one journal row and the server's configured tier
 // list and nothing else: no market fetch, scheduler wake-up, evaluator call or
-// recommendation run happens here (issue #9 is what makes recommendations
-// consume preferences). Preference values are never logged.
+// recommendation run happens here. Preference values are never logged.
 import (
 	"errors"
 	"net/http"

@@ -25,7 +25,7 @@ type User struct {
 	Role        auth.Role
 	// EmailVerified is users.email_verified_at_ms IS NOT NULL, not the
 	// timestamp itself: every current reader (the CLI account list, and
-	// issue #29's login/`/api/me`) only ever needs the boolean "may this
+	// the login/`/api/me`) only ever needs the boolean "may this
 	// Account reach Verified-Browser routes", never the moment it happened.
 	EmailVerified bool
 }
@@ -175,9 +175,8 @@ func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error)
 
 // LookupCredentialByUserID is LookupCredentialByEmail for a caller that has
 // already been authenticated and therefore knows WHO it is asking about,
-// not which address they typed: the current-password check issue #5
-// requires before a password or email change ("Check current password for
-// password/email changes").
+// not which address they typed: the current-password check before a
+// password or email change.
 //
 // It exists rather than having such a caller normalize the Principal's own
 // email and look that up, because the address is precisely what an email

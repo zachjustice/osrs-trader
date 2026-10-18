@@ -1,7 +1,7 @@
 package web
 
-// offers_upload.go is issue #120's POST /api/offers: the authenticated,
-// normalized Parent upload (plans/userlogin/contracts/api.md step 06). A
+// offers_upload.go is POST /api/offers: the authenticated,
+// normalized Parent upload. A
 // verified Plugin with offers:write posts exactly {offers: Parent[]}; each
 // Parent is merged monotonically into the Character's Offer by
 // journal.Offers.MergeParents, so the same set of Parents produces the same

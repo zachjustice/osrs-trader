@@ -10,7 +10,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/store"
 )
 
-// Served-Recommendation fixtures (issue #165). Every time here is in unix
+// Served-Recommendation fixtures. Every time here is in unix
 // seconds on the five-minute grid; servedAt is the request moment the
 // windows are measured from.
 const servedAt = int64(1_800_000)

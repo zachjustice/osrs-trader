@@ -10,9 +10,8 @@ import javax.annotation.Nullable;
 
 /**
  * The plugin's own recommendations session: the skip set, and the item
- * currently pinned to the Sidebar's trade card. Implements the two rules
- * from plans/done/2026_08_22-recommendation-query-layer.md: Change 3 (the skip set --
- * session-only, cleared at login, NOT on a world hop) and Change 4 (the pin
+ * currently pinned to the Sidebar's trade card. Implements two rules: the
+ * skip set (session-only, cleared at login, NOT on a world hop) and the pin
  * -- a nonempty response refreshes the pin in place or leaves it pending
  * an on-demand quote; an authenticated empty response clears it).
  *
@@ -34,8 +33,7 @@ import javax.annotation.Nullable;
  * Deliberately holds no reference to the server, the config, or Swing --
  * pure state plus the merge rule, so it is directly unit-testable (see
  * FlipCopilotPluginTest) without a live RuneLite client. {@link
- * #pendingDecision()} extends that same rule to Change 7
- * (plans/done/2026_08_22-recommendation-query-layer.md, "Record what the operator does"):
+ * #pendingDecision()} extends that same rule to Decisions:
  * the numbers a POST /api/decisions call should carry are read from
  * whatever is actually driving the card right now, resolved here rather
  * than in FlipCopilotPlugin, so the resolution itself stays directly
@@ -58,7 +56,7 @@ class RecommendationSession
 		NEW_PIN,
 		/** The pinned item is still in the response; its numbers were refreshed in place. */
 		UPDATED_IN_PLACE,
-		/** The pinned item is no longer in the response. It stays pinned (Change 4: never removed) -- the caller should fetch an on-demand quote for its reason. */
+		/** The pinned item is no longer in the response. It stays pinned (never removed) -- the caller should fetch an on-demand quote for its reason. */
 		DROPPED,
 	}
 
@@ -113,7 +111,7 @@ class RecommendationSession
 	 * next request excludes it) and clear the pin, so the next
 	 * {@link #applyResponse} adopts that response's first item -- "The
 	 * plugin shows the FIRST item the server returns. A skip adds an ID to
-	 * the skip set and re-queries." (Change 3). A no-op on the skip set
+	 * the skip set and re-queries." A no-op on the skip set
 	 * itself if nothing is currently pinned.
 	 */
 	void skip()
@@ -242,15 +240,15 @@ class RecommendationSession
 
 	/**
 	 * The numbers a POST /api/decisions call for the currently pinned item
-	 * should carry -- Change 7's "the numbers that were on screen at that
-	 * moment", not numbers re-fetched afterward. Callers (FlipCopilotPlugin's
+	 * should carry -- the numbers that were on screen at that moment, not
+	 * numbers re-fetched afterward. Callers (FlipCopilotPlugin's
 	 * skip and accept paths) must resolve this BEFORE calling {@link #skip()}
 	 * or {@link #clearPin()}, since both blank the pin this reads from.
 	 *
 	 * Resolves from whichever source is actually driving the card right now,
 	 * mirroring FlipCopilotPlugin.renderCurrentCandidate's own precedence:
 	 * the on-demand {@link #pinnedItemQuote()} if one has been fetched (only
-	 * possible once the pin has dropped out of a response -- Change 4 --
+	 * possible once the pin has dropped out of a response --
 	 * since applyResponse() clears it on every NEW_PIN/UPDATED_IN_PLACE),
 	 * else the live {@link #pinnedItem()} (the common case, and also the
 	 * dropped-but-not-yet-requoted case). Once a quote has landed it is

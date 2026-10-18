@@ -38,7 +38,7 @@ type PluginSession struct {
 // RefreshToken is empty only for sessions built by tests without one.
 //
 // Recovered marks the stored result of an earlier rotation returned to a
-// retry of that operation (issue #233). AccessToken and AccessExpiresAtMs are
+// retry of that operation. AccessToken and AccessExpiresAtMs are
 // then zero when the recovered access credential has under a second left: it
 // is never advertised as usable, and the caller rotates RefreshToken again.
 type IssuedPluginSession struct {
@@ -94,9 +94,8 @@ type PluginPrincipal struct {
 // endpoint being called, not of the token, so the caller (the web bearer
 // middleware) compares the returned Scope against what its own route
 // requires and answers 403 itself. Every other refusal collapses into
-// ErrInvalidPluginAccessToken, matching the acceptance criterion that
-// malformed, unknown, expired, and revoked credentials are indistinguishable
-// from outside this package.
+// ErrInvalidPluginAccessToken, so malformed, unknown, expired, and revoked
+// credentials are indistinguishable from outside this package.
 func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, nowMs int64) (PluginPrincipal, error) {
 	if nowMs < 0 {
 		return PluginPrincipal{}, ErrPluginCredentialTime
@@ -215,8 +214,7 @@ func (p *PluginCredentials) RevokeActiveByID(ctx context.Context, userID auth.Us
 }
 
 // pluginLastSeenThrottleMs bounds how often a live bearer request updates
-// last_seen_at_ms: issue #95's acceptance criterion that "last-seen updates
-// are bounded" so ordinary Plugin polling cannot turn every authenticated
+// last_seen_at_ms, so ordinary Plugin polling cannot turn every authenticated
 // request into a write. A session or device touched within the last minute
 // is left alone.
 const pluginLastSeenThrottleMs = int64(60_000)

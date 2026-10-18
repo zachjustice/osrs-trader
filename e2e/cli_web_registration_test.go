@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #77: POST /api/auth/register, driven end to end against the compiled
+// POST /api/auth/register, driven end to end against the compiled
 // `flip web` binary over real HTTPS, with the real SMTP capture server
 // (harness/smtp.go) receiving the mail the process actually sends.
 //

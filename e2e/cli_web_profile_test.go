@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #74: PUT /api/me/profile driven end to end against the compiled
+// PUT /api/me/profile driven end to end against the compiled
 // `flip web` binary over real HTTPS. internal/tradelog/web/profile_api_test.go
 // already covers the handler's own logic against the raw, policy-free
 // Handler(); what only a compiled-process test can pin is the real JSON
@@ -124,8 +124,8 @@ func TestWebProfileUpdateBoundariesShapeAndIsolation(t *testing.T) {
 	}
 }
 
-// TestWebProfileUpdateAllowsDuplicateNamesAcrossAccounts pins issue #74's
-// "remain non-unique presentation labels rather than identifiers": two
+// TestWebProfileUpdateAllowsDuplicateNamesAcrossAccounts pins that display
+// names are non-unique presentation labels, not identifiers: two
 // distinct Accounts choosing the identical display name is not an error.
 func TestWebProfileUpdateAllowsDuplicateNamesAcrossAccounts(t *testing.T) {
 	t.Parallel()
@@ -259,8 +259,8 @@ func TestWebProfileUpdatePersistsAcrossRestart(t *testing.T) {
 	}
 }
 
-// TestWebProfileUpdateDoesNotRevokeSessionsOrActions is the absence-of-
-// side-effects half of issue #74's acceptance criteria: a profile change
+// TestWebProfileUpdateDoesNotRevokeSessionsOrActions pins what a profile
+// change leaves alone: it
 // must not end any OTHER live Browser session for the same Account, and
 // must not touch an outstanding Account action (a pending email
 // verification or password reset link) either. Both are proven at the

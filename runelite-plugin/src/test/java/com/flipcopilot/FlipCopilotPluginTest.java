@@ -489,8 +489,8 @@ public class FlipCopilotPluginTest
 		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.LOGGED_IN, GameState.LOGGED_IN));
 	}
 
-	// -- isStale: Change 4, "Show a 'stale' mark when generated_at is more
-	// than 300 seconds old." --
+	// -- isStale: a 'stale' mark once generated_at is more than 300 seconds
+	// old --
 
 	@Test
 	public void freshResponseIsNotStale()

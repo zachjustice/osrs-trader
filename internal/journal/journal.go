@@ -183,8 +183,7 @@ const SchemaVersion = 24
 // refused write.
 const MaxSafeInteger int64 = 9007199254740991
 
-// identitySchema is step 01 of plans/userlogin/contracts/schema.md: the
-// account identity and bootstrap tables. Every personal table's user_id
+// identitySchema is the account identity and bootstrap tables. Every personal table's user_id
 // references users(user_id) from here.
 //
 // email is the display copy of whatever the operator typed (trimmed only);
@@ -237,8 +236,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 );
 `
 
-// ownedSchema is step 02 of plans/userlogin/contracts/schema.md: every
-// personal table in its final Account-owned shape, plus plugin_devices, the
+// ownedSchema is every personal table in its Account-owned shape, plus plugin_devices, the
 // Linked-device parent Plugin authorizations and sessions use.
 //
 // Three structural rules run through all of it, and each one is load-bearing
@@ -491,8 +489,8 @@ CREATE TABLE IF NOT EXISTS notified_fills (
 ) WITHOUT ROWID;
 `
 
-// sessionSchema is step 03 of plans/userlogin/contracts/schema.md:
-// browser_sessions, the durable store behind issue #29's Browser login.
+// sessionSchema is browser_sessions, the durable store behind the Browser
+// login.
 //
 // token_hash, never a usable token, is what every lookup and write goes
 // through: the SQLite store adapter (internal/tradelog/web/sessions.go)
@@ -500,7 +498,7 @@ CREATE TABLE IF NOT EXISTS notified_fills (
 // table (scs.SessionManager.HashTokenInStore), so a stolen copy of
 // journal.db contains nothing that can authenticate a request. session_id
 // is a separate, safe-to-display identifier for the session-listing endpoint
-// (issue #30, T3) -- it is generated once at creation and never
+// (T3) -- it is generated once at creation and never
 // derived from the token.
 //
 // user_id is nullable ONLY for the short-lived pre-authentication state a
@@ -541,8 +539,7 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
     ON browser_sessions (expires_at_ms);
 `
 
-// actionSchema is step 04 of plans/userlogin/contracts/schema.md:
-// account_actions, the single-use credential behind every Account lifecycle
+// actionSchema is account_actions, the single-use credential behind every Account lifecycle
 // transition that has to be proven through email -- verifying an address,
 // resetting a forgotten password, adopting a new one.
 //
@@ -705,7 +702,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
 ` + pluginRecoverySchema
 
 // pluginRecoverySchema holds the encrypted result of each committed refresh
-// rotation for ADR 0012's interrupted-refresh recovery (issue #233).
+// rotation for ADR 0012's interrupted-refresh recovery.
 //
 //   - consumed_hash names the operation: the digest of the refresh credential
 //     the rotation consumed (whose row also holds its request ID digest).

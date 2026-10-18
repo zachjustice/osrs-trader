@@ -687,7 +687,7 @@ public class PersonalPortfolioTest
 		return "{\"item_id\":" + item + ",\"last_buy_price\":" + price + "}";
 	}
 
-	/** Two lots (sold at 1000 ms for 50 and at 3000 ms for 100) in the #32 shape, with the fields the card ignores. */
+	/** Two lots (sold at 1000 ms for 50 and at 3000 ms for 100) in the GET /api/flips shape, with the fields the card ignores. */
 	private static String flipsJson()
 	{
 		return "{\"items\":[{\"item_id\":1,\"item_name\":\"A\",\"qty\":2,\"profit\":150,\"buy_cost\":900,\"tax\":0,"

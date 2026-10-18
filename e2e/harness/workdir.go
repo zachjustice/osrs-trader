@@ -26,7 +26,7 @@ type Holding struct {
 // Config mirrors internal/config's OPERATOR_KEYS exactly -- the keys a
 // config.yaml may set. Do not add fields here that aren't in OPERATOR_KEYS;
 // every other strategy knob is a named code constant in its owning Go
-// package (root CLAUDE.md Rule 4) and has no YAML surface to test.
+// package and has no YAML surface to test.
 type Config struct {
 	AvailableGold *int64 `yaml:"available_gold"`
 	NSlots        *int   `yaml:"n_slots"`
@@ -34,7 +34,7 @@ type Config struct {
 	// TradeHorizonMinutes / DefaultTradeHorizonMinutes replace the old
 	// horizon_hours / sell_window_hours pair: a tier is ONE number of
 	// minutes covering both legs, split 50/50 (horizon_hours ==
-	// sell_window_hours == minutes/120). See plans/done/2026_08_29-trade-horizon-tiers.md.
+	// sell_window_hours == minutes/120).
 	TradeHorizonMinutes        []int     `yaml:"trade_horizon_minutes"`
 	DefaultTradeHorizonMinutes *int      `yaml:"default_trade_horizon_minutes"`
 	MinProfitPerSlot           *int64    `yaml:"min_profit_per_slot"`
@@ -51,7 +51,7 @@ type Config struct {
 // runs under unless it names its own. 480 minutes is 4h/4h, which keeps the
 // suite's BUY window at the 4h the goldens were originally baselined under;
 // the 50/50 tier split means the old 36h sell window is no longer
-// expressible at all (see plans/done/2026_08_29-trade-horizon-tiers.md).
+// expressible at all.
 const SuiteTradeHorizonMinutes = 480
 
 // Workdir is a sandboxed CWD for one test: config.yaml, data/, .cache/, and

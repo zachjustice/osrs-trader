@@ -1,8 +1,7 @@
 package web
 
-// sessions.go wires github.com/alexedwards/scs/v2 (the pinned choice,
-// plans/userlogin/README.md) to internal/journal's browser_sessions table
-// for issue #29 (T2). It deliberately keeps SCS's own lifecycle primitives
+// sessions.go wires github.com/alexedwards/scs/v2 to internal/journal's
+// browser_sessions table. It deliberately keeps SCS's own lifecycle primitives
 // -- token generation, idle/absolute expiry arithmetic, cookie rotation --
 // rather than reimplementing any of them; the only code here is the
 // scs.Store adapter SCS needs to persist through this database instead of
@@ -63,7 +62,7 @@ func newSessionManager(store scs.Store) *scs.SessionManager {
 	// HashTokenInStore is SCS's own reviewed hashing (SHA-256, see
 	// github.com/alexedwards/scs/v2's data.go hashToken): every Find/Commit/
 	// Delete this adapter receives is already given the hash, never the
-	// presented cookie value, satisfying issue #29's "Hash every
+	// presented cookie value, satisfying the "Hash every
 	// presented token before lookup/write" without this codebase inventing
 	// its own token protocol.
 	m.HashTokenInStore = true
@@ -128,8 +127,8 @@ func (st *sessionStore) Commit(tokenHash string, data []byte, expiry time.Time) 
 // reaching past an abstraction boundary it didn't intend to expose.
 //
 // This is what makes the owner attach ATOMIC with the data/expiry write
-// (issue #29 acceptance criteria: "authenticated saves require Account ownership and
-// authentication time together"): both arrive in the same []byte, decoded
+// (an authenticated save carries Account ownership and authentication time
+// together): both arrive in the same []byte, decoded
 // and written in the one SQL statement journal.Sessions.Commit executes,
 // rather than a second UPDATE issued afterward from here.
 func (st *sessionStore) CommitCtx(ctx context.Context, tokenHash string, data []byte, expiry time.Time) error {

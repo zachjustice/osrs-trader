@@ -70,7 +70,7 @@ const (
 	// fewer items. Two reasons, either one sufficient: these rows grade on
 	// their own.
 	// 9 -> 10: the order size is now CHOSEN, and both the money and the time
-	// depend on it (plans/done/2026_08_26-order-size-time.md).
+	// depend on it.
 	//
 	// Three things moved together, and each one alone changes what a
 	// suggestion row means.
@@ -98,9 +98,8 @@ const (
 	// changed as well -- a new `expected_fill` check rejects orders the market
 	// is not expected to supply one whole unit of. These rows grade on their
 	// own.
-	// 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg
-	// (plans/done/2026_08_26-order-size-time.md); this is its money-side twin
-	// (plans/done/2026_08_26-sell-leg-fill.md).
+	// 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg;
+	// this is its money-side twin.
 	//
 	// `e_profit` split all-or-nothing at p_sell_lcb: the whole position sold,
 	// or none of it did and all of it marked out. p_sell is a TOUCH
@@ -159,8 +158,7 @@ const (
 	// population changed as well. Rows from stratum 11 and 12 therefore
 	// grade on their own and must not be blended.
 	//
-	// 13: trade-horizon TIERS replace the single global window
-	// (plans/done/2026_08_29-trade-horizon-tiers.md).
+	// 13: trade-horizon TIERS replace the single global window.
 	//
 	// The operator surface changed: `horizon_hours` and `sell_window_hours`
 	// are gone, replaced by `trade_horizon_minutes` -- a list of round-trip
@@ -198,7 +196,7 @@ const (
 	SemanticsScheduledRecommendation int64 = 14
 
 	// SemanticsServedRecommendation is the semantics value of every
-	// Recommendation saved by POST /api/recommendations (issue #165). It is
+	// Recommendation saved by POST /api/recommendations. It is
 	// a separate stratum from SemanticsScheduledRecommendation even though
 	// both read one scoring model, because the rows answer a different
 	// question: a served Recommendation is one Account's request, filtered
@@ -244,7 +242,7 @@ type Recommendation struct {
 	Config             map[string]any
 	// RequestKey/RequestHash/ResponseJSON/PreferencesVersion are the
 	// idempotency and preferences fields the shared recommendation contract
-	// reserves (plans/userlogin/contracts/schema.md step 08). They are
+	// reserves. They are
 	// created with the table so that the workflow which needs them adds
 	// behavior, not another schema version; CLI recommendations leave all four nil.
 	RequestKey         *string
@@ -355,7 +353,7 @@ var ErrResponseJSONReserved = errors.New("journal: a served recommendation's res
 
 // ErrRequestKeyRequired is RecordServedRecommendation's refusal of a record
 // without both a request key and a request hash: every served
-// Recommendation answers exactly one idempotent request (issue #159).
+// Recommendation answers exactly one idempotent request.
 var ErrRequestKeyRequired = errors.New("journal: a served recommendation needs a request key and a request hash")
 
 // ErrRequestKeyConflict reports that this Account already used a request key
@@ -466,8 +464,7 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 // this returns never sends advice that is not committed.
 //
 // rec.RequestKey and rec.RequestHash are required and resolved inside the
-// same BEGIN IMMEDIATE transaction, before anything is written (issue
-// #159). A key this Account already committed with the same hash returns
+// same BEGIN IMMEDIATE transaction, before anything is written. A key this Account already committed with the same hash returns
 // that commit's stored response with Replayed set and writes nothing;
 // render is not called. The same key with a different hash is
 // ErrRequestKeyConflict. Because the write lock is taken before the key is

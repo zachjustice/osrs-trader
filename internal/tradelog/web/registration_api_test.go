@@ -1,6 +1,6 @@
 package web
 
-// registration_api_test.go covers issue #77's POST /api/auth/register
+// registration_api_test.go covers POST /api/auth/register
 // through SecureHandler, with a hermetic mail.Sink standing in for the
 // transport and real limiters.
 //

@@ -6,8 +6,7 @@ import (
 )
 
 // MaxProfileDisplayNameChars bounds a self-service display-name change
-// (PUT /api/me/profile, plans/userlogin/contracts/api.md step 03: "1-80
-// chars"). It is a character count (runes), not a byte count.
+// (PUT /api/me/profile). It is a character count (runes), not a byte count.
 const MaxProfileDisplayNameChars = 80
 
 // InvalidDisplayNameReasonControlCharacter reports that a candidate display

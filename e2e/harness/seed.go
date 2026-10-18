@@ -795,8 +795,7 @@ func SeedAccountActionsRows(t *testing.T, db *sql.DB, actions []AccountAction) {
 	}
 }
 
-// User is one journal.db `users` row (step 01 of
-// plans/userlogin/contracts/schema.md), seeded directly at the DB level so
+// User is one journal.db `users` row, seeded directly at the DB level so
 // CLI tests over `flip accounts list` exercise the read path independent
 // of any write path.
 type User struct {
@@ -810,7 +809,7 @@ type User struct {
 	UpdatedAtMs int64
 }
 
-// Preferences is one `user_preferences` row (issue #139). The JSON members
+// Preferences is one `user_preferences` row. The JSON members
 // are written verbatim, so a test can also seed what the binary would refuse
 // to read.
 type Preferences struct {

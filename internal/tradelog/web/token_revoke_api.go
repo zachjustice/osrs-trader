@@ -1,6 +1,6 @@
 package web
 
-// token_revoke_api.go is issue #236's POST /api/auth/revoke: Plugin logout
+// token_revoke_api.go is POST /api/auth/revoke: Plugin logout
 // with a refresh credential instead of an access credential (ADR 0012, "Startup,
 // expiry and logout"). A Plugin that logs out after its access credential
 // expired, or in the middle of an interrupted refresh, holds only its saved

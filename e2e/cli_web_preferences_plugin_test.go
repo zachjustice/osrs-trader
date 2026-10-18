@@ -1,8 +1,8 @@
 package e2e
 
-// Issue #141: a Plugin holding recommendations:read reads Personal
+// A Plugin holding recommendations:read reads Personal
 // preferences through GET /api/preferences, driven against the compiled
-// `flip web` binary over real HTTPS. It reuses #139's seeded workdir (two
+// `flip web` binary over real HTTPS. It reuses cli_web_preferences_test.go's seeded workdir (two
 // verified Accounts with deliberately different records) so a bearer read
 // that lost its Account, or served the wrong one, returns the wrong numbers.
 

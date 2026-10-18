@@ -26,7 +26,7 @@ type kindPolicy struct {
 	carriesLink bool
 }
 
-// Fixed page paths the later website feature (issue #5) serves page shells
+// Fixed page paths the later website feature serves page shells
 // for. Adding a kind requires adding it to kindPolicies below.
 const (
 	pathVerifyEmail   = "/verify-email"

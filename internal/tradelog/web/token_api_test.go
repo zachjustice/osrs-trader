@@ -1,6 +1,6 @@
 package web
 
-// token_api_test.go covers issue #92's POST /api/auth/token through
+// token_api_test.go covers POST /api/auth/token through
 // SecureHandler -- the real production entry point, since several of this
 // route's own rules (a refused cookie, a refused bearer header, the
 // no-store headers) only mean something on the path a deployment serves.
@@ -245,7 +245,7 @@ func TestTokenExchangeSanitizesEveryGrantFailureIdentically(t *testing.T) {
 }
 
 // TestTokenExchangeRefusesEveryOtherKindOfCredentialAndBody walks the
-// acceptance criterion's refusal list. Each case must be answered before the
+// refusal list. Each case must be answered before the
 // grant is looked at, so a live code is submitted with each one and must
 // survive: a refused request consumes nothing.
 func TestTokenExchangeRefusesEveryOtherKindOfCredentialAndBody(t *testing.T) {
@@ -580,8 +580,7 @@ func TestTokenExchangeIsRateLimitedPerClientAddress(t *testing.T) {
 
 // TestTokenExchangeCredentialAuthenticatesAsPluginNeverAsBrowserIdentity pins
 // both halves of "no Browser identity" for the credential this route mints.
-// Issue #93 wires up the bearer verifier GET /api/me accepts, so the token
-// now DOES authenticate -- but only as a Plugin Principal on the routes that
+// GET /api/me accepts a bearer, so the token DOES authenticate -- but only as a Plugin Principal on the routes that
 // explicitly accept one (PolicyBrowserOrPlugin), never as a substitute
 // Browser session: a strictly-Browser route (PolicyBrowser) consults only the
 // cookie, never Authorization, so the identical bearer credential is refused

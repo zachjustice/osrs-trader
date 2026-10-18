@@ -1,6 +1,6 @@
 package web
 
-// plugin_revocation_test.go is issue #95's Plugin/Browser-visible-and-
+// plugin_revocation_test.go is the Plugin/Browser-visible-and-
 // revocable half: a Plugin bearer can end its own session through
 // POST /api/auth/logout with no CSRF; a Browser caller can see and revoke
 // Plugin sessions and Linked devices through GET/DELETE /api/sessions and
@@ -31,7 +31,7 @@ func logoutAsPlugin(s *Server, token string) *httptest.ResponseRecorder {
 }
 
 // TestPluginLogoutRevokesOnlyItsOwnSessionWithNoCSRFRequired pins the
-// bearer half of the acceptance criterion: a Plugin logout takes no CSRF
+// bearer half: a Plugin logout takes no CSRF
 // token (a bearer request carries no cookie to protect), ends its own
 // session so the same token immediately stops authenticating, and never
 // touches the Linked device or any other session.
@@ -276,9 +276,9 @@ func TestDeviceDeleteCascadesToPluginSessionsAndRequiresCSRF(t *testing.T) {
 	}
 }
 
-// TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession pins the
-// "last-seen updates occur only after successful authenticated use" half of
-// the acceptance criterion: a real bearer request through SecureHandler
+// TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession pins that
+// last-seen updates occur only after successful authenticated use: a real
+// bearer request through SecureHandler
 // visibly advances both the Plugin session's and the Linked device's
 // last_seen_at_ms as observed through the ordinary read APIs.
 func TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession(t *testing.T) {

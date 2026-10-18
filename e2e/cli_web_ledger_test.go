@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #188: the server behavior the Offer ledger page at /history relies
+// The server behavior the Offer ledger page at /history relies
 // on, against the compiled `flip web` over real HTTPS -- and the producer of
 // web/tests/fixtures/ledger-responses.json, which web/tests/ledger.pw.js
 // imports instead of hand-written literals (page_fixtures_test.go).

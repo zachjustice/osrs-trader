@@ -1,6 +1,6 @@
 package web
 
-// plugin_bearer_test.go covers issue #93's Plugin bearer middleware through
+// plugin_bearer_test.go covers the Plugin bearer middleware through
 // SecureHandler -- the real production entry point, exactly like
 // offers_api_test.go's own reasoning for Browser sessions: PolicyPlugin is
 // now a REAL check, so the interesting failures (a foreign Account's token,
@@ -117,7 +117,7 @@ func pushOffersAsPlugin(t *testing.T, s *Server, token string, uuid string) *htt
 	return rr
 }
 
-// TestPluginBearerScopesOfferUploadsToTheIssuingAccount is issue #93's central
+// TestPluginBearerScopesOfferUploadsToTheIssuingAccount is the central
 // proof: two Accounts, each with their own Plugin bearer credential, push
 // offers through the SAME server -- a third Account (testOwnerID, which
 // mustNewServer seeds) never receives either push, and each Account's own
@@ -170,7 +170,7 @@ func TestPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 }
 
 // TestPluginBearerRefusesMalformedUnknownAndMissingCredentialsUniformly pins
-// the acceptance criterion that a missing header, a malformed scheme, and an
+// that a missing header, a malformed scheme, and an
 // unknown (well-formed but never-issued) token all collapse into the same
 // 401 authentication_required -- indistinguishable from outside this
 // package, exactly like journal.ErrInvalidPluginAccessToken's own contract.
@@ -200,8 +200,7 @@ func TestPluginBearerRefusesMalformedUnknownAndMissingCredentialsUniformly(t *te
 	}
 }
 
-// TestPluginBearerRefusesInsufficientScope pins the 403 half of the
-// acceptance criterion: a token that authenticates successfully but was
+// TestPluginBearerRefusesInsufficientScope pins the 403 half: a token that authenticates successfully but was
 // never granted offers:write must not reach the write handler.
 func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	s := secureTestServer(t)
@@ -290,8 +289,8 @@ func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
 	}
 }
 
-// TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest is the "no
-// caching" acceptance criterion: a one-hour token never becomes
+// TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest pins that nothing
+// is cached: a one-hour token never becomes
 // self-authorizing merely because its expiry has not arrived -- revoking the
 // Plugin session it belongs to must deny the very next request, well before
 // that expiry.

@@ -1,7 +1,7 @@
 package accounts
 
 // registration.go is the self-service half of this aggregate: what
-// POST /api/auth/register (issue #77) accepts, and in what order it is
+// POST /api/auth/register accepts, and in what order it is
 // turned into something internal/journal can durably write.
 //
 // It is deliberately TWO steps rather than one validate-and-hash call, and

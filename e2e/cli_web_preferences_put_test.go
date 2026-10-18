@@ -1,7 +1,7 @@
 package e2e
 
-// Issue #140: PUT /api/preferences, driven against the compiled `flip web`
-// binary over real HTTPS. It reuses #139's seeded workdir (two verified
+// PUT /api/preferences, driven against the compiled `flip web`
+// binary over real HTTPS. It reuses cli_web_preferences_test.go's seeded workdir (two verified
 // Accounts, one pending) so a write that lost its owner predicate, skipped a
 // gate, or merged instead of replacing shows up as a wrong number somewhere.
 

@@ -77,7 +77,7 @@ func hourlyEpochs(firstEpoch, lastEpoch int64) []int64 {
 // Both DB universe modes hash their schedule with this function, so two arms
 // -- or two modes -- can prove a shared universe rather than merely agreeing
 // on the SIZE of its union. The byte layout is a FROZEN CONTRACT: hashes
-// recorded in plans/done/*-log.md identify schedules that must still hash to the
+// recorded in past sweep logs identify schedules that must still hash to the
 // same value, and TestScheduleSHA256ByteLayoutIsFrozen pins it against an
 // independently written byte stream. Add fields by hashing a new stream, not
 // by reordering this one.

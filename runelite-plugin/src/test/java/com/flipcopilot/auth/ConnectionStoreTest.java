@@ -344,7 +344,7 @@ public class ConnectionStoreTest
 		}
 	}
 
-	// -- logout tombstone (issue #236) -----------------------------------------
+	// -- logout tombstone ------------------------------------------------------
 
 	private Path tombstoneFile()
 	{

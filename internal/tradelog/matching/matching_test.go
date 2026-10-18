@@ -1292,9 +1292,9 @@ func TestBuildTimeseriesRefusesDatesPastYear9999(t *testing.T) {
 	}
 }
 
-// -- fill price (Change 6: spent vs. offer price) -------------------------
+// -- fill price (spent vs. offer price) -----------------------------------
 
-// TestFillPriceUsedOverOfferPriceWhenSpentPresent pins Change 6: the GE
+// TestFillPriceUsedOverOfferPriceWhenSpentPresent pins that the GE
 // fills a buy at the offer price or below and refunds the difference, so
 // the real cost (Spent) can differ from the typed offer Price. A lot whose
 // buy fill carries Spent must compute BuyPrice -- and therefore Profit --
