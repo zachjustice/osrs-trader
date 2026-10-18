@@ -76,14 +76,14 @@ type ParentMergeResult struct {
 	Reasons    []string
 }
 
-// MergeParents merges parents into this Account's Offers in one immediate
+// MergeParents merges parents into this Character's Offers in one immediate
 // transaction, after rechecking the Account, Plugin session and Linked device
 // inside it.
 func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
 	return s.mergeParents(ctx, &writer, parents, nowMs)
 }
 
-// MergeImported merges records into this Account's Offers as origin=imported
+// MergeImported merges records into this Character's Offers as origin=imported
 // with no Linked device, through the same monotonic merge and pairing as
 // MergeParents, in one immediate transaction. It is the write path of the
 // one-time Offer History File import: there is no Plugin session to

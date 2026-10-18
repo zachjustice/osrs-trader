@@ -4,13 +4,11 @@ status: accepted
 
 # Upgrade the journal on open, behind a checked backup
 
-`journal.db` is the irreplaceable operator record. Until now a journal whose
-stored `user_version` differed from `SchemaVersion` was refused, and real
-upgrades were done by hand with a one-off backup. Schema changes also
-sometimes redefined the current version in place, which nothing could detect
-once a real journal was already at that version: opening checked
-`user_version`, never the schema's shape. This records the smallest mechanism
-that holds for one operator and one journal.
+`journal.db` is the irreplaceable operator record. Refusing every version but
+the current one leaves real upgrades to hand-run steps with one-off backups.
+Opening checks `user_version`, never the schema's shape, so a schema redefined
+in place goes undetected once a real journal is at that version. This records
+the smallest mechanism that holds for one operator and one journal.
 
 - **Upgrade on open, except when version 22 needs a Character mapping.** There
   is one operator and one journal, so a separate command adds a step to forget
@@ -76,11 +74,3 @@ that holds for one operator and one journal.
   rows, opens it so the steps run, and compares structure (through SQLite
   pragmas, not stored SQL text) and rows against a fresh journal. It skips
   while the step list is empty.
-
-The e2e harness no longer keeps its own copy of the schema or its version: it
-executes the golden file, so a schema change reaches it with no edit there.
-
-The earlier policy -- refuse every version but the current one and never change
-the file -- was written down in several places and an agent restored it once.
-The package doc of `internal/journal`, `docs/architecture.md` and `CLAUDE.md`
-now describe this policy instead.

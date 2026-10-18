@@ -45,7 +45,7 @@ provider settings.
    region cannot change later; moving it means creating a new organization.
 2. **Separation.** Use one project per deployment, each with its own
    `FLIP_ERROR_REPORTING_ENVIRONMENT`. Never reuse the production DSN for QA or
-   staging. `tools/qa` and the e2e harness clear these variables.
+   staging.
 3. **Access.** Keep a single member with two-factor authentication required,
    and email alerts only. Add no integrations that forward events.
 4. **Retention.** Keep the plan's 30-day lookback; do not buy longer

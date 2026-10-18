@@ -5,7 +5,7 @@ status: accepted
 # Relay browser failures to Sentry's EU region through the Go server
 
 The web client needs hosted reporting for rendering and asynchronous failures
-before launch (#282). The pages handle passwords, emailed action tokens,
+before launch. The pages handle passwords, emailed action tokens,
 session cookies, CSRF values, opaque Plugin authorization handles, Account
 records and History investigations. A failure report must not be able to carry
 any of them, and a provider outage must not affect the page.

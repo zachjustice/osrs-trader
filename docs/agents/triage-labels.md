@@ -18,5 +18,3 @@ implementation" to "a human needs to look at this" — the PR automation
 (`.github/scripts/pr-automation.mjs`) also applies it to a PR holding a
 human-judgment review finding, a failed check, a fork, or an attempt-cap stop,
 none of which mean the PR needs to be implemented from scratch.
-
-Edit the right-hand column to match whatever vocabulary you actually use.

@@ -5,8 +5,9 @@ The scarce resource is a Grand Exchange slot, so the shortlist is
 ranked by expected gp/slot-hr rather than ROI or gross profit.
 
 This file is the map of how a Recommendation is made and where each step's
-rules live. Formulas, constants and check order are in the code, and tests pin
-them; this file records the reasoning that code cannot show.
+rules live. Formulas, constants and check order are in `internal/evaluate`,
+`internal/estimators` and `internal/taxes`, and tests pin them; this file
+records the reasoning that code cannot show.
 
 ## Market data
 
@@ -68,8 +69,8 @@ its class first; the class decides who may change it and what it may affect.
   It **only filters**. It never changes a measurement, a Quote or a size, which
   is what lets one shared Snapshot serve every Account.
 - **Live Portfolio input**: the Character's membership, current world restriction,
-  spendable gold, free Slots and active Offers, plus the Account's recent buys
-  and holdings at the moment a Recommendation is built.
+  spendable gold, free Slots, active Offers, recent buys and holdings at the
+  moment a Recommendation is built.
 
 The personal preferences are `blacklist_ids`, `min_net_margin` and
 `min_profit_per_slot`, plus a default trade-horizon tier, which selects a tier
@@ -86,8 +87,9 @@ Three consequences are easy to break:
 - Truncation to `MaxPrefilterItems` happens after an Account's profile is
   applied, not before. A narrower profile frees ranks and moves the medians the
   ranking sorts by.
-- Only `min_profit` is visible in `flip explain`'s check table. The other three
-  act before an item is evaluated.
+- Only `min_profit` is visible in `flip explain`'s check table. Membership,
+  blacklist and `min_net_margin` act in the prefilter, before an item is
+  evaluated.
 
 ## Allocation and live recommendations
 
@@ -102,10 +104,8 @@ coexist. [ADR-0009](adr/0009-separate-browse-and-live-allocation.md).
 The Plugin sends spendable gold, free Slots and a complete `active_offers`
 snapshot, and these are used directly. Journal occupancy never adds exclusions
 or caps, because stale server-side Offers would suppress good trades.
-Free Slots plus active Offers never exceed the usable capacity: eight for a
-member Character, three for a F2P Character. A F2P world still restricts
-members-only items, but not a member Character's Slots. Uncollected terminal
-Offers fill the difference.
+Free Slots plus active Offers never exceed the Character's Slots; uncollected
+terminal Offers fill the difference.
 
 **Held units come from shared Offer evidence, not from one device's files**
 (`journal.HoldingQuantities`). A new device, collection, cancellation with
@@ -142,8 +142,3 @@ at each decision time and carries gold, inventory and physical slots across
 decisions, so a result cannot be flattered by hindsight or by reusing capital.
 It uses the same canonical simulation and event definitions as the estimator
 parity tests. [ADR-0010](adr/0010-replay-causally-with-canonical-simulation.md).
-
-## Sources of truth
-
-Current formulas, constants and check ordering are in `internal/evaluate`,
-`internal/estimators` and `internal/taxes`.

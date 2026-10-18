@@ -3578,8 +3578,8 @@ paths:
         {"offers": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays,
         aliases, owner or device fields, unknown fields, query parameters and invalid
         numbers are 422 with nothing written. Each Parent merges monotonically into
-        the Account''s Offer: item, side, price and total quantity are fixed on first
-        establishment, slot once from null, and origin is kept from first establishment
+        the Character''s Offer: item, side, price and total quantity are fixed on
+        first establishment, slot once from null, and origin is kept from first establishment
         without being compared; fill and spend take their furthest value; state moves
         open to terminal at most once; posted_at_ms and completed_at_ms keep their
         earliest non-null value. A Parent behind current state is accepted with no
@@ -3747,19 +3747,19 @@ paths:
         body, returns 422. The Plugin waits for a complete game-state read. Personal
         context matches recommendations: use client gold and free Slots directly,
         derive active count and exclusions only from the snapshot, derive unsold holdings
-        and last prices from this Account''s shared reconciled cumulative Offer evidence.
-        Collection, departure, logout and omission on a device do not erase purchases;
-        sales reduce them without double-counting retries or paired Offers. remaining_buy_limit
-        is the trailing-four-hour purchase estimate. The market proposal and prices
-        remain visible for held/open items, whose new-buy qty is zero. capacity_reasons
-        names personal constraints independently of rejected (market/profile check):
-        held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the
-        plan below min_profit is explained by the gold or buy_limit_estimate reason
-        that caused it. Null plan fields mean no market proposal; a non-null full_qty
-        with zero qty means a proposal with zero capacity. A usable Horizon Snapshot
-        is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced
-        and cached as market facts only. An on-demand request spends the Account''s
-        allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation
+        and last prices from this Character''s shared reconciled cumulative Offer
+        evidence. Collection, departure, logout and omission on a device do not erase
+        purchases; sales reduce them without double-counting retries or paired Offers.
+        remaining_buy_limit is the trailing-four-hour purchase estimate. The market
+        proposal and prices remain visible for held/open items, whose new-buy qty
+        is zero. capacity_reasons names personal constraints independently of rejected
+        (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate;
+        a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate
+        reason that caused it. Null plan fields mean no market proposal; a non-null
+        full_qty with zero qty means a proposal with zero capacity. A usable Horizon
+        Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand,
+        coalesced and cached as market facts only. An on-demand request spends the
+        Account''s allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation
         or journal row is written. Unknown item is 404; failed evaluation 503; other
         failures generic 500. Every response is Cache-Control: no-store.'
       parameters:
@@ -3882,7 +3882,7 @@ paths:
         Offers never add exclusions. Shared counted cumulative Offer evidence derives
         unsold holdings, including prior devices and partial fills; sales consume
         earlier purchases. Departures, collection and logout never erase held units.
-        The Account''s trailing-four-hour buys cap the estimated remaining buy limit;
+        The Character''s trailing-four-hour buys cap the estimated remaining buy limit;
         its recorded history supplies last prices. Personal preferences and joint
         allocation apply to a usable Market Snapshot (503 otherwise); zero gold or
         Slots yields []. Saved config includes effective personal context and preferences.
@@ -3983,12 +3983,12 @@ paths:
         path record or the body is read: an unknown Character and another Account''s
         get the same 404 not_found. The response names it as character_id. No query
         parameters or body. Returns exactly eight entries ordered by slot 0 through
-        7, each listing the authenticated Account''s Offers that occupy it as normalized
-        Parents: those with that slot that have not departed and are not duplicates,
-        oldest-established first. A terminal Offer that has not departed still occupies
-        its slot. An empty `offers` list is an empty slot; more than one entry means
-        departure evidence is missing, which the reading device can report with a
-        `departed` Observation on POST /api/offer-observations.'
+        7, each listing the Character''s Offers that occupy it as normalized Parents:
+        those with that slot that have not departed and are not duplicates, oldest-established
+        first. A terminal Offer that has not departed still occupies its slot. An
+        empty `offers` list is an empty slot; more than one entry means departure
+        evidence is missing, which the reading device can report with a `departed`
+        Observation on POST /api/offer-observations.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
