@@ -234,8 +234,7 @@ func TestRecommendationKeyAndHistoryCursorBelongToOneCharacter(t *testing.T) {
 	}
 }
 
-// A replay is served only under the decision its bytes were committed with;
-// bytes committed before decisions were recorded replay while advice is allowed.
+// A replay is served only under the decision its bytes were committed with.
 func TestReplayRechecksTheCommittedAccessDecision(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
@@ -246,7 +245,7 @@ func TestReplayRechecksTheCommittedAccessDecision(t *testing.T) {
 		want   int
 	}{
 		{"changed decision", `json_set(response_json, '$.access_decision.state', 'paid')`, http.StatusConflict},
-		{"no recorded decision", `json_remove(response_json, '$.access_decision')`, http.StatusOK},
+		{"no recorded decision", `json_remove(response_json, '$.access_decision')`, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := uuid.NewString()
@@ -266,5 +265,27 @@ func TestReplayRechecksTheCommittedAccessDecision(t *testing.T) {
 				t.Errorf("replay code = %s, want access_changed", replay.Body.String())
 			}
 		})
+	}
+}
+
+func TestLegacyRecommendationCannotReplayAfterUseTen(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	start := time.Now().UnixMilli()
+	setNowMs(t, start)
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, adviceBody)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first Recommendation = %d: %s", first.Code, first.Body.String())
+	}
+	id := decodeRecs(t, first).RecommendationID
+	db := openJournalFile(t, f.s.journalPath)
+	if _, err := db.Exec(`UPDATE recommendations SET response_json = json_remove(response_json, '$.access_decision') WHERE recommendation_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, 10)
+	replay := postRecsKeyed(f.a, key, adviceBody)
+	if replay.Code != http.StatusConflict || decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
+		t.Fatalf("legacy replay after ten uses = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
 	}
 }

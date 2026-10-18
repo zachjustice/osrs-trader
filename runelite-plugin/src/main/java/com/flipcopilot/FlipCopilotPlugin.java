@@ -2959,7 +2959,7 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		RecommendationSession.Exhaustion exhaustion = session.exhaustion();
-		if (exhaustion != null && viewingItemId == NO_ITEM)
+		if (exhaustion != null)
 		{
 			if (exhaustion.guidance.isEmpty())
 			{

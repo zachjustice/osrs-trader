@@ -178,6 +178,7 @@ public class PersonalQuotesTest
 		ItemQuote sellOnly = quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		assertNotNull("the exhausted answer itself is kept", sellOnly);
 		assertFalse("it is no buy plan", sellOnly.hasQuote());
+		assertNull("exhausted advice has no fresh buy price", sellOnly.getInstaBuy());
 		assertEquals(Integer.valueOf(7), sellOnly.getSell());
 		assertEquals(Long.valueOf(1_787_359_402_000L), resetAt);
 		late.hold.countDown();
@@ -814,7 +815,7 @@ public class PersonalQuotesTest
 			+ "\"user_id\":\"u-1\",\"score_generated_at_ms\":1787273002000,\"item_id\":" + item
 			+ ",\"name\":\"Item " + item + "\",\"buy\":null,\"sell\":7,\"qty\":null,\"net_unit\":null,"
 			+ "\"e_profit\":null,\"score\":null,\"full_qty\":null,\"live_capped\":false,\"capacity_reasons\":[],\"rejected\":null,"
-			+ "\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,\"last_sell_price\":7,"
+			+ "\"insta_buy\":null,\"insta_sell\":4,\"last_buy_price\":4,\"last_sell_price\":7,"
 			+ "\"remaining_gold\":1000000,\"remaining_slots\":3,\"open_offers\":0,\"remaining_buy_limit\":0,"
 			+ "\"sell_guidance\":{\"item_id\":" + item + ",\"name\":\"Item " + item + "\",\"units\":40,\"active_buy_offers\":0,\"sell\":7}}";
 	}

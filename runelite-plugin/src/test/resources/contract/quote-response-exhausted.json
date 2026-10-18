@@ -13,7 +13,7 @@
   "full_qty": null,
   "live_capped": false,
   "rejected": null,
-  "insta_buy": 6,
+  "insta_buy": null,
   "insta_sell": 4,
   "last_buy_price": 4,
   "last_sell_price": 7,

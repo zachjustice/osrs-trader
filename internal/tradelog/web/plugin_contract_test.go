@@ -184,7 +184,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	assertSameJSON(t, "quote-response-exhausted.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: spent.AccessDecision, Allowance: spent.Allowance,
 		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
-		Sell: int64p(7), InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+		Sell: int64p(7), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 		RemainingGold: 1_000_000, RemainingSlots: 3,
 		SellGuidance: &sellGuidance{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
 	})

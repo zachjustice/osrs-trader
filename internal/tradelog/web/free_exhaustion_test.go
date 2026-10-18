@@ -143,7 +143,7 @@ func TestExhaustedAllowanceStopsBuyAdviceOnEveryPath(t *testing.T) {
 		}
 	}
 	allocated := decodeQuote(t, getQuoteAsPlugin(f.s, token, acted.ItemID, adviceQuery))
-	if allocated.Buy != nil || allocated.Qty != nil || allocated.NetUnit != nil || allocated.Sell == nil ||
+	if allocated.Buy != nil || allocated.Qty != nil || allocated.NetUnit != nil || allocated.InstaBuy != nil || allocated.Sell == nil ||
 		allocated.SellGuidance == nil || allocated.SellGuidance.Units != 40 {
 		t.Errorf("allocated Quote = %+v, want sell guidance only", allocated)
 	}
@@ -178,6 +178,23 @@ func TestExhaustedAllowanceStopsBuyAdviceOnEveryPath(t *testing.T) {
 		if rr := f.a.do(http.MethodGet, f.a.char(path), nil, nil); rr.Code != http.StatusOK {
 			t.Errorf("GET %s while exhausted = %d", path, rr.Code)
 		}
+	}
+}
+
+func TestQuoteRejectsAccessChangeBetweenCommitAndResponse(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	start := time.Now().UnixMilli()
+	setNowMs(t, start)
+	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, access.FreeAllowanceLimit-1)
+	token := issuePluginBearer(t, f.s, f.a, "")
+	f.s.quoteAfterServe = func() {
+		mustUploadAs(t, f.s, token, buyParent("between-quote-and-response", recFree, 0, 0, "BUYING"))
+	}
+	defer func() { f.s.quoteAfterServe = nil }()
+	rr := getQuote(f.a, recFree, adviceQuery)
+	if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
+		t.Fatalf("Quote after use ten = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
 	}
 }
 

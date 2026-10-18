@@ -186,6 +186,9 @@ type Server struct {
 	// recommendationAbsent is a test seam called only after the journal's
 	// locked key check finds no committed response.
 	recommendationAbsent func()
+	// quoteAfterServe lets tests place an Offer upload after the Quote's
+	// journal transaction commits and before its final access check.
+	quoteAfterServe func()
 
 	mux *http.ServeMux
 }
