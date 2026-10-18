@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/zachjustice/osrs-trader/internal/access"
+	"github.com/zachjustice/osrs-trader/internal/billing"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
@@ -17,7 +18,12 @@ type billingResponse struct {
 	Plan          string                `json:"plan" binding:"required" enums:"free,paid"`
 	BillingNotice *access.BillingNotice `json:"billing_notice" binding:"required" extensions:"x-nullable"`
 	// The Account's free-slot allowance, including when it holds paid capacity.
-	Allowance *access.Allowance `json:"allowance" binding:"required" extensions:"x-nullable"`
+	Allowance         *access.Allowance `json:"allowance" binding:"required" extensions:"x-nullable"`
+	Capacity          int               `json:"capacity,omitempty"`
+	Interval          string            `json:"interval,omitempty"`
+	AmountCents       int64             `json:"amount_cents,omitempty"`
+	PeriodEndMs       int64             `json:"period_end_ms,omitempty"`
+	PendingPurchaseID string            `json:"pending_purchase_id,omitempty"`
 }
 
 // @Summary      Read the Account's billing summary
@@ -48,6 +54,35 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := billingResponse{Plan: "free", Allowance: allowanceOf(&listed.FreeUsage)}
+	if s.billing != nil {
+		account, err := j.Billing().Snapshot(r.Context())
+		if err != nil {
+			s.logger.Printf("flip web: read billing state: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read billing")
+			return
+		}
+		response.Capacity = account.Capacity
+		response.Interval = string(account.Interval)
+		response.PeriodEndMs = account.PeriodEndMs
+		if account.Capacity > 0 {
+			plan, err := billing.ParsePlan(account.Capacity, string(account.Interval))
+			if err == nil {
+				response.AmountCents = plan.AmountCents()
+			}
+		}
+		for i := len(account.Purchases) - 1; i >= 0; i-- {
+			p := account.Purchases[i]
+			if p.Status == "pending" {
+				response.PendingPurchaseID = p.ID
+				response.BillingNotice = &access.BillingNotice{Kind: "payment_pending"}
+				break
+			}
+			if p.Status == "failed" {
+				response.BillingNotice = &access.BillingNotice{Kind: "payment_failed"}
+				break
+			}
+		}
+	}
 	for _, slot := range listed.Slots {
 		if slot.Kind == journal.SlotPurchased {
 			response.Plan = "paid"

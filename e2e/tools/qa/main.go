@@ -39,6 +39,7 @@ func main() {
 	flag.StringVar(&opts.FlipBin, "bin", "", "prebuilt flip binary (default: $FLIP_BIN, else build <root>/bin/flip)")
 	flag.StringVar(&opts.RepoRoot, "root", "", "repository root (default: walk up from the working directory)")
 	flag.BoolVar(&opts.BuildWeb, "build-web", false, "rebuild web/dist even when it is already present")
+	flag.StringVar(&opts.FakeStripeBin, "stripe-bin", "", "hermetic fake Stripe binary for a billing QA journey")
 	flag.BoolVar(&opts.KeepDir, "keep", false, "keep the workdir after exit, to inspect the journal")
 	flag.BoolVar(&jsonMode, "json", false, "write newline-delimited JSON events (ready, mail, stopping) to stdout instead of the walkthrough; progress and server output go to stderr")
 	flag.Parse()

@@ -1,0 +1,519 @@
+package web
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+)
+
+type stripeEventContextKey struct{}
+
+func withStripeEvent(ctx context.Context, event billing.Event) context.Context {
+	return context.WithValue(ctx, stripeEventContextKey{}, event)
+}
+func stripeEventFrom(ctx context.Context) billing.Event {
+	event, _ := ctx.Value(stripeEventContextKey{}).(billing.Event)
+	return event
+}
+
+func (s *Server) verifyStripeRequest(w http.ResponseWriter, r *http.Request) (billing.Event, bool) {
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return billing.Event{}, false
+	}
+	if r.Header.Get("Stripe-Signature") == "" {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_signature", "Invalid Stripe signature.")
+		return billing.Event{}, false
+	}
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_signature", "Invalid Stripe signature.")
+		return billing.Event{}, false
+	}
+	event, err := s.billing.VerifyEvent(payload, r.Header.Get("Stripe-Signature"))
+	if err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_signature", "Invalid Stripe signature.")
+		return billing.Event{}, false
+	}
+	return event, true
+}
+
+type billingPreview struct {
+	Characters  int              `json:"characters" binding:"required"`
+	Interval    billing.Interval `json:"interval" binding:"required"`
+	AmountCents int64            `json:"amount_cents" binding:"required"`
+	Currency    string           `json:"currency" binding:"required"`
+	Effective   string           `json:"effective" binding:"required"`
+}
+
+// @Summary Preview a Character capacity purchase
+// @Description Public. The server computes the charge from its configured Stripe Prices. Capacity is 1, 3, 5 or 7 Characters; monthly is $1 per pack unit and annual is $10 per pack unit. A purchase takes effect only after the initial payment is confirmed.
+// @Tags billing
+// @Produce json
+// @Param characters query int true "Character capacity"
+// @Param interval query string true "monthly or annual"
+// @Success 200 {object} billingPreview
+// @Router /api/billing/preview [get]
+func (s *Server) handleBillingPreview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	q := r.URL.Query()
+	if len(q) != 2 || len(q["characters"]) != 1 || len(q["interval"]) != 1 || r.ContentLength > 0 {
+		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+		return
+	}
+	characters, err := strconv.Atoi(q.Get("characters"))
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+		return
+	}
+	plan, err := billing.ParsePlan(characters, q.Get("interval"))
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+		return
+	}
+	if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
+		s.logger.Printf("flip web: verify billing price: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, billingPreview{Characters: plan.Characters, Interval: plan.Interval, AmountCents: plan.AmountCents(), Currency: billing.Currency, Effective: "after payment confirmation"})
+}
+
+type checkoutRequest struct {
+	Characters        int    `json:"characters"`
+	Interval          string `json:"interval"`
+	MutationKey       string `json:"mutation_key"`
+	TargetCharacterID string `json:"target_character_id,omitempty"`
+	Context           string `json:"context,omitempty"`
+}
+type checkoutResponse struct {
+	PurchaseID string `json:"purchase_id"`
+	URL        string `json:"url"`
+}
+
+// @Summary Start hosted Stripe Checkout
+// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount.
+// @Tags billing
+// @Accept json
+// @Produce json
+// @Param body body checkoutRequest true "Purchase"
+// @Success 200 {object} checkoutResponse
+// @Security BrowserSession
+// @Router /api/billing/checkout [post]
+func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not start purchase")
+	if !ok || !s.acceptAccountMutation(w, r, j, "POST /api/billing/checkout") {
+		return
+	}
+	if !hasJSONContentType(r) {
+		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return
+	}
+	var req checkoutRequest
+	if !decodeExactJSONObject(w, r, 1<<10, "Body must name characters, interval and mutation_key, with optional target_character_id.", &req) {
+		return
+	}
+	plan, err := billing.ParsePlan(req.Characters, req.Interval)
+	if req.Context != "" {
+		raw, rawErr := s.rawJournal()
+		if rawErr != nil {
+			s.writeBillingFailure(w, rawErr)
+			return
+		}
+		choice, readErr := raw.ReadBillingContext(r.Context(), req.Context, nowMS())
+		if readErr != nil {
+			writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
+			return
+		}
+		if req.Characters != 0 || req.Interval != "" || req.TargetCharacterID != "" {
+			writeError(w, http.StatusUnprocessableEntity, "context cannot be combined with plan input")
+			return
+		}
+		plan, err = choice.Plan, nil
+		req.TargetCharacterID = choice.TargetCharacterID
+	}
+	if err != nil || len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
+		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
+		return
+	}
+	if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
+		s.logger.Printf("flip web: verify billing price: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
+		return
+	}
+	repo := j.Billing()
+	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, nowMS())
+	switch {
+	case errors.Is(err, journal.ErrCharacterNotFound):
+		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
+		return
+	case errors.Is(err, journal.ErrBillingMutationConflict):
+		writeErrorCode(w, http.StatusConflict, "mutation_conflict", "Mutation key has different input.")
+		return
+	case errors.Is(err, journal.ErrBillingPurchasePending):
+		writeErrorCode(w, http.StatusConflict, "purchase_pending", "A purchase is already pending.")
+		return
+	case errors.Is(err, journal.ErrBillingAlreadyPaid):
+		writeErrorCode(w, http.StatusConflict, "already_paid", "Manage your existing subscription.")
+		return
+	case err != nil:
+		s.logger.Printf("flip web: start purchase: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not start purchase")
+		return
+	}
+	if p.CheckoutURL != "" {
+		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: p.CheckoutURL})
+		return
+	}
+	a, err := repo.Snapshot(r.Context())
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if a.CustomerID == "" {
+		customer, err := s.billing.CreateCustomer(r.Context(), string(j.UserID()))
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		if err := repo.SetCustomer(r.Context(), customer); err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		a.CustomerID = customer
+	}
+	origin := s.security.Origin
+	if origin == "" {
+		origin = "https://example.com"
+	}
+	path := "/billing?purchase=" + url.QueryEscape(p.ID)
+	checkout, err := s.billing.CreateCheckout(r.Context(), billing.CheckoutRequest{AccountRef: string(j.UserID()), PurchaseID: p.ID, CustomerID: a.CustomerID, Plan: plan, SuccessURL: origin + path, CancelURL: origin + path, ExpiresAt: time.Now().Add(30 * time.Minute)})
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if err := repo.SetCheckout(r.Context(), p.ID, checkout.ID, checkout.URL); err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: checkout.URL})
+}
+
+type purchaseContextRequest struct {
+	Characters        int    `json:"characters"`
+	Interval          string `json:"interval"`
+	TargetCharacterID string `json:"target_character_id,omitempty"`
+}
+type purchaseContextResponse struct {
+	Context           string `json:"context"`
+	Characters        int    `json:"characters"`
+	Interval          string `json:"interval"`
+	TargetCharacterID string `json:"target_character_id,omitempty"`
+}
+
+// @Summary Preserve a visitor's purchase choice across signup
+// @Description Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.
+// @Tags billing
+// @Accept json
+// @Produce json
+// @Param body body purchaseContextRequest true "Purchase choice"
+// @Success 200 {object} purchaseContextResponse
+// @Router /api/billing/contexts [post]
+func (s *Server) handleCreateBillingContext(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	if r.URL.RawQuery != "" || !hasJSONContentType(r) {
+		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+		return
+	}
+	var req purchaseContextRequest
+	if !decodeExactJSONObject(w, r, 1<<10, "Choose Character capacity and interval.", &req) {
+		return
+	}
+	plan, err := billing.ParsePlan(req.Characters, req.Interval)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+		return
+	}
+	raw, err := s.rawJournal()
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	handle, err := raw.CreateBillingContext(r.Context(), journal.BillingContext{Plan: plan, TargetCharacterID: req.TargetCharacterID}, nowMS()+30*60*1000)
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, purchaseContextResponse{Context: handle, Characters: plan.Characters, Interval: string(plan.Interval), TargetCharacterID: req.TargetCharacterID})
+}
+
+// @Summary Restore a purchase choice after signup
+// @Description Verified Browser. Invalid and expired contexts, and contexts naming a Character outside the authenticated Account, answer the same 404.
+// @Tags billing
+// @Produce json
+// @Param handle path string true "Opaque purchase handle"
+// @Success 200 {object} purchaseContextResponse
+// @Security BrowserSession
+// @Router /api/billing/contexts/{handle} [get]
+func (s *Server) handleGetBillingContext(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	if rejectQueryAndBody(w, r, "GET /api/billing/contexts/{handle}") {
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not read purchase context")
+	if !ok {
+		return
+	}
+	raw, err := s.rawJournal()
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	choice, err := raw.ReadBillingContext(r.Context(), r.PathValue("handle"), nowMS())
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
+		return
+	}
+	if choice.TargetCharacterID != "" {
+		owned, err := j.Characters().List(r.Context(), nowMS())
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		found := false
+		for _, c := range owned.Characters {
+			if c.CharacterID == choice.TargetCharacterID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, purchaseContextResponse{Context: r.PathValue("handle"), Characters: choice.Plan.Characters, Interval: string(choice.Plan.Interval), TargetCharacterID: choice.TargetCharacterID})
+}
+
+func (s *Server) writeBillingFailure(w http.ResponseWriter, err error) {
+	s.logger.Printf("flip web: billing: %v", err)
+	writeError(w, http.StatusServiceUnavailable, "billing is temporarily unavailable")
+}
+
+type purchaseResponse struct {
+	PurchaseID string           `json:"purchase_id"`
+	Status     string           `json:"status"`
+	Characters int              `json:"characters"`
+	Interval   billing.Interval `json:"interval"`
+}
+
+// @Summary Read a pending purchase
+// @Description Verified Browser. The opaque purchase id is resolved only within the caller's Account. Poll this resource while the purchase is pending.
+// @Tags billing
+// @Produce json
+// @Param id path string true "Purchase id"
+// @Success 200 {object} purchaseResponse
+// @Security BrowserSession
+// @Router /api/billing/purchases/{id} [get]
+func (s *Server) handleBillingPurchase(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	if rejectQueryAndBody(w, r, "GET /api/billing/purchases/{id}") {
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not read purchase")
+	if !ok {
+		return
+	}
+	a, err := j.Billing().Snapshot(r.Context())
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	for _, p := range a.Purchases {
+		if p.ID == r.PathValue("id") {
+			writeJSON(w, http.StatusOK, purchaseResponse{PurchaseID: p.ID, Status: p.Status, Characters: p.Characters, Interval: p.Interval})
+			return
+		}
+	}
+	writeErrorCode(w, http.StatusNotFound, "not_found", "Purchase not found.")
+}
+
+// @Summary Reconcile a returned Checkout purchase
+// @Description Verified Browser with CSRF. A return from Checkout grants nothing. The server reads current Stripe state and applies only a confirmed payment; the pending purchase may also be reconciled without this request.
+// @Tags billing
+// @Produce json
+// @Param id path string true "Purchase id"
+// @Success 200 {object} purchaseResponse
+// @Security BrowserSession
+// @Router /api/billing/purchases/{id}/reconcile [post]
+func (s *Server) handleBillingReconcile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	if rejectQueryAndBody(w, r, "POST /api/billing/purchases/{id}/reconcile") {
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not reconcile purchase")
+	if !ok {
+		return
+	}
+	a, err := j.Billing().Snapshot(r.Context())
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	found := false
+	for _, p := range a.Purchases {
+		if p.ID == r.PathValue("id") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErrorCode(w, http.StatusNotFound, "not_found", "Purchase not found.")
+		return
+	}
+	if err := s.reconcileBilling(r.Context(), j, ""); err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	s.handleBillingPurchase(w, r)
+}
+
+// @Summary Open payment details and invoices
+// @Description Verified Browser with CSRF. The portal configuration enables payment method update and invoice history only; subscription changes stay in the website.
+// @Tags billing
+// @Produce json
+// @Success 200 {object} checkoutResponse
+// @Security BrowserSession
+// @Router /api/billing/portal [post]
+func (s *Server) handleBillingPortal(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.billing == nil {
+		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
+		return
+	}
+	if rejectQueryAndBody(w, r, "POST /api/billing/portal") {
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not open billing portal")
+	if !ok {
+		return
+	}
+	a, err := j.Billing().Snapshot(r.Context())
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if a.CustomerID == "" || a.SubscriptionID == "" {
+		writeErrorCode(w, http.StatusConflict, "no_subscription", "No subscription to manage.")
+		return
+	}
+	origin := s.security.Origin
+	if origin == "" {
+		origin = "https://example.com"
+	}
+	portal, err := s.billing.PortalURL(r.Context(), a.CustomerID, origin+"/billing")
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": portal})
+}
+
+func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
+	repo := j.Billing()
+	ticket, err := repo.BeginReconciliation(ctx)
+	if err != nil {
+		return err
+	}
+	observation, err := s.billing.Observe(ctx, ticket.CustomerID, ticket.SessionIDs)
+	if err != nil {
+		return err
+	}
+	decision := billing.Decide(s.billing.Prices(), observation)
+	if len(decision.Duplicates) > 0 {
+		return errors.New("billing: multiple current subscriptions need operator resolution")
+	}
+	_, err = repo.ApplyReconciliation(ctx, ticket, decision, eventID, nowMS())
+	return err
+}
+
+// @Summary Receive signed Stripe events
+// @Description Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.
+// @Tags billing
+// @Accept json
+// @Produce json
+// @Success 200 {object} map[string]bool
+// @Router /api/billing/stripe-webhook [post]
+func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
+	event := stripeEventFrom(r.Context())
+	if event.ID == "" {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_signature", "Invalid Stripe signature.")
+		return
+	}
+	if event.CustomerID == "" || billing.RefundEvent(event.Type) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	raw, err := s.rawJournal()
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	userID, err := raw.BillingAccountForCustomer(r.Context(), event.CustomerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	j, err := raw.ForUser(userID)
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if err := s.reconcileBilling(r.Context(), j, event.ID); err != nil {
+		if errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		s.writeBillingFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

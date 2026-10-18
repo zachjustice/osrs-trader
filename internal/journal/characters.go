@@ -452,6 +452,14 @@ func linkFirstCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID,
 	if err != nil {
 		return "", err
 	}
+	var paidSlot string
+	err = conn.QueryRowContext(ctx, `SELECT slot_id FROM character_slots WHERE user_id=? AND kind='purchased' AND retired_at_ms IS NULL AND coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?),0)>0 ORDER BY created_at_ms,slot_id LIMIT 1`, userID, userID).Scan(&paidSlot)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if paidSlot != "" {
+		slotID = paidSlot
+	}
 	if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
 		return "", err
 	}
@@ -481,21 +489,29 @@ func freeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int
 // rowQuerier is what a connection, a transaction and the pool share.
 type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // slotState is an Account's assignable slots at one moment: every slot except
 // retired ones, and whether the free slot exists yet. A free slot not created
 // yet counts as open capacity.
 type slotState struct {
-	slots      []CharacterSlot
-	freeExists bool
-	nowMs      int64
-	usage      FreeUsage
+	slots        []CharacterSlot
+	freeExists   bool
+	paidCapacity bool
+	nowMs        int64
+	usage        FreeUsage
 }
 
 // loadSlotState reads the Account's assignable slots with their holders and
 // running cooldowns as of nowMs.
 func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs int64) (slotState, error) {
+	out := slotState{nowMs: nowMs}
+	var billedCapacity int
+	if err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?), 0)`, string(userID)).Scan(&billedCapacity); err != nil {
+		return slotState{}, fmt.Errorf("journal: read billed capacity: %w", err)
+	}
+	out.paidCapacity = billedCapacity > 0
 	rows, err := q.QueryContext(ctx, `SELECT s.slot_id, s.kind,
 			(SELECT a.character_id FROM character_assignments a
 				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
@@ -505,12 +521,12 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 			`+lastSlotHolder+`,
 			CASE WHEN s.cooldown_ends_at_ms > ?2 THEN s.cooldown_ends_at_ms END
 		FROM character_slots s WHERE s.user_id = ?1 AND s.retired_at_ms IS NULL
+		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?1), 0) = 0)
 		ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id`, string(userID), nowMs, NeutralCharacterLabel)
 	if err != nil {
 		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
 	}
 	defer rows.Close()
-	out := slotState{nowMs: nowMs}
 	for rows.Next() {
 		var slot CharacterSlot
 		var kind string
@@ -540,7 +556,7 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 // capacity counts every slot the Account can assign, the free slot included
 // before it is created.
 func (c slotState) capacity() int {
-	if c.freeExists {
+	if c.freeExists || c.paidCapacity {
 		return len(c.slots)
 	}
 	return len(c.slots) + 1
@@ -560,7 +576,7 @@ func (c slotState) assigned() int {
 // take a slot now without a reassignment: the free slot, created or not, or
 // a purchased slot no Character has held.
 func (c slotState) openToNewCharacter() bool {
-	if !c.freeExists {
+	if !c.freeExists && !c.paidCapacity {
 		return true
 	}
 	for _, s := range c.slots {
@@ -589,7 +605,7 @@ func (c slotState) access(characterID string) (CharacterAccess, *int64) {
 	if slot, ok := c.heldBy(characterID); ok {
 		return AccessActive, slot.CooldownEndsAtMs
 	}
-	if !c.freeExists {
+	if !c.freeExists && !c.paidCapacity {
 		return AccessUnassigned, nil
 	}
 	var earliestBlocking *int64

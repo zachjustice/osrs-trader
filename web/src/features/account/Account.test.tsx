@@ -164,15 +164,8 @@ it('changes identity inline and saves only the display timezone from the full pr
     }),
   })
   expect(
-    screen
-      .getByRole('button', { name: 'Manage billing' })
-      .hasAttribute('disabled'),
-  ).toBe(true)
-  expect(
-    screen
-      .getByRole('button', { name: 'Cancel membership' })
-      .hasAttribute('disabled'),
-  ).toBe(true)
+    screen.getByRole('link', { name: 'Manage billing' }).getAttribute('href'),
+  ).toBe('/billing')
 })
 
 it('lists named Browser, Plugin, and Linked-device access and confirms only its selected revocation', async () => {

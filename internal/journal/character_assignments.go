@@ -201,6 +201,7 @@ func assignOpenSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, cha
 	var slotID string
 	err := conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id = ?1
 		AND s.retired_at_ms IS NULL
+		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?1),0)=0)
 		AND NOT EXISTS (SELECT 1 FROM character_assignments a
 			WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL)
 		AND (s.kind = 'free' OR coalesce(`+lastSlotHolder+`, ?2) = ?2)
@@ -228,6 +229,13 @@ const lastSlotHolder = `(SELECT a.character_id FROM character_assignments a
 // another tab is ErrFreeSlotChanged rather than a replacement of a Character
 // the caller never saw.
 func replaceOnFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID, expectedHolder string, nowMs int64) (string, error) {
+	var billed int
+	if err := conn.QueryRowContext(ctx, `SELECT coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?),0)`, userID).Scan(&billed); err != nil {
+		return "", err
+	}
+	if billed > 0 {
+		return "", ErrNoCharacterCapacity
+	}
 	slotID, err := freeSlot(ctx, conn, userID, nowMs)
 	if err != nil {
 		return "", err

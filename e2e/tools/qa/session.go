@@ -69,7 +69,8 @@ type options struct {
 	// working directory.
 	RepoRoot string
 	// BuildWeb rebuilds web/dist even when it is already present.
-	BuildWeb bool
+	BuildWeb      bool
+	FakeStripeBin string
 	// KeepDir leaves the workdir on disk after close(), for inspecting the
 	// journal afterwards.
 	KeepDir bool
@@ -92,8 +93,10 @@ type session struct {
 	KeyFile         string
 	RecoveryKeyFile string
 	// FlipBin and WebDist are what is actually being tested.
-	FlipBin string
-	WebDist string
+	FlipBin       string
+	WebDist       string
+	FakeStripeURL string
+	fakeStripe    *exec.Cmd
 	// Mail is the capture server the process delivers to.
 	Mail *hermetic.MailServer
 	// Plugin is this session's loopback PKCE authorization request.
@@ -276,6 +279,41 @@ func startSession(opts options) (*session, error) {
 		removeDir:       removeDir,
 	}
 
+	if opts.FakeStripeBin != "" {
+		stripePort, portErr := freePortOn("127.0.0.1")
+		if portErr != nil {
+			return nil, portErr
+		}
+		stripeAddr := net.JoinHostPort("127.0.0.1", stripePort)
+		s.FakeStripeURL = "http://" + stripeAddr
+		s.fakeStripe = exec.Command(opts.FakeStripeBin, "-addr", stripeAddr, "-webhook", s.BaseURL+"/api/billing/stripe-webhook", "-cert", s.CertFile)
+		s.fakeStripe.Stdout, s.fakeStripe.Stderr = log, log
+		if err := s.fakeStripe.Start(); err != nil {
+			return nil, fmt.Errorf("start fake Stripe: %w", err)
+		}
+		defer func() {
+			if !started {
+				_ = s.fakeStripe.Process.Kill()
+				_ = s.fakeStripe.Wait()
+			}
+		}()
+		ready := false
+		for i := 0; i < 50; i++ {
+			resp, err := http.Get(s.FakeStripeURL + "/_fake/state")
+			if err == nil {
+				_ = resp.Body.Close()
+				ready = resp.StatusCode == http.StatusOK
+				if ready {
+					break
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !ready {
+			return nil, errors.New("fake Stripe did not start")
+		}
+	}
+
 	probe, err := s.newClient()
 	if err != nil {
 		return nil, err
@@ -322,19 +360,29 @@ func startSession(opts options) (*session, error) {
 // a disposable session's failures to a real provider project (ADR 0014).
 func (s *session) serverEnv(addr string) []string {
 	env := map[string]string{
-		"FLIP_WEB_ADDR":                      addr,
-		"FLIP_WEB_ORIGIN":                    s.BaseURL,
-		"FLIP_WEB_TLS_CERT_FILE":             s.CertFile,
-		"FLIP_WEB_TLS_KEY_FILE":              s.KeyFile,
-		"FLIP_WEB_COOKIE_HASH_KEY":           s.cookieHashKey,
-		"FLIP_WEB_CSRF_KEY":                  s.csrfKey,
-		"FLIP_WEB_TRUSTED_PROXIES":           "",
-		"FLIP_WEB_LOCAL_USER_ID":             "",
-		"FLIP_NOW":                           "",
+		"FLIP_WEB_ADDR":            addr,
+		"FLIP_WEB_ORIGIN":          s.BaseURL,
+		"FLIP_WEB_TLS_CERT_FILE":   s.CertFile,
+		"FLIP_WEB_TLS_KEY_FILE":    s.KeyFile,
+		"FLIP_WEB_COOKIE_HASH_KEY": s.cookieHashKey,
+		"FLIP_WEB_CSRF_KEY":        s.csrfKey,
+		"FLIP_WEB_TRUSTED_PROXIES": "",
+		"FLIP_WEB_LOCAL_USER_ID":   "",
+		"FLIP_NOW":                 "",
+		"FLIP_STRIPE_SECRET_KEY":   "", "FLIP_STRIPE_WEBHOOK_SECRET": "", "FLIP_STRIPE_PRODUCT_ID": "",
+		"FLIP_STRIPE_PRICE_MONTHLY": "", "FLIP_STRIPE_PRICE_ANNUAL": "", "FLIP_STRIPE_API_BASE": "",
 		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": s.RecoveryKeyFile,
 		"FLIP_ERROR_REPORTING_DSN":           "",
 		"FLIP_ERROR_REPORTING_ENVIRONMENT":   "",
 		"FLIP_ERROR_REPORTING_CA_FILE":       "",
+	}
+	if s.FakeStripeURL != "" {
+		env["FLIP_STRIPE_SECRET_KEY"] = "sk_test_flip"
+		env["FLIP_STRIPE_WEBHOOK_SECRET"] = "whsec_test_flip"
+		env["FLIP_STRIPE_PRODUCT_ID"] = "prod_test_flip"
+		env["FLIP_STRIPE_PRICE_MONTHLY"] = "price_test_monthly"
+		env["FLIP_STRIPE_PRICE_ANNUAL"] = "price_test_annual"
+		env["FLIP_STRIPE_API_BASE"] = s.FakeStripeURL
 	}
 	for key, value := range s.Mail.MailEnv(s.BaseURL) {
 		env[key] = value
@@ -391,6 +439,10 @@ func (s *session) close() {
 			s.proc.Stop()
 		}
 		s.Mail.Stop()
+		if s.fakeStripe != nil {
+			_ = s.fakeStripe.Process.Kill()
+			_ = s.fakeStripe.Wait()
+		}
 		if s.removeDir {
 			_ = os.RemoveAll(s.Dir)
 		}

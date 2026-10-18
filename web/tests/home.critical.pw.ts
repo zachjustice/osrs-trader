@@ -248,7 +248,7 @@ test('reduced motion disables rotation and animation but not manual selection', 
   await expect(itemName(page)).toHaveText("Zulrah's scales")
 })
 
-test('membership is disabled and install is honest about distribution', async ({
+test('membership pricing links to purchase and install is honest about distribution', async ({
   page,
 }) => {
   await mockAccount(page)
@@ -258,14 +258,11 @@ test('membership is disabled and install is honest about distribution', async ({
   const pricing = page.locator('#pricing')
   await expect(pricing).toBeInViewport()
   await expect(
-    pricing.getByText("Paid memberships aren't available yet."),
+    pricing.getByText('One Character starts at $1 a month or $10 a year.'),
   ).toBeVisible()
-  await expect(pricing.getByText('Coming later')).toBeVisible()
-  const purchase = pricing.getByRole('button', { name: 'Get membership' })
-  await expect(purchase).toBeDisabled()
-  expect(await purchase.evaluate((node) => node.closest('form') === null)).toBe(
-    true,
-  )
+  await expect(
+    pricing.getByRole('link', { name: 'Choose membership' }),
+  ).toHaveAttribute('href', '/billing')
   const install = page.locator('#install')
   await expect(install).toContainText('not listed on the RuneLite Plugin Hub')
   await expect(install.getByRole('link')).toHaveCount(0)

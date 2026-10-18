@@ -12,16 +12,22 @@ const destinations = new Set([
   '/account/sessions',
   '/account/devices',
   '/settings',
+  '/billing',
 ])
 const handleSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 // An opaque handle the Plugin started on the website: an authorization
 // request to approve, or a detected Character connection to confirm. Entries
 // stored before connections existed have no kind and are authorizations.
-type PluginContext = { kind: 'authorization' | 'connection'; handle: string }
+type PluginContext = {
+  kind: 'authorization' | 'connection' | 'purchase'
+  handle: string
+}
 const storedSchema = z
   .array(
     z.object({
-      kind: z.enum(['authorization', 'connection']).default('authorization'),
+      kind: z
+        .enum(['authorization', 'connection', 'purchase'])
+        .default('authorization'),
       handle: handleSchema,
       started: z.number().finite(),
     }),
@@ -31,6 +37,7 @@ const storageKey = 'flip.authorizationRequests'
 const contextPages = {
   authorization: ['/authorize', 'request_id'],
   connection: ['/characters/confirm', 'connection'],
+  purchase: ['/billing', 'purchase_context'],
 } as const
 export function authorizationHandle(value: unknown) {
   const result = handleSchema.safeParse(value)
@@ -42,7 +49,7 @@ function contextPath({ kind, handle }: PluginContext) {
 }
 // The Plugin context a path names, when it is exactly one handle on its page.
 function pluginContext(value: string): PluginContext | null {
-  for (const kind of ['authorization', 'connection'] as const) {
+  for (const kind of ['authorization', 'connection', 'purchase'] as const) {
     const [path, parameter] = contextPages[kind]
     if (!value.startsWith(path + '?')) continue
     const query = new URLSearchParams(value.slice(path.length + 1))
@@ -64,9 +71,10 @@ export function safeReturnPath(value: unknown): string | null {
   // Ordinary return destinations may carry page-local search state. The
   // allowlisted pathname is enough to restore the requested page.
   const pathname = value.split('?')[0]
-  if (pathname && destinations.has(pathname)) return pathname
   const context = pluginContext(value)
-  return context ? contextPath(context) : null
+  if (context) return contextPath(context)
+  if (pathname && destinations.has(pathname)) return pathname
+  return null
 }
 function remember(context: PluginContext) {
   if (!authorizationHandle(context.handle)) return
@@ -89,6 +97,9 @@ export function rememberAuthorization(handle: string) {
 }
 export function rememberConnection(handle: string) {
   remember({ kind: 'connection', handle })
+}
+export function rememberPurchase(handle: string) {
+  remember({ kind: 'purchase', handle })
 }
 // A Plugin context named by a sign-in or registration return is remembered so
 // verification, possibly in a later document, can resume it.

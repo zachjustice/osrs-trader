@@ -104,6 +104,10 @@ const (
 	// Only missing/invalid authentication redirects to login; pending and
 	// non-administrator Accounts receive JSON 403 denials without a loop.
 	PolicyAdminPage
+	// PolicyStripeSignature accepts only an event verified against the
+	// configured Stripe webhook secret. It never infers an Account from the
+	// unsigned request or event payload.
+	PolicyStripeSignature
 )
 
 func (p RoutePolicy) String() string {
@@ -128,6 +132,8 @@ func (p RoutePolicy) String() string {
 		return "Admin"
 	case PolicyAdminPage:
 		return "AdminPage"
+	case PolicyStripeSignature:
+		return "StripeSignature"
 	default:
 		return "Unset"
 	}
@@ -279,6 +285,12 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		switch policy {
 		case PolicyPublic:
 			next.ServeHTTP(w, r)
+		case PolicyStripeSignature:
+			event, ok := s.verifyStripeRequest(w, r)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withStripeEvent(r.Context(), event)))
 		case PolicyBrowser:
 			principal, ok := s.authorizeBrowser(w, r, denyWithJSON)
 			if !ok {

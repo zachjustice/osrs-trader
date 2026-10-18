@@ -58,7 +58,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
     membership: 'member',
   })
 
-  await page.goto('/billing')
+  await page.goto('/account')
   const plan = page.getByRole('region', { name: 'Plan and billing' })
   await expect(plan).toContainText(
     'Free tier: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
@@ -88,7 +88,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   await expect(
     page.getByRole('heading', { name: 'Character confirmed' }),
   ).toBeVisible()
-  await page.goto('/billing')
+  await page.goto('/account')
   await expect(plan).toContainText(
     'Paid plan. Free slot: 10 acted-on ideas per Usage window.',
   )
@@ -133,7 +133,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   })
   const resetsAt = new Date(opened.allowance.window_end_ms ?? 0).toISOString()
 
-  await page.goto('/billing')
+  await page.goto('/account')
   for (const section of [
     plan,
     page.getByRole('region', { name: 'Characters' }),

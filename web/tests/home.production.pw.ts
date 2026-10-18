@@ -126,12 +126,11 @@ test('Home works through the compiled HTTPS deployment', async ({
   const pricing = page.locator('#pricing')
   await expect(pricing).toBeInViewport()
   await expect(
-    pricing.getByText("Paid memberships aren't available yet."),
+    pricing.getByText('One Character starts at $1 a month or $10 a year.'),
   ).toBeVisible()
-  await expect(pricing.getByText('Coming later')).toBeVisible()
   await expect(
-    pricing.getByRole('button', { name: 'Get membership' }),
-  ).toBeDisabled()
+    pricing.getByRole('link', { name: 'Choose membership' }),
+  ).toHaveAttribute('href', '/billing')
   const install = page.locator('#install')
   await expect(install).toContainText('not listed on the RuneLite Plugin Hub')
   await expect(install.getByRole('link')).toHaveCount(0)
