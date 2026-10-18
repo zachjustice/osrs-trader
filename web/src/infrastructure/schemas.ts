@@ -182,6 +182,7 @@ export const billingPreviewSchema = z.object({
 })
 export const increasePreviewSchema = z.object({
   amount_cents: z.number().int().nonnegative(),
+  proration_date: z.number().int().positive(),
   currency: z.literal('usd'),
   effective: z.string(),
   current_capacity: z.number().int().positive(),

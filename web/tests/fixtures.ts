@@ -9,6 +9,7 @@ import preferences from './fixtures/preferences-responses.json' with { type: 'js
 import accountSessions from './fixtures/account-sessions-responses.json' with { type: 'json' }
 import characters from './fixtures/characters-responses.json' with { type: 'json' }
 import billing from './fixtures/billing-responses.json' with { type: 'json' }
+import billingIncrease from './fixtures/billing-increase-responses.json' with { type: 'json' }
 import characterConnection from './fixtures/character-connection-responses.json' with { type: 'json' }
 import characterAssignment from './fixtures/character-assignment-responses.json' with { type: 'json' }
 import historySnapshot from './fixtures/history-snapshot-responses.json' with { type: 'json' }
@@ -29,6 +30,7 @@ export const preferencesFixtures = recorded.parse(preferences)
 export const accountSessionsFixtures = recorded.parse(accountSessions)
 export const charactersFixtures = recorded.parse(characters)
 export const billingFixtures = recorded.parse(billing)
+export const billingIncreaseFixtures = recorded.parse(billingIncrease)
 export const characterConnectionFixtures = recorded.parse(characterConnection)
 export const characterAssignmentFixtures = recorded.parse(characterAssignment)
 export const historySnapshotFixtures = recorded.parse(historySnapshot)

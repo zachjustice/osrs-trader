@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -7,6 +7,7 @@ import { Billing } from './Billing'
 import { createSession } from '../../infrastructure/session'
 import {
   billingFixtures,
+  billingIncreaseFixtures,
   charactersFixtures,
   getFixture,
   response,
@@ -175,29 +176,11 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
       )
     if (path === '/api/billing/increases/preview')
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            amount_cents: 83,
-            currency: 'usd',
-            effective: 'after payment confirmation',
-            current_capacity: 1,
-            resulting_capacity: 3,
-            period_end_ms: 1790000000000,
-            interval: 'monthly',
-            scheduled_future: null,
-          }),
-        ),
+        response(getFixture(billingIncreaseFixtures, 'increase_preview')),
       )
     if (path === '/api/billing/increases')
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            increase_id: '12345678-1234-4234-8234-123456789abc',
-            status: 'pending',
-            current_capacity: 1,
-            resulting_capacity: 3,
-          }),
-        ),
+        response(getFixture(billingIncreaseFixtures, 'increase_pending')),
       )
     throw new Error('Unexpected request')
   })
@@ -217,14 +200,12 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
   )
   expect(
     await screen.findByText(
-      '$0.83 due now for the rest of this monthly period.',
+      'Prorated increase after credits: $1.00 for the rest of this monthly period.',
     ),
   ).toBeTruthy()
   await userEvent
     .setup()
-    .click(
-      screen.getByRole('button', { name: 'Pay prorated amount and add packs' }),
-    )
+    .click(screen.getByRole('button', { name: 'Confirm prorated increase' }))
   expect(
     await screen.findByText(
       /Payment pending. Your current Character slots remain available/,
@@ -233,6 +214,185 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
   expect(
     screen.getByRole('region', { name: 'Current membership' }).textContent,
   ).toContain('1 Character slots')
+})
+
+function paidIncreaseSession(
+  options: {
+    billing?: () => Response
+    preview?: () => Response
+    increase?: (body: string) => Promise<Response>
+  } = {},
+) {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        options.billing?.() ??
+          response({
+            ...paid,
+            body: {
+              ...z.record(z.string(), z.unknown()).parse(paid.body),
+              capacity: 1,
+              interval: 'monthly',
+              amount_cents: 100,
+            },
+          }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/increases/preview')
+      return Promise.resolve(
+        options.preview?.() ??
+          response(getFixture(billingIncreaseFixtures, 'increase_preview')),
+      )
+    if (path === '/api/billing/increases')
+      return (
+        options.increase?.(typeof init?.body === 'string' ? init.body : '') ??
+        Promise.resolve(
+          response(getFixture(billingIncreaseFixtures, 'increase_pending')),
+        )
+      )
+    throw new Error('Unexpected request')
+  })
+  return createSession({ fetcher })
+}
+
+function renderPaidIncrease(session: ReturnType<typeof createSession>) {
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+}
+
+it('rotates the mutation key after a failed invoice in the same mounted form and keeps it for uncertain retries', async () => {
+  let failed = false
+  const keys: string[] = []
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const session = paidIncreaseSession({
+    billing: () =>
+      response({
+        ...paid,
+        body: {
+          ...z.record(z.string(), z.unknown()).parse(paid.body),
+          capacity: 1,
+          interval: 'monthly',
+          amount_cents: 100,
+          billing_notice: failed
+            ? { kind: 'payment_failed', deadline_ms: null }
+            : null,
+        },
+      }),
+    increase: (body) => {
+      const input = z
+        .object({ mutation_key: z.string(), proration_date: z.number() })
+        .parse(JSON.parse(body))
+      keys.push(input.mutation_key)
+      expect(input.proration_date).toBe(1790000000)
+      if (keys.length === 1) {
+        failed = true
+        return Promise.resolve(
+          response(getFixture(billingIncreaseFixtures, 'increase_pending')),
+        )
+      }
+      if (keys.length === 2) return Promise.reject(new Error('connection lost'))
+      return Promise.resolve(
+        response(getFixture(billingIncreaseFixtures, 'increase_pending')),
+      )
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  const button = await screen.findByRole('button', {
+    name: 'Confirm prorated increase',
+  })
+  await screen.findByText(
+    'Prorated increase after credits: $1.00 for the rest of this monthly period.',
+  )
+  await userEvent.setup().click(button)
+  expect(
+    await screen.findByText(
+      'Payment failed. Your current slots remain available. Try again.',
+    ),
+  ).toBeTruthy()
+  expect(
+    screen.queryByText(
+      /Payment pending. Your current Character slots remain available/,
+    ),
+  ).toBeNull()
+  await userEvent.setup().click(button)
+  expect(
+    await screen.findByText(
+      'Flip could not be reached. Check your connection and try again.',
+    ),
+  ).toBeTruthy()
+  await userEvent.setup().click(button)
+  expect(keys).toHaveLength(3)
+  expect(keys[1]).not.toBe(keys[0])
+  expect(keys[2]).toBe(keys[1])
+})
+
+it('shows a same-input quote as stale and blocks payment after refresh failure until Retry succeeds', async () => {
+  let previews = 0
+  const session = paidIncreaseSession({
+    preview: () => {
+      previews++
+      return previews === 2
+        ? new Response(
+            JSON.stringify({
+              code: 'invalid_fields',
+              detail: 'Could not refresh quote.',
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          )
+        : response(getFixture(billingIncreaseFixtures, 'increase_preview'))
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  expect(
+    await screen.findByText(
+      'Prorated increase after credits: $1.00 for the rest of this monthly period.',
+    ),
+  ).toBeTruthy()
+  await act(async () => {
+    await session.queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey.includes('increase-preview'),
+    })
+  })
+  expect(await screen.findByText(/Quote is stale. Last received/)).toBeTruthy()
+  expect(
+    screen.getByText(
+      'Prorated increase after credits: $1.00 for the rest of this monthly period.',
+    ),
+  ).toBeTruthy()
+  expect(
+    screen
+      .getByRole('button', { name: 'Confirm prorated increase' })
+      .hasAttribute('disabled'),
+  ).toBe(true)
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Retry quote' }))
+  expect(
+    (
+      await screen.findByRole('button', {
+        name: 'Confirm prorated increase',
+      })
+    ).hasAttribute('disabled'),
+  ).toBe(false)
+  expect(previews).toBe(3)
 })
 
 it('shows a saved purchase awaiting verification without a conflicting default price', async () => {

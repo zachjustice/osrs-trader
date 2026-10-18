@@ -636,6 +636,7 @@ export class Session {
   async increaseCapacity(input: {
     characters: Capacity
     mutationKey: string
+    prorationDate: number
     targetCharacterId?: string
   }) {
     return this.http.request(
@@ -648,6 +649,7 @@ export class Session {
         body: {
           characters: input.characters,
           mutation_key: input.mutationKey,
+          proration_date: input.prorationDate,
           ...(input.targetCharacterId
             ? { target_character_id: input.targetCharacterId }
             : {}),

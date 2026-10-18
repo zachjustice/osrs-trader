@@ -13,6 +13,7 @@ type increaseRequest struct {
 	Characters        int    `json:"characters"`
 	MutationKey       string `json:"mutation_key,omitempty"`
 	TargetCharacterID string `json:"target_character_id,omitempty"`
+	ProrationDate     int64  `json:"proration_date,omitempty"`
 }
 type increasePreview struct {
 	AmountCents       int64            `json:"amount_cents"`
@@ -23,6 +24,7 @@ type increasePreview struct {
 	PeriodEndMs       int64            `json:"period_end_ms"`
 	Interval          billing.Interval `json:"interval"`
 	ScheduledFuture   *int             `json:"scheduled_future"`
+	ProrationDate     int64            `json:"proration_date"`
 }
 type increaseResponse struct {
 	IncreaseID        string `json:"increase_id"`
@@ -32,7 +34,7 @@ type increaseResponse struct {
 }
 
 // @Summary Preview an increase in purchased Character capacity
-// @Description Verified Browser with CSRF. Stripe prices the immediate proration for the current subscription period. Capacity is granted only after invoice settlement.
+// @Description Verified Browser with CSRF. Stripe prices only the increase proration after applicable credits, excluding pending renewal lines. Submit proration_date unchanged with the increase so its invoice uses the same date. Capacity is granted only after invoice settlement.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -68,16 +70,16 @@ func (s *Server) handleIncreasePreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "choose more Character capacity")
 		return
 	}
-	amount, err := s.billing.PreviewIncrease(r.Context(), account.SubscriptionID, plan.Quantity())
+	quote, err := s.billing.PreviewIncrease(r.Context(), account.SubscriptionID, plan.Quantity())
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, increasePreview{AmountCents: amount, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval})
+	writeJSON(w, http.StatusOK, increasePreview{AmountCents: quote.AmountCents, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval, ProrationDate: quote.ProrationDate})
 }
 
 // @Summary Increase purchased Character capacity
-// @Description Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity and optional Character. The current plan remains active while Stripe settles the proration invoice.
+// @Description Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -113,10 +115,16 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "choose a valid capacity and mutation key")
 		return
 	}
-	inc, err := j.Billing().StartIncrease(r.Context(), req.MutationKey, req.Characters, req.TargetCharacterID, nowMS())
+	inc, err := j.Billing().StartIncrease(r.Context(), req.MutationKey, req.Characters, req.TargetCharacterID, req.ProrationDate, nowMS())
 	switch {
 	case errors.Is(err, journal.ErrCharacterNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
+		return
+	case errors.Is(err, journal.ErrBillingTargetAssigned):
+		writeErrorCode(w, http.StatusConflict, "target_assigned", "Character already has an active slot.")
+		return
+	case errors.Is(err, journal.ErrBillingProrationDate):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_increase", "Refresh the proration quote and try again.")
 		return
 	case errors.Is(err, journal.ErrBillingMutationConflict):
 		writeErrorCode(w, http.StatusConflict, "mutation_conflict", "Mutation key has different input.")
@@ -132,7 +140,7 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inc.InvoiceID == "" && inc.Status == "pending" {
-		invoiceID, err := s.billing.Increase(r.Context(), inc.SubscriptionID, inc.ID, plan.Quantity())
+		invoiceID, err := s.billing.Increase(r.Context(), inc.SubscriptionID, inc.ID, plan.Quantity(), inc.ProrationDate)
 		if err != nil {
 			s.writeBillingFailure(w, err)
 			return

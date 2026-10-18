@@ -1639,6 +1639,8 @@ definitions:
         $ref: '#/definitions/billing.Interval'
       period_end_ms:
         type: integer
+      proration_date:
+        type: integer
       resulting_capacity:
         type: integer
       scheduled_future:
@@ -1650,6 +1652,8 @@ definitions:
         type: integer
       mutation_key:
         type: string
+      proration_date:
+        type: integer
       target_character_id:
         type: string
     type: object
@@ -3075,8 +3079,8 @@ paths:
       consumes:
       - application/json
       description: Verified Browser with CSRF. The Account-scoped mutation key fixes
-        the target capacity and optional Character. The current plan remains active
-        while Stripe settles the proration invoice.
+        the target capacity, optional Character, and proration_date from the preview.
+        The current plan remains active while Stripe settles the proration invoice.
       parameters:
       - description: Increase
         in: body
@@ -3100,9 +3104,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Verified Browser with CSRF. Stripe prices the immediate proration
-        for the current subscription period. Capacity is granted only after invoice
-        settlement.
+      description: Verified Browser with CSRF. Stripe prices only the increase proration
+        after applicable credits, excluding pending renewal lines. Submit proration_date
+        unchanged with the increase so its invoice uses the same date. Capacity is
+        granted only after invoice settlement.
       parameters:
       - description: Resulting capacity
         in: body

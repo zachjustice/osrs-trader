@@ -213,7 +213,7 @@ func TestIncreaseReactivatesRetiredSlotAndAppliesTargetOnce(t *testing.T) {
 	if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms,ended_at_ms) VALUES('old-target','buyer','retired-1','target',210,250)`); err != nil {
 		t.Fatal(err)
 	}
-	inc, err := repo.StartIncrease(t.Context(), "increase-key", 3, "target", 300)
+	inc, err := repo.StartIncrease(t.Context(), "increase-key", 3, "target", 1, 300)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestIncreaseReactivatesRetiredSlotAndAppliesTargetOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	increased := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 2, InvoiceID: "in_increase", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, CurrentPeriodEndMs: 1000000, LatestInvoiceID: "in_increase", LatestInvoiceStatus: "paid"}, Paid: true, Capacity: 3}
+	increased := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 2, InvoiceID: "in_increase", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, Quantity: 2, CurrentPeriodEndMs: 1000000, LatestInvoiceID: "in_increase", LatestInvoiceStatus: "paid"}, Paid: true, Capacity: 3, Invoices: map[string]string{"in_increase": "paid"}}
 	if _, err := repo.ApplyReconciliation(t.Context(), ticket, increased, "", 400); err != nil {
 		t.Fatal(err)
 	}
@@ -258,5 +258,80 @@ func TestIncreaseReactivatesRetiredSlotAndAppliesTargetOnce(t *testing.T) {
 	listed, err = account.Characters().List(t.Context(), 402)
 	if err != nil || listed.SlotsAssigned != 2 {
 		t.Fatalf("duplicate grant: %+v, %v", listed, err)
+	}
+	seedCharacter(t, j, "buyer", "other")
+	seedCharacter(t, j, "buyer", "next-target")
+	if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('active-other','buyer','retired-2','other',410)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms,retired_at_ms,cooldown_ends_at_ms) VALUES('retired-3','buyer','purchased',203,250,450)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms,ended_at_ms) VALUES('old-other','buyer','retired-3','other',220,250)`); err != nil {
+		t.Fatal(err)
+	}
+	next, err := repo.StartIncrease(t.Context(), "next-increase", 5, "next-target", 1, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetIncreaseInvoice(t.Context(), next.ID, "in_next"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextDecision := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 3, InvoiceID: "in_next", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, Quantity: 3, CurrentPeriodEndMs: 1000000}, Paid: true, Capacity: 5, Invoices: map[string]string{"in_next": "paid"}}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, nextDecision, "", 500); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = account.Characters().List(t.Context(), 501)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assigned bool
+	for _, slot := range listed.Slots {
+		if slot.SlotID == "retired-3" && slot.CharacterID == "next-target" && slot.CooldownEndsAtMs != nil && *slot.CooldownEndsAtMs == 500+ReassignmentCooldownMs {
+			assigned = true
+		}
+	}
+	if !assigned {
+		t.Fatalf("expired cooldown slot not reassigned: %+v", listed.Slots)
+	}
+	seedCharacter(t, j, "buyer", "late-target")
+	late, err := repo.StartIncrease(t.Context(), "late-target-increase", 7, "late-target", 1, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var openSlot string
+	if err := j.db.QueryRow(`SELECT s.slot_id FROM character_slots s WHERE s.user_id='buyer' AND s.kind='purchased' AND s.retired_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM character_assignments a WHERE a.slot_id=s.slot_id AND a.ended_at_ms IS NULL) LIMIT 1`).Scan(&openSlot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('late-choice','buyer',?,'late-target',610)`, openSlot); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetIncreaseInvoice(t.Context(), late.ID, "in_late"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateDecision := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 4, InvoiceID: "in_late", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, Quantity: 4, CurrentPeriodEndMs: 1000000}, Paid: true, Capacity: 7, Invoices: map[string]string{"in_late": "paid"}}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, lateDecision, "", 620); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = account.Characters().List(t.Context(), 621)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lateAssignments int
+	for _, slot := range listed.Slots {
+		if slot.CharacterID == "late-target" {
+			lateAssignments++
+		}
+	}
+	if listed.SlotCapacity != 7 || lateAssignments != 1 {
+		t.Fatalf("late target changed grant: %+v", listed)
 	}
 }

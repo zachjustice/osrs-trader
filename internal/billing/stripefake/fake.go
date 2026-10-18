@@ -81,6 +81,7 @@ type customer struct {
 	id       string
 	metadata map[string]string
 	created  int64
+	balance  int64
 }
 
 type session struct {
@@ -103,6 +104,7 @@ type subscription struct {
 type invoice struct {
 	id, customer, subscription, status string
 	amount                             int64
+	amountDue                          int64
 	created                            int64
 }
 
@@ -172,6 +174,18 @@ func (f *Fake) SetPublicURL(u string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opts.PublicURL = strings.TrimRight(u, "/")
+}
+
+// SetCredit applies customer credit to the next invoice preview and charge.
+func (f *Fake) SetCredit(customerID string, cents int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.customers[customerID]
+	if !ok || cents < 0 {
+		return fmt.Errorf("stripefake: invalid customer credit")
+	}
+	c.balance = -cents
+	return nil
 }
 
 // SetWebhookURL names where events are delivered.
@@ -329,7 +343,20 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		if err != nil || quantity <= s.quantity {
 			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid quantity")
 		}
-		return ok(map[string]any{"id": "upcoming_in_" + s.id, "object": "invoice", "amount_due": f.proration(s, quantity), "currency": "usd", "status": "draft"})
+		date, err := strconv.ParseInt(form.Get("subscription_details[proration_date]"), 10, 64)
+		if err != nil {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "missing proration date")
+		}
+		amount := f.proration(s, quantity, date)
+		unit := int64(100)
+		if s.priceID == f.opts.PriceAnnual {
+			unit = 1000
+		}
+		return ok(map[string]any{"id": "upcoming_in_" + s.id, "object": "invoice", "amount_due": amount + unit*quantity, "starting_balance": f.customers[s.customer].balance, "currency": "usd", "status": "draft",
+			"lines": list("/v1/invoices/upcoming/lines", []any{
+				map[string]any{"id": "il_proration", "object": "line_item", "amount": amount, "period": map[string]any{"start": date, "end": s.periodEnd}, "parent": map[string]any{"type": "subscription_item_details", "subscription_item_details": map[string]any{"subscription_item": "si_" + strings.TrimPrefix(s.id, "sub_"), "subscription": s.id, "proration": true}}},
+				map[string]any{"id": "il_renewal", "object": "line_item", "amount": unit * quantity, "parent": map[string]any{"type": "subscription_item_details", "subscription_item_details": map[string]any{"subscription_item": "si_" + strings.TrimPrefix(s.id, "sub_"), "subscription": s.id, "proration": false}}},
+			})})
 	case r.Method == http.MethodGet && path == "subscriptions":
 		var out []any
 		for _, s := range f.sortedSubscriptions() {
@@ -357,18 +384,30 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		if err != nil || quantity <= s.quantity || s.pendingQuantity != 0 || form.Get("payment_behavior") != "pending_if_incomplete" || form.Get("proration_behavior") != "always_invoice" {
 			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid pending increase")
 		}
-		amount := f.proration(s, quantity)
-		inv := &invoice{id: f.id("in"), customer: s.customer, subscription: s.id, status: "open", amount: amount, created: f.now().Unix()}
+		date, err := strconv.ParseInt(form.Get("proration_date"), 10, 64)
+		if err != nil {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "missing proration date")
+		}
+		amount := f.proration(s, quantity, date)
+		customer := f.customers[s.customer]
+		due := amount + customer.balance
+		if due < 0 {
+			due = 0
+		}
+		inv := &invoice{id: f.id("in"), customer: s.customer, subscription: s.id, status: "open", amount: amount, amountDue: due, created: f.now().Unix()}
 		f.invoices[inv.id] = inv
 		s.latestInvoice = inv.id
 		s.pendingQuantity = quantity
 		var events []Event
-		if amount < 50 {
+		if due < 50 {
+			inv.amountDue = 0
+			customer.balance += amount
 			inv.status = "paid"
 			s.quantity = quantity
 			s.pendingQuantity = 0
 			events = append(events, f.event("invoice.paid", f.invoiceJSON(inv)))
 		} else {
+			customer.balance = 0
 			events = append(events, f.event("invoice.created", f.invoiceJSON(inv)))
 		}
 		events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(s)))
@@ -476,7 +515,7 @@ func (f *Fake) pay(sessionID string, outcome Outcome) ([]Event, error) {
 	if s.priceID == f.opts.PriceAnnual {
 		unit = 1000
 	}
-	inv := &invoice{id: f.id("in"), customer: s.customer, subscription: sub.id, amount: unit * s.quantity, created: now.Unix()}
+	inv := &invoice{id: f.id("in"), customer: s.customer, subscription: sub.id, amount: unit * s.quantity, amountDue: unit * s.quantity, created: now.Unix()}
 	sub.latestInvoice = inv.id
 	f.subscriptions[sub.id] = sub
 	f.invoices[inv.id] = inv
@@ -536,7 +575,12 @@ func (f *Fake) OpenInvoice(subscriptionID string) error {
 	} else {
 		sub.periodEnd = period.AddDate(0, 1, 0).Unix()
 	}
-	inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", created: f.now().Unix()}
+	unit := int64(100)
+	if sub.priceID == f.opts.PriceAnnual {
+		unit = 1000
+	}
+	amount := unit * sub.quantity
+	inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: amount, amountDue: amount + f.customers[sub.customer].balance, created: f.now().Unix()}
 	f.invoices[inv.id] = inv
 	sub.latestInvoice = inv.id
 	return nil
@@ -551,6 +595,7 @@ func (f *Fake) PayInvoice(subscriptionID string) error {
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
 	}
 	f.invoices[sub.latestInvoice].status = "paid"
+	f.customers[sub.customer].balance = 0
 	return nil
 }
 
@@ -727,14 +772,23 @@ func (f *Fake) Requests() []Request {
 // State is a snapshot for assertions.
 type State struct {
 	Customers     []CustomerState     `json:"customers"`
+	Invoices      []InvoiceState      `json:"invoices"`
 	Sessions      []SessionState      `json:"sessions"`
 	Subscriptions []SubscriptionState `json:"subscriptions"`
 	Portals       []PortalState       `json:"portals"`
 }
 
+type InvoiceState struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Amount    int64  `json:"amount"`
+	AmountDue int64  `json:"amount_due"`
+}
+
 type CustomerState struct {
 	ID       string            `json:"id"`
 	Metadata map[string]string `json:"metadata"`
+	Balance  int64             `json:"balance"`
 }
 
 type SessionState struct {
@@ -767,7 +821,7 @@ func (f *Fake) Snapshot() State {
 	defer f.mu.Unlock()
 	var st State
 	for _, c := range f.customers {
-		st.Customers = append(st.Customers, CustomerState{ID: c.id, Metadata: c.metadata})
+		st.Customers = append(st.Customers, CustomerState{ID: c.id, Metadata: c.metadata, Balance: c.balance})
 	}
 	sort.Slice(st.Customers, func(i, j int) bool { return st.Customers[i].ID < st.Customers[j].ID })
 	for _, s := range f.sortedSessions() {
@@ -778,6 +832,10 @@ func (f *Fake) Snapshot() State {
 		st.Subscriptions = append(st.Subscriptions, SubscriptionState{ID: s.id, Customer: s.customer, Status: s.status,
 			PriceID: s.priceID, Quantity: s.quantity})
 	}
+	for _, inv := range f.invoices {
+		st.Invoices = append(st.Invoices, InvoiceState{ID: inv.id, Status: inv.status, Amount: inv.amount, AmountDue: inv.amountDue})
+	}
+	sort.Slice(st.Invoices, func(i, j int) bool { return st.Invoices[i].ID < st.Invoices[j].ID })
 	for _, p := range f.portals {
 		features := map[string]bool{}
 		for _, c := range f.portalConfigs {
@@ -861,20 +919,20 @@ func (f *Fake) subscriptionJSON(s *subscription) map[string]any {
 		"items":          list("/v1/subscription_items?subscription="+s.id, []any{item})}
 }
 
-func (f *Fake) proration(s *subscription, quantity int64) int64 {
+func (f *Fake) proration(s *subscription, quantity, date int64) int64 {
 	unit := int64(100)
 	if s.priceID == f.opts.PriceAnnual {
 		unit = 1000
 	}
 	length := s.periodEnd - s.periodStart
-	remaining := s.periodEnd - f.now().Unix()
+	remaining := s.periodEnd - date
 	if remaining < 0 {
 		remaining = 0
 	}
 	if length <= 0 {
 		return 0
 	}
-	return (quantity - s.quantity) * unit * remaining / length
+	return ((quantity-s.quantity)*unit*remaining + length/2) / length
 }
 
 // SettleUpgrade settles or voids the pending proration invoice.
@@ -904,7 +962,7 @@ func (f *Fake) SettleUpgrade(subscriptionID string, paid bool) error {
 	return nil
 }
 
-// NearPeriodEnd makes the next proration small enough for a customer-balance settlement.
+// NearPeriodEnd makes the next proration positive but too small to charge.
 func (f *Fake) NearPeriodEnd(subscriptionID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -912,15 +970,22 @@ func (f *Fake) NearPeriodEnd(subscriptionID string) error {
 	if !ok {
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
 	}
-	at := time.Unix(s.periodEnd-60, 0)
+	at := f.now()
 	f.now = func() time.Time { return at }
+	length := s.periodEnd - s.periodStart
+	remaining := int64(3 * 24 * 60 * 60)
+	if s.priceID == f.opts.PriceAnnual {
+		remaining = 7 * 24 * 60 * 60
+	}
+	s.periodEnd = at.Unix() + remaining
+	s.periodStart = s.periodEnd - length
 	return nil
 }
 
 func (f *Fake) invoiceJSON(i *invoice) map[string]any {
 	return map[string]any{"id": i.id, "object": "invoice", "customer": i.customer, "status": i.status,
 		"created":    i.created,
-		"amount_due": i.amount, "currency": "usd", "livemode": false,
+		"amount_due": i.amountDue, "currency": "usd", "livemode": false,
 		"parent": map[string]any{"type": "subscription_details",
 			"subscription_details": map[string]any{"subscription": i.subscription}}}
 }

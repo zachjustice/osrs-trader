@@ -1,0 +1,237 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
+)
+
+// TestWebBillingIncreaseJourney exercises the compiled HTTPS server, its
+// Stripe SDK calls, and the shared fake's signed webhook and recovery paths.
+// It also produces the successful responses consumed by the mounted form test.
+func TestWebBillingIncreaseJourney(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipBin := os.Getenv("FLIP_BIN")
+	if !filepath.IsAbs(flipBin) {
+		t.Fatal("FLIP_BIN must be absolute")
+	}
+	build := func(dir, target string) string {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), filepath.Base(target))
+		cmd := exec.Command("go", "build", "-o", out, target)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", target, err, output)
+		}
+		return out
+	}
+	qaBin := build(".", "./tools/qa")
+	stripeBin := build(root, "./cmd/fakestripe")
+	baseURL, stripeURL, _, journalPath, _ := startQA(t, qaBin, root, flipBin, stripeBin)
+	db := harness.OpenJournalDB(t, journalPath)
+	const userID = "e3380000-0000-4000-8000-000000000001"
+	const email = "increase-e2e@example.com"
+	harness.SeedUsersRows(t, db, []harness.User{{UserID: userID, Email: email, DisplayName: "Increase", Status: "active", Role: "user", CreatedAtMs: 1700000000000, UpdatedAtMs: 1700000000000}})
+	if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1700000000000)`, userID, loginFixtureHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1700000000000 WHERE user_id=?`, userID); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	client := followingWebClient(t)
+	login := e2eLoginClient(t, client, baseURL, email, loginFixturePassword)
+	if raw := readAndClose(t, login); login.StatusCode != http.StatusOK {
+		t.Fatalf("login: %d %s", login.StatusCode, raw)
+	}
+	post := func(path string, body string) (int, string) {
+		t.Helper()
+		resp := e2ePostJSON(t, client, baseURL, path, []byte(body))
+		return resp.StatusCode, readAndClose(t, resp)
+	}
+	fakePost := func(path, body string) {
+		t.Helper()
+		resp, err := http.Post(stripeURL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := readAndClose(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fake %s: %d %s", path, resp.StatusCode, raw)
+		}
+	}
+	state := func() struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+		Subscriptions []struct {
+			ID string `json:"id"`
+		} `json:"subscriptions"`
+	} {
+		t.Helper()
+		resp, err := http.Get(stripeURL + "/_fake/state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var got struct {
+			Sessions []struct {
+				ID string `json:"id"`
+			} `json:"sessions"`
+			Subscriptions []struct {
+				ID string `json:"id"`
+			} `json:"subscriptions"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	status, raw := post("/api/billing/checkout", `{"characters":1,"interval":"monthly","mutation_key":"initial-e2e"}`)
+	if status != http.StatusOK {
+		t.Fatalf("checkout: %d %s", status, raw)
+	}
+	var checkout struct {
+		PurchaseID string `json:"purchase_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &checkout); err != nil {
+		t.Fatal(err)
+	}
+	fakePost("/_fake/checkout/"+state().Sessions[0].ID+"/pay", `{"outcome":"paid"}`)
+	reconcile := func() {
+		status, raw := post("/api/billing/purchases/"+checkout.PurchaseID+"/reconcile", "")
+		if status != http.StatusOK {
+			t.Fatalf("reconcile: %d %s", status, raw)
+		}
+	}
+	reconcile()
+	billingState := func() struct {
+		Capacity          int    `json:"capacity"`
+		PendingIncreaseID string `json:"pending_increase_id"`
+	} {
+		t.Helper()
+		resp, err := client.Get(baseURL + "/api/billing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var got struct {
+			Capacity          int    `json:"capacity"`
+			PendingIncreaseID string `json:"pending_increase_id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := billingState(); got.Capacity != 1 {
+		t.Fatalf("initial capacity: %+v", got)
+	}
+	fixtures := newPageFixtures("billing-increase-responses.json", nil)
+	preview := func(characters int) (int64, int64) {
+		t.Helper()
+		status, raw := post("/api/billing/increases/preview", fmt.Sprintf(`{"characters":%d}`, characters))
+		if status != http.StatusOK {
+			t.Fatalf("preview: %d %s", status, raw)
+		}
+		var quote struct {
+			AmountCents   int64 `json:"amount_cents"`
+			ProrationDate int64 `json:"proration_date"`
+		}
+		if err := json.Unmarshal([]byte(raw), &quote); err != nil {
+			t.Fatal(err)
+		}
+		if quote.AmountCents <= 0 || quote.ProrationDate <= 0 {
+			t.Fatalf("invalid quote: %s", raw)
+		}
+		if characters == 3 {
+			var body map[string]any
+			if err := json.Unmarshal([]byte(raw), &body); err != nil {
+				t.Fatal(err)
+			}
+			body["period_end_ms"] = float64(1790000000000)
+			body["proration_date"] = float64(1790000000)
+			normalized, _ := json.Marshal(body)
+			fixtures.record(t, "increase_preview", status, string(normalized))
+		}
+		return quote.AmountCents, quote.ProrationDate
+	}
+	_, date := preview(3)
+	increase := func(characters int, key string, date int64) (int, string) {
+		return post("/api/billing/increases", fmt.Sprintf(`{"characters":%d,"mutation_key":%q,"proration_date":%d}`, characters, key, date))
+	}
+	status, raw = increase(3, "increase-e2e-one", date)
+	if status != http.StatusOK {
+		t.Fatalf("increase: %d %s", status, raw)
+	}
+	var intent struct {
+		Status     string `json:"status"`
+		IncreaseID string `json:"increase_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &intent); err != nil || intent.Status != "pending" || intent.IncreaseID == "" {
+		t.Fatalf("pending response: %s, %v", raw, err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatal(err)
+	}
+	body["increase_id"] = "12345678-1234-4234-8234-123456789abc"
+	normalized, _ := json.Marshal(body)
+	fixtures.record(t, "increase_pending", status, string(normalized))
+	if got := billingState(); got.Capacity != 1 || got.PendingIncreaseID != intent.IncreaseID {
+		t.Fatalf("pending capacity: %+v", got)
+	}
+	fakePost("/_fake/hold", `{"hold":true}`)
+	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/settle-upgrade", `{"paid":true}`)
+	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/open-invoice", `{}`)
+	fakePost("/_fake/drop", `{}`)
+	reconcile()
+	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
+		t.Fatalf("settled after renewal: %+v", got)
+	}
+	_, date = preview(5)
+	status, raw = increase(5, "increase-e2e-failed", date)
+	if status != http.StatusOK {
+		t.Fatalf("second increase: %d %s", status, raw)
+	}
+	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID == "" {
+		t.Fatalf("second pending: %+v", got)
+	}
+	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/settle-upgrade", `{"paid":false}`)
+	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/open-invoice", `{}`)
+	fakePost("/_fake/drop", `{}`)
+	reconcile()
+	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
+		t.Fatalf("failed after renewal: %+v", got)
+	}
+	status, raw = increase(5, "increase-e2e-failed", date)
+	if status != http.StatusOK || !strings.Contains(raw, `"status":"failed"`) {
+		t.Fatalf("failed intent retry: %d %s", status, raw)
+	}
+	_, date = preview(5)
+	status, raw = increase(5, "increase-e2e-recovery", date)
+	if status != http.StatusOK {
+		t.Fatalf("recovery increase: %d %s", status, raw)
+	}
+	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/settle-upgrade", `{"paid":true}`)
+	fakePost("/_fake/drop", `{}`)
+	reconcile()
+	if got := billingState(); got.Capacity != 5 || got.PendingIncreaseID != "" {
+		t.Fatalf("recovered capacity: %+v", got)
+	}
+	reconcile()
+	if got := billingState(); got.Capacity != 5 {
+		t.Fatalf("duplicate grant: %+v", got)
+	}
+	fixtures.require(t)
+}

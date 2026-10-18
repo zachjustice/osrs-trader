@@ -518,7 +518,7 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 			if err != nil {
 				return err
 			}
-			invoiceID, err := s.billing.Increase(ctx, inc.SubscriptionID, inc.ID, plan.Quantity())
+			invoiceID, err := s.billing.Increase(ctx, inc.SubscriptionID, inc.ID, plan.Quantity(), inc.ProrationDate)
 			if err != nil {
 				return err
 			}
@@ -549,11 +549,22 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 	if err != nil {
 		return err
 	}
-	observation, err := s.billing.Observe(ctx, ticket.CustomerID, ticket.SessionIDs)
+	var invoiceIDs []string
+	increases, err = repo.Increases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range increases {
+		if inc.Status == "pending" && inc.InvoiceID != "" {
+			invoiceIDs = append(invoiceIDs, inc.InvoiceID)
+		}
+	}
+	observation, err := s.billing.Observe(ctx, ticket.CustomerID, ticket.SessionIDs, invoiceIDs)
 	if err != nil {
 		return err
 	}
 	decision := billing.Decide(s.billing.Prices(), observation)
+	decision.Invoices = observation.Invoices
 	if len(decision.Duplicates) > 0 {
 		return errors.New("billing: multiple current subscriptions need operator resolution")
 	}

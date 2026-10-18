@@ -71,6 +71,7 @@ CREATE TABLE billing_increases (
  status TEXT NOT NULL CHECK(status IN ('pending','completed','failed')),
  created_at_ms INTEGER NOT NULL,
  target_superseded INTEGER NOT NULL DEFAULT 0,
+ proration_date INTEGER NOT NULL DEFAULT 0,
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE(user_id,mutation_key)
 );
@@ -82,6 +83,8 @@ var (
 	ErrBillingPurchasePending     = errors.New("journal: another purchase is pending")
 	ErrBillingAlreadyPaid         = errors.New("journal: Account already has a subscription")
 	ErrBillingPurchaseUnavailable = errors.New("journal: purchase unavailable")
+	ErrBillingTargetAssigned      = errors.New("journal: increase target already assigned")
+	ErrBillingProrationDate       = errors.New("journal: increase quote has expired or has no proration date")
 )
 
 type BillingPurchase struct {
@@ -320,6 +323,19 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			capacity = priorCapacity
 			end = priorEnd
 		}
+		if d.Current != nil && !d.Paid {
+			for invoiceID, invoiceStatus := range d.Invoices {
+				if invoiceStatus == "paid" {
+					var matches int
+					if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM billing_increases WHERE user_id=? AND subscription_id=? AND invoice_id=? AND status='pending' AND characters=?`, b.userID, d.Current.SubscriptionID, invoiceID, billing.CapacityForQuantity(d.Current.Quantity)).Scan(&matches); err != nil {
+						return err
+					}
+					if matches != 0 {
+						capacity = billing.CapacityForQuantity(d.Current.Quantity)
+					}
+				}
+			}
+		}
 		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=?,stripe_period_end_ms=?,stripe_invoice_created=?,stripe_invoice_id=?,stripe_stage=? WHERE user_id=?`, subID, subStatus, interval, capacity, end, d.Marker.PeriodEndMs, d.Marker.InvoiceCreatedUnix, d.Marker.InvoiceID, d.Marker.Stage, b.userID); err != nil {
 			return err
 		}
@@ -328,15 +344,16 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if d.Current != nil {
-			status := "pending"
-			if d.Paid {
-				status = "completed"
-			} else if !d.Current.PendingUpdate && (d.Current.LatestInvoiceStatus == "void" || d.Current.LatestInvoiceStatus == "uncollectible") {
-				status = "failed"
-			}
-			if status != "pending" {
-				if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status=? WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id=? AND invoice_id!='' AND (?='failed' OR characters=?)`, status, b.userID, d.Current.SubscriptionID, d.Current.LatestInvoiceID, status, capacity); err != nil {
+		for invoiceID, invoiceStatus := range d.Invoices {
+			switch invoiceStatus {
+			case "paid":
+				if d.Current != nil {
+					if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='completed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id=? AND characters=?`, b.userID, d.Current.SubscriptionID, invoiceID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+						return err
+					}
+				}
+			case "void", "uncollectible":
+				if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND status='pending' AND invoice_id=?`, b.userID, invoiceID); err != nil {
 					return err
 				}
 			}
@@ -494,15 +511,23 @@ func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserI
 	if target == "" || superseded != 0 {
 		return nil
 	}
+	var active int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND ended_at_ms IS NULL`, userID, target).Scan(&active); err != nil {
+		return err
+	}
+	if active != 0 {
+		_, err = conn.ExecContext(ctx, `UPDATE billing_increases SET target_superseded=1 WHERE user_id=? AND increase_id=?`, userID, id)
+		return err
+	}
 	var changed int
 	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND (assigned_at_ms>=? OR ended_at_ms>=?)`, userID, target, started, started).Scan(&changed); err != nil {
 		return err
 	}
 	if changed == 0 {
 		var slot string
-		err = conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id=? AND s.kind='purchased' AND s.retired_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM character_assignments a WHERE a.user_id=s.user_id AND a.slot_id=s.slot_id AND a.ended_at_ms IS NULL) AND (coalesce(`+lastSlotHolder+`,?)=?) ORDER BY s.created_at_ms,s.slot_id LIMIT 1`, userID, target, target).Scan(&slot)
+		err = conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id=? AND s.kind='purchased' AND s.retired_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM character_assignments a WHERE a.user_id=s.user_id AND a.slot_id=s.slot_id AND a.ended_at_ms IS NULL) AND (coalesce(`+lastSlotHolder+`,?)=? OR coalesce(s.cooldown_ends_at_ms,0)<=?) ORDER BY coalesce(`+lastSlotHolder+`=?,0) DESC,s.created_at_ms,s.slot_id LIMIT 1`, userID, target, target, nowMs, target).Scan(&slot)
 		if err == nil {
-			if err := insertAssignment(ctx, conn, userID, slot, target, nowMs); err != nil {
+			if _, err := reassignSlot(ctx, conn, userID, target, slot, "", nowMs); err != nil {
 				return err
 			}
 		}

@@ -104,11 +104,11 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
     page.getByRole('form', { name: 'Add Character packs' }),
   ).toContainText('Scheduled future: no change scheduled')
   await expect(
-    page.getByText(/due now for the rest of this annual period/),
+    page.getByText(
+      /Prorated increase after credits: .* for the rest of this annual period/,
+    ),
   ).toBeVisible()
-  await page
-    .getByRole('button', { name: 'Pay prorated amount and add packs' })
-    .click()
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
   await expect(
     page.getByText(/Payment pending. Your 3 current slots stay available/),
   ).toBeVisible()
@@ -173,14 +173,14 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await expect(page.getByText(/Your payment is confirmed/)).toBeVisible()
   await page.getByRole('link', { name: 'View plan and billing' }).click()
   await expect(
-    page.getByText(/due now for the rest of this monthly period/),
+    page.getByText(
+      /Prorated increase after credits: .* for the rest of this monthly period/,
+    ),
   ).toBeVisible()
   await expect(
     page.getByRole('form', { name: 'Add Character packs' }),
   ).toContainText('Resulting capacity: 3')
-  await page
-    .getByRole('button', { name: 'Pay prorated amount and add packs' })
-    .click()
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
   await expect(
     page.getByText(/Payment pending. Your 1 current slots stay available/),
   ).toBeVisible()
@@ -204,4 +204,21 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   expect(
     z.object({ capacity: z.literal(1) }).parse(await billing.json()).capacity,
   ).toBe(1)
+  await expect(page.getByText(/Payment failed/)).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await expect(
+    page.getByText(/Payment pending. Your 1 current slots stay available/),
+  ).toBeVisible()
+  const recovered = await request.post(
+    stripeURL +
+      '/_fake/subscriptions/' +
+      state.subscriptions.at(-1)?.id +
+      '/settle-upgrade',
+    { data: { paid: true } },
+  )
+  expect(recovered.status()).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('3 Character slots')
 })

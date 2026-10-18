@@ -1321,7 +1321,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity and optional Character. The current plan remains active while Stripe settles the proration invoice.",
+                "description": "Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1360,7 +1360,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. Stripe prices the immediate proration for the current subscription period. Capacity is granted only after invoice settlement.",
+                "description": "Verified Browser with CSRF. Stripe prices only the increase proration after applicable credits, excluding pending renewal lines. Submit proration_date unchanged with the increase so its invoice uses the same date. Capacity is granted only after invoice settlement.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6451,6 +6451,9 @@ const docTemplate = `{
                 "period_end_ms": {
                     "type": "integer"
                 },
+                "proration_date": {
+                    "type": "integer"
+                },
                 "resulting_capacity": {
                     "type": "integer"
                 },
@@ -6467,6 +6470,9 @@ const docTemplate = `{
                 },
                 "mutation_key": {
                     "type": "string"
+                },
+                "proration_date": {
+                    "type": "integer"
                 },
                 "target_character_id": {
                     "type": "string"

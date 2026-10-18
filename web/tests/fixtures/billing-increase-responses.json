@@ -1,0 +1,25 @@
+{
+  "increase_pending": {
+    "status": 200,
+    "body": {
+      "current_capacity": 1,
+      "increase_id": "12345678-1234-4234-8234-123456789abc",
+      "resulting_capacity": 3,
+      "status": "pending"
+    }
+  },
+  "increase_preview": {
+    "status": 200,
+    "body": {
+      "amount_cents": 100,
+      "currency": "usd",
+      "current_capacity": 1,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 3,
+      "scheduled_future": null
+    }
+  }
+}

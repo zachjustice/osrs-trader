@@ -326,6 +326,7 @@ function BillingChoices({
           capacity={account.data.capacity ?? 0}
           interval={account.data.interval ?? 'monthly'}
           pendingIncrease={account.data.pending_increase_id ?? ''}
+          billingNotice={account.data.billing_notice?.kind ?? ''}
           targets={(linked.data?.characters ?? [])
             .filter((character) => character.slot_kind === null)
             .map((character) => ({
@@ -462,6 +463,7 @@ function IncreasePacks({
   capacity,
   interval,
   pendingIncrease,
+  billingNotice,
   targets,
   onChanged,
 }: {
@@ -469,6 +471,7 @@ function IncreasePacks({
   capacity: number
   interval: BillingInterval
   pendingIncrease: string
+  billingNotice: string
   targets: { id: string; label: string }[]
   onChanged: () => void
 }) {
@@ -480,30 +483,53 @@ function IncreasePacks({
   const [targetCharacterId, setTargetCharacterId] = useState('')
   const submitting = useRef(false)
   const key = useRef(crypto.randomUUID())
+  const submittedDate = useRef<number | null>(null)
+  const failedAfterPending =
+    billingNotice === 'payment_failed' && result.startsWith('Payment pending.')
   const quote = useQuery({
     ...session.increasePreviewOptions(characters),
     enabled: pendingIncrease === '',
   })
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current || pendingIncrease || !quote.data) return
+    if (
+      submitting.current ||
+      pendingIncrease ||
+      !quote.data ||
+      quote.isError ||
+      quote.isFetching
+    )
+      return
+    if (failedAfterPending) {
+      key.current = crypto.randomUUID()
+      submittedDate.current = null
+    }
+    submittedDate.current ??= quote.data.proration_date
     submitting.current = true
     setPending(true)
     setFailure('')
+    setResult('')
     session
       .increaseCapacity({
         characters,
         mutationKey: key.current,
+        prorationDate: submittedDate.current,
         ...(targetCharacterId ? { targetCharacterId } : {}),
       })
       .then(
         (response) => {
           submitting.current = false
           setPending(false)
+          if (response.status !== 'pending') {
+            key.current = crypto.randomUUID()
+            submittedDate.current = null
+          }
           setResult(
             response.status === 'completed'
               ? 'Payment confirmed. Your additional Character slots are ready.'
-              : 'Payment pending. Your current Character slots remain available while Stripe confirms the invoice.',
+              : response.status === 'failed'
+                ? 'Payment failed. Your current Character slots remain available. Try again.'
+                : 'Payment pending. Your current Character slots remain available while Stripe confirms the invoice.',
           )
           onChanged()
         },
@@ -537,6 +563,7 @@ function IncreasePacks({
                 onChange={() => {
                   setCharacters(value)
                   key.current = crypto.randomUUID()
+                  submittedDate.current = null
                   setFailure('')
                 }}
               />
@@ -554,6 +581,7 @@ function IncreasePacks({
             onChange={(event) => {
               setTargetCharacterId(event.target.value)
               key.current = crypto.randomUUID()
+              submittedDate.current = null
             }}
           >
             <option value="">Leave new slots available</option>
@@ -572,14 +600,28 @@ function IncreasePacks({
         </Notice>
       ) : quote.isPending ? (
         <p role="status">Checking prorated amount…</p>
-      ) : quote.isError ? (
-        <Notice tone="error">{safeMessage(quote.error)}</Notice>
       ) : quote.data ? (
         <section aria-live="polite">
+          {quote.isError ? (
+            <Notice tone="error">
+              Quote is stale. Last received{' '}
+              {new Date(quote.dataUpdatedAt).toLocaleString()}.{' '}
+              {safeMessage(quote.error)}
+              <button
+                type="button"
+                onClick={() => {
+                  quote.refetch().catch(() => {})
+                }}
+              >
+                Retry quote
+              </button>
+            </Notice>
+          ) : null}
           <p>
-            {money(quote.data.amount_cents)} due now for the rest of this{' '}
-            {interval} period.
+            Prorated increase after credits: {money(quote.data.amount_cents)}{' '}
+            for the rest of this {interval} period.
           </p>
+          <p>Stripe may carry a small amount to your customer balance.</p>
           <p>
             Effective after payment confirmation. Current capacity:{' '}
             {quote.data.current_capacity}. Resulting capacity:{' '}
@@ -597,15 +639,43 @@ function IncreasePacks({
             .
           </p>
         </section>
+      ) : quote.isError ? (
+        <Notice tone="error">
+          {safeMessage(quote.error)}{' '}
+          <button
+            type="button"
+            onClick={() => {
+              quote.refetch().catch(() => {})
+            }}
+          >
+            Retry quote
+          </button>
+        </Notice>
       ) : null}
-      {result ? <Notice>{result}</Notice> : null}
+      {billingNotice === 'payment_failed' &&
+      !pendingIncrease &&
+      (!result || failedAfterPending) ? (
+        <Notice tone="error">
+          Payment failed. Your current slots remain available. Try again.
+        </Notice>
+      ) : null}
+      {result && !failedAfterPending ? (
+        <Notice tone={result.startsWith('Payment failed.') ? 'error' : 'info'}>
+          {result}
+        </Notice>
+      ) : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
       <Button
         type="submit"
         pending={pending}
-        disabled={pendingIncrease !== '' || !quote.data || quote.isFetching}
+        disabled={
+          pendingIncrease !== '' ||
+          !quote.data ||
+          quote.isFetching ||
+          quote.isError
+        }
       >
-        Pay prorated amount and add packs
+        Confirm prorated increase
       </Button>
     </form>
   )

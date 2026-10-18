@@ -33,6 +33,7 @@ type Session struct {
 type Observation struct {
 	Subscriptions []Subscription
 	Sessions      map[string]Session
+	Invoices      map[string]string
 }
 
 // Outcome is what a purchase's Checkout Session came to.
@@ -65,7 +66,8 @@ type Current struct {
 
 // Decision is what an Observation grants.
 type Decision struct {
-	Marker Marker
+	Marker   Marker
+	Invoices map[string]string
 	// Current is the earliest Subscription that has not ended and bills one
 	// of the configured Prices; nil when there is none.
 	Current *Current
