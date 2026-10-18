@@ -8,6 +8,7 @@ import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationSet;
+import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
@@ -797,6 +798,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void installSessionActions()
 	{
 		PluginSession session = pluginSession;
+		panel.setUpgradeAction(() -> openOnServer(session, BILLING_PATH));
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
 			@Override
@@ -842,6 +844,9 @@ public class FlipCopilotPlugin extends Plugin
 			}
 		});
 	}
+
+	/** The website's billing destination, where the upgrade card sends the operator. */
+	private static final String BILLING_PATH = "/billing";
 
 	/**
 	 * Opens {@code path} on the origin this RuneLite is connected to. The server
@@ -984,6 +989,12 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
+					if (set.isExhausted())
+					{
+						applyExhaustion(set.sellGuidance(), set.allowance() == null ? null : set.allowance().windowEndMs());
+						return;
+					}
+					session.restoreBuyAdvice();
 					if (personalQuotes != null)
 					{
 						personalQuotes.reset();
@@ -1048,6 +1059,17 @@ public class FlipCopilotPlugin extends Plugin
 					if (panel != null)
 					{
 						panel.clearQuoteUnreachable();
+					}
+				}
+
+				@Override
+				public void onExhausted(@Nullable Long resetAtMs)
+				{
+					if (panel != null && session.exhaustion() == null)
+					{
+						// The sell guidance comes with the next Recommendation.
+						applyExhaustion(Collections.emptyList(), resetAtMs);
+						fetchRecommendations();
 					}
 				}
 			});
@@ -2031,6 +2053,39 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
+	 * The Character's Free allowance is spent. The first exhausted answer drops
+	 * every piece of buy advice the plugin holds -- the pin, the shortlist and
+	 * its search suggestion, the Viewing item's Quote and every cached or
+	 * in-flight Quote the highlighters read -- and the session generation moves
+	 * on, so no reply asked before it can bring one back. Recording and
+	 * evidence delivery are untouched. EDT-only.
+	 */
+	private void applyExhaustion(List<SellGuidance> guidance, @Nullable Long resetAtMs)
+	{
+		boolean first = session.exhaustion() == null;
+		session.exhaust(guidance, resetAtMs);
+		if (first)
+		{
+			if (geSearchSuggestion != null)
+			{
+				geSearchSuggestion.clear();
+			}
+			currentItems = Collections.emptyList();
+			currentRemainingSlots = Integer.MAX_VALUE;
+			lastGeneratedAt = null;
+			viewingItemQuote = null;
+			viewingItemQuoteFailure = null;
+			personalPinQuoteItem = NO_ITEM;
+			if (personalQuotes != null)
+			{
+				personalQuotes.exhaust();
+			}
+			panel.setShortlistAge(null);
+		}
+		renderCurrentCandidate();
+	}
+
+	/**
 	 * The pinned item's Quote over the Plugin session: the last good one at once
 	 * when it is known, and again whenever a call lands (onPersonalQuoteChanged).
 	 * Nothing is applied once the pin moved on. EDT-only.
@@ -2901,6 +2956,19 @@ public class FlipCopilotPlugin extends Plugin
 		if (pluginSession != null && !personalAllowed())
 		{
 			panel.showIdentificationPending();
+			return;
+		}
+		RecommendationSession.Exhaustion exhaustion = session.exhaustion();
+		if (exhaustion != null && viewingItemId == NO_ITEM)
+		{
+			if (exhaustion.guidance.isEmpty())
+			{
+				panel.showUpgrade(exhaustion.resetAtMs);
+			}
+			else
+			{
+				panel.showSellGuidance(exhaustion.guidance);
+			}
 			return;
 		}
 		if (viewingItemId != NO_ITEM)

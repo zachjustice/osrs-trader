@@ -90,10 +90,11 @@ type quoteResponse struct {
 	RemainingSlots     int                   `json:"remaining_slots" binding:"required"`
 	OpenOffers         int                   `json:"open_offers" binding:"required"`
 	RemainingBuyLimit  int64                 `json:"remaining_buy_limit" binding:"required"`
+	SellGuidance       *sellGuidance         `json:"sell_guidance" binding:"required" extensions:"x-nullable"`
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty > 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty > 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write, and its access decision in the same transaction. A free_exhausted Character (ten or more uses in the current window) gets no plan: buy, qty, net_unit, e_profit, score, full_qty and rejected are null, capacity_reasons is [], remaining_buy_limit is 0 and no idea is recorded. For an item whose allocated buys still need action (see the Recommendation route), sell is the proposed sell price and sell_guidance carries that item's entry; any other item also gets null insta prices and null sell_guidance. sell_guidance is null whenever buy advice is allowed. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -223,37 +224,66 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 
-	response := quoteResponse{
-		AccessDecision: decision.AccessDecision,
-		BillingNotice:  decision.BillingNotice,
-		Allowance:      decision.Allowance,
-		CharacterID:    pf.CharacterID(), UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
-		ItemID: ev.Item.ID, Name: ev.Item.Name,
-		Rejected: personal.Rejected(), InstaBuy: ev.LatestHigh, InstaSell: ev.LatestLow,
-		LastBuyPrice: lastBuy, LastSellPrice: lastSell,
-		RemainingGold: req.gold, RemainingSlots: req.slots,
-		OpenOffers: portfolio.openOffers, RemainingBuyLimit: capacity.buyLimit,
-	}
-	response.applyPlan(personal, profile, capacity)
-	var ideas []int64
-	if response.offersNewBuy() {
-		ideas = []int64{ev.Item.ID}
-	}
-	if decision.AccessDecision.State == access.StateFree {
-		if _, err := pf.MeterAdvice(r.Context(), journal.AdviceMeter{ServedAtMs: nowMS(), Ideas: ideas}); err != nil {
-			s.logger.Printf("flip web: meter quote: %v", err)
-			writeError(w, http.StatusInternalServerError, "could not quote the item")
-			return
+	var response quoteResponse
+	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
+		served := gatedDecision(decision, gate)
+		response = quoteResponse{
+			AccessDecision: served.AccessDecision,
+			BillingNotice:  served.BillingNotice,
+			CharacterID:    pf.CharacterID(), UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
+			ItemID: ev.Item.ID, Name: ev.Item.Name,
+			Rejected: personal.Rejected(), InstaBuy: ev.LatestHigh, InstaSell: ev.LatestLow,
+			LastBuyPrice: lastBuy, LastSellPrice: lastSell,
+			RemainingGold: req.gold, RemainingSlots: req.slots,
+			OpenOffers: portfolio.openOffers, RemainingBuyLimit: capacity.buyLimit,
 		}
-	}
-	current, ok := s.adviceDecision(w, r, j, pf)
-	if !ok {
+		if !served.OffersNewBuys() {
+			holdings, err := offers.AllocatedHoldings(liveOffers(req.activeOffers))
+			if err != nil {
+				return nil, fmt.Errorf("read allocated Holdings: %w", err)
+			}
+			response.applySellGuidanceOnly(personal, holdings[ev.Item.ID])
+			return nil, nil
+		}
+		response.applyPlan(personal, profile, capacity)
+		if response.offersNewBuy() {
+			return []int64{ev.Item.ID}, nil
+		}
+		return nil, nil
+	})
+	if err != nil {
+		s.logRecommendationFailure("serve quote", err)
+		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	response.AccessDecision = current.AccessDecision
-	response.BillingNotice = current.BillingNotice
-	response.Allowance = current.Allowance
+	response.Allowance = allowanceOf(usage)
+	// The Account may have released or reassigned this Character while the
+	// Quote waited for the journal.
+	if _, ok := s.adviceDecision(w, r, j, pf); !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// applySellGuidanceOnly is an exhausted Character's Quote: no plan, buy
+// price, buy quantity or rejection at all, and, only for an item whose
+// allocated buys still need action, the market's sell price with that
+// item's sell guidance. Any other item gets no advice, not even market
+// prices, so exhaustion cannot be worked around one Quote at a time.
+func (q *quoteResponse) applySellGuidanceOnly(ev evaluate.Evaluation, h journal.AllocatedHolding) {
+	q.CapacityReasons = []capacityReason{}
+	q.Rejected = nil
+	q.RemainingBuyLimit = 0
+	if !needsAction(h) {
+		q.InstaBuy, q.InstaSell = nil, nil
+		return
+	}
+	if ev.Best != nil {
+		sell := int64(ev.Best.Sell)
+		q.Sell = &sell
+	}
+	guidance := guidanceFor(h, q.Sell)
+	q.SellGuidance = &guidance
 }
 
 // personalCapacity is what this Account can put into one new buy: the

@@ -297,3 +297,102 @@ func countRowsIn(t *testing.T, j *Journal, table string) int {
 	}
 	return n
 }
+
+func (f *usageFixture) allocatedHoldings(t *testing.T, pf *Portfolio, live ...LiveOffer) map[int64]AllocatedHolding {
+	t.Helper()
+	got, err := pf.Offers().AllocatedHoldings(live)
+	if err != nil {
+		t.Fatalf("AllocatedHoldings: %v", err)
+	}
+	return got
+}
+
+func sell(uuid string, item, slot, filled, total int64, state string) ParentRecord {
+	p := parent(uuid, state, filled)
+	p.ItemID, p.Slot, p.IsBuy, p.QtyTotal = item, &slot, false, total
+	return p
+}
+
+// Sales consume the oldest units first, so allocated units end only as FIFO
+// matching reaches them, in whatever window; units an active sell Offer of the
+// live read will sell need no instruction, and an allocated buy still active
+// in that read is guidance of its own.
+func TestAllocatedHoldingsEndAsFIFOSalesReachThem(t *testing.T) {
+	f := newUsageFixture(t)
+	early := buy("early", 561, 0)
+	early.State, early.QtyFilled, early.QtyTotal = "BOUGHT", 30, 30
+	f.upload(t, f.main, 500, early)
+	meter(t, f.main, 1_000, 561)
+	f.upload(t, f.main, 2_000, buy("alloc", 561, 1))
+	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 1, ItemID: 561, IsBuy: true}); got[561].Units != 0 || got[561].ActiveBuys != 1 {
+		t.Fatalf("active allocated buy = %+v, want one active buy and no units", got)
+	}
+	f.upload(t, f.main, 3_000, parent("alloc", "BOUGHT", 100))
+	if got := f.allocatedHoldings(t, f.main); got[561].Units != 100 || got[561].ActiveBuys != 0 || got[561].ItemName != "Nature rune" {
+		t.Fatalf("filled allocated buy = %+v, want 100 units", got)
+	}
+
+	// A later window's sale reaches the unallocated 30 first.
+	f.upload(t, f.main, 2*day, sell("sold", 561, 2, 50, 50, "SOLD"))
+	if got := f.allocatedHoldings(t, f.main); got[561].Units != 80 {
+		t.Fatalf("after selling 50 = %+v, want 80 allocated units", got)
+	}
+	f.upload(t, f.main, 2*day+1, sell("selling", 561, 3, 10, 70, "SELLING"))
+	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 3, ItemID: 561}); got[561].Units != 10 {
+		t.Errorf("with 60 units pending in an active sell = %+v, want 10 needing action", got)
+	}
+	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 5, ItemID: 561}); len(got) != 0 {
+		t.Errorf("with an active sell the journal has not seen = %+v, want every unit covered", got)
+	}
+	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 3, ItemID: 562}); got[561].Units != 70 {
+		t.Errorf("with another item's sell = %+v, want 70", got)
+	}
+	f.upload(t, f.main, 2*day+2, sell("selling", 561, 3, 70, 70, "SOLD"))
+	if got := f.allocatedHoldings(t, f.main); got[561].Units != 10 {
+		t.Errorf("after the sell completed = %+v, want 10", got)
+	}
+	f.upload(t, f.main, 2*day+3, sell("last", 561, 4, 10, 10, "SOLD"))
+	if got := f.allocatedHoldings(t, f.main); len(got) != 0 {
+		t.Errorf("after the allocated units sold = %+v, want none", got)
+	}
+
+	// Another Character's identical item and another Account's are their own.
+	f.upload(t, f.alt, 3*day, buy("alt-buy", 561, 0))
+	if got := f.allocatedHoldings(t, f.alt, LiveOffer{Slot: 0, ItemID: 561, IsBuy: true}); len(got) != 0 {
+		t.Errorf("unallocated buy = %+v, want none", got)
+	}
+}
+
+func serveGate(t *testing.T, pf *Portfolio, atMs int64, ideas ...int64) (AdviceGate, *FreeUsage) {
+	t.Helper()
+	var gate AdviceGate
+	usage, err := pf.ServeAdvice(context.Background(), func() int64 { return atMs }, func(g AdviceGate) ([]int64, error) {
+		gate = g
+		return ideas, nil
+	})
+	if err != nil {
+		t.Fatalf("ServeAdvice: %v", err)
+	}
+	return gate, usage
+}
+
+// The gate is the usage before this response, read in the transaction that
+// records the response's ideas: an unopened window reads as no uses, uses
+// acted on since count at once, and a Character off the free slot is ungated.
+func TestServeAdviceGatesOnUsageReadInItsTransaction(t *testing.T) {
+	f := newUsageFixture(t)
+	gate, usage := serveGate(t, f.main, 1_000, 561)
+	if gate.FreeUsage == nil || gate.FreeUsage.Uses != 0 || gate.FreeUsage.WindowEndMs != nil || gate.ServedAtMs != 1_000 {
+		t.Fatalf("first gate = %+v, want no window yet", gate.FreeUsage)
+	}
+	if usage == nil || usage.WindowEndMs == nil || *usage.WindowEndMs != 1_000+day {
+		t.Fatalf("usage after = %+v, want the window it opened", usage)
+	}
+	f.upload(t, f.main, 2_000, buy("o1", 561, 0))
+	if gate, _ := serveGate(t, f.main, 3_000); gate.FreeUsage.Uses != 1 {
+		t.Errorf("gate after a use = %+v", gate.FreeUsage)
+	}
+	if gate, usage := serveGate(t, portfolioOf(t, f.bob), 3_000, 561); gate.FreeUsage != nil || usage != nil {
+		t.Errorf("paid gate = %+v, usage %+v, want ungated", gate.FreeUsage, usage)
+	}
+}

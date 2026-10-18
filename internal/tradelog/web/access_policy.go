@@ -49,3 +49,16 @@ func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journ
 	writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
 	return access.Contract{}, false
 }
+
+// gatedDecision is the decision advice is served under. For the free slot it
+// follows the usage the serving transaction read, so no use can land between
+// deciding and serving; for any other Character it is the request's check,
+// which the handler repeats once the advice is committed.
+func gatedDecision(checked access.Contract, gate journal.AdviceGate) access.Contract {
+	if gate.FreeUsage == nil {
+		return checked
+	}
+	return access.Decide(access.Input{
+		Assignment: access.AssignmentFree, Allowance: allowanceOf(gate.FreeUsage), BillingNotice: checked.BillingNotice,
+	})
+}

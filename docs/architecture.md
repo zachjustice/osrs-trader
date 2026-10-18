@@ -73,9 +73,10 @@ so no caller can leave half an invariant behind.
   allocate newly received counted buys to Free tier ideas under one
   `BEGIN IMMEDIATE`, so a concurrent upload from another device cannot
   interleave or count a buy twice.
-- **Free tier advice** opens the Account's Usage window and records its ideas
-  under one `BEGIN IMMEDIATE`; a trigger refuses overlapping windows, so racing
-  first requests share one window.
+- **Free tier advice** reads the Account's use count, decides exhaustion, opens
+  the Usage window and records its ideas under one `BEGIN IMMEDIATE`; a trigger
+  refuses overlapping windows, so racing first requests share one window, and
+  no use can land between the access decision and the advice it shapes.
 - **The first Character link** creates the link, makes it the Primary character
   and assigns the free slot under one `BEGIN IMMEDIATE`, so two RuneLite windows
   detecting different Characters at once connect exactly one; the other needs

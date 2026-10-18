@@ -164,7 +164,29 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5,
 				FullQty: 8_000, RemainingBuyLimit: 3_000_000_000},
 		},
+		SellGuidance:  []sellGuidance{},
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
+	})
+	exhausted := access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 11, WindowEndMs: int64p(1_787_359_402_000)})})
+	assertSameJSON(t, "recommendation-response-exhausted.json", recommendationResponse{
+		AccessDecision: exhausted.AccessDecision, Allowance: exhausted.Allowance,
+		CharacterID: contractCharacter, UserID: user, RecommendationID: 43, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
+		HorizonMinutes: 240, PreferencesVersion: 3, Items: []recommendationItem{},
+		SellGuidance: []sellGuidance{
+			{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
+			{ItemID: 561, Name: "Nature rune", ActiveBuyOffers: 1},
+		},
+		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
+	})
+	spent := access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 10, WindowEndMs: int64p(1_787_359_402_000)})})
+	assertSameJSON(t, "quote-response-exhausted.json", quoteResponse{CapacityReasons: []capacityReason{},
+		AccessDecision: spent.AccessDecision, Allowance: spent.Allowance,
+		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
+		Sell: int64p(7), InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+		RemainingGold: 1_000_000, RemainingSlots: 3,
+		SellGuidance: &sellGuidance{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
 	})
 	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,

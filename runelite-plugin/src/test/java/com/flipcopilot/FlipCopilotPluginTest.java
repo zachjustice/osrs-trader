@@ -14,6 +14,7 @@ import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.auth.PluginIdentity;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
+import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.gson.Gson;
@@ -345,6 +346,48 @@ public class FlipCopilotPluginTest
 		apply.invoke(plugin, Collections.emptyList(), 43L, 0, null);
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
+	}
+
+	@Test
+	public void exhaustionDropsBuyAdviceAndShowsSellActionsOrTheUpgradeCard() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
+			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class);
+		session.skip();
+		session.applyResponse(Collections.singletonList(pinned), 42L);
+		setField(plugin, "currentItems", Collections.singletonList(pinned));
+		long asked = session.generation();
+		Method exhaust = FlipCopilotPlugin.class.getDeclaredMethod("applyExhaustion", List.class, Long.class);
+		exhaust.setAccessible(true);
+		List<SellGuidance> guidance = List.of(new com.google.gson.Gson().fromJson(
+			"{\"item_id\":555,\"name\":\"Water rune\",\"units\":40,\"active_buy_offers\":1,\"sell\":7}", SellGuidance.class));
+
+		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, guidance, 1_787_359_402_000L));
+
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertTrue(((List<?>) getField(plugin, "currentItems")).isEmpty());
+		assertTrue("a reply asked before exhaustion is dropped on arrival", session.generation() != asked);
+		assertEquals("Finish your trades", ((JLabel) getField(panel, "messageTitle")).getText());
+		String body = ((JLabel) getField(panel, "messageBody")).getText();
+		assertTrue(body, body.contains("Sell 40 Water rune at 7 gp") && body.contains("Sell Water rune when its buy offer fills"));
+		assertFalse(body, body.contains("Buy"));
+
+		long exhaustedGeneration = session.generation();
+		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, Collections.emptyList(), 1_787_359_402_000L));
+		assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
+		assertEquals("Upgrade to see more", ((JLabel) getField(panel, "messageTitle")).getText());
+		assertTrue(((javax.swing.JButton) getField(panel, "upgradeButton")).isVisible());
+
+		session.restoreBuyAdvice();
+		session.applyResponse(Collections.singletonList(pinned), 44L);
+		assertEquals("buy advice returns with the next window", 554, session.pinnedItemId());
 	}
 
 	// -- detailsScreenItemId: the Offer status screen's item, through the

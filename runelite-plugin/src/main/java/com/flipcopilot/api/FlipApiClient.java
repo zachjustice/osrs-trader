@@ -769,6 +769,43 @@ public class FlipApiClient
 		requireInt(response, "remaining_slots");
 		requireInt(response, "open_offers");
 		validateRecommendationItems(response);
+		JsonElement guidance = response.get("sell_guidance");
+		if (guidance != null)
+		{
+			if (!guidance.isJsonArray())
+			{
+				throw malformed("Invalid sell guidance");
+			}
+			for (JsonElement entry : guidance.getAsJsonArray())
+			{
+				validateSellGuidance(entry);
+			}
+		}
+	}
+
+	private static boolean exhausted(JsonObject response)
+	{
+		JsonElement decision = response.get("access_decision");
+		if (decision == null || !decision.isJsonObject())
+		{
+			return false;
+		}
+		JsonElement state = decision.getAsJsonObject().get("state");
+		return state != null && state.isJsonPrimitive() && AccessDecision.FREE_EXHAUSTED.equals(state.getAsString());
+	}
+
+	private static void validateSellGuidance(JsonElement entry) throws TransportException
+	{
+		if (!entry.isJsonObject())
+		{
+			throw malformed("Invalid sell guidance");
+		}
+		JsonObject object = entry.getAsJsonObject();
+		requireInt(object, "item_id");
+		requireString(object, "name");
+		requireLong(object, "units");
+		requireInt(object, "active_buy_offers");
+		requireNullableInt(object, "sell");
 	}
 
 	private static void validateRecommendationItems(JsonObject response) throws TransportException
@@ -816,13 +853,29 @@ public class FlipApiClient
 		requireNullableDouble(quote, "e_profit");
 		requireNullableDouble(quote, "score");
 		requireNullableInt(quote, "full_qty");
-		boolean hasPlan = !quote.get("buy").isJsonNull();
+		// An exhausted Character's Quote may keep a sell price for its
+		// allocated buys, but never any member of a buy plan.
+		boolean sellOnly = exhausted(quote);
+		boolean hasPlan = !sellOnly && !quote.get("buy").isJsonNull();
 		for (String member : new String[] {"sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
 		{
+			if (sellOnly && member.equals("sell"))
+			{
+				continue;
+			}
 			if (quote.get(member).isJsonNull() == hasPlan)
 			{
 				throw malformed("Invalid quote plan");
 			}
+		}
+		if (sellOnly && !quote.get("buy").isJsonNull())
+		{
+			throw malformed("Invalid quote plan");
+		}
+		JsonElement guidance = quote.get("sell_guidance");
+		if (guidance != null && !guidance.isJsonNull())
+		{
+			validateSellGuidance(guidance);
 		}
 		requireBoolean(quote, "live_capped");
 		JsonElement reasons = quote.get("capacity_reasons");

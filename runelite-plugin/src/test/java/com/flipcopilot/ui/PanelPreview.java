@@ -94,6 +94,19 @@ public class PanelPreview
 			panel.showSession(sessionView("reconnect"));
 			panel.showNotConnected();
 		}
+		else if ("exhausted-sell".equals(mode))
+		{
+			// The Free allowance is spent and counted buys still need a sell.
+			panel.showSellGuidance(java.util.List.of(
+				new Gson().fromJson("{\"item_id\":555,\"name\":\"Water rune\",\"units\":12000,\"active_buy_offers\":0,\"sell\":7}",
+					com.flipcopilot.api.SellGuidance.class),
+				new Gson().fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":0,\"active_buy_offers\":1,\"sell\":null}",
+					com.flipcopilot.api.SellGuidance.class)));
+		}
+		else if ("exhausted-upgrade".equals(mode))
+		{
+			panel.showUpgrade(now + 5 * 60 * 60 * 1000L);
+		}
 		else if ("decision-refused".equals(mode))
 		{
 			panel.showCandidate(item);

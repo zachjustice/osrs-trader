@@ -116,9 +116,20 @@ type e2eRecommendation struct {
 	HorizonMinutes     int                     `json:"horizon_minutes"`
 	PreferencesVersion int64                   `json:"preferences_version"`
 	Items              []e2eRecommendationItem `json:"items"`
+	SellGuidance       []e2eSellGuidance       `json:"sell_guidance"`
 	RemainingGold      int64                   `json:"remaining_gold"`
 	RemainingSlots     int                     `json:"remaining_slots"`
 	OpenOffers         int                     `json:"open_offers"`
+}
+
+// e2eSellGuidance is one free_exhausted sell-guidance entry; it has no buy
+// member to decode.
+type e2eSellGuidance struct {
+	ItemID          int64  `json:"item_id"`
+	Name            string `json:"name"`
+	Units           int64  `json:"units"`
+	ActiveBuyOffers int    `json:"active_buy_offers"`
+	Sell            *int64 `json:"sell"`
 }
 
 type e2eRecommendationItem struct {
@@ -718,7 +729,7 @@ func assertRecommendationShape(t *testing.T, raw string) {
 		t.Fatal(err)
 	}
 	want := []string{"access_decision", "allowance", "billing_notice", "character_id", "horizon_minutes", "items", "open_offers", "preferences_version", "recommendation_id",
-		"remaining_gold", "remaining_slots", "requested_at_ms", "score_generated_at_ms", "user_id"}
+		"remaining_gold", "remaining_slots", "requested_at_ms", "score_generated_at_ms", "sell_guidance", "user_id"}
 	if got := e2eSortedKeys(doc); !slices.Equal(got, want) {
 		t.Fatalf("response members = %v, want exactly %v", got, want)
 	}
@@ -731,8 +742,11 @@ func assertRecommendationShape(t *testing.T, raw string) {
 	if decision, ok := doc["access_decision"].(map[string]any); !ok || decision["state"] != "free" {
 		t.Errorf("access_decision = %#v, want free", doc["access_decision"])
 	}
+	if guidance, ok := doc["sell_guidance"].([]any); !ok || len(guidance) != 0 {
+		t.Errorf("sell_guidance = %#v, want [] while buy advice is served", doc["sell_guidance"])
+	}
 	for _, k := range want {
-		if k == "access_decision" || k == "allowance" || k == "billing_notice" || k == "character_id" || k == "user_id" || k == "items" {
+		if k == "access_decision" || k == "allowance" || k == "billing_notice" || k == "character_id" || k == "user_id" || k == "items" || k == "sell_guidance" {
 			continue
 		}
 		n, ok := doc[k].(float64)

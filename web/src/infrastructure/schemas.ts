@@ -146,7 +146,7 @@ export const linkedDevicesSchema = z.object({
 })
 export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
 export const accessDecisionSchema = z.object({
-  state: z.enum(['free', 'paid', 'inactive']),
+  state: z.enum(['free', 'free_exhausted', 'paid', 'inactive']),
   reason: z.enum(['unassigned', 'no_capacity', 'cooldown']).nullable(),
   reassignment_deadline_ms: z.number().int().safe().nullable(),
 })

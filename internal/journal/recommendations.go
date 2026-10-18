@@ -392,9 +392,11 @@ type ServedRecommendationDraft struct {
 
 // ServeRecommendation serializes the key check, creation work and commit
 // across every process sharing this journal. Build is never called for a
-// committed key; if it fails, the transaction rolls back without a row.
-func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
-	build func() (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
+// committed key; if it fails, the transaction rolls back without a row. Build
+// receives the AdviceGate read in the same transaction at nowMs, so the
+// access it serves under is the access it commits under.
+func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
+	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	if requestKey == "" || requestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
@@ -412,7 +414,11 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 			served = *prior
 			return nil
 		}
-		draft, err := build()
+		gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
+		if err != nil {
+			return err
+		}
+		draft, err := build(gate)
 		if err != nil {
 			return err
 		}
@@ -501,7 +507,8 @@ func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec Recommen
 	if _, err := validRecommendationRecord(rec); err != nil {
 		return ServedRecommendation{}, err
 	}
-	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, func() (ServedRecommendationDraft, error) {
+	now := func() int64 { return rec.CreatedAtMs }
+	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, now, func(AdviceGate) (ServedRecommendationDraft, error) {
 		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: func(id int64, _ *FreeUsage) ([]byte, error) {
 			return render(id)
 		}}, nil

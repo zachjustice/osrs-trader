@@ -40,6 +40,7 @@
       "remaining_buy_limit": 3000000000
     }
   ],
+  "sell_guidance": [],
   "remaining_gold": 904000,
   "remaining_slots": 1,
   "open_offers": 4,

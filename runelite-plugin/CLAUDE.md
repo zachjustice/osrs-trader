@@ -98,7 +98,12 @@ Give a new row help text when you add it.
 
 **Message card.** See `CONTEXT.md`. Triggers: no candidates, no quote for
 the open offer, or a quote still loading. Shows a title and one line
-telling the operator what to do next.
+telling the operator what to do next. A `free_exhausted` answer replaces the
+candidate with the sell actions left for buys counted against the Free
+allowance, or with "Upgrade to see more", the reset time and an Upgrade button
+that opens the website's billing page. The first exhausted answer drops every
+held buy advice (pin, shortlist, Quotes, highlighter prices) and moves the
+session generation on, so a buy answer asked earlier cannot return.
 
 **Offline notice.** See `CONTEXT.md`. A healthy connection shows no badge.
 A failed poll only shows this notice; it never blanks the trade card,
@@ -106,7 +111,7 @@ because the operator may still be reading those numbers.
 
 Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
-client (also `offline-session`, `not-connected`, `decision-refused`, `unresolved`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
+client (also `offline-session`, `not-connected`, `decision-refused`, `unresolved`, `exhausted-sell`, `exhausted-upgrade`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
 paints the connection card in each state.
 
 ## Behavior terms

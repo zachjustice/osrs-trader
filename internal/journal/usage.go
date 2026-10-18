@@ -112,34 +112,80 @@ type AdviceMeter struct {
 	Ideas      []int64
 }
 
-// MeterAdvice records one advice response's ideas for this Character in one
-// immediate transaction and returns the Account's usage afterwards. A
-// Character not on the free slot is not metered: it opens no window, records
-// nothing and gets nil.
-func (u *Portfolio) MeterAdvice(ctx context.Context, m AdviceMeter) (*FreeUsage, error) {
+// AdviceGate is what the serving transaction reads before any advice is
+// built: the server time the advice is served at, read under the write lock so
+// no evidence committed before it can be attributed to it, and, for the
+// Character on the free slot, the Account's usage in the current window before
+// this response (nil for any other Character). Deciding exhaustion from it
+// means no use can land between the decision and the response it shapes.
+type AdviceGate struct {
+	ServedAtMs int64
+	FreeUsage  *FreeUsage
+}
+
+// ServeAdvice runs serve inside one immediate transaction: it reads the gate,
+// lets serve shape the response from it, and records the new-buy ideas serve
+// returns. It returns the Account's usage afterwards, nil for a Character not
+// on the free slot, which opens no window and records nothing. serve must not
+// write the journal.
+func (u *Portfolio) ServeAdvice(ctx context.Context, nowMs func() int64, serve func(AdviceGate) ([]int64, error)) (*FreeUsage, error) {
 	var usage *FreeUsage
 	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		var err error
-		usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, m)
+		gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
+		if err != nil {
+			return err
+		}
+		ideas, err := serve(gate)
+		if err != nil {
+			return err
+		}
+		usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, AdviceMeter{ServedAtMs: gate.ServedAtMs, Ideas: ideas})
 		return err
 	})
 	return usage, err
 }
 
-// meterFreeAdvice opens the Account's window when none is current and records
-// m's ideas in it, inside the caller's immediate transaction. A request never
-// moves an open window's end.
-func meterFreeAdvice(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, m AdviceMeter) (*FreeUsage, error) {
+// MeterAdvice records one advice response's ideas for this Character in one
+// immediate transaction and returns the Account's usage afterwards. A
+// Character not on the free slot is not metered: it opens no window, records
+// nothing and gets nil.
+func (u *Portfolio) MeterAdvice(ctx context.Context, m AdviceMeter) (*FreeUsage, error) {
+	return u.ServeAdvice(ctx, func() int64 { return m.ServedAtMs }, func(AdviceGate) ([]int64, error) { return m.Ideas, nil })
+}
+
+func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceGate, error) {
+	gate := AdviceGate{ServedAtMs: nowMs}
+	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
+	if err != nil || !onFree {
+		return gate, err
+	}
+	usage, err := readFreeUsage(ctx, conn, userID, nowMs)
+	gate.FreeUsage = &usage
+	return gate, err
+}
+
+func onFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (bool, error) {
 	var onFree int
 	err := conn.QueryRowContext(ctx, `SELECT 1 FROM character_assignments a
 		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
 		WHERE a.user_id = ? AND a.character_id = ? AND a.ended_at_ms IS NULL AND s.kind = 'free'`,
 		string(userID), characterID).Scan(&onFree)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("journal: check free assignment: %w", err)
+		return false, fmt.Errorf("journal: check free assignment: %w", err)
+	}
+	return true, nil
+}
+
+// meterFreeAdvice opens the Account's window when none is current and records
+// m's ideas in it, inside the caller's immediate transaction. A request never
+// moves an open window's end.
+func meterFreeAdvice(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, m AdviceMeter) (*FreeUsage, error) {
+	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
+	if err != nil || !onFree {
+		return nil, err
 	}
 	opened, found, err := currentWindow(ctx, conn, userID, m.ServedAtMs)
 	if err != nil {
@@ -262,4 +308,107 @@ func (s *Offers) allocateEstablishedBuys(ctx context.Context, conn *sql.Conn, es
 		}
 	}
 	return nil
+}
+
+// LiveOffer is one active Offer of a client's complete game read.
+type LiveOffer struct {
+	Slot   int64
+	ItemID int64
+	IsBuy  bool
+}
+
+// AllocatedHolding is what free sell guidance covers for one item: Units are
+// allocated units that FIFO matching has not sold and no active sell Offer of
+// the live read will sell, and ActiveBuys counts allocated buy Offers that
+// read still shows active.
+type AllocatedHolding struct {
+	ItemID     int64
+	ItemName   string
+	Units      int64
+	ActiveBuys int
+}
+
+// AllocatedHoldings is this Character's allocated Holdings needing action,
+// by item. Sales consume the oldest units first, whichever window they fall
+// in, so guidance for an allocated buy ends exactly as its units are sold. An
+// active sell Offer's unsold remainder is consumed the same way; one the
+// journal has not yet seen covers every unit of its item, so the live read
+// never receives a second instruction for units already offered.
+func (s *Offers) AllocatedHoldings(live []LiveOffer) (map[int64]AllocatedHolding, error) {
+	allocated, err := s.allocatedOffers()
+	if err != nil || len(allocated) == 0 {
+		return map[int64]AllocatedHolding{}, err
+	}
+	lots, offers, err := s.heldLots()
+	if err != nil {
+		return nil, err
+	}
+	pending := map[int64]int64{}
+	activeBuys := map[string]bool{}
+	for _, l := range live {
+		o, found := liveOfferOf(offers, l)
+		switch {
+		case l.IsBuy:
+			if found && allocated[o.UUID] {
+				activeBuys[o.UUID] = true
+			}
+		case found:
+			pending[l.ItemID] = min(MaxSafeInteger, pending[l.ItemID]+max(0, o.QtyTotal-o.QtyFilled))
+		default:
+			pending[l.ItemID] = MaxSafeInteger
+		}
+	}
+	out := map[int64]AllocatedHolding{}
+	add := func(uuid string, units int64, active int) {
+		o := offers[uuid]
+		h := out[o.ItemID]
+		h.ItemID, h.ItemName = o.ItemID, o.ItemName
+		h.Units = min(MaxSafeInteger, h.Units+units)
+		h.ActiveBuys += active
+		out[o.ItemID] = h
+	}
+	for item, queue := range lots {
+		for _, l := range consumeLots(queue, pending[item]) {
+			if allocated[l.uuid] {
+				add(l.uuid, l.qty, 0)
+			}
+		}
+	}
+	for uuid := range activeBuys {
+		add(uuid, 0, 1)
+	}
+	return out, nil
+}
+
+// liveOfferOf is the open, present counted Offer the live read's Offer is.
+func liveOfferOf(offers map[string]Offer, l LiveOffer) (Offer, bool) {
+	var match Offer
+	found := false
+	for _, o := range offers {
+		if o.Slot == nil || *o.Slot != l.Slot || o.ItemID != l.ItemID || o.IsBuy != l.IsBuy || o.Departed || !isOpenState(o.State) {
+			continue
+		}
+		if !found || o.ImportedAtMs > match.ImportedAtMs {
+			match, found = o, true
+		}
+	}
+	return match, found
+}
+
+func (s *Offers) allocatedOffers() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT offer_uuid FROM usage_allocated_buys WHERE user_id = ? AND character_id = ?`,
+		s.owner, s.character)
+	if err != nil {
+		return nil, fmt.Errorf("offers: allocated buys: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var uuid string
+		if err := rows.Scan(&uuid); err != nil {
+			return nil, fmt.Errorf("offers: allocated buys: %w", err)
+		}
+		out[uuid] = true
+	}
+	return out, rows.Err()
 }

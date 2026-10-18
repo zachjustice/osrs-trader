@@ -55,6 +55,8 @@ public class PersonalQuotesTest
 	private final AtomicInteger changed = new AtomicInteger();
 	private final AtomicInteger unavailable = new AtomicInteger();
 	private final AtomicInteger available = new AtomicInteger();
+	private final AtomicInteger exhausted = new AtomicInteger();
+	private volatile Long resetAt;
 
 	@Before
 	public void setUp() throws Exception
@@ -81,6 +83,13 @@ public class PersonalQuotesTest
 				public void onAvailable()
 				{
 					available.incrementAndGet();
+				}
+
+				@Override
+				public void onExhausted(Long resetAtMs)
+				{
+					resetAt = resetAtMs;
+					exhausted.incrementAndGet();
 				}
 			});
 	}
@@ -148,6 +157,64 @@ public class PersonalQuotesTest
 		assertNull("accepted fills invalidate unchanged gold and Slots", quotes.get(555, HORIZON, new LiveContext(GOLD, SLOTS, active, 1)));
 		h.untilRequested(path(555), 3);
 		untilChanged(2);
+	}
+
+	// --- Free allowance exhaustion -------------------------------------------
+
+	@Test
+	public void anExhaustedQuoteDropsHeldAndInFlightBuyPlans() throws Exception
+	{
+		script(556, 200);
+		fetch(556, 1);
+		Reply late = reply(557, 200);
+		late.hold = new CountDownLatch(1);
+		h.server.script(path(557), late);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(557), 1);
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		awaitUi(() -> exhausted.get() == 1);
+		ItemQuote sellOnly = quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		assertNotNull("the exhausted answer itself is kept", sellOnly);
+		assertFalse("it is no buy plan", sellOnly.hasQuote());
+		assertEquals(Integer.valueOf(7), sellOnly.getSell());
+		assertEquals(Long.valueOf(1_787_359_402_000L), resetAt);
+		late.hold.countDown();
+		pumpUntilQuiet();
+
+		h.server.script(path(556), new Reply(200, exhaustedQuoteJson(556)));
+		h.server.script(path(557), new Reply(200, exhaustedQuoteJson(557)));
+		assertNull("the earlier buy plan is gone", quotes.get(556, HORIZON, live(GOLD, SLOTS)));
+		assertNull("the late buy plan never landed", quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		pumpUntilQuiet();
+		assertEquals("one transition, one notice", 1, exhausted.get());
+	}
+
+	@Test
+	public void exhaustingFromARecommendationDropsQuotesAskedBefore() throws Exception
+	{
+		script(556, 200);
+		fetch(556, 1);
+		Reply late = reply(557, 200);
+		late.hold = new CountDownLatch(1);
+		h.server.script(path(557), late);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(557), 1);
+
+		quotes.exhaust();
+		late.hold.countDown();
+		pumpUntilQuiet();
+
+		h.server.script(path(556), new Reply(200, exhaustedQuoteJson(556)));
+		h.server.script(path(557), new Reply(200, exhaustedQuoteJson(557)));
+		assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
+		assertNull(quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		pumpUntilQuiet();
+		ItemQuote after = quotes.get(557, HORIZON, live(GOLD, SLOTS));
+		assertNotNull(after);
+		assertFalse("only answers asked after exhaustion apply", after.hasQuote());
+		assertEquals("a known exhaustion is not announced again", 0, exhausted.get());
 	}
 
 	// --- the 60-second cache ----------------------------------------------
@@ -737,6 +804,19 @@ public class PersonalQuotesTest
 			+ "\"e_profit\":29500.5,\"score\":1250.75,\"full_qty\":20000,\"live_capped\":true,\"capacity_reasons\":[],\"rejected\":null,"
 			+ "\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,\"last_sell_price\":7,"
 			+ "\"remaining_gold\":1000000,\"remaining_slots\":3,\"open_offers\":0,\"remaining_buy_limit\":12000}";
+	}
+
+	/** A free_exhausted Character's Quote: a sell price for allocated buys and no buy plan. */
+	private static String exhaustedQuoteJson(int item)
+	{
+		return "{\"access_decision\":{\"state\":\"free_exhausted\",\"reason\":null,\"reassignment_deadline_ms\":null},"
+			+ "\"billing_notice\":null,\"allowance\":{\"uses\":10,\"limit\":10,\"window_end_ms\":1787359402000},"
+			+ "\"user_id\":\"u-1\",\"score_generated_at_ms\":1787273002000,\"item_id\":" + item
+			+ ",\"name\":\"Item " + item + "\",\"buy\":null,\"sell\":7,\"qty\":null,\"net_unit\":null,"
+			+ "\"e_profit\":null,\"score\":null,\"full_qty\":null,\"live_capped\":false,\"capacity_reasons\":[],\"rejected\":null,"
+			+ "\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,\"last_sell_price\":7,"
+			+ "\"remaining_gold\":1000000,\"remaining_slots\":3,\"open_offers\":0,\"remaining_buy_limit\":0,"
+			+ "\"sell_guidance\":{\"item_id\":" + item + ",\"name\":\"Item " + item + "\",\"units\":40,\"active_buy_offers\":0,\"sell\":7}}";
 	}
 
 	/** Asks for {@code item} under the default context and waits for its {@code nth} reply to be applied. */
