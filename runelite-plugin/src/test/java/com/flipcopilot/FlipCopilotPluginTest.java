@@ -380,6 +380,8 @@ public class FlipCopilotPluginTest
 		assertFalse(body, body.contains("Buy"));
 		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
 		render.setAccessible(true);
+		Method displayedItem = FlipCopilotPlugin.class.getDeclaredMethod("displayedItemId");
+		displayedItem.setAccessible(true);
 		for (int viewed : new int[]{555, 999})
 		{
 			setField(plugin, "viewingItemId", viewed);
@@ -387,6 +389,8 @@ public class FlipCopilotPluginTest
 			assertEquals("allocated or unrelated viewed item keeps sell actions", "Finish your trades",
 				((JLabel) getField(panel, "messageTitle")).getText());
 			assertTrue(((JLabel) getField(panel, "messageBody")).getText().contains("Sell 40 Water rune at 7 gp"));
+			assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", FlipCopilotPlugin.NO_ITEM,
+				displayedItem.invoke(plugin));
 		}
 
 		long exhaustedGeneration = session.generation();
@@ -401,6 +405,8 @@ public class FlipCopilotPluginTest
 			assertEquals("allocated or unrelated viewed item keeps upgrade", "Upgrade to see more",
 				((JLabel) getField(panel, "messageTitle")).getText());
 			assertTrue(((javax.swing.JButton) getField(panel, "upgradeButton")).isVisible());
+			assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", FlipCopilotPlugin.NO_ITEM,
+				displayedItem.invoke(plugin));
 		}
 
 		session.restoreBuyAdvice();

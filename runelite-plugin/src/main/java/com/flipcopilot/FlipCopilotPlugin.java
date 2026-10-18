@@ -2918,6 +2918,10 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private int displayedItemId()
 	{
+		if (session.exhaustion() != null)
+		{
+			return NO_ITEM;
+		}
 		if (viewingItemId != NO_ITEM)
 		{
 			return viewingItemId;

@@ -108,7 +108,7 @@ func TestWebExhaustedAllowanceKeepsOnlyAllocatedSellGuidance(t *testing.T) {
 		}
 		return q
 	}
-	if q := quote(nil, token, recWater); q.SellGuidance == nil || q.SellGuidance.Units != 100 || q.Sell == nil {
+	if q := quote(nil, token, recWater); q.SellGuidance == nil || q.SellGuidance.Units != 100 || q.Sell == nil || q.InstaBuy != nil {
 		t.Errorf("allocated Quote = %+v, want sell guidance for 100 units", q)
 	}
 	for name, q := range map[string]e2eQuote{"Plugin": quote(nil, token, quoteDragonArrow), "website": quote(a, "", free.Items[0].ItemID)} {
