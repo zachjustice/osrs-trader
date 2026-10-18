@@ -15,6 +15,11 @@ const (
 	StateFree     State = "free"
 	StatePaid     State = "paid"
 	StateInactive State = "inactive"
+	// StateFreeExhausted is the free slot once its Account's current Usage
+	// window holds FreeAllowanceLimit uses. Ideas served earlier may still be
+	// acted on, so the count can pass the limit; the Character keeps sell
+	// guidance for its allocated buys but receives no new-buy advice.
+	StateFreeExhausted State = "free_exhausted"
 )
 
 type Reason string
@@ -70,6 +75,9 @@ func Decide(in Input) Contract {
 	switch in.Assignment {
 	case AssignmentFree:
 		d.State = StateFree
+		if in.Allowance != nil && in.Allowance.Uses >= FreeAllowanceLimit {
+			d.State = StateFreeExhausted
+		}
 	case AssignmentPurchased:
 		d.State = StatePaid
 	default:
@@ -79,5 +87,12 @@ func Decide(in Input) Contract {
 	return Contract{AccessDecision: d, BillingNotice: in.BillingNotice, Allowance: in.Allowance}
 }
 
-func (d Decision) AllowsAdvice() bool { return d.State == StateFree || d.State == StatePaid }
+// AllowsAdvice reports whether an advice request is answered at all; an
+// exhausted Character is answered with sell guidance only.
+func (d Decision) AllowsAdvice() bool { return d.State != StateInactive }
 func (c Contract) AllowsAdvice() bool { return c.AccessDecision.AllowsAdvice() }
+
+// OffersNewBuys reports whether advice may include a buy price, buy quantity
+// or buy plan.
+func (d Decision) OffersNewBuys() bool { return d.State == StateFree || d.State == StatePaid }
+func (c Contract) OffersNewBuys() bool { return c.AccessDecision.OffersNewBuys() }

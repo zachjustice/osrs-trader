@@ -13,7 +13,11 @@ public final class AccessDecision
 	@Nullable
 	private Long reassignmentDeadlineMs;
 
+	/** The free slot's state once its Account's Usage window holds the whole Free allowance: sell guidance only. */
+	public static final String FREE_EXHAUSTED = "free_exhausted";
+
 	public String state() { return state; }
+	public boolean exhausted() { return FREE_EXHAUSTED.equals(state); }
 	@Nullable public String reason() { return reason; }
 	@Nullable public Long reassignmentDeadlineMs() { return reassignmentDeadlineMs; }
 

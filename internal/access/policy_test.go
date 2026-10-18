@@ -11,6 +11,9 @@ func TestDecideCharacterAccess(t *testing.T) {
 		allowed bool
 	}{
 		{"free assignment", Input{Assignment: AssignmentFree}, StateFree, "", true},
+		{"free allowance remaining", Input{Assignment: AssignmentFree, Allowance: &Allowance{Uses: FreeAllowanceLimit - 1}}, StateFree, "", true},
+		{"free allowance spent", Input{Assignment: AssignmentFree, Allowance: &Allowance{Uses: FreeAllowanceLimit}}, StateFreeExhausted, "", true},
+		{"free allowance overspent", Input{Assignment: AssignmentFree, Allowance: &Allowance{Uses: FreeAllowanceLimit + 3}}, StateFreeExhausted, "", true},
 		{"purchased assignment", Input{Assignment: AssignmentPurchased}, StatePaid, "", true},
 		{"available assignment", Input{InactiveReason: ReasonUnassigned}, StateInactive, ReasonUnassigned, false},
 		{"capacity exhausted", Input{InactiveReason: ReasonNoCapacity}, StateInactive, ReasonNoCapacity, false},
@@ -22,7 +25,8 @@ func TestDecideCharacterAccess(t *testing.T) {
 			if got.AccessDecision.Reason != nil {
 				reason = *got.AccessDecision.Reason
 			}
-			if got.AccessDecision.State != tc.state || reason != tc.reason || got.AllowsAdvice() != tc.allowed {
+			newBuys := tc.state == StateFree || tc.state == StatePaid
+			if got.AccessDecision.State != tc.state || reason != tc.reason || got.AllowsAdvice() != tc.allowed || got.OffersNewBuys() != newBuys {
 				t.Errorf("Decide(%+v) = %+v, want state %q reason %q allows %t", tc.input, got, tc.state, tc.reason, tc.allowed)
 			}
 		})

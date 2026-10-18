@@ -416,6 +416,7 @@
       "score": 18538.558390136426,
       "score_generated_at_ms": 1787273002000,
       "sell": 6,
+      "sell_guidance": null,
       "user_id": "19419419-4194-4194-8194-00000000019a"
     }
   },
@@ -455,6 +456,7 @@
       "score": 14408.38769160311,
       "score_generated_at_ms": 1787273002000,
       "sell": 6,
+      "sell_guidance": null,
       "user_id": "19419419-4194-4194-8194-00000000019b"
     }
   },
@@ -531,6 +533,7 @@
       "remaining_slots": 8,
       "requested_at_ms": 1787273002000,
       "score_generated_at_ms": 1787273002000,
+      "sell_guidance": [],
       "user_id": "19419419-4194-4194-8194-00000000019a"
     }
   },
@@ -591,6 +594,7 @@
       "remaining_slots": 3,
       "requested_at_ms": 1787273002000,
       "score_generated_at_ms": 1787273002000,
+      "sell_guidance": [],
       "user_id": "19419419-4194-4194-8194-00000000019b"
     }
   },

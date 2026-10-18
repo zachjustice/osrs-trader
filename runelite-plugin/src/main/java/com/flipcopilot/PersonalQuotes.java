@@ -67,6 +67,11 @@ import org.slf4j.LoggerFactory;
  * A reply applies only if the epoch it was sent under and
  * {@link PluginSession#isCurrent} still hold.
  *
+ * <b>Exhaustion.</b> The first reply that says the Free allowance is spent,
+ * or {@link #exhaust}, drops every other Quote and reply in flight and calls
+ * {@link Listener#onExhausted}: a buy plan asked for before then must never
+ * reach the Sidebar or a highlighter afterwards.
+ *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
  * renews the connection silently; until the successor is verified
  * {@link PluginSession#authorization} is null and no Quote goes out, then the
@@ -126,6 +131,15 @@ public final class PersonalQuotes
 
 		/** A successful Quote response makes the Quote transport available again. */
 		void onAvailable();
+
+		/**
+		 * A Quote said the Character's Free allowance is spent, and every
+		 * Quote held or in flight was dropped with it. {@code resetAtMs} is
+		 * when the Usage window ends, null when unknown.
+		 */
+		default void onExhausted(@Nullable Long resetAtMs)
+		{
+		}
 	}
 
 	private final FlipApiClient api;
@@ -139,6 +153,8 @@ public final class PersonalQuotes
 	private String binding;
 	/** Bumped by every reset; a reply sent under an older one is dropped. */
 	private long epoch;
+	/** The last reply or {@link #exhaust} said the Free allowance is spent. */
+	private boolean exhausted;
 	private final Map<Key, Entry> entries = new HashMap<>();
 	private final Map<Slot, ItemQuote> lastGood = new HashMap<>();
 	private final Map<Key, Long> notBefore = new HashMap<>();
@@ -254,6 +270,31 @@ public final class PersonalQuotes
 		}
 	}
 
+	/**
+	 * The Character's Free allowance is spent: drops every Quote and every
+	 * reply in flight, since each was asked while buy plans were still served
+	 * and could put one back on screen. Later replies apply as usual; they
+	 * were asked under the exhausted decision.
+	 */
+	public void exhaust()
+	{
+		boolean dropped;
+		synchronized (lock)
+		{
+			if (exhausted)
+			{
+				return;
+			}
+			exhausted = true;
+			dropped = !inFlight.isEmpty();
+			dropCache();
+		}
+		if (dropped)
+		{
+			ui.execute(listener::onChanged);
+		}
+	}
+
 	// -- calls ----------------------------------------------------------------
 
 	private void send(SessionAuthorization auth, Key key)
@@ -281,12 +322,22 @@ public final class PersonalQuotes
 
 	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote)
 	{
+		boolean becameExhausted = false;
 		synchronized (lock)
 		{
 			if (!settle(key, flight, auth))
 			{
 				return;
 			}
+			if (quote.isExhausted() && !exhausted)
+			{
+				// This reply is kept: it is the exhausted answer itself.
+				LiveContext context = liveContext;
+				dropCache();
+				liveContext = context;
+				becameExhausted = true;
+			}
+			exhausted = quote.isExhausted();
 			ItemQuote item = ItemQuote.of(quote);
 			long now = clock.millis();
 			prune(now);
@@ -294,6 +345,11 @@ public final class PersonalQuotes
 			lastGood.put(key.slot(), item);
 			failures.remove(key.slot());
 			notBefore.remove(key);
+		}
+		if (becameExhausted)
+		{
+			Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
+			ui.execute(() -> listener.onExhausted(resetAtMs));
 		}
 		ui.execute(listener::onChanged);
 		ui.execute(listener::onAvailable);

@@ -49,8 +49,15 @@ public class PluginDtoContractTest
 	public void recommendationSetDeclaresExactlyTheServedResponse() throws Exception
 	{
 		JsonObject body = fixtureObject("recommendation-response.json");
-		assertDeclares(RecommendationSet.class, List.of(body));
-		assertDeclares(AccessDecision.class, List.of(body.getAsJsonObject("access_decision")));
+		JsonObject exhausted = fixtureObject("recommendation-response-exhausted.json");
+		assertDeclares(RecommendationSet.class, List.of(body, exhausted));
+		assertDeclares(AccessDecision.class, List.of(body.getAsJsonObject("access_decision"),
+			exhausted.getAsJsonObject("access_decision")));
+		List<JsonObject> guidance = new ArrayList<>();
+		exhausted.getAsJsonArray("sell_guidance").forEach(entry -> guidance.add(entry.getAsJsonObject()));
+		guidance.add(fixtureObject("quote-response-exhausted.json").getAsJsonObject("sell_guidance"));
+		assertTrue("the fixtures must show a nullable sell price", guidance.size() >= 2);
+		assertDeclares(SellGuidance.class, guidance);
 		assertDeclares(AccessDecision.Allowance.class, List.of(body.getAsJsonObject("allowance"),
 			fixtureObject("character-detection-response.json").getAsJsonObject("character").getAsJsonObject("allowance")));
 
@@ -64,8 +71,8 @@ public class PluginDtoContractTest
 	@Test
 	public void personalQuoteDeclaresExactlyTheServedResponseInBothVariants() throws Exception
 	{
-		assertDeclares(PersonalQuote.class,
-			List.of(fixtureObject("quote-response.json"), fixtureObject("quote-response-no-plan.json")));
+		assertDeclares(PersonalQuote.class, List.of(fixtureObject("quote-response.json"),
+			fixtureObject("quote-response-no-plan.json"), fixtureObject("quote-response-exhausted.json")));
 		assertDeclares(AccessDecision.class,
 			List.of(fixtureObject("quote-response.json").getAsJsonObject("access_decision"),
 				fixtureObject("quote-response-no-plan.json").getAsJsonObject("access_decision")));
@@ -169,7 +176,7 @@ public class PluginDtoContractTest
 			assertTrue(where + " is a JSON array", value.isJsonArray());
 			return;
 		}
-		if (type == AccessDecision.class || type == AccessDecision.Allowance.class
+		if (type == AccessDecision.class || type == AccessDecision.Allowance.class || type == SellGuidance.class
 			|| type == AccessDecision.BillingNotice.class || type.getEnclosingClass() == field.getDeclaringClass())
 		{
 			assertTrue(where + " is a JSON object", value.isJsonObject());

@@ -486,6 +486,35 @@ public class AuthenticatedPersonalTransportTest
 		assertNull(none.getFullQty());
 		assertFalse(none.isLiveCapped());
 		assertEquals("history too sparse", none.getRejected());
+		assertFalse(none.isExhausted());
+		assertNull(none.sellGuidance());
+
+		reply(200, fixture("quote-response-exhausted.json"));
+		PersonalQuote exhausted = quote(555, 240, 1_000_000, 3).success;
+		assertTrue(exhausted.isExhausted());
+		assertFalse("an exhausted Quote is no buy plan", exhausted.hasQuote());
+		assertEquals(Integer.valueOf(7), exhausted.getSell());
+		assertEquals(12_000, exhausted.sellGuidance().units());
+	}
+
+	@Test
+	public void exhaustedRecommendationsCarrySellGuidanceAndNoSuggestions() throws Exception
+	{
+		reply(200, fixture("recommendation-response-exhausted.json"));
+
+		RecommendationSet set = recommend(new RecommendationPoll(fixtureRequest())).success;
+
+		assertTrue(set.isExhausted());
+		assertTrue(set.getItems().isEmpty());
+		assertEquals(2, set.sellGuidance().size());
+		SellGuidance water = set.sellGuidance().get(0);
+		assertEquals(555, water.itemId());
+		assertEquals(12_000, water.units());
+		assertEquals(Integer.valueOf(7), water.sell());
+		SellGuidance nature = set.sellGuidance().get(1);
+		assertEquals(1, nature.activeBuyOffers());
+		assertNull(nature.sell());
+		assertEquals(Long.valueOf(1_787_359_402_000L), set.allowance().windowEndMs());
 	}
 
 	@Test
