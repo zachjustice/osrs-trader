@@ -383,6 +383,13 @@
   "quote_a": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [],
       "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
@@ -411,6 +418,13 @@
   "quote_b": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "buy": 5,
       "capacity_reasons": [],
       "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
@@ -439,6 +453,13 @@
   "recommendation_a": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "character_id": "9a6f9caf-3bc1-5b95-b5fd-3053adf227df",
       "horizon_minutes": 240,
       "items": [
@@ -504,6 +525,13 @@
   "recommendation_b": {
     "status": 200,
     "body": {
+      "access_decision": {
+        "reason": null,
+        "reassignment_deadline_ms": null,
+        "state": "free"
+      },
+      "allowance": null,
+      "billing_notice": null,
       "character_id": "aefa70ad-cf9d-5ae7-8d63-3062e46ee1c1",
       "horizon_minutes": 480,
       "items": [

@@ -311,21 +311,6 @@ func (u *UserJournal) Characters() *Characters {
 	return &Characters{db: u.j.db, userID: u.userID}
 }
 
-// HasAssignment reports whether this Account's Character currently holds a
-// slot. Advice routes read it on every request rather than caching it, so a
-// lost assignment applies to the next request.
-func (c *Characters) HasAssignment(ctx context.Context, characterID string) (bool, error) {
-	var assigned bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM character_assignments
-		WHERE user_id = ? AND character_id = ? AND ended_at_ms IS NULL)`,
-		string(c.userID), characterID).Scan(&assigned)
-	if err != nil {
-		return false, fmt.Errorf("journal: check character assignment: %w", err)
-	}
-	return assigned, nil
-}
-
 // List returns every Character of this Account, with its slots, capacity and
 // occupancy, from one snapshot. Access and cooldowns are as of nowMs.
 func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, error) {

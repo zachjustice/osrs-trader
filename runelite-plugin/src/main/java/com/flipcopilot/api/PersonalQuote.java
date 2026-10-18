@@ -23,6 +23,19 @@ import javax.annotation.Nullable;
  */
 public class PersonalQuote
 {
+	@SerializedName("access_decision")
+	@Nullable
+	private AccessDecision accessDecision;
+	@SerializedName("billing_notice")
+	@Nullable
+	private AccessDecision.BillingNotice billingNotice;
+	@Nullable
+	private AccessDecision.Allowance allowance;
+
+	@Nullable
+	public AccessDecision accessDecision() { return accessDecision; }
+	@Nullable public AccessDecision.BillingNotice billingNotice() { return billingNotice; }
+	@Nullable public AccessDecision.Allowance allowance() { return allowance; }
 	@SerializedName("character_id")
 	@Nullable
 	private String characterId;

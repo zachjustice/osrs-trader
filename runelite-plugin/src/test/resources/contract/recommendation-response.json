@@ -42,5 +42,12 @@
   ],
   "remaining_gold": 904000,
   "remaining_slots": 1,
-  "open_offers": 4
+  "open_offers": 4,
+  "access_decision": {
+    "state": "free",
+    "reassignment_deadline_ms": null,
+    "reason": null
+  },
+  "billing_notice": null,
+  "allowance": null
 }

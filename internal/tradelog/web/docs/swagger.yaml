@@ -1,5 +1,54 @@
 basePath: /
 definitions:
+  access.Allowance:
+    properties:
+      limit:
+        type: integer
+      uses:
+        type: integer
+      window_end_ms:
+        type: integer
+    type: object
+  access.BillingNotice:
+    properties:
+      deadline_ms:
+        type: integer
+      kind:
+        type: string
+    type: object
+  access.Decision:
+    properties:
+      reason:
+        allOf:
+        - $ref: '#/definitions/access.Reason'
+        x-nullable: true
+      reassignment_deadline_ms:
+        type: integer
+      state:
+        $ref: '#/definitions/access.State'
+    required:
+    - reason
+    type: object
+  access.Reason:
+    enum:
+    - unassigned
+    - no_capacity
+    - cooldown
+    type: string
+    x-enum-varnames:
+    - ReasonUnassigned
+    - ReasonNoCapacity
+    - ReasonCooldown
+  access.State:
+    enum:
+    - free
+    - paid
+    - inactive
+    type: string
+    x-enum-varnames:
+    - StateFree
+    - StatePaid
+    - StateInactive
   web.AssignmentRequestDoc:
     properties:
       choice:
@@ -1238,6 +1287,16 @@ definitions:
         - cooldown
         - no_capacity
         type: string
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       character_id:
         type: string
       display_label:
@@ -1266,6 +1325,9 @@ definitions:
         type: string
     required:
     - access
+    - access_decision
+    - allowance
+    - billing_notice
     - character_id
     - display_label
     - is_primary
@@ -1509,6 +1571,16 @@ definitions:
     type: object
   web.quoteResponse:
     properties:
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       buy:
         type: integer
         x-nullable: true
@@ -1570,6 +1642,9 @@ definitions:
       user_id:
         type: string
     required:
+    - access_decision
+    - allowance
+    - billing_notice
     - buy
     - capacity_reasons
     - character_id
@@ -1646,6 +1721,16 @@ definitions:
     type: object
   web.recommendationResponse:
     properties:
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       character_id:
         type: string
       horizon_minutes:
@@ -1671,6 +1756,9 @@ definitions:
       user_id:
         type: string
     required:
+    - access_decision
+    - allowance
+    - billing_notice
     - character_id
     - horizon_minutes
     - items
@@ -2826,9 +2914,10 @@ paths:
         first detections racing, exactly one connects and the other needs confirmation.
         A detection refreshes the display name and membership; a null name and "unknown"
         membership keep what is stored, and a rename keeps the Character and its assignment.
-        The account hash never appears in a response. Requests are limited per Account
-        to 30 per minute (burst 10); a limited request is a 429 with Retry-After.
-        Every response is Cache-Control: no-store.'
+        The Character carries access_decision, billing_notice and allowance from the
+        shared advice policy. The account hash never appears in a response. Requests
+        are limited per Account to 30 per minute (burst 10); a limited request is
+        a 429 with Retry-After. Every response is Cache-Control: no-store.'
       parameters:
       - description: Detection
         in: body
@@ -2884,13 +2973,14 @@ paths:
         still runs, or no_capacity when no slot is open), the kind of slot it holds
         (null when inactive) and its reassignment deadline (when the held slot''s
         cooldown ends while active, when the earliest blocking purchased slot''s cooldown
-        ends while inactive; null otherwise). Also the Account''s assignable slots
-        -- the free slot first, then purchased slots by creation, each with its holder,
-        its last holder and its running cooldown''s end; retired slots are left out
-        until restored -- the slot capacity, how many slots are assigned, and how
-        long a cooldown lasts once a switch starts it. The Account is the caller''s
-        alone and the external account hash never appears. Every response is Cache-Control:
-        no-store.'
+        ends while inactive; null otherwise). Each Character also carries access_decision,
+        billing_notice and allowance from the shared advice policy. Also the Account''s
+        assignable slots -- the free slot first, then purchased slots by creation,
+        each with its holder, its last holder and its running cooldown''s end; retired
+        slots are left out until restored -- the slot capacity, how many slots are
+        assigned, and how long a cooldown lasts once a switch starts it. The Account
+        is the caller''s alone and the external account hash never appears. Every
+        response is Cache-Control: no-store.'
       produces:
       - application/json
       responses:
@@ -3733,10 +3823,11 @@ paths:
         comes only from the Principal. The Character comes from the path and is resolved
         inside the caller''s Account before the query, any other path record or the
         body is read: an unknown Character and another Account''s get the same 404
-        not_found. The response names it as character_id. A current Character assignment
-        is required for advice, including a cached Quote; a linked inactive Character
-        receives 403 character_inactive. A missing scope is 403 insufficient_scope;
-        a request presenting both a cookie and a bearer token is 400. Required query:
+        not_found. The response names it as character_id. The current Character access
+        decision is checked before advice, including a cached Quote; a linked inactive
+        Character receives 403 character_inactive. The response carries access_decision,
+        billing_notice and allowance. A missing scope is 403 insufficient_scope; a
+        request presenting both a cookie and a bearer token is 400. Required query:
         horizon (configured tier), gold (spendable safe integer >=0), slots (free
         0-8), membership (current game signal: member or f2p), f2p_world (current
         world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING
@@ -3862,8 +3953,9 @@ paths:
         The Character comes from the path and is resolved inside the caller''s Account
         before the query, any other path record or the body is read: an unknown Character
         and another Account''s get the same 404 not_found. The response names it as
-        character_id. A current Character assignment is required for new or replayed
-        advice; a linked inactive Character receives 403 character_inactive. Owner
+        character_id. The current Character access decision is checked before new
+        or replayed advice; a linked inactive Character receives 403 character_inactive.
+        The response carries access_decision, billing_notice and allowance. Owner
         comes only from the Principal. A missing scope is 403 insufficient_scope;
         a request presenting both a cookie and a bearer token is 400. No query. JSON
         body: required gold (spendable, nonnegative safe integer), slots (free, 0-8),

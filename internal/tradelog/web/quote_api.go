@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -63,33 +64,36 @@ type quoteRequest struct {
 // quoteResponse is the exact 200 body. Every field is always present;
 // nullable ones appear as null.
 type quoteResponse struct {
-	CharacterID        string           `json:"character_id,omitempty" binding:"required"`
-	UserID             auth.UserID      `json:"user_id" binding:"required"`
-	ScoreGeneratedAtMs int64            `json:"score_generated_at_ms" binding:"required"`
-	ItemID             int64            `json:"item_id" binding:"required"`
-	Name               string           `json:"name" binding:"required"`
-	Buy                *int64           `json:"buy" binding:"required" extensions:"x-nullable"`
-	Sell               *int64           `json:"sell" binding:"required" extensions:"x-nullable"`
-	Qty                *int64           `json:"qty" binding:"required" extensions:"x-nullable"`
-	NetUnit            *float64         `json:"net_unit" binding:"required" extensions:"x-nullable"`
-	EProfit            *float64         `json:"e_profit" binding:"required" extensions:"x-nullable"`
-	Score              *float64         `json:"score" binding:"required" extensions:"x-nullable"`
-	FullQty            *int64           `json:"full_qty" binding:"required" extensions:"x-nullable"`
-	LiveCapped         bool             `json:"live_capped" binding:"required"`
-	CapacityReasons    []capacityReason `json:"capacity_reasons" binding:"required"`
-	Rejected           *string          `json:"rejected" binding:"required" extensions:"x-nullable"`
-	InstaBuy           *int64           `json:"insta_buy" binding:"required" extensions:"x-nullable"`
-	InstaSell          *int64           `json:"insta_sell" binding:"required" extensions:"x-nullable"`
-	LastBuyPrice       *int64           `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
-	LastSellPrice      *int64           `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
-	RemainingGold      int64            `json:"remaining_gold" binding:"required"`
-	RemainingSlots     int              `json:"remaining_slots" binding:"required"`
-	OpenOffers         int              `json:"open_offers" binding:"required"`
-	RemainingBuyLimit  int64            `json:"remaining_buy_limit" binding:"required"`
+	AccessDecision     access.Decision       `json:"access_decision" binding:"required"`
+	BillingNotice      *access.BillingNotice `json:"billing_notice" binding:"required" extensions:"x-nullable"`
+	Allowance          *access.Allowance     `json:"allowance" binding:"required" extensions:"x-nullable"`
+	CharacterID        string                `json:"character_id,omitempty" binding:"required"`
+	UserID             auth.UserID           `json:"user_id" binding:"required"`
+	ScoreGeneratedAtMs int64                 `json:"score_generated_at_ms" binding:"required"`
+	ItemID             int64                 `json:"item_id" binding:"required"`
+	Name               string                `json:"name" binding:"required"`
+	Buy                *int64                `json:"buy" binding:"required" extensions:"x-nullable"`
+	Sell               *int64                `json:"sell" binding:"required" extensions:"x-nullable"`
+	Qty                *int64                `json:"qty" binding:"required" extensions:"x-nullable"`
+	NetUnit            *float64              `json:"net_unit" binding:"required" extensions:"x-nullable"`
+	EProfit            *float64              `json:"e_profit" binding:"required" extensions:"x-nullable"`
+	Score              *float64              `json:"score" binding:"required" extensions:"x-nullable"`
+	FullQty            *int64                `json:"full_qty" binding:"required" extensions:"x-nullable"`
+	LiveCapped         bool                  `json:"live_capped" binding:"required"`
+	CapacityReasons    []capacityReason      `json:"capacity_reasons" binding:"required"`
+	Rejected           *string               `json:"rejected" binding:"required" extensions:"x-nullable"`
+	InstaBuy           *int64                `json:"insta_buy" binding:"required" extensions:"x-nullable"`
+	InstaSell          *int64                `json:"insta_sell" binding:"required" extensions:"x-nullable"`
+	LastBuyPrice       *int64                `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
+	LastSellPrice      *int64                `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
+	RemainingGold      int64                 `json:"remaining_gold" binding:"required"`
+	RemainingSlots     int                   `json:"remaining_slots" binding:"required"`
+	OpenOffers         int                   `json:"open_offers" binding:"required"`
+	RemainingBuyLimit  int64                 `json:"remaining_buy_limit" binding:"required"`
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. A current Character assignment is required for advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Account's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation or journal row is written. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -118,7 +122,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.assignedAdvice(w, r, j, pf) {
+	decision, allowed := s.adviceDecision(w, r, j, pf)
+	if !allowed {
 		return
 	}
 	req, detail, ok := s.decodeQuoteRequest(r)
@@ -219,7 +224,10 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 
 	response := quoteResponse{
-		CharacterID: pf.CharacterID(), UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
+		AccessDecision: decision.AccessDecision,
+		BillingNotice:  decision.BillingNotice,
+		Allowance:      decision.Allowance,
+		CharacterID:    pf.CharacterID(), UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
 		ItemID: ev.Item.ID, Name: ev.Item.Name,
 		Rejected: personal.Rejected(), InstaBuy: ev.LatestHigh, InstaSell: ev.LatestLow,
 		LastBuyPrice: lastBuy, LastSellPrice: lastSell,
@@ -227,6 +235,14 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		OpenOffers: portfolio.openOffers, RemainingBuyLimit: capacity.buyLimit,
 	}
 	response.applyPlan(personal, profile, capacity)
+	current, ok := s.adviceDecision(w, r, j, pf)
+	if !ok {
+		return
+	}
+	if current.AccessDecision.State != decision.AccessDecision.State {
+		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request a fresh Quote.")
+		return
+	}
 	writeJSON(w, http.StatusOK, response)
 }
 

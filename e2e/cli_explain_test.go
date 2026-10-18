@@ -25,10 +25,11 @@ type explainJSON struct {
 		F2PWorld    bool   `json:"f2p_world"`
 		UsableSlots int    `json:"usable_slots"`
 		Saved       *struct {
-			RecommendationID int64  `json:"recommendation_id"`
-			Membership       string `json:"membership"`
-			F2PWorld         bool   `json:"f2p_world"`
-			UsableSlots      int    `json:"usable_slots"`
+			RecommendationID int64          `json:"recommendation_id"`
+			Membership       string         `json:"membership"`
+			F2PWorld         bool           `json:"f2p_world"`
+			UsableSlots      int            `json:"usable_slots"`
+			AccessDecision   map[string]any `json:"access_decision"`
 		} `json:"saved_character_context"`
 	} `json:"context"`
 	Item struct {
@@ -85,13 +86,16 @@ func TestExplainSelectsCharacterAndShowsContext(t *testing.T) {
 		t.Fatalf("live Character context = %+v", out.Context)
 	}
 	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: 42, CreatedAtMs: 1_700_000_000_000,
-		ConfigJSON: map[string]any{"personal_context": map[string]any{"membership": "member", "f2p_world": true, "usable_slots": 8}}}})
+		ConfigJSON: map[string]any{"personal_context": map[string]any{"membership": "member", "f2p_world": true, "usable_slots": 8}, "access_decision": map[string]any{"state": "free"}}}})
 	saved := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(args, "--recommendation-id", "42")...)
 	if err := json.Unmarshal([]byte(saved.Stdout), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Context.Saved == nil || out.Context.Saved.Membership != "member" || !out.Context.Saved.F2PWorld || out.Context.Saved.UsableSlots != 8 {
 		t.Fatalf("saved Recommendation context = %+v", out.Context.Saved)
+	}
+	if out.Context.Saved.AccessDecision["state"] != "free" {
+		t.Fatalf("saved access decision = %+v, want free", out.Context.Saved.AccessDecision)
 	}
 	db = harness.OpenJournalDB(t, w.JournalPath())
 	const alt = "11111111-1111-4111-8111-111111111111"

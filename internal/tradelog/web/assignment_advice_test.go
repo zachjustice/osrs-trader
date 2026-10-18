@@ -233,3 +233,38 @@ func TestRecommendationKeyAndHistoryCursorBelongToOneCharacter(t *testing.T) {
 		t.Errorf("other Character's cursor = %d: %s, want 422 cursor_mismatch", rr.Code, rr.Body.String())
 	}
 }
+
+// A replay is served only under the decision its bytes were committed with;
+// bytes committed before decisions were recorded replay while advice is allowed.
+func TestReplayRechecksTheCommittedAccessDecision(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	db := openJournalFile(t, f.s.journalPath)
+	for _, tc := range []struct {
+		name   string
+		stored string
+		want   int
+	}{
+		{"changed decision", `json_set(response_json, '$.access_decision.state', 'paid')`, http.StatusConflict},
+		{"no recorded decision", `json_remove(response_json, '$.access_decision')`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := uuid.NewString()
+			first := postRecsKeyed(f.a, key, adviceBody)
+			if first.Code != http.StatusOK {
+				t.Fatalf("first Recommendation = %d: %s", first.Code, first.Body.String())
+			}
+			id := decodeRecs(t, first).RecommendationID
+			if _, err := db.Exec(`UPDATE recommendations SET response_json = `+tc.stored+` WHERE recommendation_id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+			replay := postRecsKeyed(f.a, key, adviceBody)
+			if replay.Code != tc.want {
+				t.Fatalf("replay = %d %s, want %d", replay.Code, replay.Body.String(), tc.want)
+			}
+			if tc.want == http.StatusConflict && decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
+				t.Errorf("replay code = %s, want access_changed", replay.Body.String())
+			}
+		})
+	}
+}

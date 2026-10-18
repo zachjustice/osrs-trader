@@ -19,8 +19,8 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
-      auth, accounts, preferences, mail, errorreport, taxes, config, ratelimit,
-      tradelog/flipcopilot
+      auth, accounts, access, preferences, mail, errorreport, taxes, config,
+      ratelimit, tradelog/flipcopilot
 ```
 
 - `snapshot` never imports `journal` or `preferences`, so a Market Snapshot
@@ -28,6 +28,9 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
 - `mail` never imports `tradelog/web`. A primitive below the HTTP layer
   duplicates small policies (canonical-origin validation) rather than import
   upward.
+- `access` decides one owned Character's advice from journal facts the caller
+  reads first. Every advice route, the Character DTO and detection share it,
+  and the HTTP API alone applies it: CLI research is unmetered.
 - Primitives hold no `*sql.DB`, so their rules are testable without a database;
   `journal` writes what they validate or hash.
 - `dbboundary` has no production caller on purpose: its reflection tests prove

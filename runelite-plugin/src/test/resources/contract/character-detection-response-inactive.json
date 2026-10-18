@@ -9,7 +9,14 @@
     "membership_observed_at_ms": null,
     "access": "no_capacity",
     "slot_kind": null,
-    "reassignment_deadline_ms": null
+    "reassignment_deadline_ms": null,
+    "access_decision": {
+      "state": "inactive",
+      "reassignment_deadline_ms": null,
+      "reason": "no_capacity"
+    },
+    "billing_notice": null,
+    "allowance": null
   },
   "connection_handle": null,
   "website_path": "/account"
