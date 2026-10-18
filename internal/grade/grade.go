@@ -156,7 +156,7 @@ func WilsonInterval(successes, trials int, z float64) (float64, float64) {
 // suggestion is reported as "no_data" regardless of what SimulateFlip found
 // in the sparse data that is there — a touch computed from mostly-missing
 // buckets isn't an honest grade. This is a named constant, not an operator
-// knob (root CLAUDE.md, "Config surface").
+// knob.
 const MinCoverage = 0.5
 
 // Status is a graded suggestion's outcome.

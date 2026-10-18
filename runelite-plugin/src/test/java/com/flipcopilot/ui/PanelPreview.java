@@ -127,10 +127,10 @@ public class PanelPreview
 		}
 		else if ("stale".equals(mode))
 		{
-			// Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: the "STALE"
-			// badge next to the eyebrow, shown once the last response's
-			// generated_at is more than FlipCopilotPlugin.STALE_AFTER_SECONDS
-			// old -- the numbers themselves are untouched.
+			// The "STALE" badge next to the eyebrow, shown once the last
+			// response's generated_at is more than
+			// FlipCopilotPlugin.STALE_AFTER_SECONDS old -- the numbers
+			// themselves are untouched.
 			panel.showCandidate(item);
 			panel.setStale(true);
 		}
@@ -145,7 +145,7 @@ public class PanelPreview
 		}
 		else if ("candidate-dropped".equals(mode))
 		{
-			// Change 4: the pinned candidate has dropped out of the live
+			// The pinned candidate has dropped out of the live
 			// response (a filter it now fails) -- the card stays up, priced
 			// from an on-demand quote instead, with the rejection reason
 			// shown as the caveat.

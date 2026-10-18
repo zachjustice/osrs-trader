@@ -127,7 +127,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	}
 }
 
-// TestUnknownPageNavigationGetsTheNotFoundShell pins issue #184's not-found
+// TestUnknownPageNavigationGetsTheNotFoundShell pins the not-found
 // boundary: a browser navigating to a page path no route registers is served
 // the same data-free shell every public page uses, as a 404, so the client
 // router renders its not-found view. It is not a catch-all: an API path, a
@@ -342,14 +342,14 @@ func TestPluginRoutesRequireOneValidScopeAtRegistration(t *testing.T) {
 	}
 }
 
-// TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
-// issue #28's acceptance criteria require: every pattern routes() adds to
-// s.policies must resolve to one of the named policies, never the
-// zero value. Since NewServer calls routes() unconditionally, this would
-// already fail loudly (register's panic) the moment any test in this
-// package builds a server -- this test additionally pins the SET of
-// routes and their policies directly, so a future route added straight to
-// routes() without register() (bypassing the panic) is still caught here.
+// TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check:
+// every pattern routes() adds to s.policies must resolve to one of the
+// named policies, never the zero value. Since NewServer calls routes()
+// unconditionally, this would already fail loudly (register's panic) the
+// moment any test in this package builds a server -- this test additionally
+// pins the SET of routes and their policies directly, so a future route
+// added straight to routes() without register() (bypassing the panic) is
+// still caught here.
 func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	want := map[string]RoutePolicy{
@@ -482,7 +482,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	// outright, including compatibility registrations.
 	for _, removed := range []string{"POST /api/import", "GET /api/recommendations"} {
 		if _, ok := s.policies[removed]; ok {
-			t.Errorf("route %q is still registered; issue #28 requires it removed", removed)
+			t.Errorf("route %q is still registered; it must be removed outright", removed)
 		}
 	}
 }
@@ -542,14 +542,13 @@ func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t 
 	})
 }
 
-// TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
-// criterion's core, kept current as each slice lands: every non-public
-// route is unreachable through the real production entry point to a caller
-// presenting NO credentials at all. Routes whose policy now has a real
-// check (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because
-// there is no session; Plugin routes, which check a bearer token instead,
-// are refused the same way without one.
-// Both must look identical from outside, which is what this asserts.
+// TestSecureHandlerDeniesEveryNonPublicPolicy pins that every non-public route
+// is unreachable through the real production entry point to a caller
+// presenting NO credentials at all. Routes whose policy has a real check
+// (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because there
+// is no session; Plugin routes, which check a bearer token instead, are
+// refused the same way without one. Both must look identical from outside,
+// which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)
 	routes := []struct{ method, path string }{

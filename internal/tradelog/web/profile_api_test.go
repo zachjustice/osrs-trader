@@ -1,6 +1,6 @@
 package web
 
-// profile_api_test.go covers issue #74's PUT /api/me/profile through
+// profile_api_test.go covers PUT /api/me/profile through
 // SecureHandler with real cookie-backed sessions, matching how
 // offers_api_test.go covers the owned Offer ledger: the interesting
 // failures here (a foreign session, a missing CSRF token, an owner smuggled
@@ -102,8 +102,8 @@ func TestUpdateProfileTwoAccountIsolation(t *testing.T) {
 	}
 }
 
-// TestUpdateProfileAllowsDuplicateNamesAcrossAccounts pins api.md/issue #74's
-// "remain non-unique presentation labels rather than identifiers": two
+// TestUpdateProfileAllowsDuplicateNamesAcrossAccounts pins that display
+// names are non-unique presentation labels, not identifiers: two
 // distinct Accounts choosing the identical display name is not an error,
 // unlike email's UNIQUE constraint.
 func TestUpdateProfileAllowsDuplicateNamesAcrossAccounts(t *testing.T) {
@@ -305,7 +305,7 @@ func TestUpdateProfileDoesNotRevokeSessionsOrChangeOtherFields(t *testing.T) {
 	}
 
 	// A profile change must not revoke the OTHER live session for the same
-	// Account (api.md's rule: no credential family revocation here).
+	// Account: a profile change revokes no credential family.
 	rr := second.do(http.MethodGet, "/api/me", nil, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("second client GET /api/me after first's profile update = %d, want 200 (no revocation): %s",

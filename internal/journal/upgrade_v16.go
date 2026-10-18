@@ -6,8 +6,8 @@ import (
 	"fmt"
 )
 
-// upgradeV15ToV16 renames the journal's "run" concept to Recommendation
-// (issue #153): table runs becomes recommendations, run_id becomes
+// upgradeV15ToV16 renames the journal's "run" concept to Recommendation:
+// table runs becomes recommendations, run_id becomes
 // recommendation_id on it and on the suggestions and decisions rows that point
 // at it, and the three indexes carrying the old names are recreated under new
 // ones. Rows, identities, timestamps, sources and ownership are untouched.

@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #96: every Account lifecycle change that closes Browser access must
+// Every Account lifecycle change that closes Browser access must
 // close Plugin access too, in the same transaction. The registry itself
 // (internal/journal/revocation.go) and its atomicity are pinned at the unit
 // level (internal/journal/plugin_credentials_test.go's
@@ -29,11 +29,10 @@ const (
 )
 
 // TestWebPasswordChangeEndsALivePluginBearer covers the transition needing
-// no mail at all: PUT /api/me/password. It also pins the recovery half of
-// issue #96's acceptance criterion -- "access requires a new explicit
-// Browser authorization" -- which is testable today: the Linked device row
-// deliberately survives a lifecycle revocation (issue #95's durable
-// installation identity), so a fresh authorize -> approve -> token chain
+// no mail at all: PUT /api/me/password. It also pins recovery, where
+// access requires a new explicit Browser authorization: the Linked device
+// row deliberately survives a lifecycle revocation (it is the installation's
+// durable identity), so a fresh authorize -> approve -> token chain
 // must mint a WORKING bearer while the revoked one stays dead. Without that
 // assertion, a lifecycle revoker that over-reached and cascaded into
 // plugin_devices would turn a revocation into a permanent installation

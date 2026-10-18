@@ -1,6 +1,6 @@
 package web
 
-// quote_api_test.go covers issue #161's GET /api/quote/{item_id} through
+// quote_api_test.go covers GET /api/quote/{item_id} through
 // SecureHandler with real cookie-backed sessions, real minted Plugin bearer
 // credentials and a real journal: who may call it, the strict input, the
 // exact response shape and its null-versus-zero semantics, the personal

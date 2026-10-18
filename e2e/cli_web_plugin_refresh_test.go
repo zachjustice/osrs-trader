@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #232 (ADR 0012): the refresh_token grant of POST /api/auth/token,
+// The refresh_token grant of POST /api/auth/token (ADR 0012),
 // driven against the compiled `flip web` binary over real HTTPS. The test
 // client plays the RuneLite Plugin after Connect: it keeps only the refresh
 // credential across a shutdown (the access credential lives in memory), and
@@ -121,7 +121,7 @@ func journalCount(t *testing.T, w *harness.Workdir, query string, args ...any) i
 	return n
 }
 
-// TestWebPluginReconnectsSilentlyAfterARestart is the ticket's demonstration:
+// TestWebPluginReconnectsSilentlyAfterARestart is the end-to-end demonstration:
 // Connect, shut down, restart after the access credential expired, refresh
 // without the Browser, bind through /api/me, and read personal data.
 func TestWebPluginReconnectsSilentlyAfterARestart(t *testing.T) {

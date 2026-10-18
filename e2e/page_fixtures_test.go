@@ -1,6 +1,6 @@
 package e2e
 
-// The page suite's fixture pipeline (issue #98, generalized by issue #184).
+// The page suite's fixture pipeline.
 //
 // Playwright (web/tests/*.pw.js) covers rendering and navigation with every
 // /api/** route mocked, and a mock written by hand keeps answering an old

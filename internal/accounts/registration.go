@@ -1,7 +1,7 @@
 package accounts
 
 // registration.go is the self-service half of this aggregate: what
-// POST /api/auth/register (issue #77) accepts, and in what order it is
+// POST /api/auth/register accepts, and in what order it is
 // turned into something internal/journal can durably write.
 //
 // It is deliberately TWO steps rather than one validate-and-hash call, and
@@ -15,9 +15,9 @@ package accounts
 //
 // Nothing here decides whether the submitted address is already registered.
 // That question is answerable only inside the transaction that would create
-// the Account, and the answer must never reach the response (api.md step 04:
-// registration returns "202 Message, same for a new or existing valid
-// address"), so this package does not learn it at all.
+// the Account, and the answer must never reach the response (registration
+// returns the same 202 Message for a new or an existing valid address), so
+// this package does not learn it at all.
 
 import (
 	"errors"
@@ -96,19 +96,18 @@ var ErrRegistrationTimeOutOfRange = errors.New("accounts: registration time must
 // ValidateProfileDisplayName's label rule -- and returns the normalized
 // identity.
 //
-// All three are the SAME functions the already-shipped endpoints use, not
-// copies of their bounds: api.md step 04 states each rule once for every
-// endpoint that applies it, so registration enforcing its own numbers would
-// be the place they drift. Notably the display-name rule is
-// ValidateProfileDisplayName's 1-80 characters, because a person
-// registering through the API is choosing the same self-service label
-// PUT /api/me/profile lets them change afterwards -- it would be strange for
-// the name they registered with to be one the profile endpoint then refuses.
+// All three are the SAME functions the other endpoints use, not copies of
+// their bounds: each rule holds once for every endpoint that applies it, so
+// registration enforcing its own numbers would be the place they drift.
+// Notably the display-name rule is ValidateProfileDisplayName's 1-80
+// characters, because a person registering through the API is choosing the
+// same self-service label PUT /api/me/profile lets them change afterwards --
+// it would be strange for the name they registered with to be one the
+// profile endpoint then refuses.
 //
 // The password is neither trimmed, case-folded, nor re-encoded. Surrounding
-// spaces are content (api.md step 04: "permit spaces/paste, and are not
-// trimmed"), and a value edited here would be a credential its owner cannot
-// retype.
+// spaces are content, since passwords permit spaces and paste, and a value
+// edited here would be a credential its owner cannot retype.
 //
 // Errors are the shared typed ones, returned in a fixed order (address,
 // password, label) so a caller's response for a body with two problems is

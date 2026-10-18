@@ -1,6 +1,6 @@
 package web
 
-// preferences_put_test.go covers issue #140's PUT /api/preferences through
+// preferences_put_test.go covers PUT /api/preferences through
 // SecureHandler with real cookie-backed sessions: the caller and CSRF gates,
 // the strict-body validation table, the version check, and Account isolation.
 

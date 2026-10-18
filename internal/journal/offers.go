@@ -31,8 +31,8 @@ type OfferRecord struct {
 }
 
 // Offer is one ge_offers row as read back from the database: an
-// OfferRecord plus the imported_at_ms stamp it was written with and issue
-// #119's merge-evidence facts.
+// OfferRecord plus the imported_at_ms stamp it was written with and the
+// merge-evidence facts.
 //
 // Origin is immutable once established, Departed moves false->true only, and
 // Pairing moves away from 'none' at most once -- DuplicateOf is non-nil
@@ -503,7 +503,7 @@ func (s *Offers) observationHistoryTx(tx *sql.Tx, offerUUID string) ([]observati
 // countedObservationsSQL is the counted audit read: trusted, non-duplicate
 // fill progress of a counted Offer, ordered by client time. It applies no
 // device or clock-regression filtering, so a timing or calibration consumer
-// must read TimingObservations (timing_evidence.go, issue #125) instead. It
+// must read TimingObservations (timing_evidence.go) instead. It
 // drops a row whose unresolved_reason is set (retained evidence,
 // not a trusted fact), a departed row (a slot fact that may carry no
 // cumulative fields at all), and every observation of a paired or ambiguous

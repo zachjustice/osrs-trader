@@ -1,10 +1,9 @@
 package web
 
-// limits.go is issue #29's bounded abuse limiting
-// (issue #29 acceptance criteria: "Limit login independently by
-// client address and a server-keyed hash of normalized email to five
-// attempts per minute with burst five ... Provide the shared authenticated
-// Account/session-mutation limiter at 30 per minute per Account"). It wires
+// limits.go is the bounded abuse limiting: login is limited independently by
+// client address and by a server-keyed hash of normalized email, five
+// attempts per minute with burst five, and authenticated Account and session
+// mutations share 30 per minute per Account. It wires
 // internal/ratelimit's bounded, keyed registries; the actual token-bucket
 // arithmetic lives there, not here.
 import (
@@ -19,7 +18,7 @@ import (
 )
 
 // loginLimiterConfig and accountLimiterConfig are the fixed, reviewed
-// schedules issue #29 fixes -- never operator- or request-configurable, so
+// schedules -- never operator- or request-configurable, so
 // nothing here reads config.OperatorKeys.
 var (
 	loginIPLimiterConfig = ratelimit.Config{
@@ -35,17 +34,17 @@ var (
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 	// actionRedeemLimiterConfig bounds the PUBLIC endpoints that consume a
-	// single-use Account action token, keyed by trusted client address
-	// (issue #75's POST /api/auth/email/change-confirm; the verification
-	// and reset redemptions of issues #77 and #78 join it). It is looser
-	// than login's because a person following a mailed link may legitimately
-	// retry a few times, and because the token's own 256 bits -- not this
-	// limiter -- are what put forging one out of reach.
+	// single-use Account action token, keyed by trusted client address (POST
+	// /api/auth/email/change-confirm and the verification and reset
+	// redemptions). It is looser than login's because a person following a
+	// mailed link may legitimately retry a few times, and because the
+	// token's own 256 bits -- not this limiter -- are what put forging one
+	// out of reach.
 	actionRedeemLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// authorizeStartLimiterConfig bounds issue #89's GET /api/auth/authorize,
+	// authorizeStartLimiterConfig bounds GET /api/auth/authorize,
 	// keyed by trusted client address. That route is unlike every other
 	// public one here: it needs no credential of any kind, and a valid
 	// request WRITES -- one unowned pending row per call. Without a budget,
@@ -64,8 +63,8 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// previewAccountLimiterConfig and previewAddressLimiterConfig bound issue
-	// #90's GET /api/auth/authorize/preview, independently keyed by the
+	// previewAccountLimiterConfig and previewAddressLimiterConfig bound
+	// GET /api/auth/authorize/preview, independently keyed by the
 	// verified Browser Principal's Account and by trusted client address --
 	// both must admit the attempt, the same "two independent budgets" shape
 	// login uses. A preview costs the journal no write, but it is still the
@@ -84,7 +83,7 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// tokenExchangeLimiterConfig bounds issue #92's POST /api/auth/token,
+	// tokenExchangeLimiterConfig bounds POST /api/auth/token,
 	// keyed by trusted client address -- the only key it HAS, since the whole
 	// point of that route is that the submitted code, not any pre-existing
 	// credential, is what names an Account. Like authorizeStart it is its own
@@ -113,7 +112,7 @@ var (
 		Rate: rate.Every(3 * time.Second), Burst: 64,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// tokenRevokeLimiterConfig bounds POST /api/auth/revoke (issue #236),
+	// tokenRevokeLimiterConfig bounds POST /api/auth/revoke,
 	// keyed by trusted client address: like the grants, the presented refresh
 	// credential is the only identity the request has. A Plugin sends one
 	// revocation per Log out; the burst leaves room for several installations
@@ -123,10 +122,10 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
-	// step 06's Offer upload budgets (issue #120): 36/min with burst 12 per
-	// Linked device, and 60/min per Account, both shared by POST /api/offers
-	// and POST /api/offer-observations and both of which must admit an upload.
+	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are the Offer
+	// upload budgets: 36/min with burst 12 per Linked device, and 60/min per
+	// Account, both shared by POST /api/offers and POST
+	// /api/offer-observations and both of which must admit an upload.
 	uploadDeviceLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 36), Burst: 12,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
@@ -135,7 +134,7 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// preferencesWriteLimiterConfig is issue #142's PUT /api/preferences
+	// preferencesWriteLimiterConfig is the PUT /api/preferences
 	// budget: 30 per minute per Account, keyed by the Principal's Account so
 	// every Browser session of one Account shares it. It is its own registry,
 	// not a share of accountMuts, so saving preferences cannot exhaust the
@@ -144,7 +143,7 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 30,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// recommendationLimiterConfig is issue #159's POST /api/recommendations
+	// recommendationLimiterConfig is the POST /api/recommendations
 	// allowance: 60 new requests per minute with burst 24, keyed by the
 	// Principal's Account so every Browser and Plugin session of one Account
 	// shares it. Only a new logical request is charged; a retry answered from
@@ -154,7 +153,7 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 24,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// decisionLimiterConfig is issue #163's POST /api/decisions allowance: 60
+	// decisionLimiterConfig is the POST /api/decisions allowance: 60
 	// requests per minute per Account, keyed by the Principal's Account so
 	// every Browser and Plugin session of one Account shares it. Every request
 	// that passes authorization spends a token, a retry included. Its own
@@ -164,7 +163,7 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// quoteLimiterConfig is issue #162's GET /api/quote/{item_id} allowance:
+	// quoteLimiterConfig is the GET /api/quote/{item_id} allowance:
 	// 90 per minute with burst 30, keyed by the Principal's Account so every
 	// Browser and Plugin session of one Account shares it. The burst covers
 	// several Characters requesting all eight Slots at once, and 90 per minute
@@ -259,8 +258,8 @@ func newLimiters(emailHashKey []byte) *limiters {
 	}
 }
 
-// hashedEmailKey is the "server-keyed hash of normalized email" issue #29
-// requires for login-limiter identity: HMAC-SHA256 keyed by the deployment's
+// hashedEmailKey is the server-keyed hash of normalized email the login
+// limiter keys on: HMAC-SHA256 keyed by the deployment's
 // CookieHashKey (SecurityConfig -- see that field's doc comment, which
 // reserved this key for exactly this, its first real consumer), base64-
 // encoded. A registry keyed by this value can never be reversed back to the

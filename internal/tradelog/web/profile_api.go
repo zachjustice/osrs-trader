@@ -1,6 +1,6 @@
 package web
 
-// profile_api.go is issue #74's PUT /api/me/profile: a pending or active
+// profile_api.go is PUT /api/me/profile: a pending or active
 // Browser Account changing its own non-unique display name. It requires
 // only PolicyBrowser (see web.go's registration), not
 // PolicyVerifiedBrowser -- a pending Account may already pick the label a

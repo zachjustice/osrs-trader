@@ -5,7 +5,7 @@ import (
 	"database/sql"
 )
 
-// upgradeV13ToV14 adds ge_offers.first_state and first_qty_filled (issue #133)
+// upgradeV13ToV14 adds ge_offers.first_state and first_qty_filled
 // together with the table-level CHECKs and the write-once trigger that go with
 // them. ALTER TABLE ... ADD COLUMN cannot add a table CHECK, so the table is
 // rebuilt the documented way -- create new, copy, drop old, rename, recreate

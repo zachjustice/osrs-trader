@@ -30,8 +30,8 @@ type quoteFixture struct {
 	EProfit          float64  `json:"e_profit"`
 	Score            float64  `json:"score"`
 	CycleProfitAt100 float64  `json:"cycle_profit_at_100"`
-	// EBought/FillH/FillComplete are the order-size-aware fill model
-	// (plans/done/2026_08_26-order-size-time.md). EBought is Units() — the units the sized
+	// EBought/FillH/FillComplete are the order-size-aware fill model.
+	// EBought is Units() — the units the sized
 	// order is expected to ACQUIRE, which is <= Qty and is what EProfit is
 	// paid for. Pinned here because the gap between them is the whole
 	// point of that work: a fixture that only pinned Qty would go on
@@ -122,13 +122,12 @@ func (c evaluateFixtureCase) toConfig() *config.Config {
 // synthetic-boundary scenarios (the fixture cases cover: a real item that
 // clears EVERY check, one that fails min_profit at the real default floor,
 // extreme /latest prices that remain informational, the
-// no-snapshot/missing-snapshot/far-future staleness
-// states, a fully empty series, and a lenient-cfg flip of exactly one
-// check) and asserts the FULL check table -- every Check's name and
-// pass/fail, IN ORDER -- plus the underlying facts (half-life, drift,
-// coverage, and every field of the chosen Quote). Every filter decision
-// must stay auditable through `flip explain` (root CLAUDE.md,
-// "Conventions"), so this test does not stop at Rejected().
+// no-snapshot/missing-snapshot/far-future staleness states, a fully empty
+// series, and a lenient-cfg flip of exactly one check) and asserts the FULL
+// check table -- every Check's name and pass/fail, IN ORDER -- plus the
+// underlying facts (half-life, drift, coverage, and every field of the
+// chosen Quote). Every filter decision must stay auditable through
+// `flip explain`, so this test does not stop at Rejected().
 func TestEvaluateFullCheckTable(t *testing.T) {
 	var cases []evaluateFixtureCase
 	loadFixture(t, "evaluate_cases.json", &cases)

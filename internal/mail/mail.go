@@ -1,10 +1,9 @@
-// Package mail is the bounded Account-lifecycle mail delivery boundary
-// issue #73 establishes ahead of the lifecycle endpoints (issue #5) that
-// will call it. It defines one narrow Transport a lifecycle handler sends
-// through, a hermetic Sink double that lets tests inspect an intended
-// recipient, message kind, and rendered link without contacting a real
-// mailbox, and the production adapter (SMTPTransport) that speaks
-// authenticated TLS SMTP through go-mail.
+// Package mail is the bounded Account-lifecycle mail delivery boundary the
+// lifecycle endpoints send through. It defines one narrow Transport a
+// lifecycle handler sends through, a hermetic Sink double that lets tests
+// inspect an intended recipient, message kind, and rendered link without
+// contacting a real mailbox, and the production adapter (SMTPTransport)
+// that speaks authenticated TLS SMTP through go-mail.
 //
 // This package knows nothing about journal.db, HTTP, or the account_actions
 // table: it composes no SQL and takes no *sql.DB, the same isolation
@@ -39,7 +38,7 @@ import (
 // message carrying a link is a rendering of the purpose that link
 // authorizes. Kind is nevertheless its OWN type rather than an alias of
 // auth.ActionPurpose, because not every lifecycle message carries an action
-// -- KindEmailChanged is the token-free advisory issue #75 sends to the
+// -- KindEmailChanged is the token-free advisory sent to the
 // address a confirmed email change replaced, and there is deliberately no
 // action purpose for it: nothing about it is redeemable.
 type Kind string
@@ -83,10 +82,9 @@ const (
 )
 
 // Errors Message.validate and the two Transport implementations return.
-// None of them include the rejected recipient address, token, or
-// credential material -- issue #5's own logging rules exclude tokens,
-// passwords, and raw email addresses from logs, and these errors hold to
-// the same bar for error text, not only for logs.
+// None of them include the rejected recipient address, token, or credential
+// material -- logs exclude tokens, passwords, and raw email addresses, and
+// these errors hold to the same bar for error text, not only for logs.
 var (
 	// ErrInvalidRecipient means Message.To failed the same email format
 	// policy every other identity boundary in this codebase applies.

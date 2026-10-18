@@ -46,7 +46,7 @@
  * verifies the original Account and device again, and its snapshots keep
  * naming them so the binding survives it. Shutdown keeps the file; Log out
  * removes it for the whole installation (below).</li>
- * <li>Every RuneLite process of one installation shares that file (#234),
+ * <li>Every RuneLite process of one installation shares that file,
  * each with its own in-memory access credential; a peer's refresh never ends
  * another's, and a new process joins by refresh, never another approval or
  * family. The sibling lock file is never replaced or removed. Every
@@ -90,7 +90,7 @@
  * run on the session's background executor; Sidebar snapshots go out on the
  * EDT. Nothing here reads the game or opens or writes a Grand Exchange
  * prompt.</li>
- * <li>Log out (#236) clears the bearer and Account locally and drops every
+ * <li>Log out clears the bearer and Account locally and drops every
  * callback by bumping the generation. On the storage executor, under the
  * shared lock and after any refresh holding it, it durably writes a non-secret
  * logout tombstone whose revision is above every earlier one, then removes the

@@ -1,6 +1,6 @@
 package web
 
-// market.go is the production scheduler's tick (issue #158): the shared,
+// market.go is the production scheduler's tick: the shared,
 // Account-free half of the pipeline, publishing one Market Snapshot per
 // configured tier and nothing else. It reads and writes no journal row --
 // there is no owner to scope one to -- and holds no personal state, so the

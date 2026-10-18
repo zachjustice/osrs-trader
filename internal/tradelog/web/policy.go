@@ -381,7 +381,7 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		default:
 			// policyUnset: no registered route matched this request at all.
 			// A browser navigating to an unknown page gets the data-free
-			// shell as a 404 so the client router can say so (issue #184);
+			// shell as a 404 so the client router can say so;
 			// it reaches no handler, so nothing is reopened.
 			if isUnknownPageNavigation(r) {
 				s.serveNotFoundShell(w, r)
@@ -471,10 +471,9 @@ const pluginBearerPrefix = "Bearer "
 // Every refusal before a Principal exists is 401 authentication_required,
 // collapsing a missing header, a malformed scheme, and every outcome
 // journal.ErrInvalidPluginAccessToken already collapses (malformed, unknown,
-// expired, revoked) into one response, matching the acceptance criterion
-// that those are indistinguishable from outside this package. A valid
-// credential whose scope does not cover the route is the one case that
-// reaches its own answer, 403 insufficient_scope.
+// expired, revoked) into one response, so those are indistinguishable from
+// outside this package. A valid credential whose scope does not cover the
+// route is the one case that reaches its own answer, 403 insufficient_scope.
 func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, requiredScope string) (*journal.User, pluginAuthInfo, bool) {
 	header, _, single := authorizationHeader(r)
 	if !single || !strings.HasPrefix(header, pluginBearerPrefix) {
@@ -590,7 +589,7 @@ func isUnknownPageNavigation(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// isVerifiedActive is api.md step 03's "verified active Account" gate: an
+// isVerifiedActive is the "verified active Account" gate: an
 // active, email-verified Account, and nothing else -- pending, disabled and
 // deactivated all fail it, exactly as PolicyVerifiedBrowser requires.
 func isVerifiedActive(u *journal.User) bool {
@@ -599,8 +598,7 @@ func isVerifiedActive(u *journal.User) bool {
 
 // isAuthPath marks the explicit authentication entry points (currently
 // just /api/auth/csrf) so their responses get no-store/Vary treatment even
-// though they are Public -- api.md's common rule calls these out
-// specifically ("Set Cache-Control: no-store on personal/auth responses").
+// though they are Public: personal and auth responses are never cached.
 func isAuthPath(path string) bool {
 	return len(path) >= len("/api/auth/") && path[:len("/api/auth/")] == "/api/auth/"
 }
@@ -637,8 +635,9 @@ func authorizationHeader(r *http.Request) (header string, present, single bool) 
 	return values[0], true, true
 }
 
-// browserSessionCookieName is the Browser session cookie's name (see
-// plans/userlogin/contracts/api.md step 03: "__Host-flip_session").
+// browserSessionCookieName is the Browser session cookie's name. The
+// __Host- prefix makes the browser refuse it without Secure, Path=/ and no
+// Domain.
 const browserSessionCookieName = "__Host-flip_session"
 
 // applySecurityResponseHeaders sets Cache-Control: no-store and

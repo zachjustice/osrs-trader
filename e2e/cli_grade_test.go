@@ -303,13 +303,12 @@ func TestGradePending(t *testing.T) {
 	}
 }
 
-// TestGradeCalibrationStratifiedBySemantics: two Recommendations journaled under
-// DIFFERENT `recommendations.semantics` values must never be blended into one
-// calibration summary (root CLAUDE.md: "Calibration queries slice by
-// recommendations.semantics, never... blended with newer ones"). We seed one filled
-// suggestion under semantics=6 and one under a fake older semantics=3, and
-// assert the JSON carries two separate calibration entries, each scoring
-// exactly its own row.
+// TestGradeCalibrationStratifiedBySemantics: two Recommendations journaled
+// under DIFFERENT `recommendations.semantics` values must never be blended into
+// one calibration summary: calibration slices by recommendations.semantics. We
+// seed one filled suggestion under semantics=6 and one under a fake older
+// semantics=3, and assert the JSON carries two separate calibration entries,
+// each scoring exactly its own row.
 func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -398,7 +397,7 @@ func TestGradeCSVHeader(t *testing.T) {
 		"score_generated_at_ms",
 		// The Recommendation's semantics, the scores' age at the request
 		// (created_at_ms - score_generated_at_ms) and whether the row only
-		// repeats an earlier poll's Market Snapshot exposure (issue #165).
+		// repeats an earlier poll's Market Snapshot exposure.
 		"semantics", "score_age_ms", "polling_copy"}
 	if len(header) != 27 {
 		t.Fatalf("expected 27 columns, got %d: %v", len(header), header)
@@ -533,7 +532,7 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 // (schema-version downgrade guard / foreign-key enforcement), and it
 // exercises them against a hand-seeded DB, never through the real `flip`
 // binary or against a black-box invariant. journal.db is the
-// irreplaceable operator record (root CLAUDE.md, "Storage: two SQLite DBs")
+// irreplaceable operator record (docs/architecture.md, "Two databases")
 // -- a port that silently misreads a newer journal.db, or silently accepts
 // an orphan suggestion under a nonexistent Recommendation id, corrupts that record
 // without any visible symptom until `flip grade`/`/tune` quietly builds on

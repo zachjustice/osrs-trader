@@ -1,9 +1,8 @@
 // Package config is the operator configuration surface for the flip
 // engine.
 //
-// The operator surface -- the set of keys a YAML file may set -- is a
-// fixed list (OperatorKeys). Rule 4 ("no new knobs", root CLAUDE.md
-// "Config surface"): every strategy value is a named code constant in its
+// The operator surface -- the set of keys a YAML file may set -- is a fixed
+// list (OperatorKeys): every strategy value is a named code constant in its
 // owning package (Hampel window/k in series, queue share and the Wilson z
 // in estimators, the q-grid and prefilter thresholds in evaluate, the tax
 // rate/cap/min-price in taxes, ...), never a tunable config key. Changing
@@ -51,10 +50,9 @@ type Holding struct {
 	AvgCost float64 `yaml:"avg_cost"`
 }
 
-// OperatorKeys is the complete operator surface (root CLAUDE.md "Config
-// surface"): the ONLY keys a YAML file / operator may set. Everything else
-// on Config is infrastructure plumbing (paths), not something a config.yaml
-// may name.
+// OperatorKeys is the complete operator surface: the ONLY keys a YAML file
+// / operator may set. Everything else on Config is infrastructure plumbing
+// (paths), not something a config.yaml may name.
 var OperatorKeys = map[string]struct{}{
 	"available_gold":                {},
 	"n_slots":                       {},
@@ -71,10 +69,9 @@ var OperatorKeys = map[string]struct{}{
 	"journal_path":                  {},
 }
 
-// RemovedKeys are config keys that existed on main but have been removed
-// from the operator surface in the rewrite (relocated to code constants, or
-// deleted outright). A stale config.yaml carrying any of them must fail
-// loudly, pointing the operator at plans/done/2026_08_08-rewrite.md.
+// RemovedKeys are config keys removed from the operator surface (relocated
+// to code constants, or deleted outright). A stale config.yaml carrying any
+// of them must fail loudly rather than silently drop the operator's intent.
 //
 // An empty string means "deleted, no replacement"; any other string names
 // where the value went now -- a code constant in its owning package, or the
@@ -114,7 +111,7 @@ var RemovedKeys = map[string]string{
 // Config is the operator configuration, resolved from YAML plus any CLI
 // overrides.
 type Config struct {
-	// -- operator surface (root CLAUDE.md "Config surface") -------------
+	// -- operator surface ----------------------------------------------
 	AvailableGold    int64     `yaml:"available_gold"`
 	NSlots           int       `yaml:"n_slots"`
 	Members          bool      `yaml:"members"`
@@ -274,11 +271,10 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 			display = "the config"
 		}
 		return nil, fmt.Errorf(
-			"Config key(s) removed from the operator surface in the flip-engine "+
-				"rewrite are still present in %s:\n%s\n\n"+
-				"These are no longer operator knobs (Rule 4, \"no new knobs\"). "+
+			"Config key(s) removed from the operator surface are still present in %s:\n%s\n\n"+
+				"These are no longer operator knobs. "+
 				"Remove them from the YAML; change the value via /tune with a "+
-				"tuning/CHANGELOG.md entry. See plans/done/2026_08_08-rewrite.md, \"Config surface\".",
+				"tuning/CHANGELOG.md entry.",
 			display, strings.Join(lines, "\n"),
 		)
 	}

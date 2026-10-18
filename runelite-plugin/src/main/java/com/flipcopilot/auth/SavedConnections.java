@@ -21,7 +21,7 @@ import java.util.function.BooleanSupplier;
  * just read; any other failure leaves the credential and its pending ID for
  * the next attempt.
  *
- * <b>Recovery</b> (issue #233). A pending ID found on disk is an operation
+ * <b>Recovery</b>. A pending ID found on disk is an operation
  * that may have committed on the server without its answer being saved: a
  * timeout, a lost response, or a crash before the replacement write. Resume
  * retries it under that same ID, and for 24 hours the server returns the same
@@ -33,7 +33,7 @@ import java.util.function.BooleanSupplier;
  * {@link Resume#interrupted}, so the Sidebar can explain that recovery is no
  * longer possible without assuming why the server refused it.
  *
- * <b>Revisions and other processes</b> (issue #234). Every RuneLite of one
+ * <b>Revisions and other processes</b>. Every RuneLite of one
  * installation shares this file, and each operation rereads it after taking
  * the lock instead of trusting anything it read before. This object
  * remembers the revision it last read or wrote per origin; {@link #forget}
@@ -46,7 +46,7 @@ import java.util.function.BooleanSupplier;
  * is starts at a random revision, so a file removed and saved again never
  * repeats a revision a peer still remembers.
  *
- * <b>Log out</b> (issue #236) is installation-wide. Under the lock it durably
+ * <b>Log out</b> is installation-wide. Under the lock it durably
  * records a logout revision above every revision so far in a non-secret
  * tombstone, then removes the saved credential, whatever its revision, and
  * hands that credential back for remote revocation; nothing that could

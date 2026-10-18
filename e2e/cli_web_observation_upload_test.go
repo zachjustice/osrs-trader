@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #121: POST /api/offer-observations durably acknowledges Offer
+// POST /api/offer-observations durably acknowledges Offer
 // Observation batches, driven against the compiled `flip web` binary over
 // HTTPS with real Plugin bearer credentials. internal/journal's
 // offer_observations_test.go pins the ledger rules under real SQLite failure

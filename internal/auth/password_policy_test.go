@@ -46,10 +46,10 @@ func TestValidatePasswordBoundsCharactersNotBytes(t *testing.T) {
 	}
 }
 
-// TestValidatePasswordCountsSurroundingSpacesAsContent pins api.md step 04's
-// "permit spaces/paste, and are not trimmed": a password of nothing but spaces
-// is a valid password, and the spaces around one count toward the minimum.
-// A validator that trimmed first would refuse both of these.
+// TestValidatePasswordCountsSurroundingSpacesAsContent pins that spaces are
+// never trimmed: a password of nothing but spaces is a valid password, and
+// the spaces around one count toward the minimum. A validator that trimmed
+// first would refuse both of these.
 func TestValidatePasswordCountsSurroundingSpacesAsContent(t *testing.T) {
 	for _, password := range []string{
 		strings.Repeat(" ", 15),

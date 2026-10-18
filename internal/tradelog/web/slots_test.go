@@ -1,6 +1,6 @@
 package web
 
-// slots_test.go is issue #122's GET /api/slots and the `departed`
+// slots_test.go is GET /api/slots and the `departed`
 // Observation kind through the real route policy: the eight-entry shape,
 // the trades:read scope, the no-query/no-body rule, Account isolation, and a
 // departure's effect on occupancy.

@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #89: GET /api/auth/authorize, driven end to end against the
+// GET /api/auth/authorize, driven end to end against the
 // compiled `flip web` binary over real HTTPS. internal/tradelog/web's own
 // httptest suite (authorize_api_test.go) already pins the handler's
 // validation logic in detail; what only a compiled-process test can prove
@@ -87,11 +87,10 @@ func countPluginAuthorizations(t *testing.T, w *harness.Workdir) int {
 	return n
 }
 
-// TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts covers the
-// acceptance criteria's "IPv4/IPv6 redirects" and "dynamic ports": every
-// numeric loopback redirect_uri, whatever ephemeral port the Plugin's local
-// listener happened to bind, is accepted and persisted byte for byte as one
-// unowned, pending request.
+// TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts covers IPv4 and
+// IPv6 redirects at dynamic ports: every numeric loopback redirect_uri,
+// whatever ephemeral port the Plugin's local listener happened to bind, is
+// accepted and persisted byte for byte as one unowned, pending request.
 func TestWebAuthorizeAcceptsIPv4AndIPv6LoopbackAtDynamicPorts(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -238,8 +237,8 @@ func TestWebAuthorizeIsSubjectToTheSameOriginAndForwardingGuardsAsEveryRoute(t *
 	}
 }
 
-// TestWebAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers pins the
-// acceptance criteria's "anonymous and signed-in entry": this route never
+// TestWebAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers pins
+// anonymous and signed-in entry: this route never
 // consults Browser session state, so a caller with no cookie at all and a
 // caller with a live, verified session both simply create their own
 // unowned pending request, and the signed-in caller's Account is never

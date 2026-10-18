@@ -113,8 +113,8 @@ func TestLoadSecurityConfigRefusesTheRemovedLocalMode(t *testing.T) {
 	}
 }
 
-// TestLoadSecurityConfigNeverLeaksKeyMaterial pins the "secret values never
-// appear in command output" acceptance criterion at the one place a key
+// TestLoadSecurityConfigNeverLeaksKeyMaterial pins that secret values never
+// appear in command output, at the one place a key
 // value could otherwise leak: the error path itself, if a future edit
 // accidentally interpolated the raw value into a message.
 func TestLoadSecurityConfigNeverLeaksKeyMaterial(t *testing.T) {
@@ -130,7 +130,7 @@ func TestLoadSecurityConfigNeverLeaksKeyMaterial(t *testing.T) {
 	}
 }
 
-// TestLoadSecurityConfigValidatesTheRecoveryKeyFile pins issue #233's
+// TestLoadSecurityConfigValidatesTheRecoveryKeyFile pins the
 // deployment rules for the refresh recovery key: an absolute, private,
 // well-formed file, never echoed, and never inside the journal directory.
 func TestLoadSecurityConfigValidatesTheRecoveryKeyFile(t *testing.T) {

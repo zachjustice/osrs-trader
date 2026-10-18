@@ -115,7 +115,7 @@ func TestPluginContractResponsesEncode(t *testing.T) {
 	assertSameJSON(t, "slots-response.json", slots)
 }
 
-// The recommendation, Quote and Decision contracts (issues #158, #161, #163):
+// The recommendation, Quote and Decision contracts:
 // the same fixtures the Plugin's FlipApiClientTest and PluginDtoContractTest
 // hold its DTOs to.
 

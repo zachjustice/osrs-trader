@@ -1,6 +1,6 @@
 package web
 
-// ledger_plugin_test.go covers issue #195: GET /api/last-buy/{item_id} and
+// ledger_plugin_test.go covers GET /api/last-buy/{item_id} and
 // GET /api/flips under PolicyBrowserOrPluginScope with trades:read, through
 // SecureHandler. The handlers are unchanged; what is under test is who the
 // policy admits and that the Account comes only from the credential.

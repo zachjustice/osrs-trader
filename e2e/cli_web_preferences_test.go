@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #139: GET /api/preferences, driven against the compiled `flip web`
+// GET /api/preferences, driven against the compiled `flip web`
 // binary over real HTTPS. Two Accounts hold deliberately different records on
 // one shared journal.db, so a read that lost its owner predicate, or served
 // the deployment template instead of the stored row, returns a plausibly

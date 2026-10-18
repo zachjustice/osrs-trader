@@ -6,8 +6,7 @@ package backtest
 // fill through sell fill -- inside the cycle that selected it, against a
 // fresh cfg.AvailableGold and cfg.NSlots. Two cycles that overlap in time
 // therefore each got the operator's whole account, so the replay could
-// deploy more physical GE offers and more capital than the operator owns
-// (plans/done/2026_08_30-test-backtest-persistent-resources.md).
+// deploy more physical GE offers and more capital than the operator owns.
 //
 // What replaces it is one clock. Decision ticks (cycle starts) and offer
 // events (fills, completions, deadlines) are merged chronologically and
@@ -40,8 +39,7 @@ package backtest
 // filling, was the policy until 2026-09. It disagreed with the shipped
 // scoring model (which charges the buy leg the time to fill the WHOLE
 // order) and it stranded units, because a trade's two offers ran on two
-// independent clocks and the sell's could expire first. See
-// plans/done/2026_09_09-replay-sequential-buy-then-sell.md.
+// independent clocks and the sell's could expire first.
 
 import (
 	"container/heap"

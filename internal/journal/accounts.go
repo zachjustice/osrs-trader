@@ -25,7 +25,7 @@ type User struct {
 	Role        auth.Role
 	// EmailVerified is users.email_verified_at_ms IS NOT NULL, not the
 	// timestamp itself: every current reader (the CLI account list, and
-	// issue #29's login/`/api/me`) only ever needs the boolean "may this
+	// the login/`/api/me`) only ever needs the boolean "may this
 	// Account reach Verified-Browser routes", never the moment it happened.
 	EmailVerified bool
 }
@@ -137,11 +137,11 @@ type Credential struct {
 // LookupCredentialByEmail returns the Account and stored password hash for
 // emailKey (internal/auth.NormalizeEmail's lookup form), or (nil, nil) if no
 // Account has that email_key. A LEFT JOIN against password_credentials
-// deliberately never fails this lookup outright -- password_credentials has
-// no row until step 04 backs a self-registered Account with one -- so a
-// found User with a nil Hash is a real, distinguishable state; login treats
-// it exactly like a wrong password rather than a lookup error, per
-// api.md's rule that absent credentials must not be observable.
+// deliberately never fails this lookup outright when an Account has no
+// password_credentials row, so a found User with a nil Hash is a real,
+// distinguishable state; login treats it exactly like a wrong password
+// rather than a lookup error, because an absent credential must not be
+// observable.
 func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error) {
 	if emailKey == "" {
 		return nil, nil
@@ -175,9 +175,8 @@ func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error)
 
 // LookupCredentialByUserID is LookupCredentialByEmail for a caller that has
 // already been authenticated and therefore knows WHO it is asking about,
-// not which address they typed: the current-password check issue #5
-// requires before a password or email change ("Check current password for
-// password/email changes").
+// not which address they typed: the current-password check before a
+// password or email change.
 //
 // It exists rather than having such a caller normalize the Principal's own
 // email and look that up, because the address is precisely what an email
@@ -226,8 +225,8 @@ func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, er
 // It answers a BOOLEAN deliberately, and no Account projection: its one
 // caller is the email-change request, which must behave identically
 // whether a proposed address is free, held by a stranger, or the caller's
-// own current one (api.md step 04: "Never expose whether a proposed new
-// address is already registered"). A caller that could see WHOSE it is
+// own current one, because whether a proposed address is already
+// registered must never be exposed. A caller that could see WHOSE it is
 // would eventually be tempted to say so.
 //
 // This is not the authority on a contested address, and must not be used as

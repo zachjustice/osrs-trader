@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #77: POST /api/auth/register, driven end to end against the compiled
+// POST /api/auth/register, driven end to end against the compiled
 // `flip web` binary over real HTTPS, with the real SMTP capture server
 // (harness/smtp.go) receiving the mail the process actually sends.
 //
@@ -420,10 +420,10 @@ func TestWebRegistrationIsRateLimited(t *testing.T) {
 	smtp.AssertNoMoreMessages(3)
 }
 
-// TestWebRegistrationIsUnavailableWithoutMailConfiguration pins api.md's
-// "SMTP configuration is mandatory for registration to become available" at
-// the compiled binary: the deployment still starts and serves everything
-// else, and no Account is left behind that could never be verified.
+// TestWebRegistrationIsUnavailableWithoutMailConfiguration pins, at the
+// compiled binary, that registration needs SMTP configuration: the
+// deployment still starts and serves everything else, and no Account is
+// left behind that could never be verified.
 func TestWebRegistrationIsUnavailableWithoutMailConfiguration(t *testing.T) {
 	t.Parallel()
 	w := seedRegistrationWorkdir(t)

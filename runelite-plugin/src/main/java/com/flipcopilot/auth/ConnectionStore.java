@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
  * previous state or the next, never a mixture. A platform without atomic
  * replacement is unsupported rather than written to unsafely.
  *
- * Beside them is the origin's logout tombstone (issue #236): a non-secret
+ * Beside them is the origin's logout tombstone: a non-secret
  * file holding the revision Log out recorded. It outlives the removed
  * credential, so another process can tell a logout from a missing file, and
  * every later revision is numbered above it. It is written the same private,

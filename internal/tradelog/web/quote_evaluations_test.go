@@ -1,6 +1,6 @@
 package web
 
-// quote_evaluations_test.go covers issue #162: on-demand Quote evaluation is
+// quote_evaluations_test.go covers that on-demand Quote evaluation is
 // cached per market generation, coalesced, bounded and rate-limited. The
 // first half drives quoteEvaluations directly with a gated evaluator; the
 // second drives GET /api/quote/{item_id} through SecureHandler with real

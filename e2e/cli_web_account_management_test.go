@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #191: what the Account page's profile, password and email-change
+// What the Account page's profile, password and email-change
 // forms, and the public /change-email/confirm page, rely on -- against the
 // compiled `flip web` over real HTTPS with a real SMTP capture server -- and
 // the producer of web/tests/fixtures/account-responses.json, which

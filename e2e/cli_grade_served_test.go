@@ -8,7 +8,7 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-// Issue #165: `flip grade` and `flip calibrate-fill` over a journal holding
+// `flip grade` and `flip calibrate-fill` over a journal holding
 // Recommendations served by POST /api/recommendations. Those rows carry
 // their own semantics (journal.SemanticsServedRecommendation, mirrored as
 // servedSemantics because this module imports no repo package), a request

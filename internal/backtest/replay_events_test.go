@@ -9,14 +9,13 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/series"
 )
 
-// The three cases plans/done/2026_08_30-test-backtest-persistent-resources.md calls its
-// "Critical tests", at the layer the cross-cycle resource policy actually
-// lives: replayState's event clock (replay_events.go). portfolio_test.go
-// already pins the same three boundaries on Portfolio's pure arithmetic;
-// these pin that the CLOCK reaches them -- that a commitment made at one
-// decision tick is still holding its slot and its gold at the next one, and
-// that a trade's sell offer opens at its buy's close and nowhere else
-// (plans/done/2026_09_09-replay-sequential-buy-then-sell.md).
+// The three critical cross-cycle resource cases, at the layer the
+// cross-cycle resource policy actually lives: replayState's event clock
+// (replay_events.go). portfolio_test.go already pins the same three
+// boundaries on Portfolio's pure arithmetic; these pin that the CLOCK
+// reaches them -- that a commitment made at one decision tick is still
+// holding its slot and its gold at the next one, and that a trade's sell
+// offer opens at its buy's close and nowhere else.
 //
 // They drive replayState directly rather than replayOnGrid because
 // replayOnGrid's front half is evaluate.Evaluate, whose admission gates
@@ -289,10 +288,9 @@ func TestReplayTerminalRoundTripReleasesForCycleTwo(t *testing.T) {
 }
 
 // TestReplaySellWaitsForTheBuyToClose pins the sequential rule that replaced
-// partial selling (plans/done/2026_09_09-replay-sequential-buy-then-sell.md): a buy that
-// partially fills, then keeps filling, opens NO sell offer until it closes,
-// and at that close the sell appears in the buy's own slot with a deadline
-// one sell window later.
+// partial selling: a buy that partially fills, then keeps filling, opens NO
+// sell offer until it closes, and at that close the sell appears in the
+// buy's own slot with a deadline one sell window later.
 //
 // It is run at one AND two slots on identical market data, because the point
 // is that the slot count no longer changes the sell's timing. The two-slot

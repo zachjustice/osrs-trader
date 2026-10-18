@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #120: POST /api/offers merges normalized Parent uploads
+// POST /api/offers merges normalized Parent uploads
 // monotonically, driven against the compiled `flip web` binary over HTTPS
 // with real Plugin bearer credentials. internal/tradelog/web's
 // offers_upload_test.go pins the grammar and merge rules in detail; this file

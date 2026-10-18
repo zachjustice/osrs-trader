@@ -6948,7 +6948,7 @@ const docTemplate = `{
             "in": "header"
         },
         "PluginBearer": {
-            "description": "Send \"Bearer \u003caccess_token\u003e\", the credential POST /api/auth/token issues. The bearer middleware reloads its Account, Linked device, Plugin session and canonical scope from current journal state on every request (issue #93); a route documenting this scheme additionally requires the scope its own description names. Malformed, unknown, expired, and revoked credentials are all the same 401; a valid credential missing the route's required scope is 403.",
+            "description": "Send \"Bearer \u003caccess_token\u003e\", the credential POST /api/auth/token issues. The bearer middleware reloads its Account, Linked device, Plugin session and canonical scope from current journal state on every request; a route documenting this scheme additionally requires the scope its own description names. Malformed, unknown, expired, and revoked credentials are all the same 401; a valid credential missing the route's required scope is 403.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"

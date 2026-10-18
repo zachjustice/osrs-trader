@@ -5416,12 +5416,12 @@ securityDefinitions:
     name: Cookie
     type: apiKey
   PluginBearer:
-    description: 'Send "Bearer <access_token>", the credential POST /api/auth/token
+    description: Send "Bearer <access_token>", the credential POST /api/auth/token
       issues. The bearer middleware reloads its Account, Linked device, Plugin session
-      and canonical scope from current journal state on every request (issue #93);
-      a route documenting this scheme additionally requires the scope its own description
-      names. Malformed, unknown, expired, and revoked credentials are all the same
-      401; a valid credential missing the route''s required scope is 403.'
+      and canonical scope from current journal state on every request; a route documenting
+      this scheme additionally requires the scope its own description names. Malformed,
+      unknown, expired, and revoked credentials are all the same 401; a valid credential
+      missing the route's required scope is 403.
     in: header
     name: Authorization
     type: apiKey

@@ -40,7 +40,7 @@ func TestPluginCredentialsRevokeOneSession(t *testing.T) {
 	}
 }
 
-// TestEveryRevokingTransitionEndsALivePluginSession is issue #96's positive
+// TestEveryRevokingTransitionEndsALivePluginSession is the positive
 // proof: every revoking transition revocation_test.go's shared
 // revokingTransitions table names closes an ALREADY-ESTABLISHED Plugin
 // session, not only a still-pending PKCE code.

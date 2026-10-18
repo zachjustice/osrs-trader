@@ -17,7 +17,7 @@ import (
 // resolution is journal.Offers's invariant, not this package's, and is
 // pinned by internal/journal's tests instead of here.
 
-// TestFlattenOfferRecordSpentPresentAndAbsent pins Change 6's parsing rule
+// TestFlattenOfferRecordSpentPresentAndAbsent pins the parsing rule
 // for "sp" (spent): present and coercible -> a non-nil OfferRecord.Spent;
 // absent (every record written by a plugin build before this field
 // existed) -> nil, not a dropped record and not a zero value that would be

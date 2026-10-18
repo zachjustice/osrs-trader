@@ -1,6 +1,6 @@
 package web
 
-// verification_api.go is the two public ends of issue #77's verification
+// verification_api.go is the two public ends of the verification
 // link: POST /api/auth/email/verification asks for one, and
 // POST /api/auth/email/verify redeems it. Registration
 // (registration_api.go) starts the same journey; these two finish it.
@@ -47,7 +47,7 @@ package web
 //     that has everything it needs.
 //
 //   - It creates no session and touches no cookie. Following a link out of a
-//     mailbox is not signing in (api.md step 04: "no login cookie"), and
+//     mailbox is not signing in, and
 //     unlike POST /api/auth/email/change-confirm there is nothing to expire
 //     either -- the change-confirmation revokes every session of the Account
 //     it moves, while activating a pending Account invalidates none of its
@@ -130,9 +130,8 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 	if !decodeExactJSONObject(w, r, maxVerificationBodyBytes, verificationBodyMalformedDetail, &req) {
 		return
 	}
-	// Syntax is a field error and may be explained (api.md: "Field errors may
-	// explain syntax"); it describes only what the submitter just typed and
-	// says nothing about any stored Account.
+	// Syntax is a field error and may be explained; it describes only what
+	// the submitter just typed and says nothing about any stored Account.
 	email, err := auth.NormalizeEmail(req.Email)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "email must be a valid email address.")

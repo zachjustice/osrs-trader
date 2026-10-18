@@ -101,9 +101,9 @@ func issueAction(j *fakeJournal, commitErr error, transport Transport, msg Messa
 }
 
 // TestSinkObservesOnlyPostCommitState is the send-after-commit inspection
-// test issue #73's acceptance criteria require: Sink.Observe synchronously
-// inspects a stand-in durable store the instant Send is invoked, proving
-// the action was already committed by the time delivery was attempted.
+// test: Sink.Observe synchronously inspects a stand-in durable store the
+// instant Send is invoked, proving the action was already committed by the
+// time delivery was attempted.
 func TestSinkObservesOnlyPostCommitState(t *testing.T) {
 	j := &fakeJournal{}
 	var sawCommitted bool

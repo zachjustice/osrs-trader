@@ -1,6 +1,6 @@
 package web
 
-// decisions_api_test.go covers issue #163's POST /api/decisions through
+// decisions_api_test.go covers POST /api/decisions through
 // SecureHandler with real cookie sessions, real minted Plugin credentials and
 // a real journal: who may call it, the strict body, Recommendation and
 // Suggestion ownership, the on-screen compatibility rule, idempotency and the

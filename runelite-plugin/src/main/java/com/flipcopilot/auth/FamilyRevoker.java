@@ -3,7 +3,7 @@ package com.flipcopilot.auth;
 /**
  * The seam between Log out and {@code POST /api/auth/revoke}: ends the
  * credential family a saved refresh credential belongs to, with no access
- * credential (issue #236).
+ * credential.
  */
 interface FamilyRevoker
 {

@@ -138,13 +138,13 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * Shown next to the eyebrow once the last POST /api/recommendations
-	 * response's `score_generated_at_ms` is older than
-	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only,
-	 * per Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: it never dims or
-	 * hides the numbers themselves, it just tells the operator the score run
-	 * behind them is old. {@link #setStale} toggles it; the plugin recomputes
-	 * the age on a timer (see FlipCopilotPlugin.renderStaleness) so the badge
-	 * can appear even between responses, not only when a fresh one lands.
+	 * response's `score_generated_at_ms` is older than {@code
+	 * FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only: it never
+	 * dims or hides the numbers themselves, it just tells the operator the
+	 * score run behind them is old. {@link #setStale} toggles it; the plugin
+	 * recomputes the age on a timer (see FlipCopilotPlugin.renderStaleness)
+	 * so the badge can appear even between responses, not only when a fresh
+	 * one lands.
 	 */
 	private final JLabel staleBadge = new JLabel("STALE");
 
@@ -257,9 +257,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       the plugin drops the session it was showing and
 	 *                       asks the server again under the new one.
 	 * @param onPanelOpened  fired from {@link #onActivate()} -- "the operator
-	 *                       opens the panel", one of the events Change 3 of
-	 *                       plans/done/2026_08_22-recommendation-query-layer.md names as a
-	 *                       reason to ask the server for fresh recommendations.
+	 *                       opens the panel", one of the events that ask the
+	 *                       server for fresh recommendations.
 	 * @param itemManager    resolves item sprites; null degrades to a card with
 	 *                       no icon rather than failing (the dev launcher and
 	 *                       any headless construction pass null).
@@ -341,9 +340,8 @@ public class FlipCopilotPanel extends PluginPanel
 	/**
 	 * RuneLite calls this (via {@link net.runelite.client.ui.Activatable})
 	 * when the operator switches to this plugin's Sidebar tab -- "the
-	 * operator opens the panel", one of the events Change 3 of
-	 * plans/done/2026_08_22-recommendation-query-layer.md names as a reason to ask the
-	 * server for fresh recommendations.
+	 * operator opens the panel", one of the events that ask the server for
+	 * fresh recommendations.
 	 */
 	@Override
 	public void onActivate()
@@ -365,9 +363,8 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * Shown for the pinned candidate once it has dropped out of the live
-	 * POST /api/recommendations response -- Change 4 of
-	 * plans/done/2026_08_22-recommendation-query-layer.md requires the card to stay on
-	 * screen even then, so FlipCopilotPlugin fetches an on-demand
+	 * POST /api/recommendations response -- the card stays on screen even
+	 * then, so FlipCopilotPlugin fetches an on-demand
 	 * GET /api/quote/{item_id} for it instead (the same mechanism
 	 * {@link #showViewingQuote} uses), which also carries the item's
 	 * `rejected` reason if it now fails a filter -- shown as the caveat, not
@@ -762,8 +759,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * A brief highlight on the trade card, played when the pinned
-	 * candidate's numbers refresh in place from a new response (Change 4 of
-	 * plans/done/2026_08_22-recommendation-query-layer.md: "use a small animation") -- tells
+	 * candidate's numbers refresh in place from a new response -- tells
 	 * the operator something moved without redrawing the whole card or
 	 * moving their eye. A no-op if the trade card is not the one currently
 	 * showing (e.g. an offer screen is open, or there is nothing to trade).

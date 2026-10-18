@@ -60,8 +60,8 @@ import (
 // REPLAY grants per bucket when scoring history against what actually
 // happened. Splitting them lets each be calibrated on its own axis without
 // coupling a sizing change to a change in how the backtest grades history.
-// Per the project's "Config surface" rule (root CLAUDE.md) these are fixed
-// code constants, not YAML-tunable knobs.
+// Like every strategy value, these are fixed code constants, not
+// YAML-tunable knobs.
 
 const (
 	// BuyQueueShare is the share of the volume at your price you win from

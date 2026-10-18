@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #158: POST /api/recommendations, driven against the compiled
+// POST /api/recommendations, driven against the compiled
 // `flip web` binary over real HTTPS. The production scheduler's first tick
 // fetches the frozen testdata/wiki market once and publishes a shared Market
 // Snapshot per tier; every Account's Recommendations are then derived from

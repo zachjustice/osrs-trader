@@ -1,10 +1,10 @@
 package web
 
-// flips.go is issue #32 (T5)'s derived history: the three step-03 reads a
+// flips.go is the derived history: the three reads a
 // verified Browser caller reaches through SecureHandler -- GET /api/flips
 // (realized Flips), GET /api/timeseries (daily cashflow) and
 // GET /api/top-items (per-item ranking) -- each derived ONLY from the
-// caller's own Portfolio (plans/userlogin/contracts/api.md step 03).
+// caller's own Portfolio.
 //
 // The ownership rule is the whole of this file's job, and its order matters:
 //
@@ -297,8 +297,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 
 // -- GET /api/top-items ---------------------------------------------------
 
-// topItemsResponse is api.md step 03's exact body: the ranked items and
-// nothing else.
+// topItemsResponse is the exact body: the ranked items and nothing else.
 type topItemsResponse struct {
 	CharacterID string             `json:"character_id,omitempty"`
 	Items       []matching.TopItem `json:"items"`

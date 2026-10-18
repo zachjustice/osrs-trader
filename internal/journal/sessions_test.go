@@ -211,9 +211,8 @@ func TestSessionCommitRefusesToResurrectARevokedToken(t *testing.T) {
 
 // TestSessionRevocationSurvivesReopen proves the tombstone is a durable
 // column, not in-memory bookkeeping: a session revoked, then the journal
-// closed and reopened (a real process restart, schema.md step 03: "Keep
-// revocation tombstones until absolute expiry" and "revocation to survive
-// server restart"), must still refuse to authenticate.
+// closed and reopened (a real process restart), must still refuse to
+// authenticate.
 func TestSessionRevocationSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	ctx := context.Background()

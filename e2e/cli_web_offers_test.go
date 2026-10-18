@@ -1,9 +1,9 @@
 package e2e
 
-// Issue #31 (T4): the owned Offer ledger -- GET /api/offers,
-// GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid} -- driven end
-// to end against the compiled `flip web` binary over real HTTPS, by two
-// separately authenticated Accounts on ONE shared journal.db.
+// The owned Offer ledger -- GET /api/offers, GET /api/last-buy/{item_id}
+// and PUT /api/overrides/{uuid} -- driven end to end against the compiled
+// `flip web` binary over real HTTPS, by two separately authenticated
+// Accounts on ONE shared journal.db.
 //
 // The fixture is built to be falsifiable rather than merely green. Both
 // Accounts hold the SAME offer uuids for the SAME item ids at different
@@ -31,7 +31,7 @@ const (
 	ledgerEmailB = "ledger-b@example.com"
 )
 
-// wantOfferKeys is api.md step 03's Offer type, exactly. The assertions
+// wantOfferKeys is the documented Offer type, exactly. The assertions
 // compare the WHOLE key set, so a new field, a dropped field, an
 // abbreviated plugin alias, an old seconds-granularity timestamp name, or
 // an ownership column all fail here.

@@ -1,15 +1,12 @@
-// Package auth is the identity and credential foundation the account work
-// in plans/userlogin/ builds on: typed identity/error concepts and Argon2id
-// password hashing, purpose-scoped single-use Account-action credentials,
-// and the PKCE-code and Plugin credential vocabulary (AuthorizationCode and
-// PluginAccessToken; see authorization_code.go and plugin_token.go), with no
-// CLI command, repository write path, or HTTP surface of its own (those are built on top of this package
-// by the tickets that need them; see
-// plans/userlogin/contracts/schema.md steps 01, 04 and 05 and
-// plans/userlogin/README.md).
+// Package auth is the identity and credential foundation: typed
+// identity/error concepts and Argon2id password hashing, purpose-scoped
+// single-use Account-action credentials, and the PKCE-code and Plugin
+// credential vocabulary (AuthorizationCode and PluginAccessToken; see
+// authorization_code.go and plugin_token.go), with no CLI command,
+// repository write path, or HTTP surface of its own (those are built on top
+// of this package).
 //
-// The credential scope is therefore no longer only Account actions. What
-// every credential here does share is the secret/digest boundary: the
+// Every credential here shares the secret/digest boundary: the
 // plaintext lives only in the caller that issued it, internal/journal stores
 // only what Hash returns, and each type refuses to render its plaintext
 // through String, GoString, and MarshalText. plugin_token.go's file comment
@@ -17,7 +14,7 @@
 // secrets.
 //
 // One intentional divergence: a Plugin refresh rotation's issued pair must be
-// recoverable for 24 hours (ADR 0012, issue #233), so plugin_recovery.go seals
+// recoverable for 24 hours (ADR 0012), so plugin_recovery.go seals
 // it with AES-256-GCM under a versioned deployment key read from a file
 // outside the journal (RecoveryKeyFile) mixed with the consumed credential and
 // request ID, neither of which is stored. That ciphertext is the only
@@ -49,10 +46,8 @@ import (
 )
 
 // UserID is a users.user_id value: a random UUID string, never a
-// database-generated integer -- see plans/userlogin/contracts/schema.md
-// step 01, "Target identity keys are random UUID text ... to preserve
-// meaningful operator facts" and to avoid leaking account creation order
-// or count the way a sequential integer id would.
+// database-generated integer, so it leaks no account creation order or
+// count the way a sequential integer id would.
 type UserID string
 
 // newRandomUUID is a test seam for the operating system entropy failure path.

@@ -1,6 +1,6 @@
 package web
 
-// token_revoke_api_test.go covers POST /api/auth/revoke (issue #236) through
+// token_revoke_api_test.go covers POST /api/auth/revoke through
 // SecureHandler: a refresh credential, current or a consumed predecessor,
 // ends its own family with no access credential; every well-formed request is
 // answered alike; the grammar refuses anything that could select an owner;

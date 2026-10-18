@@ -89,13 +89,11 @@ func embargoed(next, prev []Tick, embargoS int64) []Tick {
 //
 // Each leg used to be charged at its FIRST trade — TBuyH on the buy side,
 // HoldH on the sell side. That is not when the slot is freed; it is when
-// the slot starts working. The gap is the whole subject of
-// plans/done/2026_08_26-order-size-time.md (buy) and plans/done/2026_08_26-sell-leg-fill.md (sell).
-// Charging it made this harness carry the very defect it was being used to
-// measure, and in the direction that flatters the fix: an arm that traded
-// MORE units would have been credited with the same slot time as one that
-// traded fewer, so any change that sizes up would have looked better than
-// it is.
+// the slot starts working. Charging it made this harness carry the very
+// defect it was being used to measure, and in the direction that flatters
+// the fix: an arm that traded MORE units would have been credited with the
+// same slot time as one that traded fewer, so any change that sizes up
+// would have looked better than it is.
 //
 // The labels do not carry a completion timestamp, so the correction is the
 // coarse one the labels DO support: a leg that did not fully complete held
@@ -106,20 +104,18 @@ func embargoed(next, prev []Tick, embargoS int64) []Tick {
 // Both legs are corrected the same way and for the same reason, but they
 // were corrected in DIFFERENT changes, and the ordering matters: a baseline
 // measured on the half-corrected stick is not comparable to one measured on
-// this. Every number in plans/done/2026_08_26-sell-leg-fill-log.md is on this version, and
-// the pre-change baseline there was re-measured on it.
+// this.
 //
 // The rule itself now lives in estimators.RealizedSlotHours, beside the
 // SimulateFlip that produces the labels it reads, and this is a pass-through
 // onto it. It moved because internal/backtest needed the same rule and had
 // nothing at all: its replay charged a cycle for its buy window and no part
-// of its sell window, so a longer sell window bought P&L at a price of zero
-// (plans/done/2026_08_30-sweep-slot-accounting.md). Two harnesses answering "what does a
-// slot-hour cost" differently makes their numbers incomparable, which
-// defeats the purpose of measuring either, so the rule became shipped API
-// rather than a second copy. Panel keeps only the mapping from its
-// NaN-carrying Sample onto that rule; changing the arithmetic means changing
-// it there, for every caller at once.
+// of its sell window, so a longer sell window bought P&L at a price of zero.
+// Two harnesses answering "what does a slot-hour cost" differently makes
+// their numbers incomparable, which defeats the purpose of measuring either,
+// so the rule became shipped API rather than a second copy. Panel keeps only
+// the mapping from its NaN-carrying Sample onto that rule; changing the
+// arithmetic means changing it there, for every caller at once.
 //
 // A third copy still exists, in segment_test.go's per-status diagnosis, and
 // it is the PRE-correction rule -- which is why its columns disagree with

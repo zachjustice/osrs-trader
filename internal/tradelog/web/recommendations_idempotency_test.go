@@ -1,6 +1,6 @@
 package web
 
-// recommendations_idempotency_test.go covers issue #159 on
+// recommendations_idempotency_test.go covers idempotency on
 // POST /api/recommendations: the required Idempotency-Key, the request hash
 // a retry is matched by, replay of the stored bytes, the 409 for a reused
 // key, convergence of concurrent first attempts, and the per-Account

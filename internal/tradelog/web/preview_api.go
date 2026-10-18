@@ -1,14 +1,14 @@
 package web
 
-// preview_api.go is issue #90's GET /api/auth/authorize/preview: a verified
-// Browser Principal's read-only look at one still-pending Plugin
-// authorization request before deciding it. Approval and denial (#91) are
-// separate POST handlers -- Reading here
-// changes nothing at all, ever: no approval, denial, owner binding, device
-// create/rename/restore, session creation, or code issue, however many
-// times the same request_id is previewed or by whom.
+// preview_api.go is GET /api/auth/authorize/preview: a verified Browser
+// Principal's read-only look at one still-pending Plugin authorization
+// request before deciding it. Approval and denial are separate POST
+// handlers -- Reading here changes nothing at all, ever: no approval,
+// denial, owner binding, device create/rename/restore, session creation, or
+// code issue, however many times the same request_id is previewed or by
+// whom.
 //
-// The route accepts only the opaque request_id issue #89's
+// The route accepts only the opaque request_id
 // GET /api/auth/authorize handed back (journal.PluginAuthorizations'
 // request_id), never a code, token, verifier, challenge, redirect URI, or
 // digest -- Preview (internal/journal/plugin_authorizations.go) returns none
@@ -141,8 +141,8 @@ func (s *Server) handlePreviewAuthorization(w http.ResponseWriter, r *http.Reque
 }
 
 // parsePreviewQuery accepts exactly one recognized parameter, request_id,
-// present exactly once and non-blank -- the "opaque handle only" acceptance
-// criterion as a syntactic check, before anything looks the value up.
+// present exactly once and non-blank: the request is named by an opaque
+// handle only, checked syntactically before anything looks the value up.
 func parsePreviewQuery(r *http.Request) (requestID string, ok bool) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(values) != 1 {

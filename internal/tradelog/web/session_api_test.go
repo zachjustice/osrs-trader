@@ -334,16 +334,15 @@ func TestSessionMutationRateLimitIsSharedAcrossAccountSessions(t *testing.T) {
 	}
 }
 
-// TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces the
-// race PR #68's review (discussion_r4057383310) identified: a session
-// revoked (e.g. from another tab) after sessionLoadMiddleware has already
-// loaded it for this request, but before the handler's own commitSession
-// idle-timeout refresh runs, makes journal.Sessions.Commit return
-// ErrSessionRevoked. handleMe treats that as harmless (see its comment);
-// handleSessions must now do the same rather than 500 an already-authorized
-// read. The revoke is spliced into the pipeline at the exact point a
-// concurrent request would land it, rather than raced with goroutines,
-// so the test is deterministic.
+// TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces a
+// race: a session revoked (e.g. from another tab) after
+// sessionLoadMiddleware has already loaded it for this request, but before
+// the handler's own commitSession idle-timeout refresh runs, makes
+// journal.Sessions.Commit return ErrSessionRevoked. handleMe treats that as
+// harmless (see its comment); handleSessions must now do the same rather
+// than 500 an already-authorized read. The revoke is spliced into the
+// pipeline at the exact point a concurrent request would land it, rather
+// than raced with goroutines, so the test is deterministic.
 func TestSessionListSurvivesConcurrentRevocationOfItsOwnSession(t *testing.T) {
 	s := secureTestServer(t)
 	userID := auth.UserID("62626262-6262-4626-8626-626262626262")

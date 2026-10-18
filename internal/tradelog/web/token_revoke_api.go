@@ -1,12 +1,12 @@
 package web
 
-// token_revoke_api.go is issue #236's POST /api/auth/revoke: Plugin logout
-// with a refresh credential instead of an access credential (ADR 0012, "Startup,
-// expiry and logout"). A Plugin that logs out after its access credential
-// expired, or in the middle of an interrupted refresh, holds only its saved
-// refresh credential -- possibly one the server already consumed for a
-// successor the Plugin never received. Either one ends the family it belongs
-// to, so every RuneLite process sharing that connection loses access.
+// token_revoke_api.go is POST /api/auth/revoke: Plugin logout with a refresh
+// credential instead of an access credential (ADR 0012, "Startup, expiry and
+// logout"). A Plugin that logs out after its access credential expired, or in
+// the middle of an interrupted refresh, holds only its saved refresh credential
+// -- possibly one the server already consumed for a successor the Plugin never
+// received. Either one ends the family it belongs to, so every RuneLite process
+// sharing that connection loses access.
 //
 // It is RFC 7009 token revocation for the one public client, restricted to
 // refresh credentials, and shares the token endpoint's transport rules

@@ -86,8 +86,8 @@ func TestPluginSessionsRevokeActiveByIDIsOwnerAndLivenessScoped(t *testing.T) {
 	}
 }
 
-// TestPluginCredentialRevocationFailuresRollBack pins the failure-injection
-// acceptance criterion: an injected failure between the session tombstone and
+// TestPluginCredentialRevocationFailuresRollBack pins failure injection: an
+// injected failure between the session tombstone and
 // its revocation event must roll back the whole mutation, for both
 // the logout path (Revoke) and the targeted-session-delete path
 // (RevokeActiveByID).
@@ -152,8 +152,8 @@ func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
 	})
 }
 
-// TestPluginCredentialsTouchLastSeenIsBoundedAndScoped pins the last-seen
-// acceptance criterion: a touch updates both the session's and its Linked
+// TestPluginCredentialsTouchLastSeenIsBoundedAndScoped pins last-seen
+// updates: a touch updates both the session's and its Linked
 // device's last_seen_at_ms, a second touch within the throttle window is a
 // no-op, and a touch never revives a revoked row or moves its expiry.
 func TestPluginCredentialsTouchLastSeenIsBoundedAndScoped(t *testing.T) {
@@ -250,7 +250,7 @@ func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 }
 
 // TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance pins the
-// central distinction this slice draws: revoking a device tombstones every
+// central distinction: revoking a device tombstones every
 // Plugin session minted for it, atomically, while
 // keeping the device row (and its history) intact for a later re-approval.
 func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testing.T) {
@@ -286,7 +286,7 @@ func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testi
 }
 
 // TestPluginDevicesRevokeIsOwnerScoped pins the ownership boundary and
-// issue #192's contract that an already-revoked device is refused like a
+// the contract that an already-revoked device is refused like a
 // missing one, leaving its original tombstone in place.
 func TestPluginDevicesRevokeIsOwnerScoped(t *testing.T) {
 	ctx := context.Background()
@@ -318,8 +318,8 @@ func TestPluginDevicesRevokeIsOwnerScoped(t *testing.T) {
 	}
 }
 
-// TestPluginDeviceRevocationFailuresRollBack pins the failure-injection
-// acceptance criterion for device revocation: an injected failure between
+// TestPluginDeviceRevocationFailuresRollBack pins failure injection for
+// device revocation: an injected failure between
 // the device tombstone and the session cascade rolls back the whole
 // mutation.
 func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {

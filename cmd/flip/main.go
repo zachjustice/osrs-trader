@@ -1,6 +1,5 @@
 // Command flip is the Go implementation of the OSRS Grand Exchange flip
-// research CLI. It is graded against e2e/ -- see the root CLAUDE.md
-// and plans/done/2026_08_22-go-migration.md.
+// research CLI. It is graded against e2e/ (see e2e/README.md).
 package main
 
 import (
@@ -24,7 +23,7 @@ import (
 // @securityDefinitions.apikey PluginBearer
 // @in header
 // @name Authorization
-// @description Send "Bearer <access_token>", the credential POST /api/auth/token issues. The bearer middleware reloads its Account, Linked device, Plugin session and canonical scope from current journal state on every request (issue #93); a route documenting this scheme additionally requires the scope its own description names. Malformed, unknown, expired, and revoked credentials are all the same 401; a valid credential missing the route's required scope is 403.
+// @description Send "Bearer <access_token>", the credential POST /api/auth/token issues. The bearer middleware reloads its Account, Linked device, Plugin session and canonical scope from current journal state on every request; a route documenting this scheme additionally requires the scope its own description names. Malformed, unknown, expired, and revoked credentials are all the same 401; a valid credential missing the route's required scope is 403.
 //
 //go:generate swag init -g cmd/flip/main.go -d ../.. --parseInternal -o ../../internal/tradelog/web/docs --exclude ../../web,../../e2e,../../runelite-plugin,../../plans
 func main() {

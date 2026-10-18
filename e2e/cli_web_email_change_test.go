@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #75: POST /api/me/email and POST /api/auth/email/change-confirm,
+// POST /api/me/email and POST /api/auth/email/change-confirm,
 // driven end to end against the compiled `flip web` binary over real HTTPS,
 // with a real SMTP capture server (harness/smtp.go) receiving the mail the
 // process actually sends.
@@ -414,8 +414,8 @@ func TestWebEmailChangeRaceForOneAddressHasOneWinner(t *testing.T) {
 	}
 }
 
-// TestWebEmailChangeIsUnavailableWithoutMailConfiguration pins api.md's
-// "missing transport gives uniform 503" at the compiled binary: a
+// TestWebEmailChangeIsUnavailableWithoutMailConfiguration pins that a
+// missing mail transport gives a uniform 503 at the compiled binary: a
 // deployment with no FLIP_MAIL_* settings still starts and serves
 // everything else.
 func TestWebEmailChangeIsUnavailableWithoutMailConfiguration(t *testing.T) {

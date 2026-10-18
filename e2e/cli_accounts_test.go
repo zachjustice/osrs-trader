@@ -59,7 +59,7 @@ func TestAccountsListEmpty(t *testing.T) {
 }
 
 // TestAccountsListSingle: one seeded user round-trips through the exact
-// five-field shape the ticket specifies.
+// five-field shape.
 func TestAccountsListSingle(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -82,9 +82,9 @@ func TestAccountsListSingle(t *testing.T) {
 	}
 }
 
-// TestAccountsListIncludesPendingAdminUnfiltered: the ticket's acceptance
-// criterion that a pending administrator (or any other status/role
-// combination) is listed like any other account, no status/role filtering.
+// TestAccountsListIncludesPendingAdminUnfiltered: a pending administrator
+// (or any other status/role combination) is listed like any other account,
+// with no status/role filtering.
 func TestAccountsListIncludesPendingAdminUnfiltered(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)

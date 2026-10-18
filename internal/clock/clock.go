@@ -7,8 +7,7 @@
 // gates, and imported_at at all -- none of those are stable against a live
 // clock.
 //
-// FLIP_NOW is deliberately NOT a config key (root CLAUDE.md, "Config
-// surface", Rule 4 "no new knobs"): it is a test seam, not an operator
+// FLIP_NOW is deliberately NOT a config key: it is a test seam, not an operator
 // setting, so it lives in the environment where only a harness can reach it.
 //
 // Packages that need a clock for pure computation (evaluate, grade, ...)

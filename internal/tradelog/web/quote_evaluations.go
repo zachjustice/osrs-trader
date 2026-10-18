@@ -1,6 +1,6 @@
 package web
 
-// quote_evaluations.go is issue #162's bound on on-demand Quote evaluation:
+// quote_evaluations.go is the bound on on-demand Quote evaluation:
 // the Market.EvaluateItem calls GET /api/quote/{item_id} makes for an item
 // its tier's Market Snapshot does not hold. Every such evaluation goes
 // through one quoteEvaluations per Server, which

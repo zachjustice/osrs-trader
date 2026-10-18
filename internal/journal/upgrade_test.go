@@ -885,7 +885,7 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	for _, table := range tableNames(t, db) {
 		oldColumns[table] = columnNames(t, db, table)
 	}
-	// The one rename so far is v15 to v16 (issue #153). A later step that
+	// The one rename so far is v15 to v16. A later step that
 	// renames something adds its own entries here, keyed by what it upgrades from.
 	var renames map[string]string
 	if from == 15 {

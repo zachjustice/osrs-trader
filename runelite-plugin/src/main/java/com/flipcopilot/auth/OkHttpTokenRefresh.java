@@ -23,7 +23,7 @@ import okhttp3.ResponseBody;
  * off, so every resend is an explicit later attempt under the saved request ID.
  *
  * A 200 is either the full credential answer or, for a recovered refresh whose
- * access credential had expired (issue #233), exactly {@code token_type},
+ * access credential had expired, exactly {@code token_type},
  * {@code scope} and {@code refresh_token} with neither {@code access_token} nor
  * {@code expires_in}: {@link Outcome.Kind#REFRESH_ONLY}. Any other body,
  * including half of that pair, is unusable and keeps the pending request. A

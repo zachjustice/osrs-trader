@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #192: the server behavior the /account/sessions and /account/devices
+// The server behavior the /account/sessions and /account/devices
 // pages rely on, against the compiled `flip web` over real HTTPS -- and the
 // producer of web/tests/fixtures/account-sessions-responses.json, which
 // web/tests/sessions.pw.js imports instead of hand-written literals

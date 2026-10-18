@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #164: an accepted Decision gains the Offer UUID it produced when the
+// An accepted Decision gains the Offer UUID it produced when the
 // matching Offer evidence arrives over the authenticated upload routes, within
 // one Account, while keeping the Linked device that actually decided. Driven
 // against the compiled `flip web` over HTTPS with real Plugin bearer

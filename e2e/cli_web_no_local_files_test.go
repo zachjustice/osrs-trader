@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #124: the shared server depends on nothing on the operator's
+// The shared server depends on nothing on the operator's
 // machine. A real, valid Offer History File (and its backup) sits at the
 // plugin's default path under the server's HOME -- exactly where the
 // removed startup import used to read it -- and every plugin-file setting
