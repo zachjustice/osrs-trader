@@ -219,8 +219,10 @@ func TestPaidRequestsOpenNoWindowAndReplacementKeepsTheCount(t *testing.T) {
 	if got := countRows(t, f.s.journalPath, "usage_windows"); got != 0 {
 		t.Fatalf("paid advice opened %d windows", got)
 	}
-	if billing := billingOf(t, f.a); billing.Plan != "paid" || billing.Allowance != nil {
+	if billing := billingOf(t, f.a); billing.Plan != "paid" {
 		t.Errorf("billing with a purchased slot = %+v", billing)
+	} else {
+		wantAllowance(t, "paid plan before free advice", billing.Allowance, 0, nil)
 	}
 
 	start := time.Now().UnixMilli()
@@ -229,6 +231,12 @@ func TestPaidRequestsOpenNoWindowAndReplacementKeepsTheCount(t *testing.T) {
 	rec := decodeRecs(t, postRecsAsPlugin(f.s, token, adviceBody))
 	setNowMs(t, start+1_000)
 	mustUploadAs(t, f.s, token, buyParent("main-buy", rec.Items[0].ItemID, 0, 0, "BUYING"))
+	end := start + access.UsageWindowMs
+	if billing := billingOf(t, f.a); billing.Plan != "paid" {
+		t.Errorf("billing after free Character's use = %+v", billing)
+	} else {
+		wantAllowance(t, "paid plan after free Character's use", billing.Allowance, 1, &end)
+	}
 
 	alt := seedAlternateCharacter(t, f.s.journalPath, recOwnerA)
 	db := openJournalFile(t, f.s.journalPath)
@@ -241,7 +249,6 @@ func TestPaidRequestsOpenNoWindowAndReplacementKeepsTheCount(t *testing.T) {
 		}
 	}
 	setNowMs(t, start+3_000)
-	end := start + access.UsageWindowMs
 	rr = pluginGetCharacter(f.s, token, alt, fmt.Sprintf("/quote/%d?%s", recOutside, adviceQuery))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("replacement Quote = %d: %s", rr.Code, rr.Body.String())

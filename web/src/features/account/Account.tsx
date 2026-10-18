@@ -720,15 +720,16 @@ function characterFailure(error: unknown) {
 
 function allowanceText(billing: Billing) {
   const allowance = billing.allowance
-  if (billing.plan === 'paid' || !allowance)
-    return { summary: 'Paid access: advice is unlimited.', resetsAt: null }
+  if (!allowance)
+    return { summary: 'Free-slot allowance is unavailable.', resetsAt: null }
+  const label = billing.plan === 'paid' ? 'Paid plan. Free slot' : 'Free tier'
   if (allowance.window_end_ms === null)
     return {
-      summary: `Free tier: ${allowance.limit} acted-on ideas per Usage window. Your next advice request starts a 24-hour window.`,
+      summary: `${label}: ${allowance.limit} acted-on ideas per Usage window. Your next advice request starts a 24-hour window.`,
       resetsAt: null,
     }
   return {
-    summary: `Free tier: ${allowance.uses} of ${allowance.limit} acted-on ideas used.`,
+    summary: `${label}: ${allowance.uses} of ${allowance.limit} acted-on ideas used.`,
     resetsAt: allowance.window_end_ms,
   }
 }

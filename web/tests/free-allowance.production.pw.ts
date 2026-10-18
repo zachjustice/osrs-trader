@@ -10,7 +10,7 @@ import {
 } from './qa'
 
 const billingSchema = z.object({
-  plan: z.literal('free'),
+  plan: z.enum(['free', 'paid']),
   allowance: z.object({
     uses: z.number(),
     limit: z.number(),
@@ -21,7 +21,7 @@ const billingSchema = z.object({
 async function billing(page: Page) {
   const read = await page.request.get('/api/billing')
   expect(read.status()).toBe(200)
-  return billingSchema.parse(await read.json()).allowance
+  return billingSchema.parse(await read.json())
 }
 
 function buyingNatureRunes(state: 'BUYING' | 'BOUGHT', filled: number) {
@@ -65,30 +65,52 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   )
   await expect(plan.locator('time')).toHaveCount(0)
   expect(await billing(page)).toEqual({
-    uses: 0,
-    limit: 10,
-    window_end_ms: null,
+    plan: 'free',
+    allowance: { uses: 0, limit: 10, window_end_ms: null },
+  })
+
+  const journal = process.env.FLIP_QA_JOURNAL
+  const slotSeed = process.env.FLIP_QA_SEED_SLOT
+  const ideaSeed = process.env.FLIP_QA_SEED_IDEA
+  if (!journal || !slotSeed || !ideaSeed)
+    throw new Error('QA seed helpers are unavailable')
+  const me = z
+    .object({ user: z.object({ user_id: z.string() }) })
+    .parse(await (await page.request.get('/api/me')).json())
+  execFileSync(slotSeed, [journal, me.user.user_id, 'allowance-paid-slot'])
+  const alt = await detectCharacter(request, bearer, {
+    hash: '5502',
+    name: 'Alt',
+    membership: 'member',
+  })
+  await page.goto(alt.website_path ?? '')
+  await page.getByRole('button', { name: 'Confirm Character' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Character confirmed' }),
+  ).toBeVisible()
+  await page.goto('/billing')
+  await expect(plan).toContainText(
+    'Paid plan. Free slot: 10 acted-on ideas per Usage window.',
+  )
+  expect(await billing(page)).toEqual({
+    plan: 'paid',
+    allowance: { uses: 0, limit: 10, window_end_ms: null },
   })
 
   // The QA deployment has no market to advise from, so the idea a
   // Recommendation would record is seeded; the buy acting on it goes through
   // the compiled upload, which attributes it.
-  const journal = process.env.FLIP_QA_JOURNAL
-  const seed = process.env.FLIP_QA_SEED_IDEA
-  if (!journal || !seed) throw new Error('QA idea seed helper is unavailable')
-  const me = z
-    .object({ user: z.object({ user_id: z.string() }) })
-    .parse(await (await page.request.get('/api/me')).json())
   const character = await primaryCharacterPath(page, '')
-  execFileSync(seed, [
+  execFileSync(ideaSeed, [
     journal,
     me.user.user_id,
     decodeURIComponent(character.split('/')[3] ?? ''),
     '561',
   ])
   const opened = await billing(page)
-  expect(opened.uses).toBe(0)
-  expect(opened.window_end_ms).toBeGreaterThan(Date.now())
+  expect(opened.plan).toBe('paid')
+  expect(opened.allowance.uses).toBe(0)
+  expect(opened.allowance.window_end_ms).toBeGreaterThan(Date.now())
 
   for (const offer of [
     buyingNatureRunes('BUYING', 0),
@@ -102,11 +124,14 @@ test('the billing destination and Characters show acted-on ideas and the reset',
     expect(upload.status(), await upload.text()).toBe(200)
   }
   expect(await billing(page)).toEqual({
-    uses: 1,
-    limit: 10,
-    window_end_ms: opened.window_end_ms,
+    plan: 'paid',
+    allowance: {
+      uses: 1,
+      limit: 10,
+      window_end_ms: opened.allowance.window_end_ms,
+    },
   })
-  const resetsAt = new Date(opened.window_end_ms ?? 0).toISOString()
+  const resetsAt = new Date(opened.allowance.window_end_ms ?? 0).toISOString()
 
   await page.goto('/billing')
   for (const section of [
@@ -114,7 +139,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
     page.getByRole('region', { name: 'Characters' }),
   ]) {
     const allowance = section.getByText(
-      /Free tier: 1 of 10 acted-on ideas used\. Resets/,
+      /Paid plan\. Free slot: 1 of 10 acted-on ideas used\. Resets/,
     )
     await expect(allowance).toBeVisible()
     await expect(allowance.locator('time')).toHaveAttribute(

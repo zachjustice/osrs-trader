@@ -1,7 +1,7 @@
 package web
 
-// billing_api.go is GET /api/billing: the Account's plan and, on the Free
-// tier, its allowance in the current Usage window. It is the website's
+// billing_api.go is GET /api/billing: the Account's plan and its free-slot
+// allowance in the current Usage window. It is the website's
 // billing destination and grows purchase state when Checkout arrives.
 
 import (
@@ -16,12 +16,12 @@ type billingResponse struct {
 	// free while the Account holds no purchased Character slot.
 	Plan          string                `json:"plan" binding:"required" enums:"free,paid"`
 	BillingNotice *access.BillingNotice `json:"billing_notice" binding:"required" extensions:"x-nullable"`
-	// The Free allowance on the free plan, null on the paid plan.
+	// The Account's free-slot allowance, including when it holds paid capacity.
 	Allowance *access.Allowance `json:"allowance" binding:"required" extensions:"x-nullable"`
 }
 
 // @Summary      Read the Account's billing summary
-// @Description  Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. On the free plan, allowance is the Account's Free allowance shared by all its Characters: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. allowance is null on the paid plan. billing_notice is null until billing exists. The Account comes only from the Principal. Every response is Cache-Control: no-store.
+// @Description  Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. allowance is the Account-wide Free allowance consumed by advice for the Character on the free slot, on either plan: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. Advice for Characters on purchased slots is unmetered. billing_notice is null until billing exists. The Account comes only from the Principal. Every response is Cache-Control: no-store.
 // @Tags         billing
 // @Produce      json
 // @Success      200  {object}  billingResponse
@@ -50,7 +50,8 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 	response := billingResponse{Plan: "free", Allowance: allowanceOf(&listed.FreeUsage)}
 	for _, slot := range listed.Slots {
 		if slot.Kind == journal.SlotPurchased {
-			response.Plan, response.Allowance = "paid", nil
+			response.Plan = "paid"
+			break
 		}
 	}
 	writeJSON(w, http.StatusOK, response)

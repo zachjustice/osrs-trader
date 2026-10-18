@@ -776,7 +776,7 @@ it('clears submitted passwords and superseded success notices without discarding
 function renderCharacters(
   characters: () => Response,
   me: 'me' | 'me_pending' = 'me',
-  billing: 'one_use' | 'unopened' = 'one_use',
+  billing: 'one_use' | 'paid_two_uses' | 'unopened' = 'one_use',
 ) {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
@@ -853,6 +853,27 @@ it('shows the Free allowance and its reset in Characters and billing', async () 
     expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
       new Date(1787359402000).toISOString(),
     )
+  }
+})
+
+it('shows the free-slot allowance in Characters and billing on a paid plan', async () => {
+  const view = renderCharacters(
+    () => response(getFixture(charactersFixtures, 'listed')),
+    'me',
+    'paid_two_uses',
+  )
+  await view.show()
+
+  const characters = await screen.findByRole('region', { name: 'Characters' })
+  const billing = screen.getByRole('region', { name: 'Plan and billing' })
+  for (const section of [characters, billing]) {
+    const shown = await within(section).findByText(
+      /Paid plan\. Free slot: 2 of 10 acted-on ideas used\. Resets/,
+    )
+    expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
+      new Date(1787359402000).toISOString(),
+    )
+    expect(shown.textContent).not.toContain('unlimited')
   }
 })
 

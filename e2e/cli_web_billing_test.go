@@ -88,9 +88,36 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 	if used.Allowance == nil || used.Allowance.Uses != 1 || used.Allowance.WindowEndMs == nil || *used.Allowance.WindowEndMs != end {
 		t.Fatalf("billing after one acted-on idea = %+v", used)
 	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	const paidCharacter = "ca87e5aa-d4eb-42e7-bf03-eafc3f501851"
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		VALUES (?, ?, '7', 'unknown', 2)`, paidCharacter, recUserA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms)
+		VALUES ('paid-slot', ?, 'purchased', 2)`, recUserA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+		VALUES ('paid-assignment', ?, 'paid-slot', ?, 2)`, recUserA, paidCharacter); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	paid := billing("paid_one_use")
+	if paid.Plan != "paid" || paid.Allowance == nil || paid.Allowance.Uses != 1 || paid.Allowance.WindowEndMs == nil || *paid.Allowance.WindowEndMs != end {
+		t.Fatalf("billing after assigning purchased Character = %+v", paid)
+	}
 	next := waitForSnapshot(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000,"slots":4,"skip":[%d]}`, item))
 	if got, _ := json.Marshal(next.Allowance); string(got) != fmt.Sprintf(`{"limit":10,"uses":1,"window_end_ms":%d}`, end) {
 		t.Errorf("next Recommendation allowance = %s", got)
+	}
+	if len(next.Items) == 0 {
+		t.Fatal("the next Recommendation has no idea to act on")
+	}
+	mustUploadParents(t, proc, token, e2eParent("acted-on-with-paid-slot", "BUYING", 0, map[string]any{"item_id": next.Items[0].ItemID, "slot": 1}))
+	paid = billing("paid_two_uses")
+	if paid.Plan != "paid" || paid.Allowance == nil || paid.Allowance.Uses != 2 || paid.Allowance.WindowEndMs == nil || *paid.Allowance.WindowEndMs != end {
+		t.Fatalf("billing after free Character's use with purchased slot assigned = %+v", paid)
 	}
 
 	b := loginFollowing(t, proc, recEmailB)
