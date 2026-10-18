@@ -1207,6 +1207,271 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/billing/checkout": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Start hosted Stripe Checkout",
+                "parameters": [
+                    {
+                        "description": "Purchase",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/contexts": {
+            "post": {
+                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preserve a visitor's purchase choice across signup",
+                "parameters": [
+                    {
+                        "description": "Purchase choice",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/contexts/{handle}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. Invalid and expired contexts, and contexts naming a Character outside the authenticated Account, answer the same 404.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Restore a purchase choice after signup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque purchase handle",
+                        "name": "handle",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/portal": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The portal configuration enables payment method update and invoice history only; subscription changes stay in the website.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Open payment details and invoices",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.checkoutResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The server verifies the configured Stripe Price and computes the charge. Anonymous selection uses the published price list. A purchase takes effect only after payment confirmation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preview a Character capacity purchase",
+                "parameters": [
+                    {
+                        "description": "Plan",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.billingPreviewRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.billingPreview"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/purchases/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. The opaque purchase id is resolved only within the caller's Account. Poll this resource while the purchase is pending.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Read a pending purchase",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Purchase id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/purchases/{id}/reconcile": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. A return from Checkout grants nothing. The server reads current Stripe state and applies only a confirmed payment; the pending purchase may also be reconciled without this request.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Reconcile a returned Checkout purchase",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Purchase id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.purchaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/stripe-webhook": {
+            "post": {
+                "description": "Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Receive signed Stripe events",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/character-connections/{handle}": {
             "get": {
                 "security": [
@@ -3969,6 +4234,17 @@ const docTemplate = `{
                 "StateFreeExhausted"
             ]
         },
+        "billing.Interval": {
+            "type": "string",
+            "enum": [
+                "monthly",
+                "annual"
+            ],
+            "x-enum-varnames": [
+                "Monthly",
+                "Annual"
+            ]
+        },
         "web.AssignmentRequestDoc": {
             "type": "object",
             "required": [
@@ -5459,6 +5735,44 @@ const docTemplate = `{
                 }
             }
         },
+        "web.billingPreview": {
+            "type": "object",
+            "required": [
+                "amount_cents",
+                "characters",
+                "currency",
+                "effective",
+                "interval"
+            ],
+            "properties": {
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "characters": {
+                    "type": "integer"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "effective": {
+                    "type": "string"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                }
+            }
+        },
+        "web.billingPreviewRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                }
+            }
+        },
         "web.billingResponse": {
             "type": "object",
             "required": [
@@ -5476,6 +5790,9 @@ const docTemplate = `{
                     ],
                     "x-nullable": true
                 },
+                "amount_cents": {
+                    "type": "integer"
+                },
                 "billing_notice": {
                     "allOf": [
                         {
@@ -5483,6 +5800,18 @@ const docTemplate = `{
                         }
                     ],
                     "x-nullable": true
+                },
+                "capacity": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "pending_purchase_id": {
+                    "type": "string"
+                },
+                "period_end_ms": {
+                    "type": "integer"
                 },
                 "plan": {
                     "description": "free while the Account holds no purchased Character slot.",
@@ -5834,6 +6163,37 @@ const docTemplate = `{
                 }
             }
         },
+        "web.checkoutRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "context": {
+                    "type": "string"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "mutation_key": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.checkoutResponse": {
+            "type": "object",
+            "properties": {
+                "purchase_id": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
         "web.clientErrorFrameDoc": {
             "type": "object",
             "properties": {
@@ -6060,6 +6420,54 @@ const docTemplate = `{
             "properties": {
                 "character_id": {
                     "description": "The Account's Primary character now.",
+                    "type": "string"
+                }
+            }
+        },
+        "web.purchaseContextRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.purchaseContextResponse": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "context": {
+                    "type": "string"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.purchaseResponse": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "purchase_id": {
+                    "type": "string"
+                },
+                "status": {
                     "type": "string"
                 }
             }

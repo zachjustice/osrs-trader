@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/billing"
 	"github.com/zachjustice/osrs-trader/internal/errorreport"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
@@ -130,6 +132,22 @@ func runWeb(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var billingClient *billing.Client
+	if billingConfigured {
+		apiBase := os.Getenv("FLIP_STRIPE_API_BASE")
+		if apiBase != "" {
+			u, err := url.Parse(apiBase)
+			if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
+				(u.Scheme != "http" && u.Scheme != "https") || len(billingCfg.SecretKey) < 7 || billingCfg.SecretKey[:7] != "sk_test" {
+				return fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
+			}
+		}
+		billingClient = billing.NewClient(billingCfg, apiBase)
+	}
 
 	// The resolved operator configuration supplies the trade-horizon tiers
 	// GET /api/preferences offers and the scheduler scores, and the Personal
@@ -161,6 +179,7 @@ func runWeb(cmd *cobra.Command) error {
 		ErrorReports:   reports,
 		Security:       secCfg,
 		Mail:           mailService,
+		Billing:        billingClient,
 		JournalPath:    journal.DefaultJournalPath,
 		Cfg:            cfg,
 		Market:         &marketScorer{cfg: cfg},
@@ -180,6 +199,8 @@ func runWeb(cmd *cobra.Command) error {
 	// reads and writes no journal row, so it needs no owner.
 	stopScheduler := srv.StartScheduler(ctx)
 	defer stopScheduler()
+	stopBilling := srv.StartBillingReconciler(ctx)
+	defer stopBilling()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

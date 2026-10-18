@@ -124,12 +124,8 @@ test('Account manages identity and timezone without inventing membership', async
   await page.goto('/account')
   await expect(heading(page, 'Account')).toBeVisible()
   await expect(
-    page.getByRole('button', { name: 'Manage billing' }),
-  ).toBeDisabled()
-  await expect(
-    page.getByRole('button', { name: 'Cancel membership' }),
-  ).toBeDisabled()
-  await expect(page.getByText('Coming later', { exact: true })).toBeVisible()
+    page.getByRole('link', { name: 'Manage billing' }),
+  ).toHaveAttribute('href', '/billing')
   await expect(page.locator('#billing')).toContainText(
     'Free tier: 10 acted-on ideas per Usage window.',
   )

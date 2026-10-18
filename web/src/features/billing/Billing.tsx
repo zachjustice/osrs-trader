@@ -1,0 +1,459 @@
+import { useQuery } from '@tanstack/react-query'
+import { useCallback, useRef, useState } from 'react'
+import { safeMessage } from '../../infrastructure/api'
+import { forgetPluginContext } from '../../infrastructure/navigation'
+import type { AccountSession } from '../../infrastructure/session'
+
+type Capacity = 1 | 3 | 5 | 7
+type BillingInterval = 'monthly' | 'annual'
+import { Button } from '../../ui/Button'
+import { Notice } from '../../ui/Notice'
+import { Page } from '../../ui/Page'
+
+const capacities: Capacity[] = [1, 3, 5, 7]
+const money = (cents: number) => '$' + (cents / 100).toFixed(2)
+
+export function Billing({
+  session,
+  status,
+  context,
+  purchase,
+  onContext,
+  onCheckout,
+}: {
+  session: AccountSession
+  status: 'anonymous' | 'pending' | 'verified'
+  context: string | null
+  purchase: string | null
+  onContext: (handle: string) => void
+  onCheckout: (url: string) => void
+}) {
+  if (purchase && status === 'verified')
+    return <PurchaseReturn session={session} id={purchase} />
+  if (context && status === 'verified')
+    return (
+      <ContextPurchase
+        session={session}
+        handle={context}
+        onCheckout={onCheckout}
+      />
+    )
+  if (context && status === 'pending')
+    return (
+      <Page title="Your membership" eyebrow="PLAN AND BILLING">
+        <Notice>
+          Verify your email to complete your purchase. Your choice will be here
+          when you return.
+        </Notice>
+      </Page>
+    )
+  return (
+    <BillingChoices
+      session={session}
+      status={status}
+      context={context}
+      onContext={onContext}
+      onCheckout={onCheckout}
+    />
+  )
+}
+
+function PurchaseReturn({
+  session,
+  id,
+}: {
+  session: AccountSession
+  id: string
+}) {
+  const purchase = useQuery(session.purchaseOptions(id))
+  return (
+    <Page title="Payment status" eyebrow="MEMBERSHIP">
+      {purchase.isPending ? (
+        <p role="status">Checking payment with Stripe…</p>
+      ) : null}
+      {purchase.isError ? (
+        <Notice tone="error">
+          {safeMessage(purchase.error)}{' '}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              purchase.refetch().catch(() => {})
+            }}
+          >
+            Retry
+          </Button>
+        </Notice>
+      ) : null}
+      {purchase.data?.status === 'pending' ? (
+        <Notice>
+          Payment pending. Your free access continues until Stripe confirms the
+          charge.
+        </Notice>
+      ) : null}
+      {purchase.data?.status === 'completed' ? (
+        <Notice>
+          Your payment is confirmed. {purchase.data.characters} Character slots
+          are ready.
+        </Notice>
+      ) : null}
+      {purchase.data?.status === 'failed' ? (
+        <Notice tone="error">
+          Payment failed. No paid Character slots were added.
+        </Notice>
+      ) : null}
+      {purchase.data?.status === 'abandoned' ? (
+        <Notice>
+          Checkout closed before payment. No paid Character slots were added.
+        </Notice>
+      ) : null}
+      {purchase.data && purchase.data.status !== 'pending' ? (
+        <p className="page-actions">
+          <a href="/billing">View plan and billing</a>
+        </p>
+      ) : null}
+    </Page>
+  )
+}
+
+function ContextPurchase({
+  session,
+  handle,
+  onCheckout,
+}: {
+  session: AccountSession
+  handle: string
+  onCheckout: (url: string) => void
+}) {
+  const context = useQuery(session.billingContextOptions(handle))
+  if (context.isPending)
+    return (
+      <Page title="Your membership">
+        <p role="status">Restoring your purchase choice…</p>
+      </Page>
+    )
+  if (context.isError || !context.data)
+    return (
+      <Page title="Purchase link unavailable">
+        <Notice>
+          This purchase link expired or cannot be used for this Account. Choose
+          a new plan.
+        </Notice>
+        <a href="/billing">Choose capacity</a>
+      </Page>
+    )
+  return (
+    <BillingChoices
+      key={handle}
+      session={session}
+      status="verified"
+      context={handle}
+      initialCharacters={context.data.characters}
+      initialInterval={context.data.interval}
+      {...(context.data.target_character_id
+        ? { targetCharacterId: context.data.target_character_id }
+        : {})}
+      onContext={() => {}}
+      onCheckout={onCheckout}
+    />
+  )
+}
+
+function BillingChoices({
+  session,
+  status,
+  context,
+  initialCharacters = 1,
+  initialInterval = 'monthly',
+  targetCharacterId,
+  onContext,
+  onCheckout,
+}: {
+  session: AccountSession
+  status: 'anonymous' | 'pending' | 'verified'
+  context: string | null
+  initialCharacters?: Capacity
+  initialInterval?: BillingInterval
+  targetCharacterId?: string
+  onContext: (handle: string) => void
+  onCheckout: (url: string) => void
+}) {
+  const [characters, setCharacters] = useState<Capacity>(initialCharacters)
+  const [interval, setInterval] = useState<BillingInterval>(initialInterval)
+  const [activeContext, setActiveContext] = useState(context)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const submitting = useRef(false)
+  const key = useRef(crypto.randomUUID())
+  const lifetime = useRef<AbortController | null>(null)
+  const formRef = useCallback((node: HTMLFormElement | null) => {
+    if (!node) return
+    const controller = new AbortController()
+    lifetime.current = controller
+    return () => controller.abort()
+  }, [])
+  const preview = useQuery(session.billingPreviewOptions(characters, interval))
+  const account = useQuery({
+    ...session.billingOptions(),
+    enabled: status === 'verified',
+  })
+  const linked = useQuery({
+    ...session.charactersOptions(),
+    enabled: status === 'verified',
+  })
+  function changeCapacity(value: Capacity) {
+    setCharacters(value)
+    setActiveContext(null)
+    key.current = crypto.randomUUID()
+    setFailure('')
+  }
+  function changeInterval(value: BillingInterval) {
+    setInterval(value)
+    setActiveContext(null)
+    key.current = crypto.randomUUID()
+    setFailure('')
+  }
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting.current || lifetime.current?.signal.aborted) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    const operation =
+      status === 'verified'
+        ? session
+            .startCheckout(
+              activeContext
+                ? { context: activeContext, mutationKey: key.current }
+                : {
+                    characters,
+                    interval,
+                    ...(targetCharacterId ? { targetCharacterId } : {}),
+                    mutationKey: key.current,
+                  },
+            )
+            .then((checkout) => {
+              if (context) forgetPluginContext(context)
+              onCheckout(checkout.url)
+            })
+        : session
+            .createBillingContext(characters, interval, targetCharacterId)
+            .then((saved) => onContext(saved.context))
+    operation.then(
+      () => {
+        submitting.current = false
+        setPending(false)
+      },
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        setFailure(safeMessage(error))
+      },
+    )
+  }
+  const paid = account.data?.plan === 'paid'
+  const offer =
+    status === 'verified'
+      ? preview.data
+      : {
+          characters,
+          interval,
+          amount_cents:
+            (1 + (characters - 1) / 2) * (interval === 'annual' ? 1000 : 100),
+        }
+  const confirmedFree =
+    account.isSuccess && !account.isFetching && account.data.plan === 'free'
+  const showForm = status !== 'verified' || confirmedFree
+  return (
+    <Page title="Character membership" eyebrow="PLAN AND BILLING">
+      <p className="page-intro">
+        Choose space for the Characters you play. Paid capacity replaces your
+        free Character slot and gives those Characters unlimited buy advice.
+      </p>
+      {status === 'pending' ? (
+        <Notice>
+          Verify your email to complete your purchase. Your choice will be here
+          when you return.
+        </Notice>
+      ) : null}
+      {status === 'anonymous' ? (
+        <Notice>
+          Choose a plan, then create an Account or sign in before paying.
+        </Notice>
+      ) : null}
+      {status === 'verified' && account.isFetching ? (
+        <p role="status">Loading your billing summary…</p>
+      ) : null}
+      {status === 'verified' && account.isError ? (
+        <Notice tone="error">
+          {safeMessage(account.error)}{' '}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              account.refetch().catch(() => {})
+            }}
+          >
+            Retry billing summary
+          </Button>
+        </Notice>
+      ) : null}
+      {paid ? (
+        <section className="account-section" aria-label="Current membership">
+          <h2>Current plan</h2>
+          <p>
+            {account.data?.capacity} Character slots · {account.data?.interval}{' '}
+            · {money(account.data?.amount_cents ?? 0)} per period
+          </p>
+          <Portal session={session} onCheckout={onCheckout} />
+        </section>
+      ) : null}
+      {account.data?.pending_purchase_id ? (
+        <Notice>
+          Payment pending.{' '}
+          <a
+            href={
+              '/billing?purchase=' +
+              encodeURIComponent(account.data.pending_purchase_id)
+            }
+          >
+            Check your purchase
+          </a>
+        </Notice>
+      ) : null}
+      {linked.data?.characters.length === 0 ? (
+        <Notice>
+          To use your Character slots, open RuneLite on your desktop, log in to
+          a Character and use the flip Plugin’s Connect action.
+        </Notice>
+      ) : null}
+      {showForm ? (
+        <form
+          ref={formRef}
+          onSubmit={submit}
+          className="account-section grid gap-6"
+          aria-label="Choose Character capacity"
+        >
+          <fieldset className="grid gap-3">
+            <legend className="font-semibold">Character capacity</legend>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {capacities.map((capacity) => (
+                <label
+                  key={capacity}
+                  className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
+                >
+                  <input
+                    type="radio"
+                    name="capacity"
+                    checked={characters === capacity}
+                    onChange={() => changeCapacity(capacity)}
+                  />
+                  <span>
+                    {capacity} {capacity === 1 ? 'Character' : 'Characters'}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="grid gap-3">
+            <legend className="font-semibold">Billing schedule</legend>
+            <div className="flex flex-wrap gap-4">
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="interval"
+                  checked={interval === 'monthly'}
+                  onChange={() => changeInterval('monthly')}
+                />
+                Monthly
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="interval"
+                  checked={interval === 'annual'}
+                  onChange={() => changeInterval('annual')}
+                />
+                Annual · pay for 10 months
+              </label>
+            </div>
+          </fieldset>
+          <section
+            aria-live="polite"
+            className="border-t border-slate-600 pt-4"
+          >
+            {status === 'verified' && preview.isPending ? (
+              <p>Checking price…</p>
+            ) : null}
+            {status === 'verified' && preview.isError ? (
+              <Notice tone="error">{safeMessage(preview.error)}</Notice>
+            ) : null}
+            {offer ? (
+              <>
+                <h2>
+                  {offer.characters}{' '}
+                  {offer.characters === 1 ? 'Character' : 'Characters'}
+                </h2>
+                <p className="text-xl font-semibold">
+                  {money(offer.amount_cents)}{' '}
+                  {offer.interval === 'monthly' ? 'each month' : 'each year'}
+                </p>
+                <p className="field-help">
+                  First charge today in Stripe Checkout. Access starts after
+                  payment confirmation. Empty purchased slots remain billed.
+                </p>
+              </>
+            ) : null}
+          </section>
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
+          <div className="page-actions">
+            <Button
+              type="submit"
+              pending={pending}
+              disabled={
+                !offer ||
+                status === 'pending' ||
+                (status === 'verified' && !confirmedFree)
+              }
+            >
+              {status === 'anonymous'
+                ? 'Continue to signup'
+                : 'Continue to Stripe Checkout'}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </Page>
+  )
+}
+
+function Portal({
+  session,
+  onCheckout,
+}: {
+  session: AccountSession
+  onCheckout: (url: string) => void
+}) {
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  function open() {
+    setPending(true)
+    setFailure('')
+    session.billingPortal().then(
+      ({ url }) => {
+        setPending(false)
+        onCheckout(url)
+      },
+      (error: unknown) => {
+        setPending(false)
+        setFailure(safeMessage(error))
+      },
+    )
+  }
+  return (
+    <div className="page-actions">
+      <Button variant="secondary" pending={pending} onClick={open}>
+        Payment details and invoices
+      </Button>
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+    </div>
+  )
+}

@@ -88,6 +88,23 @@ it('carries a Character connection like a Plugin request and keeps earlier store
   expect(pendingPluginContext()).toBe('/authorize?request_id=stored-274')
   window.localStorage.clear()
 })
+it('keeps an opaque purchase choice through signup and rejects altered return paths', () => {
+  window.localStorage.clear()
+  const page = '/billing?purchase_context=opaque-337'
+  rememberReturn(page)
+  expect(signInDestination(undefined)).toBe(page)
+  expect(returnSearch(page)).toBe(
+    '?return_to=%2Fbilling%3Fpurchase_context%3Dopaque-337',
+  )
+  forgetPluginContext('opaque-337')
+  expect(signInDestination('/billing')).toBe('/billing')
+  for (const unsafe of [
+    '/billing?purchase_context=one&purchase_context=two',
+    '/billing?purchase_context=bad%20handle',
+    '/billing?purchase_context=one&user_id=another',
+  ])
+    expect(signInDestination(unsafe)).toBe('/billing')
+})
 it('does not guess between several pending Plugin requests', () => {
   window.localStorage.clear()
   rememberAuthorization('first-274')

@@ -1443,13 +1443,10 @@ export function Account({
               Verify your email to see your plan and allowance.
             </p>
           )}
-          <p className="field-help">Purchases are not available yet.</p>
           <div className="page-actions">
-            <Button disabled>Manage billing</Button>
-            <Button disabled variant="secondary">
-              Cancel membership
-            </Button>
-            <span className="coming-later">Coming later</span>
+            <a className="button button-primary" href="/billing">
+              Manage billing
+            </a>
           </div>
         </section>
         <section id="trading-controls" className="account-section">
