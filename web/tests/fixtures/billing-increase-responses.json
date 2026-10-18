@@ -1,4 +1,11 @@
 {
+  "increase_expired": {
+    "status": 422,
+    "body": {
+      "code": "invalid_increase",
+      "detail": "Refresh the proration quote and try again."
+    }
+  },
   "increase_pending": {
     "status": 200,
     "body": {
@@ -18,6 +25,20 @@
       "interval": "monthly",
       "period_end_ms": 1790000000000,
       "proration_date": 1790000000,
+      "resulting_capacity": 3,
+      "scheduled_future": null
+    }
+  },
+  "increase_preview_refreshed": {
+    "status": 200,
+    "body": {
+      "amount_cents": 100,
+      "currency": "usd",
+      "current_capacity": 1,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000601,
       "resulting_capacity": 3,
       "scheduled_future": null
     }

@@ -352,14 +352,9 @@ it('refreshes an expired increase quote and retries with its new date and mutati
       previews++
       return previews === 1
         ? response(initial)
-        : response({
-            ...initial,
-            body: {
-              ...z.record(z.string(), z.unknown()).parse(initial.body),
-              amount_cents: 200,
-              proration_date: 1790000601,
-            },
-          })
+        : response(
+            getFixture(billingIncreaseFixtures, 'increase_preview_refreshed'),
+          )
     },
     increase: (body) => {
       const input = z
@@ -368,13 +363,7 @@ it('refreshes an expired increase quote and retries with its new date and mutati
       requests.push(input)
       return Promise.resolve(
         requests.length === 1
-          ? new Response(
-              JSON.stringify({
-                code: 'invalid_increase',
-                detail: 'Refresh the proration quote and try again.',
-              }),
-              { status: 422, headers: { 'Content-Type': 'application/json' } },
-            )
+          ? response(getFixture(billingIncreaseFixtures, 'increase_expired'))
           : response(getFixture(billingIncreaseFixtures, 'increase_pending')),
       )
     },
@@ -390,7 +379,7 @@ it('refreshes an expired increase quote and retries with its new date and mutati
   await userEvent.setup().click(button)
   expect(
     await screen.findByText(
-      'Prorated increase after credits: $2.00 for the rest of this monthly period.',
+      'Prorated increase after credits: $1.00 for the rest of this monthly period.',
     ),
   ).toBeTruthy()
   await userEvent.setup().click(button)

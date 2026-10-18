@@ -15,7 +15,8 @@ import (
 
 // TestWebBillingIncreaseJourney exercises the compiled HTTPS server, its
 // Stripe SDK calls, and the shared fake's signed webhook and recovery paths.
-// It also produces the successful responses consumed by the mounted form test.
+// It also produces the preview and expired-quote responses consumed by the
+// mounted form test.
 func TestWebBillingIncreaseJourney(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -138,7 +139,7 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		t.Fatalf("initial capacity: %+v", got)
 	}
 	fixtures := newPageFixtures("billing-increase-responses.json", nil)
-	preview := func(characters int) (int64, int64) {
+	preview := func(characters int, fixtureName string) (int64, int64) {
 		t.Helper()
 		status, raw := post("/api/billing/increases/preview", fmt.Sprintf(`{"characters":%d}`, characters))
 		if status != http.StatusOK {
@@ -154,22 +155,32 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		if quote.AmountCents <= 0 || quote.ProrationDate <= 0 {
 			t.Fatalf("invalid quote: %s", raw)
 		}
-		if characters == 3 {
+		if fixtureName != "" {
 			var body map[string]any
 			if err := json.Unmarshal([]byte(raw), &body); err != nil {
 				t.Fatal(err)
 			}
 			body["period_end_ms"] = float64(1790000000000)
-			body["proration_date"] = float64(1790000000)
+			if fixtureName == "increase_preview_refreshed" {
+				body["proration_date"] = float64(1790000601)
+			} else {
+				body["proration_date"] = float64(1790000000)
+			}
 			normalized, _ := json.Marshal(body)
-			fixtures.record(t, "increase_preview", status, string(normalized))
+			fixtures.record(t, fixtureName, status, string(normalized))
 		}
 		return quote.AmountCents, quote.ProrationDate
 	}
-	_, date := preview(3)
+	_, date := preview(3, "increase_preview")
 	increase := func(characters int, key string, date int64) (int, string) {
 		return post("/api/billing/increases", fmt.Sprintf(`{"characters":%d,"mutation_key":%q,"proration_date":%d}`, characters, key, date))
 	}
+	status, raw = increase(3, "increase-e2e-expired", date-601)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("expired increase: %d %s", status, raw)
+	}
+	fixtures.record(t, "increase_expired", status, raw)
+	_, date = preview(3, "increase_preview_refreshed")
 	status, raw = increase(3, "increase-e2e-one", date)
 	if status != http.StatusOK {
 		t.Fatalf("increase: %d %s", status, raw)
@@ -199,7 +210,7 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
 		t.Fatalf("settled after renewal: %+v", got)
 	}
-	_, date = preview(5)
+	_, date = preview(5, "")
 	status, raw = increase(5, "increase-e2e-failed", date)
 	if status != http.StatusOK {
 		t.Fatalf("second increase: %d %s", status, raw)
@@ -218,7 +229,7 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(raw, `"status":"failed"`) {
 		t.Fatalf("failed intent retry: %d %s", status, raw)
 	}
-	_, date = preview(5)
+	_, date = preview(5, "")
 	status, raw = increase(5, "increase-e2e-recovery", date)
 	if status != http.StatusOK {
 		t.Fatalf("recovery increase: %d %s", status, raw)
