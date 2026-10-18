@@ -431,23 +431,6 @@ func (s *Server) ownedPortfolio(w http.ResponseWriter, r *http.Request, failureD
 	return j, pf, true
 }
 
-// assignedAdvice refuses advice, fresh or replayed, to a Character without a
-// current assignment. Only advice is gated: a linked Character keeps reading
-// its Portfolio and delivering evidence after its assignment ends.
-func (s *Server) assignedAdvice(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) bool {
-	assigned, err := j.Characters().HasAssignment(r.Context(), pf.CharacterID())
-	if err != nil {
-		s.logger.Printf("flip web: check character assignment: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not check Character access")
-		return false
-	}
-	if !assigned {
-		writeErrorCode(w, http.StatusForbidden, "character_inactive", "This Character needs an assignment to receive advice.")
-		return false
-	}
-	return true
-}
-
 type resolvedPortfolioContextKey struct{}
 
 type resolvedPortfolio struct {

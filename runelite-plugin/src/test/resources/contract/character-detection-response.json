@@ -9,7 +9,18 @@
     "membership_observed_at_ms": 1787273010000,
     "access": "active",
     "slot_kind": "free",
-    "reassignment_deadline_ms": null
+    "reassignment_deadline_ms": null,
+    "access_decision": {
+      "state": "free",
+      "reassignment_deadline_ms": null,
+      "reason": null
+    },
+    "billing_notice": null,
+    "allowance": {
+      "uses": 0,
+      "limit": 10,
+      "window_end_ms": null
+    }
   },
   "connection_handle": null,
   "website_path": null

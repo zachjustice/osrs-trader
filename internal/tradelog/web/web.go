@@ -41,6 +41,7 @@ import (
 	"github.com/alexedwards/scs/v2"
 	httpSwagger "github.com/swaggo/http-swagger"
 
+	"github.com/zachjustice/osrs-trader/internal/billing"
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -112,6 +113,7 @@ type Config struct {
 	// Nil means this deployment has no hosted reporting: reports are still
 	// validated, then discarded.
 	ErrorReports ErrorReports
+	Billing      *billing.Client
 }
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
@@ -164,6 +166,7 @@ type Server struct {
 	// errorReports is Config.ErrorReports; pages is every registered page
 	// shell path, the route identifiers a browser failure report may name.
 	errorReports ErrorReports
+	billing      *billing.Client
 	pages        map[string]bool
 
 	mu sync.Mutex
@@ -184,6 +187,9 @@ type Server struct {
 	// recommendationAbsent is a test seam called only after the journal's
 	// locked key check finds no committed response.
 	recommendationAbsent func()
+	// quoteAfterServe lets tests place an Offer upload after the Quote's
+	// journal transaction commits and before its final access check.
+	quoteAfterServe func()
 
 	mux *http.ServeMux
 }
@@ -236,6 +242,7 @@ func NewServer(cfg Config) *Server {
 		csrf:         newCSRFMiddleware(cfg.Security.CSRFKey),
 		limits:       newLimiters(cfg.Security.CookieHashKey),
 		errorReports: cfg.ErrorReports,
+		billing:      cfg.Billing,
 		pages:        map[string]bool{},
 	}
 	var tiers []int
@@ -526,6 +533,10 @@ func (s *Server) routes() {
 	// shell admits a pending Account, which the client shows verification
 	// guidance; GET and PUT /api/preferences stay verified-only.
 	s.registerPage("/settings", PolicyBrowserPage)
+	// The billing destination the Plugin opens for the Free allowance. Its
+	// shell admits a pending Account like /settings; GET /api/billing stays
+	// verified-only.
+	s.registerPage("/billing", PolicyPublic)
 
 	// The read side of Personal preferences; the PUT replaces the record
 	// behind the verified-Browser policy plus CSRF, with no Plugin
@@ -605,6 +616,18 @@ func (s *Server) routes() {
 	// The Account's linked Characters (characters_api.go): a verified Browser
 	// reads only the Characters of its own Account, so a read needs no CSRF.
 	s.register("GET /api/characters", PolicyVerifiedBrowser, s.handleListCharacters)
+
+	// The billing summary (billing_api.go) is the Account's own, read by its
+	// verified Browser alone; a read needs no CSRF.
+	s.register("GET /api/billing", PolicyVerifiedBrowser, s.handleBilling)
+	s.register("POST /api/billing/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingPreview))
+	s.register("POST /api/billing/contexts", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCreateBillingContext))
+	s.register("GET /api/billing/contexts/{handle}", PolicyVerifiedBrowser, s.handleGetBillingContext)
+	s.register("POST /api/billing/checkout", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingCheckout))
+	s.register("GET /api/billing/purchases/{id}", PolicyVerifiedBrowser, s.handleBillingPurchase)
+	s.register("POST /api/billing/purchases/{id}/reconcile", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingReconcile))
+	s.register("POST /api/billing/portal", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingPortal))
+	s.register("POST /api/billing/stripe-webhook", PolicyStripeSignature, s.handleStripeWebhook)
 
 	// A pending connection (character_connections_api.go) is read and
 	// confirmed only by the verified Browser of the Account whose Plugin

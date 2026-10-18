@@ -1,5 +1,80 @@
 basePath: /
 definitions:
+  access.Allowance:
+    properties:
+      limit:
+        type: integer
+      uses:
+        type: integer
+      window_end_ms:
+        type: integer
+        x-nullable: true
+    required:
+    - limit
+    - uses
+    - window_end_ms
+    type: object
+  access.BillingNotice:
+    properties:
+      deadline_ms:
+        type: integer
+        x-nullable: true
+      kind:
+        enum:
+        - payment_pending
+        - payment_failed
+        - renewal_grace
+        type: string
+    required:
+    - deadline_ms
+    - kind
+    type: object
+  access.Decision:
+    properties:
+      reason:
+        allOf:
+        - $ref: '#/definitions/access.Reason'
+        x-nullable: true
+      reassignment_deadline_ms:
+        type: integer
+        x-nullable: true
+      state:
+        $ref: '#/definitions/access.State'
+    required:
+    - reason
+    - reassignment_deadline_ms
+    - state
+    type: object
+  access.Reason:
+    enum:
+    - unassigned
+    - no_capacity
+    - cooldown
+    type: string
+    x-enum-varnames:
+    - ReasonUnassigned
+    - ReasonNoCapacity
+    - ReasonCooldown
+  access.State:
+    enum:
+    - free
+    - paid
+    - inactive
+    - free_exhausted
+    type: string
+    x-enum-varnames:
+    - StateFree
+    - StatePaid
+    - StateInactive
+    - StateFreeExhausted
+  billing.Interval:
+    enum:
+    - monthly
+    - annual
+    type: string
+    x-enum-varnames:
+    - Monthly
+    - Annual
   web.AssignmentRequestDoc:
     properties:
       choice:
@@ -1096,6 +1171,65 @@ definitions:
       request_id:
         type: string
     type: object
+  web.billingPreview:
+    properties:
+      amount_cents:
+        type: integer
+      characters:
+        type: integer
+      currency:
+        type: string
+      effective:
+        type: string
+      interval:
+        $ref: '#/definitions/billing.Interval'
+    required:
+    - amount_cents
+    - characters
+    - currency
+    - effective
+    - interval
+    type: object
+  web.billingPreviewRequest:
+    properties:
+      characters:
+        type: integer
+      interval:
+        type: string
+    type: object
+  web.billingResponse:
+    properties:
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        description: The Account's free-slot allowance, including when it holds paid
+          capacity.
+        x-nullable: true
+      amount_cents:
+        type: integer
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
+      capacity:
+        type: integer
+      interval:
+        type: string
+      pending_purchase_id:
+        type: string
+      period_end_ms:
+        type: integer
+      plan:
+        description: free while the Account holds no purchased Character slot.
+        enum:
+        - free
+        - paid
+        type: string
+    required:
+    - allowance
+    - billing_notice
+    - plan
+    type: object
   web.capacityReason:
     enum:
     - held_item
@@ -1238,6 +1372,16 @@ definitions:
         - cooldown
         - no_capacity
         type: string
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       character_id:
         type: string
       display_label:
@@ -1266,6 +1410,9 @@ definitions:
         type: string
     required:
     - access
+    - access_decision
+    - allowance
+    - billing_notice
     - character_id
     - display_label
     - is_primary
@@ -1351,6 +1498,26 @@ definitions:
     - slot_capacity
     - slots
     - slots_assigned
+    type: object
+  web.checkoutRequest:
+    properties:
+      characters:
+        type: integer
+      context:
+        type: string
+      interval:
+        type: string
+      mutation_key:
+        type: string
+      target_character_id:
+        type: string
+    type: object
+  web.checkoutResponse:
+    properties:
+      purchase_id:
+        type: string
+      url:
+        type: string
     type: object
   web.clientErrorFrameDoc:
     properties:
@@ -1507,8 +1674,49 @@ definitions:
     required:
     - character_id
     type: object
+  web.purchaseContextRequest:
+    properties:
+      characters:
+        type: integer
+      interval:
+        type: string
+      target_character_id:
+        type: string
+    type: object
+  web.purchaseContextResponse:
+    properties:
+      characters:
+        type: integer
+      context:
+        type: string
+      interval:
+        type: string
+      target_character_id:
+        type: string
+    type: object
+  web.purchaseResponse:
+    properties:
+      characters:
+        type: integer
+      interval:
+        $ref: '#/definitions/billing.Interval'
+      purchase_id:
+        type: string
+      status:
+        type: string
+    type: object
   web.quoteResponse:
     properties:
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       buy:
         type: integer
         x-nullable: true
@@ -1567,9 +1775,16 @@ definitions:
       sell:
         type: integer
         x-nullable: true
+      sell_guidance:
+        allOf:
+        - $ref: '#/definitions/web.sellGuidance'
+        x-nullable: true
       user_id:
         type: string
     required:
+    - access_decision
+    - allowance
+    - billing_notice
     - buy
     - capacity_reasons
     - character_id
@@ -1592,6 +1807,7 @@ definitions:
     - score
     - score_generated_at_ms
     - sell
+    - sell_guidance
     - user_id
     type: object
   web.recommendationItem:
@@ -1646,6 +1862,16 @@ definitions:
     type: object
   web.recommendationResponse:
     properties:
+      access_decision:
+        $ref: '#/definitions/access.Decision'
+      allowance:
+        allOf:
+        - $ref: '#/definitions/access.Allowance'
+        x-nullable: true
+      billing_notice:
+        allOf:
+        - $ref: '#/definitions/access.BillingNotice'
+        x-nullable: true
       character_id:
         type: string
       horizon_minutes:
@@ -1668,9 +1894,16 @@ definitions:
         type: integer
       score_generated_at_ms:
         type: integer
+      sell_guidance:
+        items:
+          $ref: '#/definitions/web.sellGuidance'
+        type: array
       user_id:
         type: string
     required:
+    - access_decision
+    - allowance
+    - billing_notice
     - character_id
     - horizon_minutes
     - items
@@ -1681,6 +1914,7 @@ definitions:
     - remaining_slots
     - requested_at_ms
     - score_generated_at_ms
+    - sell_guidance
     - user_id
     type: object
   web.registerRequest:
@@ -1724,6 +1958,26 @@ definitions:
     required:
     - new_password
     - token
+    type: object
+  web.sellGuidance:
+    properties:
+      active_buy_offers:
+        type: integer
+      item_id:
+        type: integer
+      name:
+        type: string
+      sell:
+        type: integer
+        x-nullable: true
+      units:
+        type: integer
+    required:
+    - active_buy_offers
+    - item_id
+    - name
+    - sell
+    - units
     type: object
   web.tokenResponse:
     properties:
@@ -2657,6 +2911,228 @@ paths:
         for Plugin credentials
       tags:
       - auth
+  /api/billing:
+    get:
+      description: 'Verified Browser. No query or body. plan is free while the Account
+        holds no purchased Character slot, otherwise paid. allowance is the Account-wide
+        Free allowance consumed by advice for the Character on the free slot, on either
+        plan: uses (acted-on ideas charged to the current Usage window), limit, and
+        window_end_ms, when the window resets; window_end_ms is null and uses 0 while
+        no window is open, and the next advice request from the Character on the free
+        slot opens one ending exactly 24 hours later. Advice for Characters on purchased
+        slots is unmetered. billing_notice is null until billing exists. The Account
+        comes only from the Principal. Every response is Cache-Control: no-store.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.billingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Read the Account's billing summary
+      tags:
+      - billing
+  /api/billing/checkout:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF. A mutation key is scoped to the Account
+        and fixed input. A pending intent is saved before redirect; paid access waits
+        for server reconciliation. Clients cannot supply a Stripe Customer, Price,
+        quantity or amount.
+      parameters:
+      - description: Purchase
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.checkoutRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.checkoutResponse'
+      security:
+      - BrowserSession: []
+      summary: Start hosted Stripe Checkout
+      tags:
+      - billing
+  /api/billing/contexts:
+    post:
+      consumes:
+      - application/json
+      description: Public with CSRF. The opaque handle expires after 30 minutes. A
+        target Character is checked against the verified Account before it can be
+        assigned.
+      parameters:
+      - description: Purchase choice
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.purchaseContextRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.purchaseContextResponse'
+      summary: Preserve a visitor's purchase choice across signup
+      tags:
+      - billing
+  /api/billing/contexts/{handle}:
+    get:
+      description: Verified Browser. Invalid and expired contexts, and contexts naming
+        a Character outside the authenticated Account, answer the same 404.
+      parameters:
+      - description: Opaque purchase handle
+        in: path
+        name: handle
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.purchaseContextResponse'
+      security:
+      - BrowserSession: []
+      summary: Restore a purchase choice after signup
+      tags:
+      - billing
+  /api/billing/portal:
+    post:
+      description: Verified Browser with CSRF. The portal configuration enables payment
+        method update and invoice history only; subscription changes stay in the website.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.checkoutResponse'
+      security:
+      - BrowserSession: []
+      summary: Open payment details and invoices
+      tags:
+      - billing
+  /api/billing/preview:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF. The server verifies the configured
+        Stripe Price and computes the charge. Anonymous selection uses the published
+        price list. A purchase takes effect only after payment confirmation.
+      parameters:
+      - description: Plan
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.billingPreviewRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.billingPreview'
+      security:
+      - BrowserSession: []
+      summary: Preview a Character capacity purchase
+      tags:
+      - billing
+  /api/billing/purchases/{id}:
+    get:
+      description: Verified Browser. The opaque purchase id is resolved only within
+        the caller's Account. Poll this resource while the purchase is pending.
+      parameters:
+      - description: Purchase id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.purchaseResponse'
+      security:
+      - BrowserSession: []
+      summary: Read a pending purchase
+      tags:
+      - billing
+  /api/billing/purchases/{id}/reconcile:
+    post:
+      description: Verified Browser with CSRF. A return from Checkout grants nothing.
+        The server reads current Stripe state and applies only a confirmed payment;
+        the pending purchase may also be reconciled without this request.
+      parameters:
+      - description: Purchase id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.purchaseResponse'
+      security:
+      - BrowserSession: []
+      summary: Reconcile a returned Checkout purchase
+      tags:
+      - billing
+  /api/billing/stripe-webhook:
+    post:
+      consumes:
+      - application/json
+      description: Stripe signature policy verifies the raw body before this handler.
+        Event payloads only trigger a current-state reconciliation; manual refunds
+        alone do not change access. Event ids and their effects commit together.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: boolean
+            type: object
+      summary: Receive signed Stripe events
+      tags:
+      - billing
   /api/character-connections/{handle}:
     get:
       description: 'Verified Browser. No query or body. {handle} is the opaque connection_handle
@@ -2826,9 +3302,10 @@ paths:
         first detections racing, exactly one connects and the other needs confirmation.
         A detection refreshes the display name and membership; a null name and "unknown"
         membership keep what is stored, and a rename keeps the Character and its assignment.
-        The account hash never appears in a response. Requests are limited per Account
-        to 30 per minute (burst 10); a limited request is a 429 with Retry-After.
-        Every response is Cache-Control: no-store.'
+        The Character carries access_decision, billing_notice and allowance from the
+        shared advice policy. The account hash never appears in a response. Requests
+        are limited per Account to 30 per minute (burst 10); a limited request is
+        a 429 with Retry-After. Every response is Cache-Control: no-store.'
       parameters:
       - description: Detection
         in: body
@@ -2884,13 +3361,14 @@ paths:
         still runs, or no_capacity when no slot is open), the kind of slot it holds
         (null when inactive) and its reassignment deadline (when the held slot''s
         cooldown ends while active, when the earliest blocking purchased slot''s cooldown
-        ends while inactive; null otherwise). Also the Account''s assignable slots
-        -- the free slot first, then purchased slots by creation, each with its holder,
-        its last holder and its running cooldown''s end; retired slots are left out
-        until restored -- the slot capacity, how many slots are assigned, and how
-        long a cooldown lasts once a switch starts it. The Account is the caller''s
-        alone and the external account hash never appears. Every response is Cache-Control:
-        no-store.'
+        ends while inactive; null otherwise). Each Character also carries access_decision,
+        billing_notice and allowance from the shared advice policy. Also the Account''s
+        assignable slots -- the free slot first, then purchased slots by creation,
+        each with its holder, its last holder and its running cooldown''s end; retired
+        slots are left out until restored -- the slot capacity, how many slots are
+        assigned, and how long a cooldown lasts once a switch starts it. The Account
+        is the caller''s alone and the external account hash never appears. Every
+        response is Cache-Control: no-store.'
       produces:
       - application/json
       responses:
@@ -3464,7 +3942,14 @@ paths:
         permanent, not stored, and must not be retried. batch_id is echoed for correlation
         only and sent_at_ms is never used as an observation time. 401, 403, 413, 422,
         429 and 5xx carry no acknowledgements. Shares the per-device (36/min, burst
-        12) and per-Account (60/min) upload budgets with POST /api/offers.'
+        12) and per-Account (60/min) upload budgets with POST /api/offers. A counted
+        buy Offer this upload first stores is attributed, in the same transaction,
+        to the latest idea served to this Character for its item no later than its
+        receipt and at most 24 hours earlier: that records one use in the idea''s
+        Usage window (even one that has ended) and allocates the Offer to it. Later
+        fills, repeats, duplicates, Decisions in either order and other devices never
+        count it again; an Offer the server held before the idea, or a paired duplicate,
+        is never attributed.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3593,7 +4078,13 @@ paths:
         also advances the counted Offer. Several candidates make it an ambiguous duplicate,
         whose Observations stay unresolved. `accepted` counts the Parents merged or
         acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account
-        (60/min) upload budgets with POST /api/offer-observations.'
+        (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer
+        this upload first stores is attributed, in the same transaction, to the latest
+        idea served to this Character for its item no later than its receipt and at
+        most 24 hours earlier: that records one use in the idea''s Usage window (even
+        one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates,
+        Decisions in either order and other devices never count it again; an Offer
+        the server held before the idea, or a paired duplicate, is never attributed.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3733,10 +4224,11 @@ paths:
         comes only from the Principal. The Character comes from the path and is resolved
         inside the caller''s Account before the query, any other path record or the
         body is read: an unknown Character and another Account''s get the same 404
-        not_found. The response names it as character_id. A current Character assignment
-        is required for advice, including a cached Quote; a linked inactive Character
-        receives 403 character_inactive. A missing scope is 403 insufficient_scope;
-        a request presenting both a cookie and a bearer token is 400. Required query:
+        not_found. The response names it as character_id. The current Character access
+        decision is checked before advice, including a cached Quote; a linked inactive
+        Character receives 403 character_inactive. The response carries access_decision,
+        billing_notice and allowance. A missing scope is 403 insufficient_scope; a
+        request presenting both a cookie and a bearer token is 400. Required query:
         horizon (configured tier), gold (spendable safe integer >=0), slots (free
         0-8), membership (current game signal: member or f2p), f2p_world (current
         world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING
@@ -3760,8 +4252,21 @@ paths:
         Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand,
         coalesced and cached as market facts only. An on-demand request spends the
         Account''s allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation
-        or journal row is written. Unknown item is 404; failed evaluation 503; other
-        failures generic 500. Every response is Cache-Control: no-store.'
+        is written. For the Character on the free slot, the Quote meters the Free
+        tier in one transaction: it opens the Account''s Usage window when none is
+        current (ending exactly 24 hours later; later requests never extend it), and
+        a buy plan (unrejected, qty > 0) records an idea for this Character and item
+        in that window, the same idea however often it is quoted there. The response''s
+        allowance is read after that write, and its access decision in the same transaction.
+        If the state changes before delivery, the response is 409 access_changed.
+        A free_exhausted Character (ten or more uses in the current window) gets no
+        plan: buy, qty, net_unit, e_profit, score, full_qty, rejected and insta_buy
+        are null, capacity_reasons is [], remaining_buy_limit is 0 and no idea is
+        recorded. For an item whose allocated buys still need action (see the Recommendation
+        route), sell is the proposed sell price and sell_guidance carries that item''s
+        entry; any other item also gets null insta_sell and null sell_guidance. sell_guidance
+        is null whenever buy advice is allowed. Unknown item is 404; failed evaluation
+        503; other failures generic 500. Every response is Cache-Control: no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3830,6 +4335,11 @@ paths:
           description: unknown or foreign Character, or unknown item id
           schema:
             $ref: '#/definitions/web.errorBody'
+        "409":
+          description: the Character's access state changed while serving the Quote
+            (access_changed); request fresh advice
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
           schema:
@@ -3862,8 +4372,9 @@ paths:
         The Character comes from the path and is resolved inside the caller''s Account
         before the query, any other path record or the body is read: an unknown Character
         and another Account''s get the same 404 not_found. The response names it as
-        character_id. A current Character assignment is required for new or replayed
-        advice; a linked inactive Character receives 403 character_inactive. Owner
+        character_id. The current Character access decision is checked before new
+        or replayed advice; a linked inactive Character receives 403 character_inactive.
+        The response carries access_decision, billing_notice and allowance. Owner
         comes only from the Principal. A missing scope is 403 insufficient_scope;
         a request presenting both a cookie and a bearer token is 400. No query. JSON
         body: required gold (spendable, nonnegative safe integer), slots (free, 0-8),
@@ -3891,10 +4402,28 @@ paths:
         skip/holding sets, resolved Horizon and preferences version define its hash.
         History changes do not change the request hash. Same key and hash replays
         the committed response bytes, including original id and times, without snapshot
-        work; different inputs return 409. Recommendation, Suggestions and response
-        commit atomically before 200. New requests are limited to 60/minute, burst
-        24 per Account, with Retry-After on 429. Every response is Cache-Control:
-        no-store.'
+        work, but only while the current access decision''s state matches the one
+        in the stored bytes; a missing recorded state or different inputs return 409.
+        Recommendation, Suggestions and response commit atomically before 200. For
+        the Character on the free slot, the same transaction opens the Account''s
+        Usage window when none is current (ending exactly 24 hours later; later requests
+        never extend it) and records each Suggestion as an idea for this Character
+        and item in that window, one idea however often it is served there; allowance
+        is the Account''s usage after that write. A replay meters nothing. The access
+        decision a new response is served under is read in that same transaction:
+        once the Account''s current window holds ten or more uses (ideas served earlier
+        may still be acted on, so the count can exceed ten), the state is free_exhausted
+        and the response has empty items, saves no Suggestions and records no idea.
+        Its sell_guidance lists this Character''s allocated Holdings needing action,
+        by item: units of allocated buys that FIFO matching of recorded sales has
+        not sold, less the unsold remainder of active sell Offers in active_offers
+        (an active sell the server has not yet recorded covers every unit of its item),
+        and active_buy_offers, the allocated buy Offers still active in active_offers;
+        sell is the Snapshot''s proposed sell price or null. It never carries a buy
+        price, buy quantity or buy plan and continues across later windows until the
+        units are sold. sell_guidance is [] for every other response. New requests
+        are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every
+        response is Cache-Control: no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -3944,7 +4473,10 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "409":
           description: the Idempotency-Key already answered a different request for
-            this Account and Character (code idempotency_key_reused); nothing is saved
+            this Account and Character (code idempotency_key_reused; nothing is saved),
+            or the Character's access decision changed since the stored response was
+            committed (code access_changed); start a new logical request under a fresh
+            Idempotency-Key
           schema:
             $ref: '#/definitions/web.errorBody'
         "413":

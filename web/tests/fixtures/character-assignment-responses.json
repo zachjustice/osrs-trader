@@ -4,6 +4,17 @@
     "body": {
       "character": {
         "access": "active",
+        "access_decision": {
+          "reason": null,
+          "reassignment_deadline_ms": null,
+          "state": "free"
+        },
+        "allowance": {
+          "limit": 10,
+          "uses": 0,
+          "window_end_ms": null
+        },
+        "billing_notice": null,
         "character_id": "character-main",
         "display_label": "Zezima",
         "is_primary": true,
@@ -21,6 +32,17 @@
     "body": {
       "character": {
         "access": "active",
+        "access_decision": {
+          "reason": null,
+          "reassignment_deadline_ms": null,
+          "state": "free"
+        },
+        "allowance": {
+          "limit": 10,
+          "uses": 0,
+          "window_end_ms": null
+        },
+        "billing_notice": null,
         "character_id": "character-alt",
         "display_label": "Alt",
         "is_primary": false,
@@ -65,6 +87,13 @@
     "body": {
       "character": {
         "access": "unassigned",
+        "access_decision": {
+          "reason": "unassigned",
+          "reassignment_deadline_ms": null,
+          "state": "inactive"
+        },
+        "allowance": null,
+        "billing_notice": null,
         "character_id": "character-alt",
         "display_label": "Alt",
         "is_primary": false,

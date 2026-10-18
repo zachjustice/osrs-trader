@@ -1,4 +1,3 @@
-import { Button } from '../../ui/Button'
 import { OpportunityShowcase } from './OpportunityShowcase'
 
 const steps = [
@@ -153,22 +152,18 @@ export function Home() {
           <h2 id="pricing-title">Membership</h2>
         </div>
         <div className="grid gap-4">
-          <p className="m-0 text-lg">Paid memberships aren't available yet.</p>
+          <p className="m-0 text-lg">
+            One Character starts at $1 a month or $10 a year.
+          </p>
           <p className="m-0 text-muted text-sm">
-            No price, terms or included features have been set, and nothing on
-            this page can be purchased.
+            Add two Character slots for each extra $1 a month or $10 a year.
+            Choose capacity for 1, 3, 5 or 7 Characters. Your free Character
+            slot is replaced when payment is confirmed.
           </p>
           <div className="flex flex-wrap items-center gap-3">
-            <Button
-              disabled
-              variant="secondary"
-              aria-describedby="membership-later"
-            >
-              Get membership
-            </Button>
-            <span id="membership-later" className="text-sm text-muted">
-              Coming later
-            </span>
+            <a className="button button-primary" href="/billing">
+              Choose membership
+            </a>
           </div>
         </div>
       </section>

@@ -2,7 +2,7 @@ package journal
 
 import (
 	"fmt"
-	"math/big"
+
 	"slices"
 )
 
@@ -18,9 +18,33 @@ import (
 // whose clock runs behind by more than the gap between them, is therefore an
 // unrelated earlier sale, and those units stay held until a later sale.
 func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
-	all, err := s.AllOffers()
+	lots, _, err := s.heldLots()
 	if err != nil {
 		return nil, err
+	}
+	held := map[int64]int64{}
+	for id, queue := range lots {
+		for _, l := range queue {
+			held[id] = min(MaxSafeInteger, held[id]+l.qty)
+		}
+	}
+	return held, nil
+}
+
+// heldLot is the unsold remainder of one counted buy Offer's fill, in the
+// order HoldingQuantities lets sales consume it.
+type heldLot struct {
+	uuid string
+	qty  int64
+}
+
+// heldLots is HoldingQuantities by lot: each item's unsold purchases, oldest
+// first, after every sale consumed the earliest lots still held. offers holds
+// every counted Offer by UUID.
+func (s *Offers) heldLots() (map[int64][]heldLot, map[string]Offer, error) {
+	all, err := s.AllOffers()
+	if err != nil {
+		return nil, nil, err
 	}
 	type fill struct {
 		uuid    string
@@ -35,20 +59,20 @@ func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
  WHERE o.user_id=? AND o.character_id=? AND o.unresolved_reason IS NULL AND o.kind<>'departed'
  AND p.pairing IN ('none','paired') ORDER BY o.observed_at_ms, o.offer_seq, o.event_id`, s.owner, s.character)
 	if err != nil {
-		return nil, fmt.Errorf("offers: holding evidence: %w", err)
+		return nil, nil, fmt.Errorf("offers: holding evidence: %w", err)
 	}
 	for rows.Next() {
 		var f fill
 		if err = rows.Scan(&f.uuid, &f.at, &f.qty); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		fills = append(fills, f)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	offers := map[string]Offer{}
 	observed := map[string]int64{}
@@ -86,37 +110,34 @@ func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
 		return 0
 	})
 	progress := map[string]int64{}
-	balances := map[int64]*big.Int{}
+	lots := map[int64][]heldLot{}
 	for _, f := range fills {
 		o, ok := offers[f.uuid]
 		if !ok || f.qty <= progress[f.uuid] {
 			continue
 		}
-		delta := big.NewInt(f.qty - progress[f.uuid])
+		delta := f.qty - progress[f.uuid]
 		progress[f.uuid] = f.qty
-		balance := balances[o.ItemID]
-		if balance == nil {
-			balance = new(big.Int)
-			balances[o.ItemID] = balance
-		}
 		if o.IsBuy {
-			balance.Add(balance, delta)
-		} else {
-			balance.Sub(balance, delta)
-			if balance.Sign() < 0 {
-				balance.SetInt64(0)
-			}
+			lots[o.ItemID] = append(lots[o.ItemID], heldLot{f.uuid, delta})
+			continue
 		}
+		lots[o.ItemID] = consumeLots(lots[o.ItemID], delta)
 	}
-	held := map[int64]int64{}
-	for id, b := range balances {
-		if b.Sign() > 0 {
-			if b.Cmp(big.NewInt(MaxSafeInteger)) > 0 {
-				held[id] = MaxSafeInteger
-			} else {
-				held[id] = b.Int64()
-			}
+	return lots, offers, nil
+}
+
+// consumeLots sells qty units from the front of queue; a sale beyond what is
+// held consumes nothing more.
+func consumeLots(queue []heldLot, qty int64) []heldLot {
+	for len(queue) > 0 && qty > 0 {
+		take := min(qty, queue[0].qty)
+		qty -= take
+		if take == queue[0].qty {
+			queue = queue[1:]
+			continue
 		}
+		queue = append([]heldLot{{queue[0].uuid, queue[0].qty - take}}, queue[1:]...)
 	}
-	return held, nil
+	return queue
 }

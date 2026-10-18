@@ -73,6 +73,12 @@ An Account's fixed 24-hour allowance period, starting with its first
 recommendation request after the previous window has expired.
 _Avoid_: calendar day, sliding window
 
+**Sell guidance**:
+The only advice a free slot Character receives once its Account's Usage window
+holds the whole Recommendation allowance: how to sell the units of buys counted
+against the allowance, in any later window, until those units are sold.
+_Avoid_: free advice, sell recommendation
+
 **Paid access**:
 Unlimited recommendations for a Character assigned to a purchased Character
 slot.

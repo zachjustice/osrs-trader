@@ -27,8 +27,8 @@ import (
 //   - primary_characters names at most one Primary character per Account.
 //   - character_slots is durable capacity. The free slot is created by the
 //     first link that needs it and never removed, and the partial unique
-//     index allows one per Account. Nothing in this build grants a
-//     'purchased' slot; the paid-access stage will. A purchased slot carries
+//     index allows one per Account. Confirmed paid capacity replaces the
+//     free slot with 1, 3, 5 or 7 purchased slots. A purchased slot carries
 //     its own Reassignment cooldown in cooldown_ends_at_ms, and retired_at_ms
 //     takes it out of capacity without deleting it, so its identity, its
 //     assignment history and its clock are all still there when it is
@@ -221,6 +221,9 @@ type Character struct {
 	// held slot's while active, or the earliest slot blocking an inactive
 	// Character's switch while its cooldown runs.
 	ReassignmentDeadlineMs *int64
+	// FreeUsage is the Account's Free allowance while the Character holds the
+	// free slot, nil otherwise.
+	FreeUsage *FreeUsage
 }
 
 // CharacterSlot is one Character slot the Account can assign now; a retired
@@ -262,9 +265,8 @@ func (c Character) Label() string {
 }
 
 // CharacterList is an Account's Characters with its Character capacity.
-// SlotCapacity counts every slot the Account can assign, including the free
-// slot before the first link creates it; SlotsAssigned counts those holding a
-// Character now.
+// SlotCapacity counts the free slot before payment, or the purchased slots
+// that replace it after payment; SlotsAssigned counts those holding a Character.
 type CharacterList struct {
 	// Characters lists the Primary character first, then by link time.
 	Characters []Character
@@ -272,6 +274,9 @@ type CharacterList struct {
 	Slots         []CharacterSlot
 	SlotCapacity  int
 	SlotsAssigned int
+	// FreeUsage is the Account's current Usage window, whichever Character
+	// holds the free slot.
+	FreeUsage FreeUsage
 }
 
 // DetectionOutcome is what a detection did for the Account.
@@ -311,21 +316,6 @@ func (u *UserJournal) Characters() *Characters {
 	return &Characters{db: u.j.db, userID: u.userID}
 }
 
-// HasAssignment reports whether this Account's Character currently holds a
-// slot. Advice routes read it on every request rather than caching it, so a
-// lost assignment applies to the next request.
-func (c *Characters) HasAssignment(ctx context.Context, characterID string) (bool, error) {
-	var assigned bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM character_assignments
-		WHERE user_id = ? AND character_id = ? AND ended_at_ms IS NULL)`,
-		string(c.userID), characterID).Scan(&assigned)
-	if err != nil {
-		return false, fmt.Errorf("journal: check character assignment: %w", err)
-	}
-	return assigned, nil
-}
-
 // List returns every Character of this Account, with its slots, capacity and
 // occupancy, from one snapshot. Access and cooldowns are as of nowMs.
 func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, error) {
@@ -342,7 +332,8 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 	if err != nil {
 		return CharacterList{}, err
 	}
-	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(), SlotsAssigned: state.assigned()}, nil
+	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(),
+		SlotsAssigned: state.assigned(), FreeUsage: state.usage}, nil
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
@@ -460,6 +451,14 @@ func linkFirstCharacter(ctx context.Context, conn *sql.Conn, userID auth.UserID,
 	if err != nil {
 		return "", err
 	}
+	var paidSlot string
+	err = conn.QueryRowContext(ctx, `SELECT slot_id FROM character_slots WHERE user_id=? AND kind='purchased' AND retired_at_ms IS NULL AND coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?),0)>0 ORDER BY created_at_ms,slot_id LIMIT 1`, userID, userID).Scan(&paidSlot)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if paidSlot != "" {
+		slotID = paidSlot
+	}
 	if err := insertAssignment(ctx, conn, userID, slotID, characterID.String(), nowMs); err != nil {
 		return "", err
 	}
@@ -489,20 +488,29 @@ func freeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int
 // rowQuerier is what a connection, a transaction and the pool share.
 type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // slotState is an Account's assignable slots at one moment: every slot except
 // retired ones, and whether the free slot exists yet. A free slot not created
 // yet counts as open capacity.
 type slotState struct {
-	slots      []CharacterSlot
-	freeExists bool
-	nowMs      int64
+	slots        []CharacterSlot
+	freeExists   bool
+	paidCapacity bool
+	nowMs        int64
+	usage        FreeUsage
 }
 
 // loadSlotState reads the Account's assignable slots with their holders and
 // running cooldowns as of nowMs.
 func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs int64) (slotState, error) {
+	out := slotState{nowMs: nowMs}
+	var billedCapacity int
+	if err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?), 0)`, string(userID)).Scan(&billedCapacity); err != nil {
+		return slotState{}, fmt.Errorf("journal: read billed capacity: %w", err)
+	}
+	out.paidCapacity = billedCapacity > 0
 	rows, err := q.QueryContext(ctx, `SELECT s.slot_id, s.kind,
 			(SELECT a.character_id FROM character_assignments a
 				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
@@ -512,12 +520,12 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 			`+lastSlotHolder+`,
 			CASE WHEN s.cooldown_ends_at_ms > ?2 THEN s.cooldown_ends_at_ms END
 		FROM character_slots s WHERE s.user_id = ?1 AND s.retired_at_ms IS NULL
+		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?1), 0) = 0)
 		ORDER BY s.kind = 'free' DESC, s.created_at_ms, s.slot_id`, string(userID), nowMs, NeutralCharacterLabel)
 	if err != nil {
 		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
 	}
 	defer rows.Close()
-	out := slotState{nowMs: nowMs}
 	for rows.Next() {
 		var slot CharacterSlot
 		var kind string
@@ -538,13 +546,16 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	if err := rows.Err(); err != nil {
 		return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
 	}
+	if out.usage, err = readFreeUsage(ctx, q, userID, nowMs); err != nil {
+		return slotState{}, err
+	}
 	return out, nil
 }
 
 // capacity counts every slot the Account can assign, the free slot included
 // before it is created.
 func (c slotState) capacity() int {
-	if c.freeExists {
+	if c.freeExists || c.paidCapacity {
 		return len(c.slots)
 	}
 	return len(c.slots) + 1
@@ -564,7 +575,7 @@ func (c slotState) assigned() int {
 // take a slot now without a reassignment: the free slot, created or not, or
 // a purchased slot no Character has held.
 func (c slotState) openToNewCharacter() bool {
-	if !c.freeExists {
+	if !c.freeExists && !c.paidCapacity {
 		return true
 	}
 	for _, s := range c.slots {
@@ -593,7 +604,7 @@ func (c slotState) access(characterID string) (CharacterAccess, *int64) {
 	if slot, ok := c.heldBy(characterID); ok {
 		return AccessActive, slot.CooldownEndsAtMs
 	}
-	if !c.freeExists {
+	if !c.freeExists && !c.paidCapacity {
 		return AccessUnassigned, nil
 	}
 	var earliestBlocking *int64
@@ -651,6 +662,10 @@ func queryCharacters(ctx context.Context, q rowQuerier, state slotState, suffix 
 		ch.Access, ch.ReassignmentDeadlineMs = state.access(ch.CharacterID)
 		if slot, ok := state.heldBy(ch.CharacterID); ok {
 			ch.SlotKind = slot.Kind
+			if slot.Kind == SlotFree {
+				usage := state.usage
+				ch.FreeUsage = &usage
+			}
 		}
 		out = append(out, ch)
 	}

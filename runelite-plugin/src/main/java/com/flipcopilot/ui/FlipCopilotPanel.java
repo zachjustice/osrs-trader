@@ -3,6 +3,7 @@ package com.flipcopilot.ui;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
@@ -18,6 +19,9 @@ import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -211,6 +215,12 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
 	private final JLabel messageBody = new JLabel("", SwingConstants.CENTER);
+	/**
+	 * The upgrade card's one button. Like the connection card's buttons it only
+	 * opens the website; it never touches the game.
+	 */
+	private final JButton upgradeButton = flatButton("Upgrade");
+	private Runnable upgradeAction = () -> { };
 
 	private final JLabel fillHint = new JLabel();
 	private final JButton skipButton;
@@ -530,6 +540,60 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showInactiveCharacter()
 	{
 		showMessage("Character access inactive", "Manage this Character's slot on the website. The Connection card explains its status.");
+	}
+
+	/** What Upgrade does: open the website's billing page for this Account. */
+	public void setUpgradeAction(Runnable action)
+	{
+		upgradeAction = action;
+	}
+
+	/**
+	 * The Free allowance is spent and buys counted against it still need a
+	 * sell: one line per item, with no buy price or quantity, so the card can
+	 * finish those trades but never start another.
+	 */
+	public void showSellGuidance(List<SellGuidance> guidance)
+	{
+		StringBuilder lines = new StringBuilder();
+		for (SellGuidance g : guidance)
+		{
+			if (lines.length() > 0)
+			{
+				lines.append("<br>");
+			}
+			String name = escape(g.name());
+			if (g.units() > 0)
+			{
+				lines.append("Sell ").append(PanelTheme.exact(g.units())).append(" ").append(name);
+				if (g.sell() != null)
+				{
+					lines.append(" at ").append(PanelTheme.exact(g.sell())).append(" gp");
+				}
+			}
+			if (g.activeBuyOffers() > 0)
+			{
+				if (g.units() > 0)
+				{
+					lines.append("<br>");
+				}
+				lines.append("Sell ").append(name).append(" when its buy offer fills");
+			}
+		}
+		showMessage("Finish your trades", lines.toString());
+	}
+
+	/**
+	 * The Free allowance is spent and nothing it bought needs a sell. Says when
+	 * the allowance resets, and offers the website's billing page.
+	 */
+	public void showUpgrade(@Nullable Long resetAtMs)
+	{
+		String direction = resetAtMs == null
+			? "You used all free ideas for now."
+			: "You used all free ideas. More arrive " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+		showMessage("Upgrade to see more", direction);
+		upgradeButton.setVisible(true);
 	}
 
 	/**
@@ -883,8 +947,17 @@ public class FlipCopilotPanel extends PluginPanel
 		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()), price == null ? PanelTheme.DIM : known);
 	}
 
+	private static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("EEE HH:mm")
+		.withZone(ZoneId.systemDefault());
+
+	private static String escape(String text)
+	{
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+	}
+
 	private void showMessage(String title, String direction)
 	{
+		upgradeButton.setVisible(false);
 		messageTitle.setText(title);
 		messageBody.setText("<html><div style='text-align:center;width:" + TEXT_WRAP_PX + "px'>"
 			+ direction + "</div></html>");
@@ -1067,6 +1140,12 @@ public class FlipCopilotPanel extends PluginPanel
 		card.add(messageTitle);
 		card.add(Box.createVerticalStrut(6));
 		card.add(messageBody);
+		upgradeButton.setToolTipText(PanelTheme.tooltip("Open the billing page on the website. You can see your plan there."));
+		upgradeButton.setAlignmentX(Component.CENTER_ALIGNMENT);
+		upgradeButton.addActionListener(e -> upgradeAction.run());
+		upgradeButton.setVisible(false);
+		card.add(Box.createVerticalStrut(8));
+		card.add(upgradeButton);
 
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);
 		return card;

@@ -405,3 +405,48 @@ func TestSessionPortZeroPicksAFreePort(t *testing.T) {
 		t.Errorf("BaseURL = %q, want a resolved port", session.BaseURL)
 	}
 }
+
+func TestSessionPortZeroRecoversWhenAnotherProcessClaimsItsPort(t *testing.T) {
+	var squatter net.Listener
+	chosen := 0
+	choosePort := func(host string) (string, error) {
+		chosen++
+		if chosen == 1 {
+			var err error
+			squatter, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+			if err != nil {
+				return "", err
+			}
+			_, port, err := net.SplitHostPort(squatter.Addr().String())
+			return port, err
+		}
+		return freePortOn(host)
+	}
+
+	session, err := startSessionWithPort(options{Addr: "127.0.0.1:0", Log: io.Discard}, choosePort)
+	if squatter != nil {
+		t.Cleanup(func() { _ = squatter.Close() })
+	}
+	if err != nil {
+		t.Fatalf("startSession after the first port was claimed: %v", err)
+	}
+	t.Cleanup(session.close)
+	if chosen < 2 {
+		t.Fatalf("chose %d ports, want a fresh port after the collision", chosen)
+	}
+	if session.BaseURL == "https://"+squatter.Addr().String() {
+		t.Fatalf("BaseURL = %q, still names the occupied port", session.BaseURL)
+	}
+	client, err := session.newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get(session.BaseURL + "/api/tax-config")
+	if err != nil {
+		t.Fatalf("GET the recovered deployment: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET the recovered deployment = %d, want 200", resp.StatusCode)
+	}
+}

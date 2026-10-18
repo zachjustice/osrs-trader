@@ -20,6 +20,35 @@ import javax.annotation.Nullable;
  */
 public class RecommendationSet
 {
+	@SerializedName("access_decision")
+	@Nullable
+	private AccessDecision accessDecision;
+	@SerializedName("billing_notice")
+	@Nullable
+	private AccessDecision.BillingNotice billingNotice;
+	@Nullable
+	private AccessDecision.Allowance allowance;
+
+	@Nullable
+	public AccessDecision accessDecision() { return accessDecision; }
+	@Nullable public AccessDecision.BillingNotice billingNotice() { return billingNotice; }
+	@Nullable public AccessDecision.Allowance allowance() { return allowance; }
+
+	@SerializedName("sell_guidance")
+	@Nullable
+	private List<SellGuidance> sellGuidance;
+
+	/** True when the Character may only finish its allocated trades: no Suggestion is new-buy advice then. */
+	public boolean isExhausted()
+	{
+		return accessDecision != null && accessDecision.exhausted();
+	}
+
+	/** An exhausted answer's remaining sell actions; empty otherwise. */
+	public List<SellGuidance> sellGuidance()
+	{
+		return sellGuidance != null ? sellGuidance : Collections.emptyList();
+	}
 	@SerializedName("character_id")
 	@Nullable
 	private String characterId;

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
@@ -152,7 +153,9 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	const user = "f0000000-0000-4000-8000-0000000166a1"
 
 	assertSameJSON(t, "recommendation-response.json", recommendationResponse{
-		CharacterID: contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
+		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
+		CharacterID:    contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
 		HorizonMinutes: 240, PreferencesVersion: 3,
 		Items: []recommendationItem{
 			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75,
@@ -161,17 +164,42 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5,
 				FullQty: 8_000, RemainingBuyLimit: 3_000_000_000},
 		},
+		SellGuidance:  []sellGuidance{},
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
-	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
+	exhausted := access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 11, WindowEndMs: int64p(1_787_359_402_000)})})
+	assertSameJSON(t, "recommendation-response-exhausted.json", recommendationResponse{
+		AccessDecision: exhausted.AccessDecision, Allowance: exhausted.Allowance,
+		CharacterID: contractCharacter, UserID: user, RecommendationID: 43, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
+		HorizonMinutes: 240, PreferencesVersion: 3, Items: []recommendationItem{},
+		SellGuidance: []sellGuidance{
+			{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
+			{ItemID: 561, Name: "Nature rune", ActiveBuyOffers: 1},
+		},
+		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
+	})
+	spent := access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 10, WindowEndMs: int64p(1_787_359_402_000)})})
+	assertSameJSON(t, "quote-response-exhausted.json", quoteResponse{CapacityReasons: []capacityReason{},
+		AccessDecision: spent.AccessDecision, Allowance: spent.Allowance,
 		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
+		Sell: int64p(7), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+		RemainingGold: 1_000_000, RemainingSlots: 3,
+		SellGuidance: &sellGuidance{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
+	})
+	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
+		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
+		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
 		Buy: int64p(4), Sell: int64p(7), Qty: int64p(12_000), NetUnit: float64p(2.5), EProfit: float64p(29_500.5),
 		Score: float64p(1250.75), FullQty: int64p(20_000), LiveCapped: true,
 		InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 		RemainingGold: 1_000_000, RemainingSlots: 3, OpenOffers: 0, RemainingBuyLimit: 12_000,
 	})
 	assertSameJSON(t, "quote-response-no-plan.json", quoteResponse{CapacityReasons: []capacityReason{},
-		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
+		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
 		Rejected: stringp("history too sparse"), RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 11_000,
 	})
 	assertSameJSON(t, "last-buy-response.json", lastBuyResponse{CharacterID: contractCharacter, ItemID: 554, LastBuyPrice: int64p(4)})
@@ -211,7 +239,7 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 		Character: &journal.Character{
 			CharacterID: "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", DisplayName: "Zezima", Primary: true,
 			LinkedAtMs: 1_787_273_000_000, Membership: journal.MembershipMember, MembershipObservedAtMs: &observed,
-			Access: journal.AccessActive, SlotKind: journal.SlotFree,
+			Access: journal.AccessActive, SlotKind: journal.SlotFree, FreeUsage: &journal.FreeUsage{},
 		},
 	}))
 	assertSameJSON(t, "character-detection-response-inactive.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{

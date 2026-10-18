@@ -23,6 +23,36 @@ import javax.annotation.Nullable;
  */
 public class PersonalQuote
 {
+	@SerializedName("access_decision")
+	@Nullable
+	private AccessDecision accessDecision;
+	@SerializedName("billing_notice")
+	@Nullable
+	private AccessDecision.BillingNotice billingNotice;
+	@Nullable
+	private AccessDecision.Allowance allowance;
+
+	@Nullable
+	public AccessDecision accessDecision() { return accessDecision; }
+	@Nullable public AccessDecision.BillingNotice billingNotice() { return billingNotice; }
+	@Nullable public AccessDecision.Allowance allowance() { return allowance; }
+
+	@SerializedName("sell_guidance")
+	@Nullable
+	private SellGuidance sellGuidance;
+
+	/** True when the Character may only finish its allocated trades; such a Quote has no buy plan. */
+	public boolean isExhausted()
+	{
+		return accessDecision != null && accessDecision.exhausted();
+	}
+
+	/** The item's sell guidance on an exhausted Quote, else null. */
+	@Nullable
+	public SellGuidance sellGuidance()
+	{
+		return sellGuidance;
+	}
 	@SerializedName("character_id")
 	@Nullable
 	private String characterId;

@@ -33,8 +33,9 @@ import (
 // the same reason even though nothing writes it yet), the two credential
 // stores browser_sessions and account_actions, and the Plugin
 // authorization and session tables: plugin_authorizations, plugin_sessions,
-// and plugin_access_tokens; user_preferences; and the
-// Character links, Primary selection, slots and assignments.
+// and plugin_access_tokens; user_preferences; the Character links, Primary
+// selection, slots and assignments; and the Free tier's Usage windows, ideas,
+// uses and allocated buys.
 //
 // browser_sessions, account_actions and plugin_authorizations are reached
 // through UNSCOPED repositories rather than through ForUser, because the
@@ -48,7 +49,8 @@ var personalTables = []string{
 	"plugin_devices", "browser_sessions", "account_actions",
 	"plugin_sessions", "plugin_access_tokens", "plugin_authorizations",
 	"user_preferences",
-	"characters", "primary_characters", "character_slots", "character_assignments"}
+	"characters", "primary_characters", "character_slots", "character_assignments",
+	"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"}
 
 // personalSQL matches a statement that names a personal table directly,
 // through any of the clauses that can reach one.

@@ -719,16 +719,21 @@ final class SessionHarness implements AutoCloseable
 			ConnectionStore.Locked::read);
 	}
 
-	/** Runs work as it arrives (HTTP and listener hops included) until the Sidebar shows a matching view. */
+	/**
+	 * Runs work as it arrives (HTTP and listener hops included) until the Sidebar shows a matching view.
+	 * Polls rather than blocking on {@code work} alone: an HTTP callback may hop straight to {@code ui}.
+	 */
 	SessionView until(Predicate<SessionView> done) throws InterruptedException
 	{
+		long giveUp = System.nanoTime() + WAIT.toNanos();
 		settle();
 		while (views.isEmpty() || !done.test(last()))
 		{
-			if (!work.runNext(WAIT))
+			if (System.nanoTime() > giveUp)
 			{
 				throw new AssertionError("Sidebar never matched; last view " + (views.isEmpty() ? null : last()));
 			}
+			work.runNext(Duration.ofMillis(50));
 			settle();
 		}
 		return last();

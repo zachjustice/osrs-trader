@@ -23,7 +23,10 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   >(token ? 'ready' : 'unusable')
   const [authorization] = useState(pendingPluginContext)
   const { formRef, pending, failure, attempt, submit } = useSubmission()
-  const connecting = authorization !== null
+  const connecting =
+    authorization?.startsWith('/authorize?') ||
+    authorization?.startsWith('/characters/confirm?') ||
+    false
   if (state === 'verified-self' || state === 'verified-other') {
     const next = continuation(state === 'verified-self', authorization)
     return (
@@ -109,6 +112,12 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
 }
 
 function continuation(signedIn: boolean, authorization: string | null) {
+  if (signedIn && authorization?.startsWith('/billing?purchase_context='))
+    return {
+      href: authorization,
+      label: 'Continue to purchase',
+      detail: 'Review your Character capacity and price before paying.',
+    }
   if (signedIn && authorization?.startsWith('/characters/confirm?'))
     return {
       href: authorization,
@@ -130,11 +139,13 @@ function continuation(signedIn: boolean, authorization: string | null) {
   return {
     href: '/login' + returnSearch(authorization),
     label: 'Continue to sign in',
-    detail: authorization?.startsWith('/characters/confirm?')
-      ? 'Sign in to confirm the Character the RuneLite Plugin found.'
-      : authorization
-        ? 'Sign in to review the RuneLite connection request you started.'
-        : 'Sign in with your email address and password.',
+    detail: authorization?.startsWith('/billing?purchase_context=')
+      ? 'Sign in to continue your Character capacity purchase.'
+      : authorization?.startsWith('/characters/confirm?')
+        ? 'Sign in to confirm the Character the RuneLite Plugin found.'
+        : authorization
+          ? 'Sign in to review the RuneLite connection request you started.'
+          : 'Sign in with your email address and password.',
   }
 }
 

@@ -55,6 +55,10 @@ func TestListCharactersReturnsTheCharacterDTOWithCapacityAndOccupancy(t *testing
 		t.Fatalf("list = %+v, want two Characters on one slot, assigned", got)
 	}
 	first, second := got.Characters[0], got.Characters[1]
+	if first.AccessDecision.State != "free" || !first.AccessDecision.AllowsAdvice() ||
+		second.AccessDecision.State != "inactive" || second.AccessDecision.Reason == nil || *second.AccessDecision.Reason != "no_capacity" || second.AccessDecision.AllowsAdvice() {
+		t.Errorf("policy decisions = %+v and %+v, want free advice and inactive no_capacity", first.AccessDecision, second.AccessDecision)
+	}
 	if first.CharacterID != main.CharacterID || first.DisplayLabel != "Main" || !first.IsPrimary ||
 		first.Access != "active" || first.SlotKind == nil || *first.SlotKind != "free" ||
 		first.Membership != "member" || first.MembershipObservedAtMs == nil || first.ReassignmentDeadlineMs != nil {

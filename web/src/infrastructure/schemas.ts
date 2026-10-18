@@ -145,7 +145,60 @@ export const linkedDevicesSchema = z.object({
   devices: z.array(linkedDeviceSchema),
 })
 export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
+export const accessDecisionSchema = z.object({
+  state: z.enum(['free', 'free_exhausted', 'paid', 'inactive']),
+  reason: z.enum(['unassigned', 'no_capacity', 'cooldown']).nullable(),
+  reassignment_deadline_ms: z.number().int().safe().nullable(),
+})
+export const billingNoticeSchema = z
+  .object({
+    kind: z.enum(['payment_pending', 'payment_failed', 'renewal_grace']),
+    deadline_ms: z.number().int().safe().nullable(),
+  })
+  .nullable()
+export const allowanceSchema = z.object({
+  uses: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  window_end_ms: z.number().int().safe().nullable(),
+})
+export const billingSchema = z.object({
+  plan: z.enum(['free', 'paid']),
+  billing_notice: billingNoticeSchema,
+  allowance: allowanceSchema.nullable(),
+  capacity: z.number().int().nonnegative().optional(),
+  interval: z.enum(['monthly', 'annual']).optional(),
+  amount_cents: z.number().int().nonnegative().optional(),
+  period_end_ms: z.number().int().safe().optional(),
+  pending_purchase_id: z.string().optional(),
+})
+export const billingPreviewSchema = z.object({
+  characters: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(7)]),
+  interval: z.enum(['monthly', 'annual']),
+  amount_cents: z.number().int().nonnegative(),
+  currency: z.literal('usd'),
+  effective: z.string(),
+})
+export const billingContextSchema = z.object({
+  context: z.string().uuid(),
+  characters: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(7)]),
+  interval: z.enum(['monthly', 'annual']),
+  target_character_id: z.string().optional(),
+})
+export const checkoutSchema = z.object({
+  purchase_id: z.string().uuid(),
+  url: z.url(),
+})
+export const purchaseSchema = z.object({
+  purchase_id: z.string().uuid(),
+  status: z.enum(['pending', 'completed', 'abandoned', 'failed']),
+  characters: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(7)]),
+  interval: z.enum(['monthly', 'annual']),
+})
+export const portalSchema = z.object({ url: z.url() })
 export const characterSchema = z.object({
+  access_decision: accessDecisionSchema,
+  billing_notice: billingNoticeSchema,
+  allowance: allowanceSchema.nullable(),
   character_id: z.string().min(1),
   display_label: z.string().min(1),
   is_primary: z.boolean(),

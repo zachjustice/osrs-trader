@@ -47,7 +47,7 @@ var personalOperations = []personalOperation{
 	{
 		method: "get", path: "/api/characters/{character_id}/quote/{item_id}", scope: journal.PluginScopeRecommendationsRead,
 		success:   "web.quoteResponse",
-		statuses:  []string{"200", "400", "401", "403", "404", "422", "429", "500", "503"},
+		statuses:  []string{"200", "400", "401", "403", "404", "409", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
 	{

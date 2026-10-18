@@ -12,7 +12,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # Build to bin/flip (never `go build ./...`, which would overwrite the root
 # flip directory). It is also the only location from which the server finds
 # web/dist.
-(cd "$root" && go build -o bin/flip ./cmd/flip)
+(cd "$root" && go build -o bin/flip ./cmd/flip && go build -o bin/fakestripe ./cmd/fakestripe)
 
 cd "$root/web"
 [ -d node_modules ] || npm ci

@@ -258,6 +258,7 @@ func confirmConnection(ctx context.Context, conn *sql.Conn, userID auth.UserID, 
 // so only the free slot or a never-held purchased slot qualifies.
 const eligibleOpenSlot = `
 	AND s.retired_at_ms IS NULL
+	AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id=s.user_id),0)=0)
 	AND NOT EXISTS (SELECT 1 FROM character_assignments a
 		WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL)
 	AND (s.kind = 'free' OR NOT EXISTS (SELECT 1 FROM character_assignments a

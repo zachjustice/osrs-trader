@@ -122,11 +122,15 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 		if evidence == nil {
 			evidence = map[string]establishingEvidence{}
 		}
-		result, err = s.applyBatch(ctx, conn, writer, parents, observations, evidence, nowMs)
+		var established []string
+		result, established, err = s.applyBatch(ctx, conn, writer, parents, observations, evidence, nowMs)
 		if err != nil {
 			return err
 		}
-		return s.linkAcceptedDecisions(ctx, conn, parents, result.ParentReasons)
+		if err := s.linkAcceptedDecisions(ctx, conn, parents, result.ParentReasons); err != nil {
+			return err
+		}
+		return s.allocateEstablishedBuys(ctx, conn, established, nowMs)
 	})
 	if err != nil {
 		return ObservationMergeResult{}, err
@@ -137,7 +141,8 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 // applyBatch merges parents and stores observations inside conn's
 // transaction. evidence is what each Offer the batch establishes leaves once
 // stored (see batchEstablishingEvidence); nil establishes without pairing.
-func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, evidence map[string]establishingEvidence, nowMs int64) (ObservationMergeResult, error) {
+// It also returns the uuids of the Offers it first stored.
+func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, evidence map[string]establishingEvidence, nowMs int64) (ObservationMergeResult, []string, error) {
 	result := ObservationMergeResult{
 		ParentReasons: make([]string, len(parents)),
 		Outcomes:      make([]ObservationOutcome, len(observations)),
@@ -148,19 +153,23 @@ func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWr
 	// contradiction by ANY of them taints them.
 	envelope := make(map[string]ParentRecord, len(parents))
 	mismatched := make(map[string]ParentRecord)
+	var established []string
 	for idx, in := range parents {
 		var pairing *establishingEvidence
 		if evidence != nil {
 			e := evidence[in.UUID]
 			pairing = &e
 		}
-		reason, err := s.mergeParentConn(ctx, conn, writer, in, pairing, nowMs)
+		reason, isNew, err := s.mergeParentConn(ctx, conn, writer, in, pairing, nowMs)
 		if err != nil {
-			return ObservationMergeResult{}, err
+			return ObservationMergeResult{}, nil, err
+		}
+		if isNew {
+			established = append(established, in.UUID)
 		}
 		result.ParentReasons[idx] = reason
 		if err := reachObservationStage(ctx, "parent"); err != nil {
-			return ObservationMergeResult{}, err
+			return ObservationMergeResult{}, nil, err
 		}
 		envelope[in.UUID] = in
 		if reason == UnresolvedIdentityMismatch {
@@ -171,11 +180,11 @@ func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWr
 	for i, obs := range observations {
 		outcome, err := s.storeObservation(ctx, conn, writer, obs, envelope, mismatched, nowMs)
 		if err != nil {
-			return ObservationMergeResult{}, err
+			return ObservationMergeResult{}, nil, err
 		}
 		result.Outcomes[i] = outcome
 	}
-	return result, nil
+	return result, established, nil
 }
 
 func rejected(reason string) ObservationOutcome {

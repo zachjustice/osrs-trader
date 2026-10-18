@@ -47,6 +47,17 @@ public class ItemQuoteTest
 		assertNull(quote.getNetUnit());
 	}
 
+	@Test
+	public void exhaustedQuoteKeepsSellAndRecordedPricesWithoutFreshBuyPrice() throws Exception
+	{
+		ItemQuote quote = ItemQuote.of(fixture("quote-response-exhausted.json"));
+		assertFalse(quote.hasQuote());
+		assertNull(quote.getInstaBuy());
+		assertEquals(Integer.valueOf(7), quote.getSell());
+		assertEquals(Long.valueOf(4), quote.getLastBuyPrice());
+		assertEquals(Long.valueOf(7), quote.getLastSellPrice());
+	}
+
 	private static PersonalQuote fixture(String name) throws Exception
 	{
 		try (Reader in = new InputStreamReader(
