@@ -384,6 +384,8 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/billing/contexts/{handle}":                     PolicyVerifiedBrowser,
 		"GET /api/billing/purchases/{id}":                        PolicyVerifiedBrowser,
 		"POST /api/billing/checkout":                             PolicyVerifiedBrowser,
+		"POST /api/billing/increases/preview":                    PolicyVerifiedBrowser,
+		"POST /api/billing/increases":                            PolicyVerifiedBrowser,
 		"POST /api/billing/purchases/{id}/reconcile":             PolicyVerifiedBrowser,
 		"POST /api/billing/portal":                               PolicyVerifiedBrowser,
 		"POST /api/billing/stripe-webhook":                       PolicyStripeSignature,

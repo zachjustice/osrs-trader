@@ -32,6 +32,16 @@ func (f *Fake) controlRoutes(mux *http.ServeMux) {
 		}
 		controlResult(w, f.Settle(r.PathValue("id"), body.Paid))
 	})
+	mux.HandleFunc("POST /_fake/subscriptions/{id}/settle-upgrade", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Paid bool `json:"paid"`
+		}
+		if !decodeControl(w, r, &body) {
+			return
+		}
+		controlResult(w, f.SettleUpgrade(r.PathValue("id"), body.Paid))
+	})
+	mux.HandleFunc("POST /_fake/subscriptions/{id}/near-period-end", func(w http.ResponseWriter, r *http.Request) { controlResult(w, f.NearPeriodEnd(r.PathValue("id"))) })
 	mux.HandleFunc("POST /_fake/subscriptions/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		controlResult(w, f.Cancel(r.PathValue("id")))
 	})

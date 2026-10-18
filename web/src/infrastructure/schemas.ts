@@ -170,6 +170,8 @@ export const billingSchema = z.object({
   amount_cents: z.number().int().nonnegative().optional(),
   period_end_ms: z.number().int().safe().optional(),
   pending_purchase_id: z.string().optional(),
+  pending_increase_id: z.string().optional(),
+  pending_capacity: z.number().int().nonnegative().optional(),
 })
 export const billingPreviewSchema = z.object({
   characters: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(7)]),
@@ -177,6 +179,22 @@ export const billingPreviewSchema = z.object({
   amount_cents: z.number().int().nonnegative(),
   currency: z.literal('usd'),
   effective: z.string(),
+})
+export const increasePreviewSchema = z.object({
+  amount_cents: z.number().int().nonnegative(),
+  currency: z.literal('usd'),
+  effective: z.string(),
+  current_capacity: z.number().int().positive(),
+  resulting_capacity: z.union([z.literal(3), z.literal(5), z.literal(7)]),
+  period_end_ms: z.number().int().safe(),
+  interval: z.enum(['monthly', 'annual']),
+  scheduled_future: z.number().int().nullable(),
+})
+export const increaseSchema = z.object({
+  increase_id: z.string().uuid(),
+  status: z.enum(['pending', 'completed', 'failed']),
+  current_capacity: z.number().int().nonnegative(),
+  resulting_capacity: z.union([z.literal(3), z.literal(5), z.literal(7)]),
 })
 export const billingContextSchema = z.object({
   context: z.string().uuid(),

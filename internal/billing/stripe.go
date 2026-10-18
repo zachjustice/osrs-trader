@@ -260,13 +260,64 @@ func subscriptionOf(sub *stripe.Subscription) Subscription {
 	out := Subscription{ID: sub.ID, Status: string(sub.Status), CreatedUnix: sub.Created}
 	if sub.Items != nil && len(sub.Items.Data) == 1 {
 		item := sub.Items.Data[0]
+		out.ItemID = item.ID
 		out.Quantity = item.Quantity
 		out.CurrentPeriodEndMs = item.CurrentPeriodEnd * 1000
 		if item.Price != nil {
 			out.PriceID = item.Price.ID
 		}
 	}
+	out.PendingUpdate = sub.PendingUpdate != nil
 	return out
+}
+
+// PreviewIncrease asks Stripe to price the exact subscription-item quantity
+// change within the current period.
+func (c *Client) PreviewIncrease(ctx context.Context, subscriptionID string, quantity int64) (int64, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return 0, fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return 0, errors.New("billing: subscription has no single item")
+	}
+	invoice, err := c.sc.V1Invoices.CreatePreview(ctx, &stripe.InvoiceCreatePreviewParams{
+		Subscription: stripe.String(subscriptionID),
+		SubscriptionDetails: &stripe.InvoiceCreatePreviewSubscriptionDetailsParams{
+			Items:             []*stripe.InvoiceCreatePreviewSubscriptionDetailsItemParams{{ID: stripe.String(sub.Items.Data[0].ID), Quantity: stripe.Int64(quantity)}},
+			ProrationBehavior: stripe.String("always_invoice"),
+		},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("billing: preview increase: %w", err)
+	}
+	return invoice.AmountDue, nil
+}
+
+// Increase uses Stripe's pending update: the quantity remains unchanged until
+// its invoice is paid, including a zero charge settled to customer balance.
+func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string, quantity int64) (string, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return "", fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return "", errors.New("billing: subscription has no single item")
+	}
+	params := &stripe.SubscriptionUpdateParams{
+		Items:             []*stripe.SubscriptionUpdateItemParams{{ID: stripe.String(sub.Items.Data[0].ID), Quantity: stripe.Int64(quantity)}},
+		PaymentBehavior:   stripe.String("pending_if_incomplete"),
+		ProrationBehavior: stripe.String("always_invoice"),
+	}
+	params.SetIdempotencyKey("flip-increase-" + increaseID)
+	updated, err := c.sc.V1Subscriptions.Update(ctx, subscriptionID, params)
+	if err != nil {
+		return "", fmt.Errorf("billing: increase subscription: %w", err)
+	}
+	if updated.LatestInvoice == nil || updated.LatestInvoice.ID == "" {
+		return "", errors.New("billing: increase has no invoice")
+	}
+	return updated.LatestInvoice.ID, nil
 }
 
 // PortalURL opens a Customer Portal session limited to payment methods and

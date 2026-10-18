@@ -634,6 +634,8 @@ func (s *Server) routes() {
 	s.register("POST /api/billing/contexts", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCreateBillingContext))
 	s.register("GET /api/billing/contexts/{handle}", PolicyVerifiedBrowser, s.handleGetBillingContext)
 	s.register("POST /api/billing/checkout", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingCheckout))
+	s.register("POST /api/billing/increases/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncreasePreview))
+	s.register("POST /api/billing/increases", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncrease))
 	s.register("GET /api/billing/purchases/{id}", PolicyVerifiedBrowser, s.handleBillingPurchase)
 	s.register("POST /api/billing/purchases/{id}/reconcile", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingReconcile))
 	s.register("POST /api/billing/portal", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingPortal))

@@ -60,6 +60,21 @@ CREATE TABLE billing_contexts (
  target_character_id TEXT,
  expires_at_ms INTEGER NOT NULL
 );
+CREATE TABLE billing_increases (
+ increase_id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+ mutation_key TEXT NOT NULL,
+ characters INTEGER NOT NULL CHECK(characters IN (3,5,7)),
+ target_character_id TEXT,
+ subscription_id TEXT NOT NULL,
+ invoice_id TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL CHECK(status IN ('pending','completed','failed')),
+ created_at_ms INTEGER NOT NULL,
+ target_superseded INTEGER NOT NULL DEFAULT 0,
+ FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
+ UNIQUE(user_id,mutation_key)
+);
+CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) WHERE status='pending';
 `
 
 var (
@@ -267,10 +282,22 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		var marker billing.Marker
 		var status string
 		var customerID string
-		if err := conn.QueryRowContext(ctx, `SELECT a.customer_id,u.status,a.stripe_period_end_ms,a.stripe_invoice_created,a.stripe_invoice_id,a.stripe_stage FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&customerID, &status, &marker.PeriodEndMs, &marker.InvoiceCreatedUnix, &marker.InvoiceID, &marker.Stage); err != nil {
+		var priorCapacity int
+		var priorEnd int64
+		var priorSub string
+		var currentSeq int64
+		if err := conn.QueryRowContext(ctx, `SELECT a.customer_id,u.status,a.stripe_period_end_ms,a.stripe_invoice_created,a.stripe_invoice_id,a.stripe_stage,a.capacity,coalesce(a.period_end_ms,0),coalesce(a.subscription_id,''),a.reconciliation_seq FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&customerID, &status, &marker.PeriodEndMs, &marker.InvoiceCreatedUnix, &marker.InvoiceID, &marker.Stage, &priorCapacity, &priorEnd, &priorSub, &currentSeq); err != nil {
 			return err
 		}
-		if customerID != t.CustomerID || status != "active" || d.Marker.Compare(marker) < 0 {
+		newInvoiceAtSameSecond := false
+		if d.Current != nil && d.Marker.InvoiceID != marker.InvoiceID && d.Marker.InvoiceCreatedUnix >= marker.InvoiceCreatedUnix {
+			var matches int
+			if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM billing_increases WHERE user_id=? AND status='pending' AND subscription_id=? AND invoice_id=? AND invoice_id!=''`, b.userID, d.Current.SubscriptionID, d.Marker.InvoiceID).Scan(&matches); err != nil {
+				return err
+			}
+			newInvoiceAtSameSecond = matches != 0
+		}
+		if customerID != t.CustomerID || status != "active" || currentSeq != t.Seq || (d.Marker.Compare(marker) < 0 && !newInvoiceAtSameSecond) {
 			return nil
 		}
 		if eventID != "" {
@@ -288,7 +315,12 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			subID, subStatus, interval = d.Current.SubscriptionID, d.Current.Status, string(d.Current.Interval)
 			end = d.Current.CurrentPeriodEndMs
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=?,stripe_period_end_ms=?,stripe_invoice_created=?,stripe_invoice_id=?,stripe_stage=? WHERE user_id=?`, subID, subStatus, interval, d.Capacity, end, d.Marker.PeriodEndMs, d.Marker.InvoiceCreatedUnix, d.Marker.InvoiceID, d.Marker.Stage, b.userID); err != nil {
+		capacity := d.Capacity
+		if d.Current != nil && !d.Paid && priorSub == d.Current.SubscriptionID && priorEnd > nowMs {
+			capacity = priorCapacity
+			end = priorEnd
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=?,stripe_period_end_ms=?,stripe_invoice_created=?,stripe_invoice_id=?,stripe_stage=? WHERE user_id=?`, subID, subStatus, interval, capacity, end, d.Marker.PeriodEndMs, d.Marker.InvoiceCreatedUnix, d.Marker.InvoiceID, d.Marker.Stage, b.userID); err != nil {
 			return err
 		}
 		for sessionID, outcome := range d.Outcomes {
@@ -296,7 +328,20 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if err := syncBillingSlots(ctx, conn, b.userID, d.Capacity, nowMs); err != nil {
+		if d.Current != nil {
+			status := "pending"
+			if d.Paid {
+				status = "completed"
+			} else if !d.Current.PendingUpdate && (d.Current.LatestInvoiceStatus == "void" || d.Current.LatestInvoiceStatus == "uncollectible") {
+				status = "failed"
+			}
+			if status != "pending" {
+				if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status=? WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id=? AND invoice_id!='' AND (?='failed' OR characters=?)`, status, b.userID, d.Current.SubscriptionID, d.Current.LatestInvoiceID, status, capacity); err != nil {
+					return err
+				}
+			}
+		}
+		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs); err != nil {
 			return err
 		}
 		if eventID != "" {
@@ -310,7 +355,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 	return applied, err
 }
 
-func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity int, nowMs int64) error {
+func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64) error {
 	// Move the existing free holder before opening paid capacity. The move is
 	// an initial assignment, so insertAssignment does not start a cooldown.
 	if capacity > 0 {
@@ -319,7 +364,7 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if freeHolder != "" {
+		if freeHolder != "" && priorCapacity == 0 {
 			if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND character_id=? AND ended_at_ms IS NULL`, nowMs, userID, freeHolder); err != nil {
 				return err
 			}
@@ -368,6 +413,9 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.
+		if priorCapacity > 0 {
+			return assignIncreaseTarget(ctx, conn, userID, nowMs)
+		}
 		var target string
 		var started int64
 		var superseded int
@@ -430,6 +478,40 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		return insertAssignment(ctx, conn, userID, free, primary, nowMs)
 	}
 	return nil
+}
+
+func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	var id, target string
+	var started int64
+	var superseded int
+	err := conn.QueryRowContext(ctx, `SELECT increase_id,coalesce(target_character_id,''),created_at_ms,target_superseded FROM billing_increases WHERE user_id=? AND status='completed' AND target_character_id IS NOT NULL AND target_superseded=0 ORDER BY created_at_ms DESC,increase_id DESC LIMIT 1`, userID).Scan(&id, &target, &started, &superseded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if target == "" || superseded != 0 {
+		return nil
+	}
+	var changed int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND (assigned_at_ms>=? OR ended_at_ms>=?)`, userID, target, started, started).Scan(&changed); err != nil {
+		return err
+	}
+	if changed == 0 {
+		var slot string
+		err = conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id=? AND s.kind='purchased' AND s.retired_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM character_assignments a WHERE a.user_id=s.user_id AND a.slot_id=s.slot_id AND a.ended_at_ms IS NULL) AND (coalesce(`+lastSlotHolder+`,?)=?) ORDER BY s.created_at_ms,s.slot_id LIMIT 1`, userID, target, target).Scan(&slot)
+		if err == nil {
+			if err := insertAssignment(ctx, conn, userID, slot, target, nowMs); err != nil {
+				return err
+			}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE billing_increases SET target_superseded=1 WHERE user_id=? AND increase_id=?`, userID, id)
+	return err
 }
 
 // BillingAccountsDue is the scheduler's only unscoped billing read. It

@@ -140,6 +140,101 @@ it('shows a paid Account its current plan without a purchase form', async () => 
   ).toBeNull()
 })
 
+it('shows a paid Account the prorated increase and keeps current capacity while payment is pending', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            characters: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          }),
+        ),
+      )
+    if (path === '/api/billing/increases/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            amount_cents: 83,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+            current_capacity: 1,
+            resulting_capacity: 3,
+            period_end_ms: 1790000000000,
+            interval: 'monthly',
+            scheduled_future: null,
+          }),
+        ),
+      )
+    if (path === '/api/billing/increases')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            increase_id: '12345678-1234-4234-8234-123456789abc',
+            status: 'pending',
+            current_capacity: 1,
+            resulting_capacity: 3,
+          }),
+        ),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  expect(
+    await screen.findByText(
+      '$0.83 due now for the rest of this monthly period.',
+    ),
+  ).toBeTruthy()
+  await userEvent
+    .setup()
+    .click(
+      screen.getByRole('button', { name: 'Pay prorated amount and add packs' }),
+    )
+  expect(
+    await screen.findByText(
+      /Payment pending. Your current Character slots remain available/,
+    ),
+  ).toBeTruthy()
+  expect(
+    screen.getByRole('region', { name: 'Current membership' }).textContent,
+  ).toContain('1 Character slots')
+})
+
 it('shows a saved purchase awaiting verification without a conflicting default price', async () => {
   const session = createSession({
     fetcher: (path) =>

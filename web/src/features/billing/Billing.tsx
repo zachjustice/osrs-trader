@@ -303,8 +303,40 @@ function BillingChoices({
             {account.data?.capacity} Character slots · {account.data?.interval}{' '}
             · {money(account.data?.amount_cents ?? 0)} per period
           </p>
+          {linked.data ? (
+            <p>
+              {linked.data.slots_assigned} occupied ·{' '}
+              {Math.max(
+                0,
+                linked.data.slot_capacity - linked.data.slots_assigned,
+              )}{' '}
+              available
+            </p>
+          ) : null}
+          <p>
+            Empty purchased slots remain on your bill until you change capacity.
+          </p>
           <Portal session={session} onCheckout={onCheckout} />
         </section>
+      ) : null}
+      {paid && account.data && (account.data.capacity ?? 0) < 7 ? (
+        <IncreasePacks
+          key={account.data.capacity ?? 0}
+          session={session}
+          capacity={account.data.capacity ?? 0}
+          interval={account.data.interval ?? 'monthly'}
+          pendingIncrease={account.data.pending_increase_id ?? ''}
+          targets={(linked.data?.characters ?? [])
+            .filter((character) => character.slot_kind === null)
+            .map((character) => ({
+              id: character.character_id,
+              label: character.display_label,
+            }))}
+          onChanged={() => {
+            account.refetch().catch(() => {})
+            linked.refetch().catch(() => {})
+          }}
+        />
       ) : null}
       {account.data?.pending_purchase_id ? (
         <Notice>
@@ -422,6 +454,160 @@ function BillingChoices({
         </form>
       ) : null}
     </Page>
+  )
+}
+
+function IncreasePacks({
+  session,
+  capacity,
+  interval,
+  pendingIncrease,
+  targets,
+  onChanged,
+}: {
+  session: AccountSession
+  capacity: number
+  interval: BillingInterval
+  pendingIncrease: string
+  targets: { id: string; label: string }[]
+  onChanged: () => void
+}) {
+  const options = capacities.filter((value) => value > capacity)
+  const [characters, setCharacters] = useState<Capacity>(options[0] ?? 7)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [result, setResult] = useState('')
+  const [targetCharacterId, setTargetCharacterId] = useState('')
+  const submitting = useRef(false)
+  const key = useRef(crypto.randomUUID())
+  const quote = useQuery({
+    ...session.increasePreviewOptions(characters),
+    enabled: pendingIncrease === '',
+  })
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting.current || pendingIncrease || !quote.data) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    session
+      .increaseCapacity({
+        characters,
+        mutationKey: key.current,
+        ...(targetCharacterId ? { targetCharacterId } : {}),
+      })
+      .then(
+        (response) => {
+          submitting.current = false
+          setPending(false)
+          setResult(
+            response.status === 'completed'
+              ? 'Payment confirmed. Your additional Character slots are ready.'
+              : 'Payment pending. Your current Character slots remain available while Stripe confirms the invoice.',
+          )
+          onChanged()
+        },
+        (error: unknown) => {
+          submitting.current = false
+          setPending(false)
+          setFailure(safeMessage(error))
+        },
+      )
+  }
+  return (
+    <form
+      className="account-section grid gap-4"
+      aria-label="Add Character packs"
+      onSubmit={submit}
+    >
+      <h2>Add Character packs</h2>
+      <p>Increase your current {interval} membership.</p>
+      <fieldset className="grid gap-3" disabled={pendingIncrease !== ''}>
+        <legend className="font-semibold">Resulting capacity</legend>
+        <div className="flex flex-wrap gap-3">
+          {options.map((value) => (
+            <label
+              key={value}
+              className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
+            >
+              <input
+                type="radio"
+                name="increase-capacity"
+                checked={characters === value}
+                onChange={() => {
+                  setCharacters(value)
+                  key.current = crypto.randomUUID()
+                  setFailure('')
+                }}
+              />
+              {value} Characters
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {targets.length > 0 ? (
+        <label className="grid gap-2">
+          Assign a Character when payment confirms
+          <select
+            value={targetCharacterId}
+            disabled={pendingIncrease !== ''}
+            onChange={(event) => {
+              setTargetCharacterId(event.target.value)
+              key.current = crypto.randomUUID()
+            }}
+          >
+            <option value="">Leave new slots available</option>
+            {targets.map((target) => (
+              <option key={target.id} value={target.id}>
+                {target.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {pendingIncrease ? (
+        <Notice>
+          Payment pending. Your {capacity} current slots stay available. The
+          increase appears here after Stripe confirms it.
+        </Notice>
+      ) : quote.isPending ? (
+        <p role="status">Checking prorated amount…</p>
+      ) : quote.isError ? (
+        <Notice tone="error">{safeMessage(quote.error)}</Notice>
+      ) : quote.data ? (
+        <section aria-live="polite">
+          <p>
+            {money(quote.data.amount_cents)} due now for the rest of this{' '}
+            {interval} period.
+          </p>
+          <p>
+            Effective after payment confirmation. Current capacity:{' '}
+            {quote.data.current_capacity}. Resulting capacity:{' '}
+            {quote.data.resulting_capacity}.
+          </p>
+          <p>
+            Current period ends{' '}
+            {new Date(quote.data.period_end_ms).toLocaleDateString()}.
+          </p>
+          <p>
+            Scheduled future:{' '}
+            {quote.data.scheduled_future === null
+              ? 'no change scheduled'
+              : `${quote.data.scheduled_future} Character slots`}
+            .
+          </p>
+        </section>
+      ) : null}
+      {result ? <Notice>{result}</Notice> : null}
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+      <Button
+        type="submit"
+        pending={pending}
+        disabled={pendingIncrease !== '' || !quote.data || quote.isFetching}
+      >
+        Pay prorated amount and add packs
+      </Button>
+    </form>
   )
 }
 

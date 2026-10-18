@@ -97,6 +97,7 @@ type subscription struct {
 	quantity                                     int64
 	created, periodStart, periodEnd              int64
 	metadata                                     map[string]string
+	pendingQuantity                              int64
 }
 
 type invoice struct {
@@ -319,6 +320,16 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 			return notFound("invoice")
 		}
 		return ok(f.invoiceJSON(i))
+	case r.Method == http.MethodPost && path == "invoices/create_preview":
+		s, found := f.subscriptions[form.Get("subscription")]
+		if !found {
+			return notFound("subscription")
+		}
+		quantity, err := strconv.ParseInt(form.Get("subscription_details[items][0][quantity]"), 10, 64)
+		if err != nil || quantity <= s.quantity {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid quantity")
+		}
+		return ok(map[string]any{"id": "upcoming_in_" + s.id, "object": "invoice", "amount_due": f.proration(s, quantity), "currency": "usd", "status": "draft"})
 	case r.Method == http.MethodGet && path == "subscriptions":
 		var out []any
 		for _, s := range f.sortedSubscriptions() {
@@ -337,6 +348,31 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 			return notFound("subscription")
 		}
 		return ok(f.subscriptionJSON(s))
+	case r.Method == http.MethodPost && len(parts) == 2 && parts[0] == "subscriptions":
+		s, found := f.subscriptions[parts[1]]
+		if !found {
+			return notFound("subscription")
+		}
+		quantity, err := strconv.ParseInt(form.Get("items[0][quantity]"), 10, 64)
+		if err != nil || quantity <= s.quantity || s.pendingQuantity != 0 || form.Get("payment_behavior") != "pending_if_incomplete" || form.Get("proration_behavior") != "always_invoice" {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid pending increase")
+		}
+		amount := f.proration(s, quantity)
+		inv := &invoice{id: f.id("in"), customer: s.customer, subscription: s.id, status: "open", amount: amount, created: f.now().Unix()}
+		f.invoices[inv.id] = inv
+		s.latestInvoice = inv.id
+		s.pendingQuantity = quantity
+		var events []Event
+		if amount < 50 {
+			inv.status = "paid"
+			s.quantity = quantity
+			s.pendingQuantity = 0
+			events = append(events, f.event("invoice.paid", f.invoiceJSON(inv)))
+		} else {
+			events = append(events, f.event("invoice.created", f.invoiceJSON(inv)))
+		}
+		events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(s)))
+		return withEvents(ok(f.subscriptionJSON(s)))(events...)
 	case r.Method == http.MethodGet && path == "billing_portal/configurations":
 		var out []any
 		for _, c := range f.portalConfigs {
@@ -815,9 +851,70 @@ func (f *Fake) subscriptionJSON(s *subscription) map[string]any {
 		"current_period_end": s.periodEnd, "created": s.created,
 		"price": map[string]any{"id": s.priceID, "object": "price", "active": true, "currency": "usd",
 			"recurring": map[string]any{"interval": interval, "interval_count": 1}}}
+	var pending any
+	if s.pendingQuantity > 0 {
+		pending = map[string]any{"subscription_items": []any{map[string]any{"id": item["id"], "quantity": s.pendingQuantity}}}
+	}
 	return map[string]any{"id": s.id, "object": "subscription", "status": s.status, "customer": s.customer,
 		"created": s.created, "latest_invoice": s.latestInvoice, "metadata": s.metadata, "livemode": false,
-		"items": list("/v1/subscription_items?subscription="+s.id, []any{item})}
+		"pending_update": pending,
+		"items":          list("/v1/subscription_items?subscription="+s.id, []any{item})}
+}
+
+func (f *Fake) proration(s *subscription, quantity int64) int64 {
+	unit := int64(100)
+	if s.priceID == f.opts.PriceAnnual {
+		unit = 1000
+	}
+	length := s.periodEnd - s.periodStart
+	remaining := s.periodEnd - f.now().Unix()
+	if remaining < 0 {
+		remaining = 0
+	}
+	if length <= 0 {
+		return 0
+	}
+	return (quantity - s.quantity) * unit * remaining / length
+}
+
+// SettleUpgrade settles or voids the pending proration invoice.
+func (f *Fake) SettleUpgrade(subscriptionID string, paid bool) error {
+	f.mu.Lock()
+	s, ok := f.subscriptions[subscriptionID]
+	if !ok || s.pendingQuantity == 0 {
+		f.mu.Unlock()
+		return fmt.Errorf("stripefake: no pending increase on %s", subscriptionID)
+	}
+	inv := f.invoices[s.latestInvoice]
+	if paid {
+		inv.status = "paid"
+		s.quantity = s.pendingQuantity
+	} else {
+		inv.status = "void"
+	}
+	s.pendingQuantity = 0
+	events := []Event{f.event("customer.subscription.updated", f.subscriptionJSON(s))}
+	if paid {
+		events = append(events, f.event("invoice.paid", f.invoiceJSON(inv)))
+	} else {
+		events = append(events, f.event("invoice.payment_failed", f.invoiceJSON(inv)))
+	}
+	f.mu.Unlock()
+	f.publish(events)
+	return nil
+}
+
+// NearPeriodEnd makes the next proration small enough for a customer-balance settlement.
+func (f *Fake) NearPeriodEnd(subscriptionID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.subscriptions[subscriptionID]
+	if !ok {
+		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
+	}
+	at := time.Unix(s.periodEnd-60, 0)
+	f.now = func() time.Time { return at }
+	return nil
 }
 
 func (f *Fake) invoiceJSON(i *invoice) map[string]any {

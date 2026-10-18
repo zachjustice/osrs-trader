@@ -181,3 +181,82 @@ func TestReleaseUnassignedPurchaseTargetSupersedesInitialAssignment(t *testing.T
 		t.Fatalf("released target assigned: %+v, %v", list, err)
 	}
 }
+
+func TestIncreaseReactivatesRetiredSlotAndAppliesTargetOnce(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	detectFirst(t, account, "1001")
+	seedCharacter(t, j, "buyer", "target")
+	repo := account.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := repo.StartPurchase(t.Context(), "initial-key", plan, "", "https://example.com", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), "cus_test_buyer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCheckout(t.Context(), p.ID, "cs_test_initial", "https://checkout.example"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 1, InvoiceID: "in_initial", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, CurrentPeriodEndMs: 1000000}, Paid: true, Capacity: 1, Outcomes: map[string]billing.Outcome{"cs_test_initial": billing.OutcomeCompleted}}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, initial, "", 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms,retired_at_ms,cooldown_ends_at_ms) VALUES('retired-1','buyer','purchased',201,250,900),('retired-2','buyer','purchased',202,250,800)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms,ended_at_ms) VALUES('old-target','buyer','retired-1','target',210,250)`); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := repo.StartIncrease(t.Context(), "increase-key", 3, "target", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetIncreaseInvoice(t.Context(), inc.ID, "in_increase"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	increased := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 2, InvoiceID: "in_increase", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, CurrentPeriodEndMs: 1000000, LatestInvoiceID: "in_increase", LatestInvoiceStatus: "paid"}, Paid: true, Capacity: 3}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, increased, "", 400); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := account.Characters().List(t.Context(), 401)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed.SlotCapacity != 3 || listed.SlotsAssigned != 2 {
+		t.Fatalf("reactivated capacity: %+v", listed)
+	}
+	var targetSlot string
+	for _, slot := range listed.Slots {
+		if slot.CharacterID == "target" {
+			targetSlot = slot.SlotID
+		}
+	}
+	if targetSlot != "retired-1" {
+		t.Fatalf("target slot = %q, want retired-1", targetSlot)
+	}
+	var cooldown int64
+	if err := j.db.QueryRow(`SELECT cooldown_ends_at_ms FROM character_slots WHERE slot_id='retired-1'`).Scan(&cooldown); err != nil || cooldown != 900 {
+		t.Fatalf("cooldown = %d, %v", cooldown, err)
+	}
+	ticket, err = repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, increased, "", 401); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = account.Characters().List(t.Context(), 402)
+	if err != nil || listed.SlotsAssigned != 2 {
+		t.Fatalf("duplicate grant: %+v, %v", listed, err)
+	}
+}

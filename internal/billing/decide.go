@@ -11,6 +11,8 @@ type Subscription struct {
 	// Quantity is the single item's quantity, 0 when the Subscription has no
 	// single item.
 	Quantity                 int64
+	ItemID                   string
+	PendingUpdate            bool
 	CreatedUnix              int64
 	CurrentPeriodEndMs       int64
 	LatestInvoiceStatus      string
@@ -51,11 +53,14 @@ const (
 
 // Current is the Account's current Subscription as the app mirrors it.
 type Current struct {
-	SubscriptionID     string
-	Status             string
-	Interval           Interval
-	Quantity           int64
-	CurrentPeriodEndMs int64
+	SubscriptionID      string
+	Status              string
+	Interval            Interval
+	Quantity            int64
+	CurrentPeriodEndMs  int64
+	LatestInvoiceID     string
+	LatestInvoiceStatus string
+	PendingUpdate       bool
 }
 
 // Decision is what an Observation grants.
@@ -148,7 +153,7 @@ func Decide(prices Prices, obs Observation) Decision {
 			continue
 		}
 		d.Current = &Current{SubscriptionID: sub.ID, Status: sub.Status, Interval: interval,
-			Quantity: sub.Quantity, CurrentPeriodEndMs: sub.CurrentPeriodEndMs}
+			Quantity: sub.Quantity, CurrentPeriodEndMs: sub.CurrentPeriodEndMs, LatestInvoiceID: sub.LatestInvoiceID, LatestInvoiceStatus: sub.LatestInvoiceStatus, PendingUpdate: sub.PendingUpdate}
 		if paid(sub.Status, sub.LatestInvoiceStatus) {
 			d.Paid = true
 			d.Capacity = CapacityForQuantity(sub.Quantity)
