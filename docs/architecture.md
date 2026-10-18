@@ -44,15 +44,10 @@ owning package (`store`, `journal`) composes every query against it, so owner
 scoping is checkable in one package. `cmd/misses` and `cmd/profile` open
 `market.db` directly; that is debt, not a pattern to extend.
 
-Opening an older journal normally upgrades it after a checked backup. Version
-22 is the exception when pre-Character trading records exist: an ordinary open
-refuses because the journal cannot identify their Character. Stop long-lived
-`flip` processes, find the Character's decimal RuneLite account hash in the
-Plugin's local binding, then run
-`flip journal upgrade --user <account id> --account-hash <hash> --display-name <name>`.
-The command attributes those records to that Character and takes the usual
-checked backup. Rebuild and restart the long-lived processes afterward. An
-older journal without trading records needs no mapping and upgrades on open.
+Opening an older journal upgrades it after a checked backup
+([ADR 0011](adr/0011-upgrade-journal-on-open.md)). A pre-Character journal
+holding trades refuses instead, and its error names the `flip journal upgrade`
+command that attributes them to one Character.
 
 ### One invariant, one transaction
 
@@ -63,10 +58,11 @@ so no caller can leave half an invariant behind.
 - **Account actions** name the change they authorize from a closed set
   (`ActivateVerifiedAccount`, `ReplacePasswordHash`, ...) rather than taking a
   callback with a `*sql.Tx`, which would let handler code write `users` again.
-- **Credential changes revoke in the same transaction.** Password reset,
-  password change and email change wrap themselves in
-  `RevokingEveryCredential`, so there is no instant where the new password is
-  live and an old session still is. The registry in `revocation.go` includes
+- **Credential changes revoke in the same transaction.** Password reset and
+  email change redeem their action under `RevokingEveryCredential`; password
+  change proves the current password instead and calls the same revocation
+  inside its own transaction. Either way there is no instant where the new
+  password is live and an old session still is. The registry in `revocation.go` includes
   approved-but-unredeemed PKCE codes: they hold no session yet, but can mint
   one, so leaving them out would undo the reset.
 - **Offer uploads** merge, pair duplicates, link accepted Decisions and
@@ -172,39 +168,29 @@ enters only through the run-once `cmd/import-offer-history`.
 ## Deployment configuration
 
 - **`FLIP_WEB_*` fails closed before any side effect**: no journal opens and no
-  listener binds on a missing or malformed setting. Loopback relaxes nothing, so
-  there is no development mode to leave on by accident. Forwarded headers are
+  listener binds on a missing or malformed setting. `flip web` serves only
+  `SecureHandler()` and loopback relaxes nothing, so there is no development
+  mode to leave on by accident. Forwarded headers are
   read only from a trusted immediate peer.
 - **`FLIP_MAIL_*` is optional at startup, mandatory per route.** With none set,
   the server runs and mail-dependent routes answer 503; a partial setting
   fails startup like a malformed one. Nothing skips certificate
   verification; `FLIP_MAIL_SMTP_CA_FILE` adds roots instead.
-- **`FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` is the Plugin refresh recovery key**
-  (ADR 0012, issue #233): a private file of `<version> <64 hex>` lines that
-  encrypts each refresh rotation's result for its 24-hour recovery window. It
-  must live outside the journal directory and its backups (`flip web` refuses
-  otherwise) and is reread on every refresh. The highest version seals; retain
-  an older version for 24 hours after adding a newer one. A missing, removed or
-  replaced version is a retryable 503, never `invalid_grant`. Deployment and
-  rotation steps are in [`local-https-runelite.md`](local-https-runelite.md#3-configure-and-start-flip-web).
-- **Plugin access lasts one hour and renews by refresh.** The Plugin is the one
-  public client `flip-runelite`. A reconnect creates a new 30-day idle, 90-day
-  absolute family; a normal refresh moves only the idle deadline. An
-  interrupted committed refresh can recover for at most 24 hours. Neither
-  retry nor recovery moves a deadline. The Plugin is upgraded together with
-  the server; older builds get no compatibility path and reconnect instead.
+- **`FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` is the Plugin refresh recovery key**:
+  a private file of `<version> <64 hex>` lines that encrypts each refresh
+  rotation's result for its 24-hour recovery window. It must live outside the
+  journal directory and its backups (`flip web` refuses otherwise) and is
+  reread on every refresh. A missing, removed or replaced version is a
+  retryable 503, never `invalid_grant`. Deployment and rotation steps are in
+  [`local-https-runelite.md`](local-https-runelite.md#3-configure-and-start-flip-web);
+  Plugin credential lifetimes and recovery are decided in
+  [ADR 0012](adr/0012-rotate-plugin-refresh-credentials.md).
 - **`FLIP_ERROR_REPORTING_*` is optional at startup** like `FLIP_MAIL_*`:
   none set discards browser failure reports, and a partial setting fails
   closed. The server, not the page, holds the DSN and relays a closed report
   grammar to Sentry's EU region ([ADR 0014](adr/0014-relay-browser-failures-to-sentry-eu.md),
-  [operator checklist](browser-error-reporting.md)). Tests and `tools/qa`
-  clear these variables so they never report to a real project.
+  [operator checklist](browser-error-reporting.md)).
 - **Local HTTPS for RuneLite** is documented in [`local-https-runelite.md`](local-https-runelite.md).
-- **There is no unauthenticated mode.** The loopback local mode and its
-  `FLIP_WEB_LOCAL_USER_ID` switch are gone: `flip web` serves only
-  `SecureHandler`, `LoadSecurityConfig` refuses the old variable at startup
-  (it names it and says it was removed), and the Plugin has one server
-  setting, the origin. With none set the Sidebar shows the disconnected state.
 
 ## Testing strategy
 

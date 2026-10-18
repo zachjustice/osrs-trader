@@ -20,7 +20,7 @@ import (
 // (batchEstablishingEvidence), the same evidence a later arrival would read
 // back for it, so a rejected or unresolved Observation counts in neither
 // order. The candidates are
-// this Account's Offers on the other side of the adopted/non-adopted line
+// this Character's Offers on the other side of the adopted/non-adopted line
 // (an adopted Offer for a posted or imported arrival, a posted or imported
 // Offer for an adopted arrival) that:
 //

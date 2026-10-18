@@ -13,8 +13,7 @@ ladder expects to clear — the rest are charged a mark-out
 (`StuckMarkoutFrac`, the median realized loss on a stuck position). The buy
 leg's `slot_hours` cost charges the time to fill the whole order; the sell
 leg's does not, because that symmetric charge was built and measured and
-did not survive validation. See `plans/done/2026_08_26-order-size-time.md`
-and `plans/done/2026_08_26-sell-leg-fill.md` for the calibration evidence.
+did not survive validation.
 
 ## Consequences
 

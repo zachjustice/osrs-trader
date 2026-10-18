@@ -1,11 +1,11 @@
 # Agent guide
 
 `flip` is an OSRS Grand Exchange research CLI and RuneLite companion. It helps
-an operator choose manual passive offers; it does not automates play.
+an operator choose manual passive offers; it does not automate play.
 
 ## Where to look
 
-- Domain language: [`CONTEXT-MAP.md`](CONTEXT-MAP.md).
+- Domain language: [`docs/agents/domain.md`](docs/agents/domain.md).
 - Scoring, filtering, allocation, replay: [`docs/model.md`](docs/model.md) and
   [`docs/adr/`](docs/adr/).
 - Packages, storage, configuration, web routes and policies, test seams:

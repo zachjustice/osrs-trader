@@ -1,44 +1,26 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+How to use this repo's domain documentation when exploring the codebase.
 
 ## Before exploring, read these
 
 - **`CONTEXT-MAP.md`**: it identifies the context that owns the work. Read
   that context's `CONTEXT.md`; read another context only when the change
   crosses the relationship named in the map.
-- **`docs/adr/`**: read root ADRs that affect the work. Also read a context's
-  `docs/adr/` when that context has one.
-
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
-
-## File structure
-
-This repository has a root market-intelligence context and separate Portfolio
-and Accounts contexts:
-
-```
-/
-├── CONTEXT-MAP.md
-├── CONTEXT.md                         ← market intelligence and RuneLite UI
-├── docs/
-│   ├── adr/                           ← root decisions
-│   └── contexts/
-│       ├── portfolio/CONTEXT.md
-│       └── accounts/CONTEXT.md
-└── internal/
-```
+- **`docs/adr/`**: read the ADRs that affect the work.
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, or a test name), use the term as defined in the owning context's `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
+When your output names a domain concept (in an issue title, a refactor
+proposal, a hypothesis, or a test name), use the term the owning context's
+`CONTEXT.md` defines, not a synonym it lists under _Avoid_.
 
-If the concept you need isn't in the owning glossary yet, that's a signal:
-either you're inventing language the project doesn't use (reconsider) or
-there's a real gap (note it for `/domain-modeling`).
+A concept missing from the owning glossary is a signal: either you're
+inventing language the project doesn't use (reconsider) or there's a real gap
+(note it for `/domain-modeling`).
 
 ## Flag ADR conflicts
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+When your output contradicts an existing ADR, say so explicitly:
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _Contradicts ADR-0009 (separate browse and live allocation), but worth reopening because…_
