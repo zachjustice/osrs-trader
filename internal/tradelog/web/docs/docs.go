@@ -1340,8 +1340,16 @@ const docTemplate = `{
             }
         },
         "/api/billing/preview": {
-            "get": {
-                "description": "Public. The server computes the charge from its configured Stripe Prices. Capacity is 1, 3, 5 or 7 Characters; monthly is $1 per pack unit and annual is $10 per pack unit. A purchase takes effect only after the initial payment is confirmed.",
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The server verifies the configured Stripe Price and computes the charge. Anonymous selection uses the published price list. A purchase takes effect only after payment confirmation.",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1351,18 +1359,13 @@ const docTemplate = `{
                 "summary": "Preview a Character capacity purchase",
                 "parameters": [
                     {
-                        "type": "integer",
-                        "description": "Character capacity",
-                        "name": "characters",
-                        "in": "query",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "monthly or annual",
-                        "name": "interval",
-                        "in": "query",
-                        "required": true
+                        "description": "Plan",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.billingPreviewRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -5756,6 +5759,17 @@ const docTemplate = `{
                 },
                 "interval": {
                     "$ref": "#/definitions/billing.Interval"
+                }
+            }
+        },
+        "web.billingPreviewRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "type": "string"
                 }
             }
         },

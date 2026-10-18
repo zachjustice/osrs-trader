@@ -597,16 +597,19 @@ export class Session {
   billingPreviewOptions(characters: Capacity, interval: BillingInterval) {
     const generation = this.state.generation
     return queryOptions({
+      enabled: this.state.status === 'verified',
       queryKey: ['billing-preview', generation, characters, interval],
       queryFn: ({ signal }) =>
         this.http.request(
-          '/api/billing/preview?characters=' +
-            characters +
-            '&interval=' +
-            interval,
+          '/api/billing/preview',
           billingPreviewSchema,
           this.captureGeneration(generation),
-          { signal },
+          {
+            method: 'POST',
+            personal: true,
+            body: { characters, interval },
+            signal,
+          },
         ),
       staleTime: 60_000,
       retry: retryRead,
@@ -638,13 +641,20 @@ export class Session {
     const generation = this.state.generation
     return queryOptions({
       queryKey: ['personal', generation, 'billing-context', handle],
-      queryFn: ({ signal }) =>
-        this.read(
-          '/api/billing/contexts/' + encodeURIComponent(handle),
-          billingContextSchema,
-          this.captureGeneration(generation),
-          signal,
-        ),
+      queryFn: async ({ signal }) => {
+        try {
+          return await this.read(
+            '/api/billing/contexts/' + encodeURIComponent(handle),
+            billingContextSchema,
+            this.captureGeneration(generation),
+            signal,
+          )
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'context_unavailable')
+            forgetPluginContext(handle)
+          throw error
+        }
+      },
       staleTime: 0,
       retry: retryRead,
     })
@@ -674,22 +684,41 @@ export class Session {
     mutationKey: string
   }) {
     const lease = this.capture()
-    return this.http.request('/api/billing/checkout', checkoutSchema, lease, {
-      method: 'POST',
-      personal: true,
-      body: {
-        mutation_key: input.mutationKey,
-        ...(input.context
-          ? { context: input.context }
-          : {
-              characters: input.characters,
-              interval: input.interval,
-              ...(input.targetCharacterId
-                ? { target_character_id: input.targetCharacterId }
-                : {}),
-            }),
-      },
-    })
+    let checkout
+    try {
+      checkout = await this.http.request(
+        '/api/billing/checkout',
+        checkoutSchema,
+        lease,
+        {
+          method: 'POST',
+          personal: true,
+          body: {
+            mutation_key: input.mutationKey,
+            ...(input.context
+              ? { context: input.context }
+              : {
+                  characters: input.characters,
+                  interval: input.interval,
+                  ...(input.targetCharacterId
+                    ? { target_character_id: input.targetCharacterId }
+                    : {}),
+                }),
+          },
+        },
+      )
+    } catch (error) {
+      if (
+        input.context &&
+        error instanceof ApiError &&
+        error.code === 'context_unavailable'
+      )
+        forgetPluginContext(input.context)
+      throw error
+    }
+    this.http.assertCurrent(lease)
+    if (input.context) forgetPluginContext(input.context)
+    return checkout
   }
   async billingPortal() {
     const lease = this.capture()

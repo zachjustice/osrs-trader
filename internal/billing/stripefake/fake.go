@@ -102,6 +102,7 @@ type subscription struct {
 type invoice struct {
 	id, customer, subscription, status string
 	amount                             int64
+	created                            int64
 }
 
 type portalConfig struct {
@@ -145,6 +146,7 @@ type DeliveryResult struct {
 type recorded struct {
 	status int
 	body   []byte
+	form   url.Values
 }
 
 // New builds a Fake.
@@ -219,6 +221,10 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if key != "" && r.Method == http.MethodPost {
 		if prior, ok := f.idempotent[r.URL.Path+"\x00"+key]; ok {
 			f.mu.Unlock()
+			if !equalForm(prior.form, r.Form) {
+				writeStripeError(w, http.StatusBadRequest, "idempotency_error", "Keys for idempotent requests can only be used with the same parameters they were first used with.")
+				return
+			}
 			w.Header().Set("Idempotent-Replayed", "true")
 			writeRaw(w, prior.status, prior.body)
 			return
@@ -226,11 +232,29 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	status, body, events := f.dispatch(r)
 	if key != "" && r.Method == http.MethodPost && status < 500 {
-		f.idempotent[r.URL.Path+"\x00"+key] = recorded{status, body}
+		f.idempotent[r.URL.Path+"\x00"+key] = recorded{status, body, cloneForm(r.Form)}
 	}
 	f.mu.Unlock()
 	writeRaw(w, status, body)
 	f.publish(events)
+}
+
+func equalForm(a, b url.Values) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, values := range a {
+		other, ok := b[key]
+		if !ok || len(values) != len(other) {
+			return false
+		}
+		for i := range values {
+			if values[i] != other[i] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // routeOf collapses ids so failures can be injected per operation.
@@ -253,6 +277,12 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		c := &customer{id: f.id("cus"), metadata: bracketMap(form, "metadata"), created: f.now().Unix()}
 		f.customers[c.id] = c
 		return ok(f.customerJSON(c))
+	case r.Method == http.MethodGet && path == "customers":
+		var out []any
+		for _, c := range f.customers {
+			out = append(out, f.customerJSON(c))
+		}
+		return ok(list("/v1/customers", out))
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "prices":
 		return f.price(parts[1])
 	case r.Method == http.MethodPost && path == "checkout/sessions":
@@ -410,7 +440,7 @@ func (f *Fake) pay(sessionID string, outcome Outcome) ([]Event, error) {
 	if s.priceID == f.opts.PriceAnnual {
 		unit = 1000
 	}
-	inv := &invoice{id: f.id("in"), customer: s.customer, subscription: sub.id, amount: unit * s.quantity}
+	inv := &invoice{id: f.id("in"), customer: s.customer, subscription: sub.id, amount: unit * s.quantity, created: now.Unix()}
 	sub.latestInvoice = inv.id
 	f.subscriptions[sub.id] = sub
 	f.invoices[inv.id] = inv
@@ -463,7 +493,16 @@ func (f *Fake) OpenInvoice(subscriptionID string) error {
 	if !ok {
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
 	}
-	f.invoices[sub.latestInvoice].status = "open"
+	sub.periodStart = sub.periodEnd
+	period := time.Unix(sub.periodEnd, 0)
+	if sub.priceID == f.opts.PriceAnnual {
+		sub.periodEnd = period.AddDate(1, 0, 0).Unix()
+	} else {
+		sub.periodEnd = period.AddDate(0, 1, 0).Unix()
+	}
+	inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", created: f.now().Unix()}
+	f.invoices[inv.id] = inv
+	sub.latestInvoice = inv.id
 	return nil
 }
 
@@ -783,6 +822,7 @@ func (f *Fake) subscriptionJSON(s *subscription) map[string]any {
 
 func (f *Fake) invoiceJSON(i *invoice) map[string]any {
 	return map[string]any{"id": i.id, "object": "invoice", "customer": i.customer, "status": i.status,
+		"created":    i.created,
 		"amount_due": i.amount, "currency": "usd", "livemode": false,
 		"parent": map[string]any{"type": "subscription_details",
 			"subscription_details": map[string]any{"subscription": i.subscription}}}

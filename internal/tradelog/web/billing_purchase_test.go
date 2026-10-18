@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,109 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
+
+func TestBillingSweepRecoversEachPurchaseCreationGap(t *testing.T) {
+	for _, gap := range []string{"before_customer", "before_customer_write", "before_checkout_write"} {
+		t.Run(gap, func(t *testing.T) {
+			fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+			provider := httptest.NewServer(fake.Handler())
+			defer provider.Close()
+			fake.SetPublicURL(provider.URL)
+			s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+			s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+			owner := ownerOf(t, s.journalPath)
+			repo := owner.Billing()
+			plan, _ := billing.ParsePlan(1, "monthly")
+			p, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", s.security.Origin, nowMS())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gap != "before_customer" {
+				customer, err := s.billing.CreateCustomer(t.Context(), string(testOwnerID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gap == "before_checkout_write" {
+					if err := repo.SetCustomer(t.Context(), customer); err != nil {
+						t.Fatal(err)
+					}
+					path := "/billing?purchase=" + p.ID
+					if _, err := s.billing.CreateCheckout(t.Context(), billing.CheckoutRequest{AccountRef: string(testOwnerID), PurchaseID: p.ID, CustomerID: customer, Plan: plan, SuccessURL: s.security.Origin + path, CancelURL: s.security.Origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			s.reconcileAllBilling(t.Context())
+			s.reconcileAllBilling(t.Context())
+			got, err := repo.Snapshot(t.Context())
+			state := fake.Snapshot()
+			if err != nil || got.CustomerID == "" || len(got.Purchases) != 1 || got.Purchases[0].SessionID == "" || len(state.Customers) != 1 || len(state.Sessions) != 1 {
+				t.Fatalf("unrecovered %s: %+v, %+v, %v", gap, got, state, err)
+			}
+			if err := fake.Pay(state.Sessions[0].ID, stripefake.Paid); err != nil {
+				t.Fatal(err)
+			}
+			s.reconcileAllBilling(t.Context())
+			got, err = repo.Snapshot(t.Context())
+			if err != nil || got.Capacity != 1 || got.Purchases[0].Status != "completed" {
+				t.Fatalf("payment after recovery: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCheckoutRequestStaysIdenticalAcrossLostWriteAndConcurrentRetry(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	owner := ownerOf(t, s.journalPath)
+	repo := owner.Billing()
+	plan, _ := billing.ParsePlan(3, "annual")
+	p, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", s.security.Origin, nowMS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ensureBillingCheckout(t.Context(), owner, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the lost journal write after Stripe returned the Session.
+	if _, err := openJournalFile(t, s.journalPath).Exec(`UPDATE billing_purchases SET session_id=NULL,checkout_url=NULL WHERE purchase_id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, err := s.ensureBillingCheckout(t.Context(), owner, p); errCh <- err }()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := repo.Snapshot(t.Context())
+	if err != nil || got.Purchases[0].SessionID != first.ID || len(fake.Snapshot().Sessions) != 1 {
+		t.Fatalf("concurrent recovery: %+v, %v", got, err)
+	}
+	path := "/billing?purchase=" + p.ID
+	request := billing.CheckoutRequest{AccountRef: string(testOwnerID), PurchaseID: p.ID, CustomerID: got.CustomerID, Plan: plan, SuccessURL: s.security.Origin + path, CancelURL: s.security.Origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)}
+	if _, err := s.billing.CreateCheckout(t.Context(), request); err != nil {
+		t.Fatalf("same keyed parameters: %v", err)
+	}
+	request.ExpiresAt = request.ExpiresAt.Add(time.Second)
+	if _, err := s.billing.CreateCheckout(t.Context(), request); err == nil {
+		t.Fatal("fake accepted changed expires_at on the same idempotency key")
+	}
+	if p.CheckoutExpiresAtMs-nowMS() < 39*60*1000 {
+		t.Fatalf("insufficient Checkout expiry buffer: %d", p.CheckoutExpiresAtMs-nowMS())
+	}
+}
 
 func TestBillingPreviewUsesCharacterCapacityPrices(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
@@ -35,7 +139,10 @@ func TestBillingPreviewUsesCharacterCapacityPrices(t *testing.T) {
 	} {
 		t.Run(tc.interval+"-"+strconv.Itoa(tc.capacity), func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rr, asPrincipal(secureRequest(http.MethodGet, "/api/billing/preview?characters="+strconv.Itoa(tc.capacity)+"&interval="+tc.interval), testOwnerID))
+			req := secureRequest(http.MethodPost, "/api/billing/preview")
+			req.Body = io.NopCloser(bytes.NewBufferString(`{"characters":` + strconv.Itoa(tc.capacity) + `,"interval":"` + tc.interval + `"}`))
+			req.Header.Set("Content-Type", "application/json")
+			s.handleBillingPreview(rr, req)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("preview = %d: %s", rr.Code, rr.Body.String())
 			}
@@ -47,6 +154,35 @@ func TestBillingPreviewUsesCharacterCapacityPrices(t *testing.T) {
 				t.Errorf("preview = %+v", preview)
 			}
 		})
+	}
+}
+
+func TestBillingPreviewRequiresVerifiedBrowserAndCSRF(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	defer provider.Close()
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	seedCredential(t, s.journalPath, auth.UserID("preview-verified"), "preview-verified@example.com", authTestPassword, "active", true)
+	seedCredential(t, s.journalPath, auth.UserID("preview-pending"), "preview-pending@example.com", authTestPassword, "pending", false)
+	body := []byte(`{"characters":3,"interval":"monthly"}`)
+	headers := map[string]string{"Content-Type": "application/json"}
+	if rr := newAuthClient(t, s).do(http.MethodPost, "/api/billing/preview", body, headers); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous preview = %d", rr.Code)
+	}
+	if rr := loginAs(t, s, "preview-pending@example.com").do(http.MethodPost, "/api/billing/preview", body, headers); rr.Code != http.StatusForbidden {
+		t.Fatalf("unverified preview = %d", rr.Code)
+	}
+	verified := loginAs(t, s, "preview-verified@example.com")
+	if rr := verified.do(http.MethodPost, "/api/billing/preview", body, headers); rr.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF = %d", rr.Code)
+	}
+	headers["X-CSRF-Token"] = verified.csrfToken()
+	if rr := verified.do(http.MethodPost, "/api/billing/preview", body, headers); rr.Code != http.StatusOK {
+		t.Fatalf("verified preview = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := verified.do(http.MethodGet, "/api/billing/preview?characters=3&interval=monthly", nil, nil); rr.Code == http.StatusOK {
+		t.Fatal("public GET preview remained available")
 	}
 }
 

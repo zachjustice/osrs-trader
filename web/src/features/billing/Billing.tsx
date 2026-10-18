@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 import { safeMessage } from '../../infrastructure/api'
+import { forgetPluginContext } from '../../infrastructure/navigation'
 import type { AccountSession } from '../../infrastructure/session'
 
 type Capacity = 1 | 3 | 5 | 7
@@ -36,6 +37,15 @@ export function Billing({
         handle={context}
         onCheckout={onCheckout}
       />
+    )
+  if (context && status === 'pending')
+    return (
+      <Page title="Your membership" eyebrow="PLAN AND BILLING">
+        <Notice>
+          Verify your email to complete your purchase. Your choice will be here
+          when you return.
+        </Notice>
+      </Page>
     )
   return (
     <BillingChoices
@@ -221,7 +231,10 @@ function BillingChoices({
                     mutationKey: key.current,
                   },
             )
-            .then((checkout) => onCheckout(checkout.url))
+            .then((checkout) => {
+              if (context) forgetPluginContext(context)
+              onCheckout(checkout.url)
+            })
         : session
             .createBillingContext(characters, interval, targetCharacterId)
             .then((saved) => onContext(saved.context))
@@ -238,6 +251,18 @@ function BillingChoices({
     )
   }
   const paid = account.data?.plan === 'paid'
+  const offer =
+    status === 'verified'
+      ? preview.data
+      : {
+          characters,
+          interval,
+          amount_cents:
+            (1 + (characters - 1) / 2) * (interval === 'annual' ? 1000 : 100),
+        }
+  const confirmedFree =
+    account.isSuccess && !account.isFetching && account.data.plan === 'free'
+  const showForm = status !== 'verified' || confirmedFree
   return (
     <Page title="Character membership" eyebrow="PLAN AND BILLING">
       <p className="page-intro">
@@ -253,6 +278,22 @@ function BillingChoices({
       {status === 'anonymous' ? (
         <Notice>
           Choose a plan, then create an Account or sign in before paying.
+        </Notice>
+      ) : null}
+      {status === 'verified' && account.isFetching ? (
+        <p role="status">Loading your billing summary…</p>
+      ) : null}
+      {status === 'verified' && account.isError ? (
+        <Notice tone="error">
+          {safeMessage(account.error)}{' '}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              account.refetch().catch(() => {})
+            }}
+          >
+            Retry billing summary
+          </Button>
         </Notice>
       ) : null}
       {paid ? (
@@ -284,93 +325,102 @@ function BillingChoices({
           a Character and use the flip Plugin’s Connect action.
         </Notice>
       ) : null}
-      <form
-        ref={formRef}
-        onSubmit={submit}
-        className="account-section grid gap-6"
-        aria-label="Choose Character capacity"
-      >
-        <fieldset className="grid gap-3">
-          <legend className="font-semibold">Character capacity</legend>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {capacities.map((capacity) => (
-              <label
-                key={capacity}
-                className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
-              >
+      {showForm ? (
+        <form
+          ref={formRef}
+          onSubmit={submit}
+          className="account-section grid gap-6"
+          aria-label="Choose Character capacity"
+        >
+          <fieldset className="grid gap-3">
+            <legend className="font-semibold">Character capacity</legend>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {capacities.map((capacity) => (
+                <label
+                  key={capacity}
+                  className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
+                >
+                  <input
+                    type="radio"
+                    name="capacity"
+                    checked={characters === capacity}
+                    onChange={() => changeCapacity(capacity)}
+                  />
+                  <span>
+                    {capacity} {capacity === 1 ? 'Character' : 'Characters'}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="grid gap-3">
+            <legend className="font-semibold">Billing schedule</legend>
+            <div className="flex flex-wrap gap-4">
+              <label className="flex items-center gap-2">
                 <input
                   type="radio"
-                  name="capacity"
-                  checked={characters === capacity}
-                  onChange={() => changeCapacity(capacity)}
+                  name="interval"
+                  checked={interval === 'monthly'}
+                  onChange={() => changeInterval('monthly')}
                 />
-                <span>
-                  {capacity} {capacity === 1 ? 'Character' : 'Characters'}
-                </span>
+                Monthly
               </label>
-            ))}
-          </div>
-        </fieldset>
-        <fieldset className="grid gap-3">
-          <legend className="font-semibold">Billing schedule</legend>
-          <div className="flex flex-wrap gap-4">
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="interval"
-                checked={interval === 'monthly'}
-                onChange={() => changeInterval('monthly')}
-              />
-              Monthly
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="interval"
-                checked={interval === 'annual'}
-                onChange={() => changeInterval('annual')}
-              />
-              Annual · pay for 10 months
-            </label>
-          </div>
-        </fieldset>
-        <section aria-live="polite" className="border-t border-slate-600 pt-4">
-          {preview.isPending ? <p>Checking price…</p> : null}
-          {preview.isError ? (
-            <Notice tone="error">{safeMessage(preview.error)}</Notice>
-          ) : null}
-          {preview.data ? (
-            <>
-              <h2>
-                {preview.data.characters}{' '}
-                {preview.data.characters === 1 ? 'Character' : 'Characters'}
-              </h2>
-              <p className="text-xl font-semibold">
-                {money(preview.data.amount_cents)}{' '}
-                {preview.data.interval === 'monthly'
-                  ? 'each month'
-                  : 'each year'}
-              </p>
-              <p className="field-help">
-                First charge today in Stripe Checkout. Access starts after
-                payment confirmation. Empty purchased slots remain billed.
-              </p>
-            </>
-          ) : null}
-        </section>
-        {failure ? <Notice tone="error">{failure}</Notice> : null}
-        <div className="page-actions">
-          <Button
-            type="submit"
-            pending={pending}
-            disabled={!preview.data || paid || status === 'pending'}
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="interval"
+                  checked={interval === 'annual'}
+                  onChange={() => changeInterval('annual')}
+                />
+                Annual · pay for 10 months
+              </label>
+            </div>
+          </fieldset>
+          <section
+            aria-live="polite"
+            className="border-t border-slate-600 pt-4"
           >
-            {status === 'anonymous'
-              ? 'Continue to signup'
-              : 'Continue to Stripe Checkout'}
-          </Button>
-        </div>
-      </form>
+            {status === 'verified' && preview.isPending ? (
+              <p>Checking price…</p>
+            ) : null}
+            {status === 'verified' && preview.isError ? (
+              <Notice tone="error">{safeMessage(preview.error)}</Notice>
+            ) : null}
+            {offer ? (
+              <>
+                <h2>
+                  {offer.characters}{' '}
+                  {offer.characters === 1 ? 'Character' : 'Characters'}
+                </h2>
+                <p className="text-xl font-semibold">
+                  {money(offer.amount_cents)}{' '}
+                  {offer.interval === 'monthly' ? 'each month' : 'each year'}
+                </p>
+                <p className="field-help">
+                  First charge today in Stripe Checkout. Access starts after
+                  payment confirmation. Empty purchased slots remain billed.
+                </p>
+              </>
+            ) : null}
+          </section>
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
+          <div className="page-actions">
+            <Button
+              type="submit"
+              pending={pending}
+              disabled={
+                !offer ||
+                status === 'pending' ||
+                (status === 'verified' && !confirmedFree)
+              }
+            >
+              {status === 'anonymous'
+                ? 'Continue to signup'
+                : 'Continue to Stripe Checkout'}
+            </Button>
+          </div>
+        </form>
+      ) : null}
     </Page>
   )
 }

@@ -630,7 +630,7 @@ func (s *Server) routes() {
 	// The billing summary (billing_api.go) is the Account's own, read by its
 	// verified Browser alone; a read needs no CSRF.
 	s.register("GET /api/billing", PolicyVerifiedBrowser, s.handleBilling)
-	s.register("GET /api/billing/preview", PolicyPublic, s.handleBillingPreview)
+	s.register("POST /api/billing/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingPreview))
 	s.register("POST /api/billing/contexts", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCreateBillingContext))
 	s.register("GET /api/billing/contexts/{handle}", PolicyVerifiedBrowser, s.handleGetBillingContext)
 	s.register("POST /api/billing/checkout", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingCheckout))

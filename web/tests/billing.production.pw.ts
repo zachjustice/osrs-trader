@@ -45,10 +45,16 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await expect(
     page.getByText('Verify your email to complete your purchase.'),
   ).toBeVisible()
+  await expect(page.getByText('$1.00 each month')).toHaveCount(0)
+  await expect(
+    page.getByRole('form', { name: 'Choose Character capacity' }),
+  ).toHaveCount(0)
   await page.goto(await mailedLink(email, 'Verify your email address'))
   await page.getByRole('button', { name: 'Verify email' }).click()
   await page.getByRole('link', { name: 'Continue to purchase' }).click()
   await expect(page.getByText('$20.00 each year')).toBeVisible()
+  await expect(page.getByLabel('3 Characters')).toBeChecked()
+  await expect(page.getByLabel('Annual · pay for 10 months')).toBeChecked()
   await expect(
     page.getByText(/open RuneLite on your desktop, log in to a Character/),
   ).toBeVisible()

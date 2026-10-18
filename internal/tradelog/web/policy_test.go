@@ -379,7 +379,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"DELETE /api/sessions/{id}":                              PolicyBrowser,
 		"GET /api/characters":                                    PolicyVerifiedBrowser,
 		"GET /api/billing":                                       PolicyVerifiedBrowser,
-		"GET /api/billing/preview":                               PolicyPublic,
+		"POST /api/billing/preview":                              PolicyVerifiedBrowser,
 		"POST /api/billing/contexts":                             PolicyPublic,
 		"GET /api/billing/contexts/{handle}":                     PolicyVerifiedBrowser,
 		"GET /api/billing/purchases/{id}":                        PolicyVerifiedBrowser,

@@ -12,8 +12,8 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
-// Billing data belongs to the Account. A pending purchase is durable before
-// its Checkout Session exists; Stripe creation is retried by its purchase id.
+// Billing data belongs to the Account. A pending purchase and its fixed
+// Checkout parameters are durable before Stripe creation is attempted.
 // The partial index prevents a second payable Checkout for the same Account.
 const billingSchema = `
 CREATE TABLE billing_accounts (
@@ -24,7 +24,11 @@ CREATE TABLE billing_accounts (
  interval TEXT CHECK (interval IS NULL OR interval IN ('monthly','annual')),
  capacity INTEGER NOT NULL DEFAULT 0 CHECK (capacity IN (0,1,3,5,7)),
  period_end_ms INTEGER,
- reconciliation_seq INTEGER NOT NULL DEFAULT 0
+ reconciliation_seq INTEGER NOT NULL DEFAULT 0,
+ stripe_period_end_ms INTEGER NOT NULL DEFAULT 0,
+ stripe_invoice_created INTEGER NOT NULL DEFAULT 0,
+ stripe_invoice_id TEXT NOT NULL DEFAULT '',
+ stripe_stage INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE billing_purchases (
  purchase_id TEXT PRIMARY KEY,
@@ -37,6 +41,9 @@ CREATE TABLE billing_purchases (
  checkout_url TEXT,
  status TEXT NOT NULL CHECK (status IN ('pending','completed','abandoned','failed')),
  created_at_ms INTEGER NOT NULL,
+ checkout_origin TEXT NOT NULL DEFAULT '',
+ checkout_expires_at_ms INTEGER NOT NULL DEFAULT 0,
+ target_superseded INTEGER NOT NULL DEFAULT 0,
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE (user_id,mutation_key)
 );
@@ -67,6 +74,9 @@ type BillingPurchase struct {
 	Characters                                                         int
 	Interval                                                           billing.Interval
 	CreatedAtMs                                                        int64
+	CheckoutOrigin                                                     string
+	CheckoutExpiresAtMs                                                int64
+	TargetSuperseded                                                   bool
 }
 
 type BillingAccount struct {
@@ -87,10 +97,12 @@ func (u *UserJournal) Billing() *BillingRepository {
 	return &BillingRepository{db: u.j.db, userID: u.userID}
 }
 
-func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan billing.Plan, target string, nowMs int64) (BillingPurchase, error) {
+func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan billing.Plan, target, origin string, nowMs int64) (BillingPurchase, error) {
 	var p BillingPurchase
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
-		if err := conn.QueryRowContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms FROM billing_purchases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs); err == nil {
+		var superseded int
+		if err := conn.QueryRowContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs, &p.CheckoutOrigin, &p.CheckoutExpiresAtMs, &superseded); err == nil {
+			p.TargetSuperseded = superseded != 0
 			if p.Characters != plan.Characters || p.Interval != plan.Interval || p.TargetCharacterID != target {
 				return ErrBillingMutationConflict
 			}
@@ -125,8 +137,8 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		if err != nil {
 			return err
 		}
-		p = BillingPurchase{ID: id.String(), MutationKey: key, Characters: plan.Characters, Interval: plan.Interval, TargetCharacterID: target, Status: "pending", CreatedAtMs: nowMs}
-		_, err = conn.ExecContext(ctx, `INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,status,created_at_ms) VALUES(?,?,?,?,?,?,?,?)`, p.ID, b.userID, key, p.Characters, p.Interval, nullable(target), p.Status, nowMs)
+		p = BillingPurchase{ID: id.String(), MutationKey: key, Characters: plan.Characters, Interval: plan.Interval, TargetCharacterID: target, Status: "pending", CreatedAtMs: nowMs, CheckoutOrigin: origin, CheckoutExpiresAtMs: nowMs + 40*60*1000}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,status,created_at_ms,checkout_origin,checkout_expires_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, p.ID, b.userID, key, p.Characters, p.Interval, nullable(target), p.Status, nowMs, origin, p.CheckoutExpiresAtMs)
 		if err != nil {
 			return fmt.Errorf("journal: start billing purchase: %w", err)
 		}
@@ -145,7 +157,7 @@ func nullable(s string) any {
 
 func (b *BillingRepository) SetCustomer(ctx context.Context, customerID string) error {
 	return withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET customer_id=? WHERE user_id=? AND (customer_id IS NULL OR customer_id=?)`, customerID, b.userID, customerID)
+		res, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET customer_id=? WHERE user_id=? AND (customer_id IS NULL OR customer_id=?) AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, customerID, b.userID, customerID, b.userID)
 		if err != nil {
 			return err
 		}
@@ -162,7 +174,7 @@ func (b *BillingRepository) SetCustomer(ctx context.Context, customerID string) 
 
 func (b *BillingRepository) SetCheckout(ctx context.Context, purchaseID, sessionID, url string) error {
 	return withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `UPDATE billing_purchases SET session_id=?,checkout_url=? WHERE user_id=? AND purchase_id=? AND status='pending' AND (session_id IS NULL OR session_id=?)`, sessionID, url, b.userID, purchaseID, sessionID)
+		res, err := conn.ExecContext(ctx, `UPDATE billing_purchases SET session_id=?,checkout_url=? WHERE user_id=? AND purchase_id=? AND status='pending' AND (session_id IS NULL OR session_id=?) AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, sessionID, url, b.userID, purchaseID, sessionID, b.userID)
 		if err != nil {
 			return err
 		}
@@ -177,6 +189,11 @@ func (b *BillingRepository) SetCheckout(ctx context.Context, purchaseID, session
 	})
 }
 
+func (b *BillingRepository) AbandonUnstartedPurchase(ctx context.Context, purchaseID string) error {
+	_, err := b.db.ExecContext(ctx, `UPDATE billing_purchases SET status='abandoned' WHERE user_id=? AND purchase_id=? AND status='pending' AND session_id IS NULL`, b.userID, purchaseID)
+	return err
+}
+
 func (b *BillingRepository) Snapshot(ctx context.Context) (BillingAccount, error) {
 	var a BillingAccount
 	err := b.db.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
@@ -186,23 +203,24 @@ func (b *BillingRepository) Snapshot(ctx context.Context) (BillingAccount, error
 	if err != nil {
 		return a, err
 	}
-	rows, err := b.db.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
+	rows, err := b.db.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
 	if err != nil {
 		return a, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p BillingPurchase
-		if err := rows.Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs); err != nil {
+		var superseded int
+		if err := rows.Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs, &p.CheckoutOrigin, &p.CheckoutExpiresAtMs, &superseded); err != nil {
 			return a, err
 		}
+		p.TargetSuperseded = superseded != 0
 		a.Purchases = append(a.Purchases, p)
 	}
 	return a, rows.Err()
 }
 
-// ReconciliationTicket reserves the latest observation number before an
-// external Stripe read. An older read can no longer overwrite a newer one.
+// ReconciliationTicket identifies the Customer for an external Stripe read.
 type ReconciliationTicket struct {
 	Seq        int64
 	CustomerID string
@@ -241,16 +259,18 @@ func (b *BillingRepository) BeginReconciliation(ctx context.Context) (Reconcilia
 }
 
 // ApplyReconciliation commits the observation, purchase outcomes, and all
-// assignment/capacity effects together. A newer reserved read wins.
+// assignment/capacity effects together. Stripe's invoice and period marker
+// prevents an older snapshot returned later from reversing the mirror.
 func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t ReconciliationTicket, d billing.Decision, eventID string, nowMs int64) (bool, error) {
 	applied := false
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
-		var seq int64
+		var marker billing.Marker
 		var status string
-		if err := conn.QueryRowContext(ctx, `SELECT a.reconciliation_seq,u.status FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&seq, &status); err != nil {
+		var customerID string
+		if err := conn.QueryRowContext(ctx, `SELECT a.customer_id,u.status,a.stripe_period_end_ms,a.stripe_invoice_created,a.stripe_invoice_id,a.stripe_stage FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&customerID, &status, &marker.PeriodEndMs, &marker.InvoiceCreatedUnix, &marker.InvoiceID, &marker.Stage); err != nil {
 			return err
 		}
-		if seq != t.Seq || status != "active" {
+		if customerID != t.CustomerID || status != "active" || d.Marker.Compare(marker) < 0 {
 			return nil
 		}
 		if eventID != "" {
@@ -268,7 +288,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			subID, subStatus, interval = d.Current.SubscriptionID, d.Current.Status, string(d.Current.Interval)
 			end = d.Current.CurrentPeriodEndMs
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=? WHERE user_id=?`, subID, subStatus, interval, d.Capacity, end, b.userID); err != nil {
+		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=?,stripe_period_end_ms=?,stripe_invoice_created=?,stripe_invoice_id=?,stripe_stage=? WHERE user_id=?`, subID, subStatus, interval, d.Capacity, end, d.Marker.PeriodEndMs, d.Marker.InvoiceCreatedUnix, d.Marker.InvoiceID, d.Marker.Stage, b.userID); err != nil {
 			return err
 		}
 		for sessionID, outcome := range d.Outcomes {
@@ -346,33 +366,40 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 				}
 			}
 		}
-		if freeHolder != "" {
-			if err := insertAssignment(ctx, conn, userID, slots[0], freeHolder, nowMs); err != nil {
-				return err
-			}
-		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.
 		var target string
 		var started int64
-		err = conn.QueryRowContext(ctx, `SELECT coalesce(target_character_id,''),created_at_ms FROM billing_purchases WHERE user_id=? AND status='completed' ORDER BY created_at_ms DESC LIMIT 1`, userID).Scan(&target, &started)
+		var superseded int
+		err = conn.QueryRowContext(ctx, `SELECT coalesce(target_character_id,''),created_at_ms,target_superseded FROM billing_purchases WHERE user_id=? AND status='completed' ORDER BY created_at_ms DESC LIMIT 1`, userID).Scan(&target, &started, &superseded)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if target != "" && target != freeHolder {
+		if superseded != 0 {
+			target = ""
+		}
+		if target != "" && target != freeHolder && superseded == 0 {
 			var changed int
 			if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND (assigned_at_ms>=? OR ended_at_ms>=?)`, userID, target, started, started).Scan(&changed); err != nil {
 				return err
 			}
-			if changed == 0 {
-				for _, id := range slots[:capacity] {
-					var occupied int
-					if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, userID, id).Scan(&occupied); err != nil {
-						return err
-					}
-					if occupied == 0 {
-						return insertAssignment(ctx, conn, userID, id, target, nowMs)
-					}
+			if changed != 0 {
+				target = ""
+			}
+		}
+		if target != "" {
+			if err := insertAssignment(ctx, conn, userID, slots[0], target, nowMs); err != nil {
+				return err
+			}
+		}
+		if freeHolder != "" && freeHolder != target {
+			if target == "" {
+				if err := insertAssignment(ctx, conn, userID, slots[0], freeHolder, nowMs); err != nil {
+					return err
+				}
+			} else if capacity > 1 {
+				if err := insertAssignment(ctx, conn, userID, slots[1], freeHolder, nowMs); err != nil {
+					return err
 				}
 			}
 		}
@@ -408,7 +435,7 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 // BillingAccountsDue is the scheduler's only unscoped billing read. It
 // returns Account ids, then the caller opens an Account-scoped repository.
 func (j *Journal) BillingAccountsDue(ctx context.Context) ([]auth.UserID, error) {
-	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND a.customer_id IS NOT NULL AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending'))`)
+	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending'))`)
 	if err != nil {
 		return nil, err
 	}

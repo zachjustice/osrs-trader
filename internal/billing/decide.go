@@ -10,10 +10,12 @@ type Subscription struct {
 	PriceID string
 	// Quantity is the single item's quantity, 0 when the Subscription has no
 	// single item.
-	Quantity            int64
-	CreatedUnix         int64
-	CurrentPeriodEndMs  int64
-	LatestInvoiceStatus string
+	Quantity                 int64
+	CreatedUnix              int64
+	CurrentPeriodEndMs       int64
+	LatestInvoiceStatus      string
+	LatestInvoiceID          string
+	LatestInvoiceCreatedUnix int64
 }
 
 // Session is what Stripe reports about one Checkout Session now. Status is
@@ -58,6 +60,7 @@ type Current struct {
 
 // Decision is what an Observation grants.
 type Decision struct {
+	Marker Marker
 	// Current is the earliest Subscription that has not ended and bills one
 	// of the configured Prices; nil when there is none.
 	Current *Current
@@ -71,6 +74,35 @@ type Decision struct {
 	// Duplicates lists further unended Subscriptions beyond Current, which
 	// the one-open-Checkout rule should make impossible.
 	Duplicates []string
+}
+
+// Marker orders Stripe snapshots by the invoice and billing period they
+// describe. Within one invoice, settlement and ending a subscription advance
+// the state; a delayed older read cannot revoke a confirmed payment.
+type Marker struct {
+	PeriodEndMs        int64
+	InvoiceCreatedUnix int64
+	InvoiceID          string
+	Stage              int
+}
+
+func (m Marker) Compare(other Marker) int {
+	for _, pair := range [][2]int64{{m.InvoiceCreatedUnix, other.InvoiceCreatedUnix}, {m.PeriodEndMs, other.PeriodEndMs}} {
+		if pair[0] < pair[1] {
+			return -1
+		}
+		if pair[0] > pair[1] {
+			return 1
+		}
+	}
+	// Stripe invoice IDs identify an invoice but do not encode creation order.
+	if m.Stage < other.Stage {
+		return -1
+	}
+	if m.Stage > other.Stage {
+		return 1
+	}
+	return 0
 }
 
 // ended is a Subscription Stripe will never bill again.
@@ -95,6 +127,17 @@ func Decide(prices Prices, obs Observation) Decision {
 	})
 	byID := map[string]Subscription{}
 	for _, sub := range subs {
+		stage := 1
+		if paid(sub.Status, sub.LatestInvoiceStatus) {
+			stage = 2
+		}
+		if ended(sub.Status) {
+			stage = 3
+		}
+		marker := Marker{PeriodEndMs: sub.CurrentPeriodEndMs, InvoiceCreatedUnix: sub.LatestInvoiceCreatedUnix, InvoiceID: sub.LatestInvoiceID, Stage: stage}
+		if marker.Compare(d.Marker) > 0 {
+			d.Marker = marker
+		}
 		byID[sub.ID] = sub
 		interval, ours := prices.Interval(sub.PriceID)
 		if !ours || sub.Quantity < 1 || ended(sub.Status) {

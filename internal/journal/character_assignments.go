@@ -147,6 +147,10 @@ func (c *Characters) Release(ctx context.Context, characterID string, nowMs int6
 			nowMs, string(c.userID), characterID); err != nil {
 			return fmt.Errorf("journal: release character: %w", err)
 		}
+		if _, err := conn.ExecContext(ctx, `UPDATE billing_purchases SET target_superseded=1
+			WHERE user_id=? AND target_character_id=? AND status='pending'`, c.userID, characterID); err != nil {
+			return fmt.Errorf("journal: supersede pending purchase target: %w", err)
+		}
 		var err error
 		out, err = readCharacter(ctx, conn, c.userID, characterID, nowMs)
 		return err

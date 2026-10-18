@@ -90,6 +90,22 @@ func (c *Client) CreateCustomer(ctx context.Context, accountRef string) (string,
 	return customer.ID, nil
 }
 
+// FindCustomer resolves an Account's Customer when Stripe creation completed
+// but the journal write did not. This is only used for an open purchase gap.
+func (c *Client) FindCustomer(ctx context.Context, accountRef string) (string, error) {
+	params := &stripe.CustomerListParams{}
+	params.Limit = stripe.Int64(100)
+	for customer, err := range c.sc.V1Customers.List(ctx, params).All(ctx) {
+		if err != nil {
+			return "", fmt.Errorf("billing: list customers: %w", err)
+		}
+		if customer.Metadata[accountMetadataKey] == accountRef {
+			return customer.ID, nil
+		}
+	}
+	return "", nil
+}
+
 // CheckoutRequest is one purchase's hosted Checkout.
 type CheckoutRequest struct {
 	AccountRef string
@@ -134,6 +150,22 @@ func (c *Client) CreateCheckout(ctx context.Context, req CheckoutRequest) (Check
 		return Checkout{}, errors.New("billing: checkout session without an id or url")
 	}
 	return Checkout{ID: session.ID, URL: session.URL}, nil
+}
+
+// FindCheckout recovers a Session whose creation reached Stripe before its
+// identity reached the journal. The purchase metadata is the stable match.
+func (c *Client) FindCheckout(ctx context.Context, customerID, purchaseID string) (Checkout, error) {
+	params := &stripe.CheckoutSessionListParams{Customer: stripe.String(customerID)}
+	params.Limit = stripe.Int64(100)
+	for session, err := range c.sc.V1CheckoutSessions.List(ctx, params).All(ctx) {
+		if err != nil {
+			return Checkout{}, fmt.Errorf("billing: list checkout sessions: %w", err)
+		}
+		if session.Metadata["flip_purchase"] == purchaseID && session.Customer != nil && session.Customer.ID == customerID {
+			return Checkout{ID: session.ID, URL: session.URL}, nil
+		}
+	}
+	return Checkout{}, nil
 }
 
 // ErrCheckoutNotOpen reports that a Checkout Session could not be expired
@@ -200,6 +232,8 @@ func (c *Client) Observe(ctx context.Context, customerID string, sessionIDs []st
 				return Observation{}, fmt.Errorf("billing: read latest invoice: %w", err)
 			}
 			current.LatestInvoiceStatus = string(invoice.Status)
+			current.LatestInvoiceID = invoice.ID
+			current.LatestInvoiceCreatedUnix = invoice.Created
 		}
 		obs.Subscriptions = append(obs.Subscriptions, current)
 	}

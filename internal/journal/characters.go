@@ -27,8 +27,8 @@ import (
 //   - primary_characters names at most one Primary character per Account.
 //   - character_slots is durable capacity. The free slot is created by the
 //     first link that needs it and never removed, and the partial unique
-//     index allows one per Account. Nothing in this build grants a
-//     'purchased' slot; the paid-access stage will. A purchased slot carries
+//     index allows one per Account. Confirmed paid capacity replaces the
+//     free slot with 1, 3, 5 or 7 purchased slots. A purchased slot carries
 //     its own Reassignment cooldown in cooldown_ends_at_ms, and retired_at_ms
 //     takes it out of capacity without deleting it, so its identity, its
 //     assignment history and its clock are all still there when it is
@@ -265,9 +265,8 @@ func (c Character) Label() string {
 }
 
 // CharacterList is an Account's Characters with its Character capacity.
-// SlotCapacity counts every slot the Account can assign, including the free
-// slot before the first link creates it; SlotsAssigned counts those holding a
-// Character now.
+// SlotCapacity counts the free slot before payment, or the purchased slots
+// that replace it after payment; SlotsAssigned counts those holding a Character.
 type CharacterList struct {
 	// Characters lists the Primary character first, then by link time.
 	Characters []Character

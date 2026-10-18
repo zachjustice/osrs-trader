@@ -464,6 +464,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	24: seedV24Rows,
 	25: seedV25Rows,
 	26: seedV26Rows,
+	27: seedV27Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -655,6 +656,20 @@ func seedV26Rows(t *testing.T, db *sql.DB) {
 	for _, stmt := range []string{
 		`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms) VALUES('u1','cus_1','sub_1','active','monthly',1,100)`,
 		`INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,session_id,checkout_url,status,created_at_ms) VALUES('p1','u1','key-1',1,'monthly','c1','cs_1','https://checkout.example/p1','completed',50)`,
+		`INSERT INTO billing_events(event_id,customer_id,applied_at_ms) VALUES('evt_1','cus_1',60)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+func seedV27Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV25Rows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage) VALUES('u1','cus_1','sub_1','active','monthly',1,100,100,50,'in_1',2)`,
+		`INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,session_id,checkout_url,status,created_at_ms,checkout_origin,checkout_expires_at_ms) VALUES('p1','u1','key-1',1,'monthly','c1','cs_1','https://checkout.example/p1','completed',50,'https://example.com',2400050)`,
 		`INSERT INTO billing_events(event_id,customer_id,applied_at_ms) VALUES('evt_1','cus_1',60)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {

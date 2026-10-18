@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -54,32 +52,35 @@ type billingPreview struct {
 	Currency    string           `json:"currency" binding:"required"`
 	Effective   string           `json:"effective" binding:"required"`
 }
+type billingPreviewRequest struct {
+	Characters int    `json:"characters"`
+	Interval   string `json:"interval"`
+}
 
 // @Summary Preview a Character capacity purchase
-// @Description Public. The server computes the charge from its configured Stripe Prices. Capacity is 1, 3, 5 or 7 Characters; monthly is $1 per pack unit and annual is $10 per pack unit. A purchase takes effect only after the initial payment is confirmed.
+// @Description Verified Browser with CSRF. The server verifies the configured Stripe Price and computes the charge. Anonymous selection uses the published price list. A purchase takes effect only after payment confirmation.
 // @Tags billing
+// @Accept json
 // @Produce json
-// @Param characters query int true "Character capacity"
-// @Param interval query string true "monthly or annual"
+// @Param body body billingPreviewRequest true "Plan"
 // @Success 200 {object} billingPreview
-// @Router /api/billing/preview [get]
+// @Security BrowserSession
+// @Router /api/billing/preview [post]
 func (s *Server) handleBillingPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.billing == nil {
 		writeError(w, http.StatusServiceUnavailable, "billing is unavailable")
 		return
 	}
-	q := r.URL.Query()
-	if len(q) != 2 || len(q["characters"]) != 1 || len(q["interval"]) != 1 || r.ContentLength > 0 {
+	if r.URL.RawQuery != "" || !hasJSONContentType(r) {
 		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
 		return
 	}
-	characters, err := strconv.Atoi(q.Get("characters"))
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
+	var req billingPreviewRequest
+	if !decodeExactJSONObject(w, r, 1<<10, "Choose Character capacity and interval.", &req) {
 		return
 	}
-	plan, err := billing.ParsePlan(characters, q.Get("interval"))
+	plan, err := billing.ParsePlan(req.Characters, req.Interval)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
 		return
@@ -160,7 +161,11 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := j.Billing()
-	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, nowMS())
+	origin := s.security.Origin
+	if origin == "" {
+		origin = "https://example.com"
+	}
+	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, origin, nowMS())
 	switch {
 	case errors.Is(err, journal.ErrCharacterNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
@@ -183,38 +188,71 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: p.CheckoutURL})
 		return
 	}
-	a, err := repo.Snapshot(r.Context())
+	checkout, err := s.ensureBillingCheckout(r.Context(), j, p)
 	if err != nil {
-		s.writeBillingFailure(w, err)
-		return
-	}
-	if a.CustomerID == "" {
-		customer, err := s.billing.CreateCustomer(r.Context(), string(j.UserID()))
-		if err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		if err := repo.SetCustomer(r.Context(), customer); err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		a.CustomerID = customer
-	}
-	origin := s.security.Origin
-	if origin == "" {
-		origin = "https://example.com"
-	}
-	path := "/billing?purchase=" + url.QueryEscape(p.ID)
-	checkout, err := s.billing.CreateCheckout(r.Context(), billing.CheckoutRequest{AccountRef: string(j.UserID()), PurchaseID: p.ID, CustomerID: a.CustomerID, Plan: plan, SuccessURL: origin + path, CancelURL: origin + path, ExpiresAt: time.Now().Add(30 * time.Minute)})
-	if err != nil {
-		s.writeBillingFailure(w, err)
-		return
-	}
-	if err := repo.SetCheckout(r.Context(), p.ID, checkout.ID, checkout.URL); err != nil {
 		s.writeBillingFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: checkout.URL})
+}
+
+func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJournal, p journal.BillingPurchase) (billing.Checkout, error) {
+	if p.Status != "pending" {
+		return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
+	}
+	if p.SessionID != "" {
+		return billing.Checkout{ID: p.SessionID, URL: p.CheckoutURL}, nil
+	}
+	repo := j.Billing()
+	a, err := repo.Snapshot(ctx)
+	if err != nil {
+		return billing.Checkout{}, err
+	}
+	if a.CustomerID == "" {
+		customer, err := s.billing.FindCustomer(ctx, string(j.UserID()))
+		if err != nil {
+			return billing.Checkout{}, err
+		}
+		if customer == "" {
+			customer, err = s.billing.CreateCustomer(ctx, string(j.UserID()))
+		}
+		if err != nil {
+			return billing.Checkout{}, err
+		}
+		if err := repo.SetCustomer(ctx, customer); err != nil {
+			return billing.Checkout{}, err
+		}
+		a.CustomerID = customer
+	}
+	checkout, err := s.billing.FindCheckout(ctx, a.CustomerID, p.ID)
+	if err != nil {
+		return billing.Checkout{}, err
+	}
+	if checkout.ID == "" {
+		// A newly created Session needs at least Stripe's minimum lifetime.
+		// If recovery starts too late, close the unstarted intent so the
+		// Account can choose a new purchase instead of remaining blocked.
+		if p.CheckoutExpiresAtMs <= nowMS()+31*60*1000 {
+			if err := repo.AbandonUnstartedPurchase(ctx, p.ID); err != nil {
+				return billing.Checkout{}, err
+			}
+			return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
+		}
+		plan := billing.Plan{Characters: p.Characters, Interval: p.Interval}
+		origin := p.CheckoutOrigin
+		if origin == "" {
+			origin = s.security.Origin
+		}
+		path := "/billing?purchase=" + p.ID
+		checkout, err = s.billing.CreateCheckout(ctx, billing.CheckoutRequest{AccountRef: string(j.UserID()), PurchaseID: p.ID, CustomerID: a.CustomerID, Plan: plan, SuccessURL: origin + path, CancelURL: origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)})
+		if err != nil {
+			return billing.Checkout{}, err
+		}
+	}
+	if err := repo.SetCheckout(ctx, p.ID, checkout.ID, checkout.URL); err != nil {
+		return billing.Checkout{}, err
+	}
+	return checkout, nil
 }
 
 type purchaseContextRequest struct {
@@ -455,6 +493,24 @@ func (s *Server) handleBillingPortal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
 	repo := j.Billing()
+	snapshot, err := repo.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	for _, purchase := range snapshot.Purchases {
+		if purchase.Status == "pending" && purchase.SessionID == "" {
+			if _, err := s.ensureBillingCheckout(ctx, j, purchase); err != nil && !errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+				return err
+			}
+		}
+	}
+	snapshot, err = repo.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if snapshot.CustomerID == "" {
+		return nil
+	}
 	ticket, err := repo.BeginReconciliation(ctx)
 	if err != nil {
 		return err
