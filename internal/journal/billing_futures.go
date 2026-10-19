@@ -22,6 +22,44 @@ type BillingFuture struct {
 	Revision       int64
 }
 
+type RenewalState struct {
+	Account  BillingAccount
+	Future   BillingFuture
+	Revision int64
+}
+
+// RenewalState reads the current plan, future and revision from one database
+// snapshot so a concurrent plan change cannot be paired with its old capacity.
+func (b *BillingRepository) RenewalState(ctx context.Context) (RenewalState, error) {
+	return b.renewalState(ctx, nil)
+}
+
+func (b *BillingRepository) renewalState(ctx context.Context, afterAccount func()) (RenewalState, error) {
+	var state RenewalState
+	tx, err := b.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return state, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&state.Account.SubscriptionID, &state.Account.Interval, &state.Account.Capacity, &state.Account.PeriodEndMs, &state.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	if afterAccount != nil {
+		afterAccount()
+	}
+	var renew int
+	err = tx.QueryRowContext(ctx, `SELECT subscription_id,quantity,interval,renew,effective_at_ms FROM billing_futures WHERE user_id=?`, b.userID).Scan(&state.Future.SubscriptionID, &state.Future.Quantity, &state.Future.Interval, &renew, &state.Future.EffectiveAtMs)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return state, err
+	}
+	state.Future.Renew = renew != 0
+	return state, tx.Commit()
+}
+
 func (b *BillingRepository) Future(ctx context.Context) (BillingFuture, error) {
 	var f BillingFuture
 	var renew int
@@ -63,7 +101,9 @@ func (b *BillingRepository) SetRenewal(ctx context.Context, key string, expected
 		var sub, interval string
 		var capacity int
 		var end, revision int64
-		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&sub, &interval, &capacity, &end, &revision); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&sub, &interval, &capacity, &end, &revision); errors.Is(err, sql.ErrNoRows) {
+			return ErrBillingFutureUnavailable
+		} else if err != nil {
 			return err
 		}
 		if sub == "" || capacity == 0 || end <= nowMs {

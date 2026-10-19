@@ -144,6 +144,109 @@ it('shows a paid Account its current plan without a purchase form', async () => 
   ).toBeNull()
 })
 
+it('confirms the visible renewal preview after the Account summary refreshes', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const base = z.record(z.string(), z.unknown()).parse(paid.body)
+  let account: Record<string, unknown> = {
+    ...base,
+    capacity: 3,
+    interval: 'monthly',
+    amount_cents: 200,
+  }
+  const preview = {
+    revision: 4,
+    effective_at_ms: Date.now() + 86400000,
+    current_capacity: 3,
+    current_interval: 'monthly',
+    current_amount_cents: 200,
+    future_capacity: 3,
+    future_interval: 'monthly',
+    renew: false,
+  }
+  let submittedRenew: boolean | null = null
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(response({ ...paid, body: account }))
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        response({
+          status: 200,
+          body: {
+            characters: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          },
+        }),
+      )
+    if (path === '/api/billing/renewal/preview')
+      return Promise.resolve(response({ status: 200, body: preview }))
+    if (path === '/api/billing/renewal') {
+      submittedRenew = z
+        .object({ renew: z.boolean() })
+        .parse(
+          JSON.parse(typeof init?.body === 'string' ? init.body : ''),
+        ).renew
+      return Promise.resolve(response({ status: 200, body: preview }))
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Preview stopping renewal' }),
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Confirm stopping renewal' }),
+  ).toBeTruthy()
+  account = {
+    ...account,
+    future: {
+      capacity: 3,
+      interval: 'monthly',
+      renew: false,
+      effective_at_ms: preview.effective_at_ms,
+    },
+  }
+  await act(async () => {
+    await session.queryClient.refetchQueries({
+      queryKey: session.billingOptions().queryKey,
+    })
+  })
+  expect(
+    await screen.findByRole('button', { name: 'Preview resuming renewal' }),
+  ).toBeTruthy()
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm stopping renewal' }),
+  )
+  expect(submittedRenew).toBe(false)
+  expect(
+    await screen.findByText(
+      'Renewal will stop at the end of your paid period.',
+    ),
+  ).toBeTruthy()
+})
+
 it('shows a paid Account the prorated increase and keeps current capacity while payment is pending', async () => {
   const paid = getFixture(billingFixtures, 'paid_unopened')
   const fetcher = vi.fn<typeof fetch>((path) => {

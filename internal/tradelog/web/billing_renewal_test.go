@@ -1,10 +1,13 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +16,126 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
 	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
+
+func verifiedRenewalClient(t *testing.T, s *Server) *authClient {
+	t.Helper()
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	db := openJournalFile(t, s.journalPath)
+	hash, err := auth.HashPassword([]byte(authTestPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1 WHERE user_id=?`, testOwnerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1)`, testOwnerID, string(hash)); err != nil {
+		t.Fatal(err)
+	}
+	return loginAs(t, s, string(testOwnerID)+"@example.com")
+}
+
+func TestRenewalWithoutPurchaseReturnsNoPaidPeriod(t *testing.T) {
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip"}, "http://127.0.0.1")})
+	client := verifiedRenewalClient(t, s)
+	got := client.do(http.MethodPost, "/api/billing/renewal", []byte(`{"renew":false,"revision":0,"mutation_key":"no-purchase"}`), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), `"no_paid_period"`) {
+		t.Fatalf("renewal without purchase: %d %s", got.Code, got.Body.String())
+	}
+}
+
+func TestRenewalRoutesRejectDisabledBillingForPaidAccount(t *testing.T) {
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal)})
+	client := verifiedRenewalClient(t, s)
+	if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO billing_accounts(user_id,subscription_id,interval,capacity,period_end_ms) VALUES(?,?,?,?,?)`, testOwnerID, "sub_paid", "monthly", 3, nowMS()+86400000); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"/api/billing/renewal/preview", `{"renew":false}`},
+		{"/api/billing/renewal", `{"renew":false,"revision":0,"mutation_key":"disabled-billing"}`},
+	} {
+		got := client.do(http.MethodPost, tc.path, []byte(tc.body), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+		if got.Code != http.StatusServiceUnavailable || !strings.Contains(got.Body.String(), "billing is unavailable") {
+			t.Fatalf("%s disabled billing: %d %s", tc.path, got.Code, got.Body.String())
+		}
+	}
+}
+
+func TestDelayedCancellationResponseCannotUndoResume(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+	cancelStarted := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	var once sync.Once
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/subscriptions/sub_") {
+			_ = r.ParseForm()
+			if r.Form.Get("cancel_at_period_end") == "true" {
+				response := httptest.NewRecorder()
+				fake.Handler().ServeHTTP(response, r)
+				once.Do(func() { close(cancelStarted) })
+				<-releaseCancel
+				for key, values := range response.Header() {
+					w.Header()[key] = values
+				}
+				w.WriteHeader(response.Code)
+				_, _ = w.Write(response.Body.Bytes())
+				return
+			}
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	alt := seedAlternateCharacter(t, s.journalPath, testOwnerID)
+	client := verifiedRenewalClient(t, s)
+	checkout := client.do(http.MethodPost, "/api/billing/checkout", []byte(fmt.Sprintf(`{"characters":3,"interval":"monthly","mutation_key":"first-purchase","target_character_id":%q}`, alt)), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	if checkout.Code != http.StatusOK {
+		t.Fatalf("checkout: %d %s", checkout.Code, checkout.Body.String())
+	}
+	if err := fake.Pay(fake.Snapshot().Sessions[0].ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	owner := ownerOf(t, s.journalPath)
+	if _, err := owner.Billing().SetRenewal(t.Context(), "cancel-first", 0, false, nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() { first <- s.syncBillingFuture(context.Background(), owner) }()
+	select {
+	case <-cancelStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation never reached Stripe")
+	}
+	if _, err := owner.Billing().SetRenewal(t.Context(), "resume-second", 1, true, nowMS()); err != nil {
+		close(releaseCancel)
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() { second <- s.syncBillingFuture(context.Background(), owner) }()
+	close(releaseCancel)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	sub := fake.Snapshot().Subscriptions[0].ID
+	renew, err := s.billing.RenewalState(t.Context(), sub)
+	if err != nil || !renew {
+		t.Fatalf("delayed cancellation won after resume: renew=%v err=%v", renew, err)
+	}
+	var keys []string
+	for _, request := range fake.Requests() {
+		if request.Method == http.MethodPost && request.Path == "/v1/subscriptions/"+sub && len(request.Form["cancel_at_period_end"]) != 0 {
+			keys = append(keys, request.IdempotencyKey)
+		}
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("provider writes reused a response: %v", keys)
+	}
+}
 
 func TestRenewalCanBeCanceledAndResumedWithoutLosingPaidPeriod(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})

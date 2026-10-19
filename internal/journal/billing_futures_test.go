@@ -1,0 +1,38 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+)
+
+func TestRenewalStateKeepsIncreaseAndRevisionInOneSnapshot(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	if _, err := j.db.Exec(`INSERT INTO billing_accounts(user_id,subscription_id,interval,capacity,period_end_ms,future_revision) VALUES(?,?,?,?,?,?)`, account.UserID(), "sub_paid", "monthly", 3, 9000, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO billing_futures(user_id,subscription_id,quantity,interval,renew,effective_at_ms) VALUES(?,?,?,?,?,?)`, account.UserID(), "sub_paid", 2, "monthly", 0, 9000); err != nil {
+		t.Fatal(err)
+	}
+	var increaseErr error
+	before, err := account.Billing().renewalState(t.Context(), func() {
+		increaseErr = withImmediateTx(context.Background(), j.db, func(ctx context.Context, conn *sql.Conn) error {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET capacity=5,future_revision=2 WHERE user_id=?`, account.UserID()); err != nil {
+				return err
+			}
+			_, err := conn.ExecContext(ctx, `UPDATE billing_futures SET quantity=3 WHERE user_id=?`, account.UserID())
+			return err
+		})
+	})
+	if err != nil || increaseErr != nil {
+		t.Fatalf("preview snapshot: %v; increase: %v", err, increaseErr)
+	}
+	if before.Account.Capacity != 3 || before.Revision != 1 || before.Future.Quantity != 2 {
+		t.Fatalf("preview mixed the increase with old plan: %+v", before)
+	}
+	after, err := account.Billing().RenewalState(t.Context())
+	if err != nil || after.Account.Capacity != 5 || after.Revision != 2 || after.Future.Quantity != 3 {
+		t.Fatalf("committed increase not visible: %+v, %v", after, err)
+	}
+}

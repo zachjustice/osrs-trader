@@ -527,13 +527,13 @@ function RenewalControl({
     submitting.current = true
     setPending(true)
     setFailure('')
-    session.setRenewal(choice, preview.revision, key.current).then(
+    session.setRenewal(preview.renew, preview.revision, key.current).then(
       () => {
         submitting.current = false
         setPending(false)
         setPreview(null)
         setSuccess(
-          choice
+          preview.renew
             ? 'Renewal will continue.'
             : 'Renewal will stop at the end of your paid period.',
         )
@@ -575,7 +575,9 @@ function RenewalControl({
             .
           </p>
           <Button type="button" onClick={confirm} pending={pending}>
-            {choice ? 'Confirm resuming renewal' : 'Confirm stopping renewal'}
+            {preview.renew
+              ? 'Confirm resuming renewal'
+              : 'Confirm stopping renewal'}
           </Button>
         </div>
       ) : null}

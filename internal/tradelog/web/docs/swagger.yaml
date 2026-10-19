@@ -3277,6 +3277,14 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.renewalPreview'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Set next-period renewal
@@ -3302,6 +3310,14 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.renewalPreview'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Preview a change to next-period renewal
