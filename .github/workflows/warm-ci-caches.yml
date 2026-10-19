@@ -1,12 +1,8 @@
 name: Warm CI caches
 
-# A PR run can restore caches saved on its base branch, but never another PR's,
-# and setup-gradle saves only from the default branch. This workflow saves each
-# cache on main under the key PR CI looks up, so PR jobs restore compiled Go
-# packages, modules, npm packages and the Gradle home instead of building them
-# cold. It runs only when those dependencies change: setup-go and setup-node
-# never overwrite an existing key, so a run on unchanged dependencies saves
-# nothing.
+# Compile changed dependencies ahead of PR jobs. The persistent Mac runners
+# share Go's local caches, so downloading and extracting a remote Go archive
+# adds work to every run. npm and Gradle still seed their remote caches here.
 
 on:
   push:
@@ -39,15 +35,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # These inputs must match pr-ci.yml's go job, because they make the key.
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            e2e/go.sum
+          cache: false
 
       # -run '^$' compiles every test package and runs no test. The race flags
       # must match pr-ci.yml's race step, since they change every package's
