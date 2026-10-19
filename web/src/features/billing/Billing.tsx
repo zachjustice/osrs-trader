@@ -316,6 +316,31 @@ function BillingChoices({
           <p>
             Empty purchased slots remain on your bill until you change capacity.
           </p>
+          {account.data?.future ? (
+            <p>
+              Next change{' '}
+              {new Date(
+                account.data.future.effective_at_ms,
+              ).toLocaleDateString()}
+              :{' '}
+              {account.data.future.renew
+                ? `${account.data.future.capacity} Character slots · ${account.data.future.interval}`
+                : 'renewal stops; paid access ends'}
+              .
+            </p>
+          ) : account.data?.period_end_ms ? (
+            <p>
+              Next renewal{' '}
+              {new Date(account.data.period_end_ms).toLocaleDateString()}.
+            </p>
+          ) : null}
+          <RenewalControl
+            session={session}
+            renew={account.data?.future?.renew ?? true}
+            onChanged={() => {
+              account.refetch().catch(() => {})
+            }}
+          />
           <Portal session={session} onCheckout={onCheckout} />
         </section>
       ) : null}
@@ -455,6 +480,110 @@ function BillingChoices({
         </form>
       ) : null}
     </Page>
+  )
+}
+
+function RenewalControl({
+  session,
+  renew,
+  onChanged,
+}: {
+  session: AccountSession
+  renew: boolean
+  onChanged: () => void
+}) {
+  const [preview, setPreview] = useState<Awaited<
+    ReturnType<AccountSession['previewRenewal']>
+  > | null>(null)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const submitting = useRef(false)
+  const key = useRef(crypto.randomUUID())
+  const choice = !renew
+  function showPreview() {
+    if (submitting.current) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    setSuccess('')
+    setPreview(null)
+    key.current = crypto.randomUUID()
+    session.previewRenewal(choice).then(
+      (result) => {
+        submitting.current = false
+        setPending(false)
+        setPreview(result)
+      },
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        setFailure(safeMessage(error))
+      },
+    )
+  }
+  function confirm() {
+    if (submitting.current || !preview) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    session.setRenewal(preview.renew, preview.revision, key.current).then(
+      () => {
+        submitting.current = false
+        setPending(false)
+        setPreview(null)
+        setSuccess(
+          preview.renew
+            ? 'Renewal will continue.'
+            : 'Renewal will stop at the end of your paid period.',
+        )
+        onChanged()
+      },
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        setFailure(safeMessage(error))
+        if (error instanceof ApiError && error.code === 'stale_preview') {
+          setPreview(null)
+          onChanged()
+        }
+      },
+    )
+  }
+  return (
+    <div className="grid gap-3">
+      <Button
+        type="button"
+        variant="secondary"
+        onClick={showPreview}
+        pending={pending}
+      >
+        {choice ? 'Preview resuming renewal' : 'Preview stopping renewal'}
+      </Button>
+      {preview ? (
+        <div aria-live="polite" className="grid gap-2">
+          <p>
+            Current: {preview.current_capacity} Character slots ·{' '}
+            {preview.current_interval} · {money(preview.current_amount_cents)}{' '}
+            per period.
+          </p>
+          <p>
+            On {new Date(preview.effective_at_ms).toLocaleDateString()}:{' '}
+            {preview.renew
+              ? `renew at ${preview.future_capacity} Character slots · ${preview.future_interval}`
+              : 'paid access ends and the Primary Character moves to the free slot'}
+            .
+          </p>
+          <Button type="button" onClick={confirm} pending={pending}>
+            {preview.renew
+              ? 'Confirm resuming renewal'
+              : 'Confirm stopping renewal'}
+          </Button>
+        </div>
+      ) : null}
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+      {success ? <Notice>{success}</Notice> : null}
+    </div>
   )
 }
 

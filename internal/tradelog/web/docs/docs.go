@@ -1524,6 +1524,108 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/billing/renewal": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF and Account-scoped idempotency. A stale revision fails; retrying the same key with changed input fails.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Set next-period renewal",
+                "parameters": [
+                    {
+                        "description": "Renewal choice, preview revision and mutation key",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.renewalRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.renewalPreview"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/renewal/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. Returns current price, interval, capacity, one combined future, its effective date and a revision for conditional writes.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preview a change to next-period renewal",
+                "parameters": [
+                    {
+                        "description": "Renewal choice",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.renewalRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.renewalPreview"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/billing/stripe-webhook": {
             "post": {
                 "description": "Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.",
@@ -5813,6 +5915,23 @@ const docTemplate = `{
                 }
             }
         },
+        "web.billingFutureResponse": {
+            "type": "object",
+            "properties": {
+                "capacity": {
+                    "type": "integer"
+                },
+                "effective_at_ms": {
+                    "type": "integer"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "renew": {
+                    "type": "boolean"
+                }
+            }
+        },
         "web.billingPreview": {
             "type": "object",
             "required": [
@@ -5880,6 +5999,12 @@ const docTemplate = `{
                     "x-nullable": true
                 },
                 "capacity": {
+                    "type": "integer"
+                },
+                "future": {
+                    "$ref": "#/definitions/web.billingFutureResponse"
+                },
+                "future_revision": {
                     "type": "integer"
                 },
                 "interval": {
@@ -6933,6 +7058,49 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string"
+                }
+            }
+        },
+        "web.renewalPreview": {
+            "type": "object",
+            "properties": {
+                "current_amount_cents": {
+                    "type": "integer"
+                },
+                "current_capacity": {
+                    "type": "integer"
+                },
+                "current_interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "effective_at_ms": {
+                    "type": "integer"
+                },
+                "future_capacity": {
+                    "type": "integer"
+                },
+                "future_interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "renew": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.renewalRequest": {
+            "type": "object",
+            "properties": {
+                "mutation_key": {
+                    "type": "string"
+                },
+                "renew": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "integer"
                 }
             }
         },

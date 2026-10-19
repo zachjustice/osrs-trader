@@ -184,6 +184,7 @@ type Server struct {
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
+	renewalLocks       requestKeyLocks
 	// recommendationAbsent is a test seam called only after the journal's
 	// locked key check finds no committed response.
 	recommendationAbsent func()
@@ -626,6 +627,8 @@ func (s *Server) routes() {
 	s.register("POST /api/billing/checkout", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingCheckout))
 	s.register("POST /api/billing/increases/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncreasePreview))
 	s.register("POST /api/billing/increases", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncrease))
+	s.register("POST /api/billing/renewal/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleRenewalPreview))
+	s.register("POST /api/billing/renewal", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleRenewal))
 	s.register("GET /api/billing/purchases/{id}", PolicyVerifiedBrowser, s.handleBillingPurchase)
 	s.register("POST /api/billing/purchases/{id}/reconcile", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingReconcile))
 	s.register("POST /api/billing/portal", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingPortal))

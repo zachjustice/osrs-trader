@@ -18,14 +18,23 @@ type billingResponse struct {
 	Plan          string                `json:"plan" binding:"required" enums:"free,paid"`
 	BillingNotice *access.BillingNotice `json:"billing_notice" binding:"required" extensions:"x-nullable"`
 	// The Account's free-slot allowance, including when it holds paid capacity.
-	Allowance         *access.Allowance `json:"allowance" binding:"required" extensions:"x-nullable"`
-	Capacity          int               `json:"capacity,omitempty"`
-	Interval          string            `json:"interval,omitempty"`
-	AmountCents       int64             `json:"amount_cents,omitempty"`
-	PeriodEndMs       int64             `json:"period_end_ms,omitempty"`
-	PendingPurchaseID string            `json:"pending_purchase_id,omitempty"`
-	PendingIncreaseID string            `json:"pending_increase_id,omitempty"`
-	PendingCapacity   int               `json:"pending_capacity,omitempty"`
+	Allowance         *access.Allowance      `json:"allowance" binding:"required" extensions:"x-nullable"`
+	Capacity          int                    `json:"capacity,omitempty"`
+	Interval          string                 `json:"interval,omitempty"`
+	AmountCents       int64                  `json:"amount_cents,omitempty"`
+	PeriodEndMs       int64                  `json:"period_end_ms,omitempty"`
+	PendingPurchaseID string                 `json:"pending_purchase_id,omitempty"`
+	PendingIncreaseID string                 `json:"pending_increase_id,omitempty"`
+	PendingCapacity   int                    `json:"pending_capacity,omitempty"`
+	Future            *billingFutureResponse `json:"future,omitempty"`
+	FutureRevision    int64                  `json:"future_revision,omitempty"`
+}
+
+type billingFutureResponse struct {
+	Capacity      int              `json:"capacity"`
+	Interval      billing.Interval `json:"interval"`
+	Renew         bool             `json:"renew"`
+	EffectiveAtMs int64            `json:"effective_at_ms"`
 }
 
 // @Summary      Read the Account's billing summary
@@ -66,6 +75,20 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 		response.Capacity = account.Capacity
 		response.Interval = string(account.Interval)
 		response.PeriodEndMs = account.PeriodEndMs
+		revision, err := j.Billing().FutureRevision(r.Context())
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		response.FutureRevision = revision
+		future, err := j.Billing().Future(r.Context())
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		if future.SubscriptionID == account.SubscriptionID && future.EffectiveAtMs > nowMS() {
+			response.Future = &billingFutureResponse{Capacity: billing.CapacityForQuantity(future.Quantity), Interval: future.Interval, Renew: future.Renew, EffectiveAtMs: future.EffectiveAtMs}
+		}
 		if account.Capacity > 0 {
 			plan, err := billing.ParsePlan(account.Capacity, string(account.Interval))
 			if err == nil {

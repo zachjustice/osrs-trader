@@ -141,6 +141,38 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
     z.object({ capacity: z.number() }).parse(await afterUpgrade.json())
       .capacity,
   ).toBe(5)
+  await page.getByRole('button', { name: 'Preview stopping renewal' }).click()
+  await expect(
+    page.getByText(
+      /paid access ends and the Primary Character moves to the free slot/,
+    ),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm stopping renewal' }).click()
+  await expect(
+    page.getByText(/Renewal will stop at the end of your paid period/),
+  ).toBeVisible()
+  const canceled = await page.request.get('/api/billing')
+  expect(
+    z
+      .object({
+        plan: z.literal('paid'),
+        future: z.object({ renew: z.literal(false), capacity: z.literal(5) }),
+      })
+      .parse(await canceled.json()).future.renew,
+  ).toBe(false)
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('renewal stops; paid access ends')
+  await page.getByRole('button', { name: 'Preview resuming renewal' }).click()
+  await page.getByRole('button', { name: 'Confirm resuming renewal' }).click()
+  await expect(page.getByText('Renewal will continue.')).toBeVisible()
+  const resumed = await page.request.get('/api/billing')
+  expect(
+    z
+      .object({ plan: z.literal('paid'), future: z.unknown().optional() })
+      .parse(await resumed.json()).future,
+  ).toBeUndefined()
 })
 
 test('monthly pack preview and failed invoice leave the original slots usable', async ({

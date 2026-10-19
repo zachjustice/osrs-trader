@@ -18,6 +18,7 @@ import {
   linkedDevicesSchema,
   charactersSchema,
   billingSchema,
+  renewalPreviewSchema,
   billingPreviewSchema,
   increasePreviewSchema,
   increaseSchema,
@@ -596,6 +597,26 @@ export class Session {
       retry: retryRead,
     })
   }
+  async previewRenewal(renew: boolean) {
+    return this.http.request(
+      '/api/billing/renewal/preview',
+      renewalPreviewSchema,
+      this.capture(),
+      { method: 'POST', personal: true, body: { renew } },
+    )
+  }
+  async setRenewal(renew: boolean, revision: number, mutationKey: string) {
+    return this.http.request(
+      '/api/billing/renewal',
+      renewalPreviewSchema,
+      this.capture(),
+      {
+        method: 'POST',
+        personal: true,
+        body: { renew, revision, mutation_key: mutationKey },
+      },
+    )
+  }
   billingPreviewOptions(characters: Capacity, interval: BillingInterval) {
     const generation = this.state.generation
     return queryOptions({
@@ -1082,6 +1103,8 @@ export type AccountSession = Pick<
   | 'devicesOptions'
   | 'charactersOptions'
   | 'billingOptions'
+  | 'previewRenewal'
+  | 'setRenewal'
   | 'billingPreviewOptions'
   | 'increasePreviewOptions'
   | 'increaseCapacity'

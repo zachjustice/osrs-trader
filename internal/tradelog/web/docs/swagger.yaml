@@ -1171,6 +1171,17 @@ definitions:
       request_id:
         type: string
     type: object
+  web.billingFutureResponse:
+    properties:
+      capacity:
+        type: integer
+      effective_at_ms:
+        type: integer
+      interval:
+        $ref: '#/definitions/billing.Interval'
+      renew:
+        type: boolean
+    type: object
   web.billingPreview:
     properties:
       amount_cents:
@@ -1212,6 +1223,10 @@ definitions:
         - $ref: '#/definitions/access.BillingNotice'
         x-nullable: true
       capacity:
+        type: integer
+      future:
+        $ref: '#/definitions/web.billingFutureResponse'
+      future_revision:
         type: integer
       interval:
         type: string
@@ -1976,6 +1991,34 @@ definitions:
     - display_name
     - email
     - password
+    type: object
+  web.renewalPreview:
+    properties:
+      current_amount_cents:
+        type: integer
+      current_capacity:
+        type: integer
+      current_interval:
+        $ref: '#/definitions/billing.Interval'
+      effective_at_ms:
+        type: integer
+      future_capacity:
+        type: integer
+      future_interval:
+        $ref: '#/definitions/billing.Interval'
+      renew:
+        type: boolean
+      revision:
+        type: integer
+    type: object
+  web.renewalRequest:
+    properties:
+      mutation_key:
+        type: string
+      renew:
+        type: boolean
+      revision:
+        type: integer
     type: object
   web.requestEmailChangeRequest:
     properties:
@@ -3212,6 +3255,72 @@ paths:
       security:
       - BrowserSession: []
       summary: Reconcile a returned Checkout purchase
+      tags:
+      - billing
+  /api/billing/renewal:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF and Account-scoped idempotency. A stale
+        revision fails; retrying the same key with changed input fails.
+      parameters:
+      - description: Renewal choice, preview revision and mutation key
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.renewalRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.renewalPreview'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Set next-period renewal
+      tags:
+      - billing
+  /api/billing/renewal/preview:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF. Returns current price, interval, capacity,
+        one combined future, its effective date and a revision for conditional writes.
+      parameters:
+      - description: Renewal choice
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.renewalRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.renewalPreview'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Preview a change to next-period renewal
       tags:
       - billing
   /api/billing/stripe-webhook:

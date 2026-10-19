@@ -3,11 +3,26 @@ package stripefake
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 )
 
 // controlRoutes expose the Fake's test operations over HTTP for the e2e
 // suite and tools/qa, which run the fake as a separate process.
 func (f *Fake) controlRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /_fake/clock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Unix int64 `json:"unix"`
+		}
+		if !decodeControl(w, r, &body) {
+			return
+		}
+		if body.Unix <= 0 {
+			writeControl(w, http.StatusBadRequest, map[string]string{"error": "invalid unix time"})
+			return
+		}
+		f.SetNow(time.Unix(body.Unix, 0))
+		controlResult(w, nil)
+	})
 	mux.HandleFunc("POST /_fake/checkout/{id}/pay", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Outcome Outcome `json:"outcome"`

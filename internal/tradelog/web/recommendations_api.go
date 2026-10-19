@@ -507,6 +507,39 @@ func (l *requestKeyLocks) lock(key string) (unlock func()) {
 	}
 }
 
+// tryLock leaves a key undisturbed when another caller is already using it.
+func (l *requestKeyLocks) tryLock(key string) (unlock func(), ok bool) {
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = map[string]*requestKeyLock{}
+	}
+	entry := l.held[key]
+	if entry == nil {
+		entry = &requestKeyLock{}
+		l.held[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+	if !entry.mu.TryLock() {
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.held, key)
+		}
+		l.mu.Unlock()
+		return nil, false
+	}
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.held, key)
+		}
+		l.mu.Unlock()
+	}, true
+}
+
 // len is the number of keys currently held or awaited.
 func (l *requestKeyLocks) len() int {
 	l.mu.Lock()
