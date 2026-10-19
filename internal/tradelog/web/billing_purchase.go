@@ -504,6 +504,9 @@ func (s *Server) handleBillingPortal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
 	repo := j.Billing()
+	if err := s.syncBillingFuture(ctx, j); err != nil {
+		return err
+	}
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err

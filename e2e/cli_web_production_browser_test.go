@@ -80,14 +80,22 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 		for _, project := range []string{"phone-390", "tablet-768", "desktop-1440"} {
 			t.Run(name+"/"+project, func(t *testing.T) {
 				t.Parallel()
-				baseURL, stripeURL, events, journalPath, diagnostics := startQA(t, qaBin, root, flipBin, map[bool]string{true: stripeBin, false: ""}[name == "billing"])
+				clockFile := ""
+				if name == "billing-boundary" {
+					clockFile = filepath.Join(t.TempDir(), "clock")
+					if err := os.WriteFile(clockFile, []byte(fmt.Sprint(time.Now().Unix())), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				baseURL, stripeURL, events, journalPath, diagnostics := startQA(t, qaBin, root, flipBin, map[bool]string{true: stripeBin, false: ""}[strings.HasPrefix(name, "billing")], clockFile)
 				artifacts := filepath.Join(root, "web", "test-results", "production", name, project)
 				browser := exec.Command(playwright, "test", "--config", "playwright.production.config.ts", "--project", project, "--output", artifacts, filepath.Base(spec))
 				browser.Dir = filepath.Join(root, "web")
 				browser.Env = os.Environ()
 				for name, value := range map[string]string{
 					"FLIP_QA_BASE_URL": baseURL, "FLIP_QA_STRIPE_URL": stripeURL, "FLIP_QA_EVENTS": events, "FLIP_QA_JOURNAL": journalPath,
-					"FLIP_QA_SEED_SLOT": seeds["seed-character-slot"], "FLIP_QA_SEED_IDEA": seeds["seed-usage-idea"],
+					"FLIP_QA_CLOCK_FILE": clockFile,
+					"FLIP_QA_SEED_SLOT":  seeds["seed-character-slot"], "FLIP_QA_SEED_IDEA": seeds["seed-usage-idea"],
 				} {
 					browser.Env = withEnv(browser.Env, name, value)
 				}
@@ -101,7 +109,7 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 
 // startQA starts one launcher, waits for its ready event, and keeps copying
 // its event stream to a file until the launcher stops at cleanup.
-func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string) (string, string, string, string, *bytes.Buffer) {
+func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...string) (string, string, string, string, *bytes.Buffer) {
 	t.Helper()
 	events := filepath.Join(t.TempDir(), "qa-events.ndjson")
 	sink, err := os.Create(events)
@@ -111,6 +119,9 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string) (string, stri
 	qaArgs := []string{"-json", "-addr", "127.0.0.1:0", "-root", root, "-bin", flipBin}
 	if stripeBin != "" {
 		qaArgs = append(qaArgs, "-stripe-bin", stripeBin)
+	}
+	if len(clockFile) > 0 && clockFile[0] != "" {
+		qaArgs = append(qaArgs, "-clock-file", clockFile[0])
 	}
 	qa := exec.Command(qaBin, qaArgs...)
 	diagnostics := &bytes.Buffer{}

@@ -137,6 +137,9 @@ it('shows a paid Account its current plan without a purchase form', async () => 
       .textContent,
   ).toContain('3 Character slots')
   expect(
+    screen.getByRole('button', { name: 'Preview stopping renewal' }),
+  ).toBeTruthy()
+  expect(
     screen.queryByRole('form', { name: 'Choose Character capacity' }),
   ).toBeNull()
 })

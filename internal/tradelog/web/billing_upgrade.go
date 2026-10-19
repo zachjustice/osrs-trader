@@ -75,7 +75,17 @@ func (s *Server) handleIncreasePreview(w http.ResponseWriter, r *http.Request) {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, increasePreview{AmountCents: quote.AmountCents, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval, ProrationDate: quote.ProrationDate})
+	future, err := j.Billing().Future(r.Context())
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	var scheduled *int
+	if future.SubscriptionID == account.SubscriptionID {
+		capacity := billing.CapacityForQuantity(future.Quantity)
+		scheduled = &capacity
+	}
+	writeJSON(w, http.StatusOK, increasePreview{AmountCents: quote.AmountCents, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval, ScheduledFuture: scheduled, ProrationDate: quote.ProrationDate})
 }
 
 // @Summary Increase purchased Character capacity

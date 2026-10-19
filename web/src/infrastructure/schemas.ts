@@ -172,6 +172,40 @@ export const billingSchema = z.object({
   pending_purchase_id: z.string().optional(),
   pending_increase_id: z.string().optional(),
   pending_capacity: z.number().int().nonnegative().optional(),
+  future_revision: z.number().int().nonnegative().optional(),
+  future: z
+    .object({
+      capacity: z.union([
+        z.literal(1),
+        z.literal(3),
+        z.literal(5),
+        z.literal(7),
+      ]),
+      interval: z.enum(['monthly', 'annual']),
+      renew: z.boolean(),
+      effective_at_ms: z.number().int().safe(),
+    })
+    .optional(),
+})
+export const renewalPreviewSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  effective_at_ms: z.number().int().safe(),
+  current_capacity: z.union([
+    z.literal(1),
+    z.literal(3),
+    z.literal(5),
+    z.literal(7),
+  ]),
+  current_interval: z.enum(['monthly', 'annual']),
+  current_amount_cents: z.number().int().nonnegative(),
+  future_capacity: z.union([
+    z.literal(1),
+    z.literal(3),
+    z.literal(5),
+    z.literal(7),
+  ]),
+  future_interval: z.enum(['monthly', 'annual']),
+  renew: z.boolean(),
 })
 export const billingPreviewSchema = z.object({
   characters: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(7)]),

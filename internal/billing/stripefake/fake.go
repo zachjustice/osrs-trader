@@ -47,6 +47,8 @@ type Options struct {
 	WebhookClient *http.Client
 	// PublicURL is the origin the hosted Checkout and portal pages live at.
 	PublicURL string
+	// ShortPeriodSeconds keeps the QA browser session valid across a paid boundary.
+	ShortPeriodSeconds int64
 }
 
 // Outcome is how a hosted Checkout payment goes.
@@ -99,6 +101,7 @@ type subscription struct {
 	created, periodStart, periodEnd              int64
 	metadata                                     map[string]string
 	pendingQuantity                              int64
+	cancelAtPeriodEnd                            bool
 }
 
 type invoice struct {
@@ -174,6 +177,26 @@ func (f *Fake) SetPublicURL(u string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opts.PublicURL = strings.TrimRight(u, "/")
+}
+
+// SetNow fixes the fake's clock for exact period-boundary tests.
+func (f *Fake) SetNow(at time.Time) {
+	f.mu.Lock()
+	f.now = func() time.Time { return at }
+	events := f.endDueSubscriptions()
+	f.mu.Unlock()
+	f.publish(events)
+}
+
+func (f *Fake) endDueSubscriptions() []Event {
+	var events []Event
+	for _, sub := range f.subscriptions {
+		if sub.cancelAtPeriodEnd && sub.status != "canceled" && f.now().Unix() >= sub.periodEnd {
+			sub.status = "canceled"
+			events = append(events, f.event("customer.subscription.deleted", f.subscriptionJSON(sub)))
+		}
+	}
+	return events
 }
 
 // SetCredit applies customer credit to the next invoice preview and charge.
@@ -358,6 +381,7 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 				map[string]any{"id": "il_renewal", "object": "line_item", "amount": unit * quantity, "parent": map[string]any{"type": "subscription_item_details", "subscription_item_details": map[string]any{"subscription_item": "si_" + strings.TrimPrefix(s.id, "sub_"), "subscription": s.id, "proration": false}}},
 			})})
 	case r.Method == http.MethodGet && path == "subscriptions":
+		f.endDueSubscriptions()
 		var out []any
 		for _, s := range f.sortedSubscriptions() {
 			if s.customer != form.Get("customer") && form.Get("customer") != "" {
@@ -370,6 +394,7 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		}
 		return ok(list("/v1/subscriptions", out))
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "subscriptions":
+		f.endDueSubscriptions()
 		s, found := f.subscriptions[parts[1]]
 		if !found {
 			return notFound("subscription")
@@ -379,6 +404,16 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		s, found := f.subscriptions[parts[1]]
 		if !found {
 			return notFound("subscription")
+		}
+		if flag := form.Get("cancel_at_period_end"); flag != "" {
+			if flag != "true" && flag != "false" {
+				return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid cancel_at_period_end")
+			}
+			if s.status == "canceled" {
+				return stripeError(http.StatusBadRequest, "invalid_request_error", "subscription already canceled")
+			}
+			s.cancelAtPeriodEnd = flag == "true"
+			return withEvents(ok(f.subscriptionJSON(s)))(f.event("customer.subscription.updated", f.subscriptionJSON(s)))
 		}
 		quantity, err := strconv.ParseInt(form.Get("items[0][quantity]"), 10, 64)
 		if err != nil || quantity <= s.quantity || s.pendingQuantity != 0 || form.Get("payment_behavior") != "pending_if_incomplete" || form.Get("proration_behavior") != "always_invoice" {
@@ -510,6 +545,9 @@ func (f *Fake) pay(sessionID string, outcome Outcome) ([]Event, error) {
 		sub.periodEnd = now.AddDate(1, 0, 0).Unix()
 	} else {
 		sub.periodEnd = now.AddDate(0, 1, 0).Unix()
+	}
+	if f.opts.ShortPeriodSeconds > 0 {
+		sub.periodEnd = now.Unix() + f.opts.ShortPeriodSeconds
 	}
 	unit := int64(100)
 	if s.priceID == f.opts.PriceAnnual {
@@ -819,6 +857,7 @@ type PortalState struct {
 func (f *Fake) Snapshot() State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.endDueSubscriptions()
 	var st State
 	for _, c := range f.customers {
 		st.Customers = append(st.Customers, CustomerState{ID: c.id, Metadata: c.metadata, Balance: c.balance})
@@ -913,7 +952,7 @@ func (f *Fake) subscriptionJSON(s *subscription) map[string]any {
 	if s.pendingQuantity > 0 {
 		pending = map[string]any{"subscription_items": []any{map[string]any{"id": item["id"], "quantity": s.pendingQuantity}}}
 	}
-	return map[string]any{"id": s.id, "object": "subscription", "status": s.status, "customer": s.customer,
+	return map[string]any{"id": s.id, "object": "subscription", "status": s.status, "customer": s.customer, "cancel_at_period_end": s.cancelAtPeriodEnd,
 		"created": s.created, "latest_invoice": s.latestInvoice, "metadata": s.metadata, "livemode": false,
 		"pending_update": pending,
 		"items":          list("/v1/subscription_items?subscription="+s.id, []any{item})}

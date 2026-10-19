@@ -364,6 +364,18 @@ func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string
 	return updated.LatestInvoice.ID, nil
 }
 
+// SetRenewal changes only the end-of-period cancellation flag. The paid
+// period and the current subscription item remain untouched.
+func (c *Client) SetRenewal(ctx context.Context, subscriptionID string, renew bool, revision int64) error {
+	params := &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: stripe.Bool(!renew)}
+	params.SetIdempotencyKey(fmt.Sprintf("flip-renewal-%s-%d", subscriptionID, revision))
+	_, err := c.sc.V1Subscriptions.Update(ctx, subscriptionID, params)
+	if err != nil {
+		return fmt.Errorf("billing: set renewal: %w", err)
+	}
+	return nil
+}
+
 // PortalURL opens a Customer Portal session limited to payment methods and
 // invoices: the website owns capacity, interval and cancellation because the
 // portal cannot name Characters.

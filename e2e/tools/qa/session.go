@@ -71,6 +71,7 @@ type options struct {
 	// BuildWeb rebuilds web/dist even when it is already present.
 	BuildWeb      bool
 	FakeStripeBin string
+	ClockFile     string
 	// KeepDir leaves the workdir on disk after close(), for inspecting the
 	// journal afterwards.
 	KeepDir bool
@@ -96,6 +97,7 @@ type session struct {
 	FlipBin       string
 	WebDist       string
 	FakeStripeURL string
+	clockFile     string
 	fakeStripe    *exec.Cmd
 	// Mail is the capture server the process delivers to.
 	Mail *hermetic.MailServer
@@ -164,6 +166,14 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the repository root: %w", err)
+	}
+	if opts.ClockFile != "" {
+		if !filepath.IsAbs(opts.ClockFile) {
+			return nil, fmt.Errorf("clock file must be absolute")
+		}
+		if _, err := os.Stat(opts.ClockFile); err != nil {
+			return nil, fmt.Errorf("read clock file: %w", err)
+		}
 	}
 	bin := opts.FlipBin
 	if bin == "" {
@@ -290,6 +300,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 		RecoveryKeyFile: recoveryKeyFile,
 		FlipBin:         bin,
 		WebDist:         webDist,
+		clockFile:       opts.ClockFile,
 		Mail:            mail,
 		Plugin:          plugin,
 		cookieHashKey:   cookieHashKey,
@@ -305,7 +316,11 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 		}
 		stripeAddr := net.JoinHostPort("127.0.0.1", stripePort)
 		s.FakeStripeURL = "http://" + stripeAddr
-		s.fakeStripe = exec.Command(opts.FakeStripeBin, "-addr", stripeAddr, "-webhook", s.BaseURL+"/api/billing/stripe-webhook", "-cert", s.CertFile)
+		args := []string{"-addr", stripeAddr, "-webhook", s.BaseURL + "/api/billing/stripe-webhook", "-cert", s.CertFile}
+		if opts.ClockFile != "" {
+			args = append(args, "-short-period-seconds", "120")
+		}
+		s.fakeStripe = exec.Command(opts.FakeStripeBin, args...)
 		s.fakeStripe.Stdout, s.fakeStripe.Stderr = log, log
 		if err := s.fakeStripe.Start(); err != nil {
 			return nil, fmt.Errorf("start fake Stripe: %w", err)
@@ -372,8 +387,8 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 //
 // Some inherited variables are deliberately overwritten rather than passed
 // through. FLIP_WEB_LOCAL_USER_ID is a retired setting that makes `flip web`
-// refuse to start. FLIP_NOW would freeze the clock, and a
-// QA run's action tokens and session expiries have to move. FLIP_WEB_ADDR and
+// refuse to start. An inherited FLIP_NOW would freeze ordinary QA sessions;
+// only the explicit billing boundary clock file controls that journey. FLIP_WEB_ADDR and
 // its siblings would point the server at somebody else's deployment
 // configuration instead of this session's. FLIP_ERROR_REPORTING_* would send
 // a disposable session's failures to a real provider project (ADR 0014).
@@ -394,6 +409,9 @@ func (s *session) serverEnv(addr string) []string {
 		"FLIP_ERROR_REPORTING_DSN":           "",
 		"FLIP_ERROR_REPORTING_ENVIRONMENT":   "",
 		"FLIP_ERROR_REPORTING_CA_FILE":       "",
+	}
+	if s.clockFile != "" {
+		env["FLIP_NOW"] = "@" + s.clockFile
 	}
 	if s.FakeStripeURL != "" {
 		env["FLIP_STRIPE_SECRET_KEY"] = "sk_test_flip"
