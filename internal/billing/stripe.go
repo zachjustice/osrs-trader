@@ -216,9 +216,10 @@ func (c *Client) ExpireCheckout(ctx context.Context, id string) error {
 	return nil
 }
 
-// Observe reads the Customer's Subscriptions and the named Checkout Sessions.
-func (c *Client) Observe(ctx context.Context, customerID string, sessionIDs []string) (Observation, error) {
-	obs := Observation{Sessions: map[string]Session{}}
+// Observe reads the Customer's Subscriptions, named Checkout Sessions, and
+// the invoices tied to pending increase intents.
+func (c *Client) Observe(ctx context.Context, customerID string, sessionIDs, invoiceIDs []string) (Observation, error) {
+	obs := Observation{Sessions: map[string]Session{}, Invoices: map[string]string{}}
 	params := &stripe.SubscriptionListParams{Customer: stripe.String(customerID), Status: stripe.String("all")}
 	params.Limit = stripe.Int64(100)
 	for sub, err := range c.sc.V1Subscriptions.List(ctx, params).All(ctx) {
@@ -253,6 +254,13 @@ func (c *Client) Observe(ctx context.Context, customerID string, sessionIDs []st
 		}
 		obs.Sessions[id] = s
 	}
+	for _, id := range invoiceIDs {
+		invoice, err := c.sc.V1Invoices.Retrieve(ctx, id, nil)
+		if err != nil {
+			return Observation{}, fmt.Errorf("billing: read increase invoice: %w", err)
+		}
+		obs.Invoices[id] = string(invoice.Status)
+	}
 	return obs, nil
 }
 
@@ -260,13 +268,100 @@ func subscriptionOf(sub *stripe.Subscription) Subscription {
 	out := Subscription{ID: sub.ID, Status: string(sub.Status), CreatedUnix: sub.Created}
 	if sub.Items != nil && len(sub.Items.Data) == 1 {
 		item := sub.Items.Data[0]
+		out.ItemID = item.ID
 		out.Quantity = item.Quantity
 		out.CurrentPeriodEndMs = item.CurrentPeriodEnd * 1000
 		if item.Price != nil {
 			out.PriceID = item.Price.ID
 		}
 	}
+	out.PendingUpdate = sub.PendingUpdate != nil
 	return out
+}
+
+// IncreaseQuote is the current-period increase cost and the date Stripe used.
+type IncreaseQuote struct {
+	AmountCents   int64
+	ProrationDate int64
+}
+
+// PreviewIncrease asks Stripe to price the exact subscription-item quantity
+// change within the current period.
+func (c *Client) PreviewIncrease(ctx context.Context, subscriptionID string, quantity int64) (IncreaseQuote, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return IncreaseQuote{}, fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return IncreaseQuote{}, errors.New("billing: subscription has no single item")
+	}
+	date := time.Now().Unix()
+	invoice, err := c.sc.V1Invoices.CreatePreview(ctx, &stripe.InvoiceCreatePreviewParams{
+		Subscription: stripe.String(subscriptionID),
+		SubscriptionDetails: &stripe.InvoiceCreatePreviewSubscriptionDetailsParams{
+			Items:             []*stripe.InvoiceCreatePreviewSubscriptionDetailsItemParams{{ID: stripe.String(sub.Items.Data[0].ID), Quantity: stripe.Int64(quantity)}},
+			ProrationBehavior: stripe.String("always_invoice"),
+			ProrationDate:     stripe.Int64(date),
+		},
+	})
+	if err != nil {
+		return IncreaseQuote{}, fmt.Errorf("billing: preview increase: %w", err)
+	}
+	if invoice.Lines == nil || invoice.Lines.HasMore {
+		return IncreaseQuote{}, errors.New("billing: incomplete proration preview")
+	}
+	var amount int64
+	var found bool
+	for _, line := range invoice.Lines.Data {
+		if line.Parent == nil || line.Parent.SubscriptionItemDetails == nil || !line.Parent.SubscriptionItemDetails.Proration || line.Parent.SubscriptionItemDetails.SubscriptionItem != sub.Items.Data[0].ID {
+			continue
+		}
+		found = true
+		amount += line.Amount
+		for _, credit := range line.PretaxCreditAmounts {
+			amount -= credit.Amount
+		}
+		for _, tax := range line.Taxes {
+			if tax.TaxBehavior == stripe.InvoiceLineItemTaxTaxBehaviorExclusive {
+				amount += tax.Amount
+			}
+		}
+	}
+	if !found {
+		return IncreaseQuote{}, errors.New("billing: preview has no increase proration")
+	}
+	amount += invoice.StartingBalance
+	if amount < 0 {
+		amount = 0
+	}
+	return IncreaseQuote{AmountCents: amount, ProrationDate: date}, nil
+}
+
+// Increase uses Stripe's pending update: the quantity remains unchanged until
+// its invoice is paid, including a zero charge settled to customer balance.
+func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string, quantity, prorationDate int64) (string, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return "", fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return "", errors.New("billing: subscription has no single item")
+	}
+	params := &stripe.SubscriptionUpdateParams{
+		Items:             []*stripe.SubscriptionUpdateItemParams{{ID: stripe.String(sub.Items.Data[0].ID), Quantity: stripe.Int64(quantity)}},
+		PaymentBehavior:   stripe.String("pending_if_incomplete"),
+		ProrationBehavior: stripe.String("always_invoice"),
+		ProrationDate:     stripe.Int64(prorationDate),
+	}
+	params.SetIdempotencyKey("flip-increase-" + increaseID)
+	updated, err := c.sc.V1Subscriptions.Update(ctx, subscriptionID, params)
+	if err != nil {
+		return "", fmt.Errorf("billing: increase subscription: %w", err)
+	}
+	if updated.LatestInvoice == nil || updated.LatestInvoice.ID == "" {
+		return "", errors.New("billing: increase has no invoice")
+	}
+	return updated.LatestInvoice.ID, nil
 }
 
 // PortalURL opens a Customer Portal session limited to payment methods and

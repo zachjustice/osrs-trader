@@ -508,6 +508,29 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 	if err != nil {
 		return err
 	}
+	increases, err := repo.Increases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range increases {
+		if inc.Status == "pending" && inc.InvoiceID == "" {
+			plan, err := billing.ParsePlan(inc.Characters, string(snapshot.Interval))
+			if err != nil {
+				return err
+			}
+			invoiceID, err := s.billing.Increase(ctx, inc.SubscriptionID, inc.ID, plan.Quantity(), inc.ProrationDate)
+			if err != nil {
+				return err
+			}
+			if err := repo.SetIncreaseInvoice(ctx, inc.ID, invoiceID); err != nil {
+				return err
+			}
+		}
+	}
+	snapshot, err = repo.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
 	for _, purchase := range snapshot.Purchases {
 		if purchase.Status == "pending" && purchase.SessionID == "" {
 			if _, err := s.ensureBillingCheckout(ctx, j, purchase); err != nil && !errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
@@ -526,11 +549,22 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 	if err != nil {
 		return err
 	}
-	observation, err := s.billing.Observe(ctx, ticket.CustomerID, ticket.SessionIDs)
+	var invoiceIDs []string
+	increases, err = repo.Increases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range increases {
+		if inc.Status == "pending" && inc.InvoiceID != "" {
+			invoiceIDs = append(invoiceIDs, inc.InvoiceID)
+		}
+	}
+	observation, err := s.billing.Observe(ctx, ticket.CustomerID, ticket.SessionIDs, invoiceIDs)
 	if err != nil {
 		return err
 	}
 	decision := billing.Decide(s.billing.Prices(), observation)
+	decision.Invoices = observation.Invoices
 	if len(decision.Duplicates) > 0 {
 		return errors.New("billing: multiple current subscriptions need operator resolution")
 	}

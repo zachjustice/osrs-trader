@@ -74,16 +74,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # warm-ci-caches.yml seeds this cache on main under the same key, built
-      # from go.mod and both go.sum files.
+      # These persistent runners share Go's local caches. Restoring a remote
+      # archive repeats a multi-gigabyte download and overwrites warm entries.
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            e2e/go.sum
+          cache: false
 
       - name: Set up JDK for compiled-server Plugin integration
         uses: actions/setup-java@v4

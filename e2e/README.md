@@ -80,7 +80,9 @@ The billing journey starts `cmd/fakestripe` through `tools/qa -stripe-bin`,
 then drives the compiled HTTPS site through signup, verification, annual
 pricing, a declined card, a pending Checkout return, and a signed payment
 confirmation. `e2e/setup.sh` builds the fake binary with `flip`; the default
-e2e suite starts one isolated fake for each browser viewport.
+e2e suite starts one isolated fake for each browser viewport. The same HTTPS
+journey previews an annual pack proration, keeps the existing slots usable
+through a pending invoice and page reload, then confirms the added capacity.
 
 The Free allowance journey checks Account's billing panel and its unopened
 Usage window, then has `tools/seed-usage-idea` record one served idea in the

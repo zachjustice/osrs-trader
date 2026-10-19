@@ -19,6 +19,8 @@ import {
   charactersSchema,
   billingSchema,
   billingPreviewSchema,
+  increasePreviewSchema,
+  increaseSchema,
   billingContextSchema,
   checkoutSchema,
   purchaseSchema,
@@ -615,6 +617,46 @@ export class Session {
       retry: retryRead,
     })
   }
+  increasePreviewOptions(characters: Capacity) {
+    const generation = this.state.generation
+    return queryOptions({
+      enabled: this.state.status === 'verified',
+      queryKey: ['personal', generation, 'increase-preview', characters],
+      queryFn: ({ signal }) =>
+        this.http.request(
+          '/api/billing/increases/preview',
+          increasePreviewSchema,
+          this.captureGeneration(generation),
+          { method: 'POST', personal: true, body: { characters }, signal },
+        ),
+      staleTime: 0,
+      retry: retryRead,
+    })
+  }
+  async increaseCapacity(input: {
+    characters: Capacity
+    mutationKey: string
+    prorationDate: number
+    targetCharacterId?: string
+  }) {
+    return this.http.request(
+      '/api/billing/increases',
+      increaseSchema,
+      this.capture(),
+      {
+        method: 'POST',
+        personal: true,
+        body: {
+          characters: input.characters,
+          mutation_key: input.mutationKey,
+          proration_date: input.prorationDate,
+          ...(input.targetCharacterId
+            ? { target_character_id: input.targetCharacterId }
+            : {}),
+        },
+      },
+    )
+  }
   async createBillingContext(
     characters: Capacity,
     interval: BillingInterval,
@@ -1041,6 +1083,8 @@ export type AccountSession = Pick<
   | 'charactersOptions'
   | 'billingOptions'
   | 'billingPreviewOptions'
+  | 'increasePreviewOptions'
+  | 'increaseCapacity'
   | 'createBillingContext'
   | 'billingContextOptions'
   | 'purchaseOptions'

@@ -96,4 +96,129 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   expect(
     z.object({ capacity: z.number() }).parse(await paid.json()).capacity,
   ).toBe(3)
+  await page.getByRole('link', { name: 'View plan and billing' }).click()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('3 Character slots')
+  await expect(
+    page.getByRole('form', { name: 'Add Character packs' }),
+  ).toContainText('Scheduled future: no change scheduled')
+  await expect(
+    page.getByText(
+      /Prorated increase after credits: .* for the rest of this annual period/,
+    ),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await expect(
+    page.getByText(/Payment pending. Your 3 current slots stay available/),
+  ).toBeVisible()
+  const whilePending = await page.request.get('/api/billing')
+  expect(
+    z.object({ capacity: z.number() }).parse(await whilePending.json())
+      .capacity,
+  ).toBe(3)
+  await page.reload()
+  await expect(
+    page.getByText(/Payment pending. Your 3 current slots stay available/),
+  ).toBeVisible()
+  const upgradeState = stateSchema.parse(
+    await (await request.get(stripeURL + '/_fake/state')).json(),
+  )
+  const upgradeSettled = await request.post(
+    stripeURL +
+      '/_fake/subscriptions/' +
+      upgradeState.subscriptions[0]?.id +
+      '/settle-upgrade',
+    { data: { paid: true } },
+  )
+  expect(upgradeSettled.status()).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('5 Character slots')
+  const afterUpgrade = await page.request.get('/api/billing')
+  expect(
+    z.object({ capacity: z.number() }).parse(await afterUpgrade.json())
+      .capacity,
+  ).toBe(5)
+})
+
+test('monthly pack preview and failed invoice leave the original slots usable', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(180_000)
+  const email = 'monthly-pack@example.com'
+  const password = 'monthly pack browser journey password'
+  await page.goto('/billing')
+  await page.getByRole('button', { name: 'Continue to signup' }).click()
+  await page.getByLabel('Display name').fill('Monthly Buyer')
+  await page.getByLabel('Email address').fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Create Account' }).click()
+  await page.getByRole('link', { name: 'Go to sign in' }).click()
+  await page.getByLabel('Email address').fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.goto(await mailedLink(email, 'Verify your email address'))
+  await page.getByRole('button', { name: 'Verify email' }).click()
+  await page.getByRole('link', { name: 'Continue to sign in' }).click()
+  await page.getByLabel('Email address').fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Continue to Stripe Checkout' })
+    .click()
+  await page.getByRole('button', { name: 'Pay', exact: true }).click()
+  await expect(page.getByText(/Your payment is confirmed/)).toBeVisible()
+  await page.getByRole('link', { name: 'View plan and billing' }).click()
+  await expect(
+    page.getByText(
+      /Prorated increase after credits: .* for the rest of this monthly period/,
+    ),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('form', { name: 'Add Character packs' }),
+  ).toContainText('Resulting capacity: 3')
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await expect(
+    page.getByText(/Payment pending. Your 1 current slots stay available/),
+  ).toBeVisible()
+  const state = stateSchema.parse(
+    await (await request.get(stripeURL + '/_fake/state')).json(),
+  )
+  expect(state.subscriptions).toHaveLength(2)
+  const failed = await request.post(
+    stripeURL +
+      '/_fake/subscriptions/' +
+      state.subscriptions.at(-1)?.id +
+      '/settle-upgrade',
+    { data: { paid: false } },
+  )
+  expect(failed.status()).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('1 Character slots')
+  const billing = await page.request.get('/api/billing')
+  expect(
+    z.object({ capacity: z.literal(1) }).parse(await billing.json()).capacity,
+  ).toBe(1)
+  await expect(page.getByText(/Payment failed/)).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await expect(
+    page.getByText(/Payment pending. Your 1 current slots stay available/),
+  ).toBeVisible()
+  const recovered = await request.post(
+    stripeURL +
+      '/_fake/subscriptions/' +
+      state.subscriptions.at(-1)?.id +
+      '/settle-upgrade',
+    { data: { paid: true } },
+  )
+  expect(recovered.status()).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('3 Character slots')
 })

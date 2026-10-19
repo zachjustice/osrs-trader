@@ -1314,6 +1314,84 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/billing/increases": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Increase purchased Character capacity",
+                "parameters": [
+                    {
+                        "description": "Increase",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.increaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.increaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/increases/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. Stripe prices only the increase proration after applicable credits, excluding pending renewal lines. Submit proration_date unchanged with the increase so its invoice uses the same date. Capacity is granted only after invoice settlement.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preview an increase in purchased Character capacity",
+                "parameters": [
+                    {
+                        "description": "Resulting capacity",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.increaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.increasePreview"
+                        }
+                    }
+                }
+            }
+        },
         "/api/billing/portal": {
             "post": {
                 "security": [
@@ -5807,6 +5885,12 @@ const docTemplate = `{
                 "interval": {
                     "type": "string"
                 },
+                "pending_capacity": {
+                    "type": "integer"
+                },
+                "pending_increase_id": {
+                    "type": "string"
+                },
                 "pending_purchase_id": {
                     "type": "string"
                 },
@@ -6343,6 +6427,72 @@ const docTemplate = `{
                 },
                 "tax": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.increasePreview": {
+            "type": "object",
+            "properties": {
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "current_capacity": {
+                    "type": "integer"
+                },
+                "effective": {
+                    "type": "string"
+                },
+                "interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "period_end_ms": {
+                    "type": "integer"
+                },
+                "proration_date": {
+                    "type": "integer"
+                },
+                "resulting_capacity": {
+                    "type": "integer"
+                },
+                "scheduled_future": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.increaseRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "mutation_key": {
+                    "type": "string"
+                },
+                "proration_date": {
+                    "type": "integer"
+                },
+                "target_character_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.increaseResponse": {
+            "type": "object",
+            "properties": {
+                "current_capacity": {
+                    "type": "integer"
+                },
+                "increase_id": {
+                    "type": "string"
+                },
+                "resulting_capacity": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },

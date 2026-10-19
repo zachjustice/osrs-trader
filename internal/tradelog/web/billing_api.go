@@ -24,6 +24,8 @@ type billingResponse struct {
 	AmountCents       int64             `json:"amount_cents,omitempty"`
 	PeriodEndMs       int64             `json:"period_end_ms,omitempty"`
 	PendingPurchaseID string            `json:"pending_purchase_id,omitempty"`
+	PendingIncreaseID string            `json:"pending_increase_id,omitempty"`
+	PendingCapacity   int               `json:"pending_capacity,omitempty"`
 }
 
 // @Summary      Read the Account's billing summary
@@ -79,6 +81,30 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 			}
 			if p.Status == "failed" {
 				response.BillingNotice = &access.BillingNotice{Kind: "payment_failed"}
+				break
+			}
+			if p.Status == "completed" {
+				break
+			}
+		}
+		increases, err := j.Billing().Increases(r.Context())
+		if err != nil {
+			s.logger.Printf("flip web: read increases: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read billing")
+			return
+		}
+		for i := len(increases) - 1; i >= 0; i-- {
+			if increases[i].Status == "pending" {
+				response.PendingIncreaseID = increases[i].ID
+				response.PendingCapacity = increases[i].Characters
+				response.BillingNotice = &access.BillingNotice{Kind: "payment_pending"}
+				break
+			}
+			if increases[i].Status == "failed" {
+				response.BillingNotice = &access.BillingNotice{Kind: "payment_failed"}
+				break
+			}
+			if increases[i].Status == "completed" {
 				break
 			}
 		}

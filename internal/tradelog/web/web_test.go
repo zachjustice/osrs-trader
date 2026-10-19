@@ -65,7 +65,6 @@ const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
 
 func mustNewServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
-	seedAccount(t, cfg.JournalPath, testOwnerID)
 	seedCharacter(t, cfg.JournalPath, testOwnerID)
 	if cfg.Security.CSRFKey == nil {
 		cfg.Security.CSRFKey = testCSRFKey
@@ -86,12 +85,16 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 		return
 	}
 	defer j.Close()
+	insertSeedAccount(t, openJournalFile(t, journalPath), userID)
+}
+
+func insertSeedAccount(t *testing.T, db *sql.DB, userID auth.UserID) {
+	t.Helper()
 	// The email is derived from the id rather than fixed: it is unique in
 	// the schema, so a fixed one would silently seed only the FIRST account
 	// a test asks for -- and a test about two Portfolios would then fail on
 	// a foreign key rather than on what it meant to assert.
 	email := string(userID) + "@example.com"
-	db := openJournalFile(t, journalPath)
 	if _, err := db.Exec(
 		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(userID), email, email,
@@ -124,8 +127,8 @@ func seedCharacter(t *testing.T, journalPath string, owner auth.UserID) {
 		return
 	}
 	_ = j.Close()
-	seedAccount(t, journalPath, owner)
 	db := openJournalFile(t, journalPath)
+	insertSeedAccount(t, db, owner)
 	character := characterOf(owner)
 	for _, stmt := range []string{
 		`INSERT OR IGNORE INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
