@@ -1517,6 +1517,84 @@
                 }
             }
         },
+        "/api/billing/reductions": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF, Account-scoped idempotency, and a conditional future revision. The current paid capacity remains unchanged.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Schedule or clear a next-period Character capacity reduction",
+                "parameters": [
+                    {
+                        "description": "Capacity, selected Characters, preview revision, mutation key",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.reductionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.reductionPreview"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/reductions/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser with CSRF. Returns named kept Characters, current and future price and capacity, effective date, and the conditional revision.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "Preview a next-period Character capacity reduction",
+                "parameters": [
+                    {
+                        "description": "Lower capacity and kept Characters; zero clears the reduction",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.reductionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.reductionPreview"
+                        }
+                    }
+                }
+            }
+        },
         "/api/billing/renewal": {
             "post": {
                 "security": [
@@ -5920,6 +5998,12 @@
                 "interval": {
                     "$ref": "#/definitions/billing.Interval"
                 },
+                "kept_characters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.reductionCharacter"
+                    }
+                },
                 "renew": {
                     "type": "boolean"
                 }
@@ -6577,6 +6661,12 @@
                 },
                 "scheduled_future": {
                     "type": "integer"
+                },
+                "scheduled_kept_characters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.reductionCharacter"
+                    }
                 }
             }
         },
@@ -7032,6 +7122,72 @@
                 },
                 "user_id": {
                     "type": "string"
+                }
+            }
+        },
+        "web.reductionCharacter": {
+            "type": "object",
+            "properties": {
+                "character_id": {
+                    "type": "string"
+                },
+                "display_label": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.reductionPreview": {
+            "type": "object",
+            "properties": {
+                "current_amount_cents": {
+                    "type": "integer"
+                },
+                "current_capacity": {
+                    "type": "integer"
+                },
+                "effective_at_ms": {
+                    "type": "integer"
+                },
+                "future_amount_cents": {
+                    "type": "integer"
+                },
+                "future_capacity": {
+                    "type": "integer"
+                },
+                "future_interval": {
+                    "$ref": "#/definitions/billing.Interval"
+                },
+                "kept_characters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.reductionCharacter"
+                    }
+                },
+                "renew": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.reductionRequest": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "integer"
+                },
+                "kept_character_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "mutation_key": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
                 }
             }
         },

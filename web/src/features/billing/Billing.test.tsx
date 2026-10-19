@@ -576,3 +576,65 @@ it('shows a saved purchase awaiting verification without a conflicting default p
     screen.queryByRole('form', { name: 'Choose Character capacity' }),
   ).toBeNull()
 })
+
+it('lets a paid Account preview a named Character reduction', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/reductions/preview')
+      return Promise.resolve(
+        response({
+          status: 200,
+          body: {
+            revision: 0,
+            effective_at_ms: Date.now() + 86400000,
+            current_capacity: 3,
+            current_amount_cents: 200,
+            future_capacity: 1,
+            future_amount_cents: 100,
+            future_interval: 'monthly',
+            renew: true,
+            kept_characters: [],
+          },
+        }),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  await userEvent
+    .setup()
+    .click(
+      await screen.findByRole('button', { name: 'Preview capacity reduction' }),
+    )
+  expect(await screen.findByText(/On .*: 1 Character slots/)).toBeTruthy()
+})

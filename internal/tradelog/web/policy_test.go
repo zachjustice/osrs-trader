@@ -386,6 +386,8 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/billing/checkout":                             PolicyVerifiedBrowser,
 		"POST /api/billing/increases/preview":                    PolicyVerifiedBrowser,
 		"POST /api/billing/increases":                            PolicyVerifiedBrowser,
+		"POST /api/billing/reductions/preview":                   PolicyVerifiedBrowser,
+		"POST /api/billing/reductions":                           PolicyVerifiedBrowser,
 		"POST /api/billing/renewal/preview":                      PolicyVerifiedBrowser,
 		"POST /api/billing/renewal":                              PolicyVerifiedBrowser,
 		"POST /api/billing/purchases/{id}/reconcile":             PolicyVerifiedBrowser,

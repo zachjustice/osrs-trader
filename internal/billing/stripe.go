@@ -519,3 +519,84 @@ func RefundEvent(eventType string) bool {
 	return strings.HasPrefix(eventType, "charge.refund") || strings.HasPrefix(eventType, "refund.") ||
 		eventType == "charge.refunded" || strings.HasPrefix(eventType, "charge.dispute")
 }
+
+// SetFuturePlan writes the next billing phase without changing the paid phase.
+// An existing schedule is updated so a current-period increase keeps this choice.
+func (c *Client) SetFuturePlan(ctx context.Context, subscriptionID string, currentQuantity int64, currentInterval Interval, nextQuantity int64, nextInterval Interval, effectiveAtMs int64, key string) error {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return fmt.Errorf("billing: read subscription for schedule: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return errors.New("billing: subscription has no single item")
+	}
+	if sub.Items.Data[0].CurrentPeriodEnd*1000 != effectiveAtMs {
+		return nil
+	}
+	var scheduleID string
+	if sub.Schedule != nil {
+		scheduleID = sub.Schedule.ID
+	}
+	if scheduleID == "" {
+		params := &stripe.SubscriptionScheduleCreateParams{FromSubscription: stripe.String(subscriptionID)}
+		params.SetIdempotencyKey("flip-schedule-" + key)
+		schedule, err := c.sc.V1SubscriptionSchedules.Create(ctx, params)
+		if err != nil {
+			return fmt.Errorf("billing: create schedule: %w", err)
+		}
+		scheduleID = schedule.ID
+	}
+	schedule, err := c.sc.V1SubscriptionSchedules.Retrieve(ctx, scheduleID, nil)
+	if err != nil {
+		return fmt.Errorf("billing: read schedule: %w", err)
+	}
+	currentQuantity = sub.Items.Data[0].Quantity
+	if interval, ok := c.cfg.Prices.Interval(sub.Items.Data[0].Price.ID); ok {
+		currentInterval = interval
+	}
+	currentMatches, futureMatches := false, false
+	for _, phase := range schedule.Phases {
+		if len(phase.Items) != 1 || phase.Items[0].Price == nil {
+			continue
+		}
+		if phase.EndDate == effectiveAtMs/1000 && phase.Items[0].Price.ID == c.cfg.Prices.ID(currentInterval) && phase.Items[0].Quantity == currentQuantity {
+			currentMatches = true
+		}
+		if phase.StartDate == effectiveAtMs/1000 && phase.Items[0].Price.ID == c.cfg.Prices.ID(nextInterval) && phase.Items[0].Quantity == nextQuantity {
+			futureMatches = true
+		}
+	}
+	if currentMatches && futureMatches {
+		return nil
+	}
+	start := sub.Items.Data[0].CurrentPeriodStart
+	if schedule.CurrentPhase != nil {
+		start = schedule.CurrentPhase.StartDate
+	}
+	current := &stripe.SubscriptionScheduleUpdatePhaseParams{StartDate: stripe.Int64(start), EndDate: stripe.Int64(effectiveAtMs / 1000), Items: []*stripe.SubscriptionScheduleUpdatePhaseItemParams{{Price: stripe.String(c.cfg.Prices.ID(currentInterval)), Quantity: stripe.Int64(currentQuantity)}}}
+	future := &stripe.SubscriptionScheduleUpdatePhaseParams{StartDate: stripe.Int64(effectiveAtMs / 1000), Items: []*stripe.SubscriptionScheduleUpdatePhaseItemParams{{Price: stripe.String(c.cfg.Prices.ID(nextInterval)), Quantity: stripe.Int64(nextQuantity)}}, ProrationBehavior: stripe.String("none"), Duration: &stripe.SubscriptionScheduleUpdatePhaseDurationParams{Interval: stripe.String(map[Interval]string{Monthly: "month", Annual: "year"}[nextInterval]), IntervalCount: stripe.Int64(1)}}
+	params := &stripe.SubscriptionScheduleUpdateParams{EndBehavior: stripe.String("release"), ProrationBehavior: stripe.String("none"), Phases: []*stripe.SubscriptionScheduleUpdatePhaseParams{current, future}}
+	params.SetIdempotencyKey("flip-future-" + key)
+	_, err = c.sc.V1SubscriptionSchedules.Update(ctx, scheduleID, params)
+	if err != nil {
+		return fmt.Errorf("billing: update schedule: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) ClearFuturePlan(ctx context.Context, subscriptionID, key string) error {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return fmt.Errorf("billing: read subscription schedule: %w", err)
+	}
+	if sub.Schedule == nil || sub.Schedule.ID == "" {
+		return nil
+	}
+	params := &stripe.SubscriptionScheduleReleaseParams{}
+	params.SetIdempotencyKey("flip-release-" + key)
+	_, err = c.sc.V1SubscriptionSchedules.Release(ctx, sub.Schedule.ID, params)
+	if err != nil {
+		return fmt.Errorf("billing: release schedule: %w", err)
+	}
+	return nil
+}

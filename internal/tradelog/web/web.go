@@ -627,6 +627,8 @@ func (s *Server) routes() {
 	s.register("POST /api/billing/checkout", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleBillingCheckout))
 	s.register("POST /api/billing/increases/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncreasePreview))
 	s.register("POST /api/billing/increases", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleIncrease))
+	s.register("POST /api/billing/reductions/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleReductionPreview))
+	s.register("POST /api/billing/reductions", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleReduction))
 	s.register("POST /api/billing/renewal/preview", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleRenewalPreview))
 	s.register("POST /api/billing/renewal", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleRenewal))
 	s.register("GET /api/billing/purchases/{id}", PolicyVerifiedBrowser, s.handleBillingPurchase)

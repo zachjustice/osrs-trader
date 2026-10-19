@@ -88,6 +88,8 @@ billing boundary journey gives fake Stripe a short paid period and advances
 the QA clock to its exact end, checking that two linked Characters keep
 access until then and the Primary returns to the free slot afterward.
 
+The capacity reduction journey uses the same compiled HTTPS deployment and fake Stripe through `tools/qa`. It names the Characters to keep, revises and clears the selection, then verifies the next paid boundary and Character access. `e2e/setup.sh` prepares every binary and browser it needs.
+
 The Free allowance journey checks Account's billing panel and its unopened
 Usage window, then has `tools/seed-usage-idea` record one served idea in the
 disposable journal, since a QA deployment has no market to advise from. The

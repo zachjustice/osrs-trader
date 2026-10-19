@@ -35,7 +35,7 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 			return err
 		}
 		a := state.Account
-		if state.Revision == 0 || a.SubscriptionID == "" || a.PeriodEndMs <= nowMS() {
+		if state.Revision == 0 || a.SubscriptionID == "" || a.Capacity == 0 || a.PeriodEndMs <= nowMS() {
 			return nil
 		}
 		renew := state.Future.SubscriptionID == "" || state.Future.SubscriptionID != a.SubscriptionID || state.Future.Renew
@@ -66,6 +66,17 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 			return err
 		}
 		if latest.Revision == state.Revision && latest.Account.SubscriptionID == a.SubscriptionID && observed == renew {
+			currentQuantity := int64((a.Capacity + 1) / 2)
+			future := state.Future
+			if renew && future.SubscriptionID == a.SubscriptionID && (future.Quantity != currentQuantity || future.Interval != a.Interval) {
+				if err := s.billing.SetFuturePlan(ctx, a.SubscriptionID, currentQuantity, a.Interval, future.Quantity, future.Interval, a.PeriodEndMs, uuid.NewString()); err != nil {
+					return err
+				}
+			} else {
+				if err := s.billing.ClearFuturePlan(ctx, a.SubscriptionID, uuid.NewString()); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 	}

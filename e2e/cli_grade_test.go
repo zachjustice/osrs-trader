@@ -675,11 +675,11 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v30-*")
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v31-*")
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v30-<timestamp>", backups, err)
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v31-<timestamp>", backups, err)
 	}
-	if !contains(res.Stderr, "from schema version 13 to 30") || !contains(res.Stderr, filepath.Base(backups[0])) {
+	if !contains(res.Stderr, "from schema version 13 to 31") || !contains(res.Stderr, filepath.Base(backups[0])) {
 		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
 	}
 	if contains(res.Stdout, "upgraded") {
@@ -688,8 +688,8 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var version int
-	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 30 {
-		t.Errorf("user_version = %d (%v), want 30", version, err)
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 31 {
+		t.Errorf("user_version = %d (%v), want 31", version, err)
 	}
 	var characters int
 	if err := got.QueryRow(`SELECT count(*) FROM characters`).Scan(&characters); err != nil || characters != 0 {

@@ -326,6 +326,9 @@ function BillingChoices({
               {account.data.future.renew
                 ? `${account.data.future.capacity} Character slots · ${account.data.future.interval}`
                 : 'renewal stops; paid access ends'}
+              {account.data.future.kept_characters.length > 0
+                ? ` · Keeping ${account.data.future.kept_characters.map((character) => character.display_label).join(', ')}`
+                : ''}
               .
             </p>
           ) : account.data?.period_end_ms ? (
@@ -341,6 +344,31 @@ function BillingChoices({
               account.refetch().catch(() => {})
             }}
           />
+          {account.data ? (
+            <ReductionControl
+              session={session}
+              capacity={account.data.capacity ?? 1}
+              scheduledCapacity={account.data.future?.capacity}
+              scheduledIDs={
+                account.data.future?.kept_characters.map(
+                  (character) => character.character_id,
+                ) ?? []
+              }
+              targets={(linked.data?.characters ?? []).map((character) => ({
+                id: character.character_id,
+                label: character.display_label,
+              }))}
+              onChanged={() => {
+                account.refetch().catch(() => {})
+                linked.refetch().catch(() => {})
+                for (const value of capacities.filter(
+                  (value) => value > (account.data?.capacity ?? 0),
+                )) {
+                  session.invalidateIncreasePreview(value).catch(() => {})
+                }
+              }}
+            />
+          ) : null}
           <Portal session={session} onCheckout={onCheckout} />
         </section>
       ) : null}
@@ -480,6 +508,203 @@ function BillingChoices({
         </form>
       ) : null}
     </Page>
+  )
+}
+
+function ReductionControl({
+  session,
+  capacity,
+  scheduledCapacity,
+  scheduledIDs,
+  targets,
+  onChanged,
+}: {
+  session: AccountSession
+  capacity: number
+  scheduledCapacity: number | undefined
+  scheduledIDs: string[]
+  targets: { id: string; label: string }[]
+  onChanged: () => void
+}) {
+  const options = capacities.filter((value) => value < capacity)
+  const [characters, setCharacters] = useState<Capacity>(
+    options.find((value) => value === scheduledCapacity) ?? options.at(-1) ?? 1,
+  )
+  const [selected, setSelected] = useState<string[]>(scheduledIDs)
+  const [preview, setPreview] = useState<Awaited<
+    ReturnType<AccountSession['previewReduction']>
+  > | null>(null)
+  const [clearing, setClearing] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const submitting = useRef(false)
+  const key = useRef(crypto.randomUUID())
+  function previewChoice(clear: boolean) {
+    if (submitting.current) return
+    if (!clear && selected.length > characters) {
+      setFailure(`Choose at most ${characters} Characters to keep.`)
+      return
+    }
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    setSuccess('')
+    setPreview(null)
+    setClearing(clear)
+    key.current = crypto.randomUUID()
+    session
+      .previewReduction(clear ? 0 : characters, clear ? [] : selected)
+      .then(
+        (result) => {
+          submitting.current = false
+          setPending(false)
+          setPreview(result)
+        },
+        (error: unknown) => {
+          submitting.current = false
+          setPending(false)
+          setFailure(safeMessage(error))
+        },
+      )
+  }
+  function confirm() {
+    if (submitting.current || !preview) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    session
+      .setReduction(
+        clearing ? 0 : characters,
+        clearing ? [] : selected,
+        preview.revision,
+        key.current,
+      )
+      .then(
+        () => {
+          submitting.current = false
+          setPending(false)
+          setPreview(null)
+          setSuccess(
+            clearing
+              ? 'Scheduled reduction cleared.'
+              : 'Capacity reduction scheduled.',
+          )
+          onChanged()
+        },
+        (error: unknown) => {
+          submitting.current = false
+          setPending(false)
+          setFailure(safeMessage(error))
+          if (error instanceof ApiError && error.code === 'stale_preview') {
+            setPreview(null)
+            onChanged()
+          }
+        },
+      )
+  }
+  return (
+    <div className="grid gap-3" aria-label="Schedule capacity reduction">
+      <h3>Reduce next period’s Character capacity</h3>
+      <p>Your current slots stay available until the paid period ends.</p>
+      <fieldset className="grid gap-2">
+        <legend className="font-semibold">Next period capacity</legend>
+        <div className="flex flex-wrap gap-3">
+          {options.map((value) => (
+            <label
+              key={value}
+              className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
+            >
+              <input
+                type="radio"
+                name="reduction-capacity"
+                checked={characters === value}
+                onChange={() => {
+                  setCharacters(value)
+                  setPreview(null)
+                }}
+              />
+              {value} Characters
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="grid gap-2">
+        <legend className="font-semibold">Characters to keep</legend>
+        {targets.length === 0 ? (
+          <p>No Characters are linked yet.</p>
+        ) : (
+          targets.map((target) => (
+            <label key={target.id} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={selected.includes(target.id)}
+                onChange={(event) => {
+                  setSelected(
+                    event.target.checked
+                      ? [...selected, target.id]
+                      : selected.filter((id) => id !== target.id),
+                  )
+                  setPreview(null)
+                }}
+              />
+              {target.label}
+            </label>
+          ))
+        )}
+      </fieldset>
+      <div className="flex flex-wrap gap-3">
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => previewChoice(false)}
+          pending={pending}
+        >
+          Preview capacity reduction
+        </Button>
+        {scheduledCapacity !== undefined && scheduledCapacity < capacity ? (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => previewChoice(true)}
+            pending={pending}
+          >
+            Preview clearing reduction
+          </Button>
+        ) : null}
+      </div>
+      {preview ? (
+        <div aria-live="polite" className="grid gap-2">
+          <p>
+            Current: {preview.current_capacity} Character slots ·{' '}
+            {money(preview.current_amount_cents)} per {preview.future_interval}{' '}
+            period.
+          </p>
+          <p>
+            On {new Date(preview.effective_at_ms).toLocaleDateString()}:{' '}
+            {preview.future_capacity} Character slots ·{' '}
+            {money(preview.future_amount_cents)} per {preview.future_interval}{' '}
+            period.
+          </p>
+          <p>
+            Keeping:{' '}
+            {preview.kept_characters.length > 0
+              ? preview.kept_characters
+                  .map((character) => character.display_label)
+                  .join(', ')
+              : 'No Characters selected'}
+            .
+          </p>
+          <Button type="button" onClick={confirm} pending={pending}>
+            {clearing
+              ? 'Confirm clearing reduction'
+              : 'Confirm capacity reduction'}
+          </Button>
+        </div>
+      ) : null}
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+      {success ? <Notice>{success}</Notice> : null}
+    </div>
   )
 }
 
@@ -773,7 +998,7 @@ function IncreasePacks({
             Scheduled future:{' '}
             {quote.data.scheduled_future === null
               ? 'no change scheduled'
-              : `${quote.data.scheduled_future} Character slots`}
+              : `${quote.data.scheduled_future} Character slots${quote.data.scheduled_kept_characters.length > 0 ? ` · Keeping ${quote.data.scheduled_kept_characters.map((character) => character.display_label).join(', ')}` : ''}`}
             .
           </p>
         </section>

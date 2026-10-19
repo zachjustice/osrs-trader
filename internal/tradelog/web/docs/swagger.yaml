@@ -1179,6 +1179,10 @@ definitions:
         type: integer
       interval:
         $ref: '#/definitions/billing.Interval'
+      kept_characters:
+        items:
+          $ref: '#/definitions/web.reductionCharacter'
+        type: array
       renew:
         type: boolean
     type: object
@@ -1660,6 +1664,10 @@ definitions:
         type: integer
       scheduled_future:
         type: integer
+      scheduled_kept_characters:
+        items:
+          $ref: '#/definitions/web.reductionCharacter'
+        type: array
     type: object
   web.increaseRequest:
     properties:
@@ -1978,6 +1986,49 @@ definitions:
     - score_generated_at_ms
     - sell_guidance
     - user_id
+    type: object
+  web.reductionCharacter:
+    properties:
+      character_id:
+        type: string
+      display_label:
+        type: string
+    type: object
+  web.reductionPreview:
+    properties:
+      current_amount_cents:
+        type: integer
+      current_capacity:
+        type: integer
+      effective_at_ms:
+        type: integer
+      future_amount_cents:
+        type: integer
+      future_capacity:
+        type: integer
+      future_interval:
+        $ref: '#/definitions/billing.Interval'
+      kept_characters:
+        items:
+          $ref: '#/definitions/web.reductionCharacter'
+        type: array
+      renew:
+        type: boolean
+      revision:
+        type: integer
+    type: object
+  web.reductionRequest:
+    properties:
+      characters:
+        type: integer
+      kept_character_ids:
+        items:
+          type: string
+        type: array
+      mutation_key:
+        type: string
+      revision:
+        type: integer
     type: object
   web.registerRequest:
     properties:
@@ -3255,6 +3306,56 @@ paths:
       security:
       - BrowserSession: []
       summary: Reconcile a returned Checkout purchase
+      tags:
+      - billing
+  /api/billing/reductions:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF, Account-scoped idempotency, and a conditional
+        future revision. The current paid capacity remains unchanged.
+      parameters:
+      - description: Capacity, selected Characters, preview revision, mutation key
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.reductionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.reductionPreview'
+      security:
+      - BrowserSession: []
+      summary: Schedule or clear a next-period Character capacity reduction
+      tags:
+      - billing
+  /api/billing/reductions/preview:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser with CSRF. Returns named kept Characters, current
+        and future price and capacity, effective date, and the conditional revision.
+      parameters:
+      - description: Lower capacity and kept Characters; zero clears the reduction
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.reductionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.reductionPreview'
+      security:
+      - BrowserSession: []
+      summary: Preview a next-period Character capacity reduction
       tags:
       - billing
   /api/billing/renewal:

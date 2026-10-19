@@ -31,10 +31,11 @@ type billingResponse struct {
 }
 
 type billingFutureResponse struct {
-	Capacity      int              `json:"capacity"`
-	Interval      billing.Interval `json:"interval"`
-	Renew         bool             `json:"renew"`
-	EffectiveAtMs int64            `json:"effective_at_ms"`
+	Capacity       int                  `json:"capacity"`
+	Interval       billing.Interval     `json:"interval"`
+	Renew          bool                 `json:"renew"`
+	EffectiveAtMs  int64                `json:"effective_at_ms"`
+	KeptCharacters []reductionCharacter `json:"kept_characters"`
 }
 
 // @Summary      Read the Account's billing summary
@@ -86,8 +87,17 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 			s.writeBillingFailure(w, err)
 			return
 		}
-		if future.SubscriptionID == account.SubscriptionID && future.EffectiveAtMs > nowMS() {
-			response.Future = &billingFutureResponse{Capacity: billing.CapacityForQuantity(future.Quantity), Interval: future.Interval, Renew: future.Renew, EffectiveAtMs: future.EffectiveAtMs}
+		if future.SubscriptionID == account.SubscriptionID && future.SubscriptionID != "" {
+			kept := make([]reductionCharacter, 0, len(future.KeptCharacterIDs))
+			for _, id := range future.KeptCharacterIDs {
+				for _, ch := range listed.Characters {
+					if ch.CharacterID == id {
+						kept = append(kept, reductionCharacter{CharacterID: id, DisplayLabel: ch.Label()})
+						break
+					}
+				}
+			}
+			response.Future = &billingFutureResponse{Capacity: billing.CapacityForQuantity(future.Quantity), Interval: future.Interval, Renew: future.Renew, EffectiveAtMs: future.EffectiveAtMs, KeptCharacters: kept}
 		}
 		if account.Capacity > 0 {
 			plan, err := billing.ParsePlan(account.Capacity, string(account.Interval))
