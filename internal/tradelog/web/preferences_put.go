@@ -1,6 +1,6 @@
 package web
 
-// preferences_put.go is issue #140's write side of Personal preferences:
+// preferences_put.go is the write side of Personal preferences:
 // PUT /api/preferences replaces the caller's one record as a complete,
 // strictly validated document, guarded by the version the client last read.
 //
@@ -239,8 +239,8 @@ func (s *Server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// takePreferencesWriteBudget charges one write against the Account's budget
-// (issue #142), answering 429 with Retry-After when it is spent. It runs
+// takePreferencesWriteBudget charges one write against the Account's budget,
+// answering 429 with Retry-After when it is spent. It runs
 // before the body is read, so a refused write never reaches the repository.
 func (s *Server) takePreferencesWriteBudget(w http.ResponseWriter, userID auth.UserID, now time.Time) bool {
 	if res := s.limits.prefsWrite.Take(string(userID), now); !res.Allowed {

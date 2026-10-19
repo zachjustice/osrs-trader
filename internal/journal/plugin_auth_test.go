@@ -52,7 +52,7 @@ func markVerifiedActive(t *testing.T, j *Journal, userID auth.UserID) {
 	}
 }
 
-// TestPluginCredentialsAuthenticateResolvesCurrentState pins issue #93's
+// TestPluginCredentialsAuthenticateResolvesCurrentState pins the bearer
 // middleware seam: a presented access token resolves to the Account, Linked
 // device, Plugin session and canonical scope, reloaded from CURRENT journal
 // state on every call. Nothing about eligibility survives from the moment
@@ -171,10 +171,10 @@ func TestPluginCredentialsAuthenticateRefusesRevokedDevice(t *testing.T) {
 	}
 }
 
-// TestPluginCredentialsAuthenticateReloadsCurrentAccountState is the "no
-// caching" half of issue #93's acceptance criteria: an Account that becomes
-// ineligible AFTER a token was minted must lose access on the very next
-// request, without the session or token themselves changing at all.
+// TestPluginCredentialsAuthenticateReloadsCurrentAccountState pins that
+// nothing is cached: an Account that becomes ineligible AFTER a token was
+// minted must lose access on the very next request, without the session or
+// token themselves changing at all.
 func TestPluginCredentialsAuthenticateReloadsCurrentAccountState(t *testing.T) {
 	j := newTestJournal(t)
 	newTestAccount(t, j, "alice")

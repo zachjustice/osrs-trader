@@ -1,6 +1,6 @@
 package web
 
-// preview_api_test.go covers issue #90's GET /api/auth/authorize/preview
+// preview_api_test.go covers GET /api/auth/authorize/preview
 // through SecureHandler -- the real entry point, with real cookie-backed
 // sessions (authClient, see auth_test.go), matching offers_api_test.go's own
 // reasoning: PolicyVerifiedBrowser is a REAL check on this route, so the
@@ -22,7 +22,7 @@ import (
 )
 
 // previewCreateAuthorization drives the real GET /api/auth/authorize entry
-// point (issue #89) to obtain a genuine opaque request_id, optionally with a
+// point to obtain a genuine opaque request_id, optionally with a
 // requested_device_id hint, exactly as the RuneLite Plugin's own external
 // browser navigation would.
 func previewCreateAuthorization(t *testing.T, s *Server, deviceName, hint string) authorizeSuccess {
@@ -149,8 +149,8 @@ func TestPreviewDeviceHintStates(t *testing.T) {
 	}
 }
 
-// TestPreviewIsNonMutatingAcrossRepeatedReads pins the acceptance criterion
-// directly at the HTTP edge: repeated preview creates nothing and changes
+// TestPreviewIsNonMutatingAcrossRepeatedReads pins non-mutation directly at
+// the HTTP edge: repeated preview creates nothing and changes
 // nothing, however many times the same request_id is read.
 func TestPreviewIsNonMutatingAcrossRepeatedReads(t *testing.T) {
 	s, client := previewServer(t)

@@ -14,8 +14,7 @@ import (
 
 // AccountActions owns every query against account_actions: the single-use,
 // purpose-scoped credentials behind the Account lifecycle transitions that
-// have to be proven through email (plans/userlogin/contracts/schema.md step
-// 04).
+// have to be proven through email.
 //
 // Like Sessions it is unscoped, and for the same reason: an action's owner
 // is precisely what a bearer is trying to establish by presenting a token,
@@ -88,8 +87,8 @@ type NewAction struct {
 // consumed, and "the Account is no longer eligible for what this token
 // authorizes" all collapse into it.
 //
-// That collapse is the contract, not a convenience. api.md step 04 requires
-// a submitter to be unable to tell those cases apart, because each
+// That collapse is the contract, not a convenience. A submitter must be
+// unable to tell those cases apart, because each
 // distinction is a probe: whether an address is registered, whether an
 // Account is disabled, whether a link has been used. Callers must map it to
 // one generic response and must not branch on anything finer, because there
@@ -182,9 +181,8 @@ func reachActionStage(s actionStage) error {
 // link is not two operations a caller sequences -- it is one change of which
 // link is the live one, and a crash between them would leave an Account with
 // either two redeemable links or none. Supersession is by Account and
-// purpose only, never by target. api.md step 04 puts the general rule as
-// "Resending supersedes older unconsumed tokens of the same purpose", and
-// issue #5 sharpens the email case to "regardless of target": a second
+// purpose only, never by target: resending supersedes older unconsumed
+// tokens of the same purpose regardless of target, so a second
 // request naming a different address must still kill the first, or a person
 // who mistyped an address once could later be talked into confirming it.
 //
@@ -255,11 +253,10 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 }
 
 // writeIssuedAction supersedes and inserts on a connection the CALLER has
-// already opened a transaction on. Issue is the standalone form, which is
-// the whole of what this slice needs; the seam exists because the next one
-// does not stop here. Issue #77's registration must create an Account, its
-// password credential, and its first verification action in ONE transaction,
-// so it cannot call a method that begins a second.
+// already opened a transaction on. Issue is the standalone form; this seam
+// exists because registration must create an Account, its password
+// credential, and its first verification action in ONE transaction, so it
+// cannot call a method that begins a second.
 func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
 	if err := expireLiveActions(ctx, conn, issued.UserID, &issued.Purpose, issued.CreatedAtMs); err != nil {
 		return err
@@ -385,16 +382,15 @@ func (a *AccountActions) Redeem(
 // RevokeAll makes every one of userID's outstanding actions unusable, of
 // every purpose, as of nowMs.
 //
-// It is what issue #5 requires after a password change, a password reset,
-// and a confirmed email change -- "invalidate all other outstanding Account
-// actions" -- so an identity link issued before a credential moved cannot be
+// It runs after a password change, a password reset, and a confirmed email
+// change, so an identity link issued before a credential moved cannot be
 // redeemed after it. Revoking is not consuming -- nobody redeemed these --
 // so consumed_at_ms is left null and the expiry is collapsed instead; see
 // actionSchema's doc comment for why that is the representation.
 //
 // This is the STANDALONE form, and it takes a transaction of its own. The
 // lifecycle mutations that must revoke as part of one atomic credential
-// change (issue #72's revoker registry, and the resets and confirmations
+// change (the revoker registry, and the resets and confirmations
 // built on it) call expireLiveActions directly on the redemption's
 // connection instead, which is why that helper takes a *sql.Conn rather
 // than opening anything.
@@ -415,7 +411,7 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 //
 // Issue already supersedes as half of minting, and that is the usual way an
 // older link dies. This is the other half of the same rule, for the request
-// that legitimately declines to mint: issue #75's email change answers an
+// that legitimately declines to mint: the email change answers an
 // already-claimed target with the same generic 202 it answers a free one
 // with, and sends nothing. Leaving the caller's outstanding change action
 // alive across that answer would make the action itself the oracle the
@@ -423,8 +419,8 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 // address could learn whether a second address is registered by proposing
 // it and then re-testing the first link, since only a free target would
 // have superseded it. Both answers therefore end every earlier
-// change_email action, which is also what issue #5 asks for literally:
-// a newer request supersedes prior ones "regardless of target".
+// change_email action: a newer request supersedes prior ones regardless of
+// target.
 //
 // Scoped to one purpose, unlike RevokeAll: declining to mint a new email
 // link is no reason to invalidate a verification or password-reset link the
@@ -537,7 +533,7 @@ func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { retu
 // it was mailed to, and nothing else.
 //
 // The activation also appends its EventTypeAccountVerified success event on
-// the redemption's own connection, which is what makes issue #5's step-04
+// the redemption's own connection, which is what makes the step-04
 // contract -- consume the action, set email_verified_at_ms, activate, touch
 // the Account timestamp, "and record the success event" -- one transaction
 // rather than five things a caller must remember to do together. The event
@@ -701,10 +697,8 @@ func (m ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, actio
 // Pending and active are the two eligible states, and the exclusions are
 // deliberate in both directions: a deactivated Account must not be able to
 // walk back in through a link issued before it left, and an
-// administrator-disabled one must not be able to at all. Issue #5 states it
-// as "Password reset checks the current Account status again during
-// redemption" -- again, because the status may have changed since the link
-// was sent.
+// administrator-disabled one must not be able to at all. Redemption checks
+// the status again because it may have changed since the link was sent.
 func requireLiveAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID) error {
 	_, err := requireLiveAccountEmail(ctx, conn, userID)
 	return err

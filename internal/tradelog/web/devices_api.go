@@ -1,6 +1,6 @@
 package web
 
-// devices_api.go is issue #95's Linked-device visibility and revocation:
+// devices_api.go is the Linked-device visibility and revocation:
 // GET /api/devices and DELETE /api/devices/{id}. A device is the durable
 // installation identity a Plugin's revocable access periods (Plugin
 // sessions) are layered on top of -- see internal/journal/plugin_devices.go

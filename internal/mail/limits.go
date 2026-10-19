@@ -1,13 +1,13 @@
 package mail
 
-// limits.go is the bounded abuse gate behind issue #73's "Public send
-// attempts are limited to three per rolling hour independently by trusted
-// client address and keyed normalized-email hash" acceptance criterion. It
-// wires internal/ratelimit's bounded, keyed registries exactly the way
-// internal/tradelog/web's limits.go wires login's -- two independent
-// registries, both of which must admit an attempt -- so the token-bucket
-// arithmetic and eviction/capacity bounds live in one place
-// (internal/ratelimit) rather than being reimplemented here.
+// limits.go is the bounded abuse gate for public sends: three attempts per
+// rolling hour, limited independently by trusted client address and by a
+// keyed normalized-email hash. It wires internal/ratelimit's bounded, keyed
+// registries exactly the way internal/tradelog/web's limits.go wires
+// login's -- two independent registries, both of which must admit an
+// attempt -- so the token-bucket arithmetic and eviction/capacity bounds
+// live in one place (internal/ratelimit) rather than being reimplemented
+// here.
 import (
 	"crypto/hmac"
 	"crypto/sha256"
@@ -76,7 +76,7 @@ func (l *Limiters) EmailKey(normalizedEmailKey string) string {
 // The two-gate ordering is here rather than in each caller because getting
 // it wrong is not a style mistake: a caller that consumed only the budget
 // belonging to the path it took would turn the remaining budget into the
-// oracle the lifecycle endpoints exist to deny (issue #75 -- a client that
+// oracle the lifecycle endpoints exist to deny (a client that
 // could still make a fourth request in an hour would have learned that the
 // address it named is already registered). Callers therefore take this
 // BEFORE deciding whether a message actually follows, and take it

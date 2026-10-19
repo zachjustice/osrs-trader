@@ -115,7 +115,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			t.Errorf("OfferObservationBatchResponseDoc is missing %s", property)
 		}
 	}
-	// Issue #121: the batch carries normalized Parents, Observations name
+	// The batch carries normalized Parents, Observations name
 	// exactly the kinds this step accepts, and unresolved reasons are typed.
 	if ref := requestProperties["offers"].(map[string]any)["items"].(map[string]any)["$ref"]; ref != "#/definitions/web.ParentDoc" {
 		t.Errorf("observation batch offers = %v, want the normalized ParentDoc", ref)
@@ -130,7 +130,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if spent := observationProperties["spent"].(map[string]any); spent["x-nullable"] != true {
 		t.Errorf("observation spent = %v, want nullable", spent)
 	}
-	// Issue #122: the optional cumulative field of a departure, and the slot
+	// The optional cumulative field of a departure, and the slot
 	// read's exact eight-entry shape.
 	if qty := observationProperties["qty_filled"].(map[string]any); qty["x-nullable"] != true {
 		t.Errorf("observation qty_filled = %v, want optional (departed omits it)", qty)
@@ -203,7 +203,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("changePasswordRequest required fields = %v, want exactly %v; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
 			requiredNames, want)
 	}
-	// Registration (issue #77): the exact three-member DTO, all of it
+	// Registration: the exact three-member DTO, all of it
 	// required, and the 503 a deployment with no mail transport answers with
 	// -- a generated client that treated that as an unexpected failure would
 	// misreport an intentional, documented state.
@@ -244,7 +244,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			registerRequiredNames, wantRegisterProperties)
 	}
 
-	// The standalone verification resend (issue #77): one member, required,
+	// The standalone verification resend: one member, required,
 	// and the same documented 503 -- a generated client must not treat the
 	// no-transport state as an unexpected failure here either.
 	verificationPath, ok := paths["/api/auth/email/verification"].(map[string]any)
@@ -280,10 +280,10 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			verificationRequiredNames)
 	}
 
-	// The redemption (issue #77): one member, required, and NO documented
+	// The redemption: one member, required, and NO documented
 	// 503 -- unlike the two routes that send, this one needs no transport, so
 	// a generated client must not be told to expect one. Its success is a 200
-	// Message rather than a 204: api.md step 04 pins the body.
+	// Message rather than a 204: the body is part of the contract.
 	verifyPath, ok := paths["/api/auth/email/verify"].(map[string]any)
 	if !ok || verifyPath["post"] == nil {
 		t.Fatal("swagger paths are missing POST /api/auth/email/verify")
@@ -320,7 +320,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			verifyRequiredNames)
 	}
 
-	// The owned Offer ledger (issue #31): its three operations, the exact
+	// The owned Offer ledger: its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.
 	offersPath, ok := paths["/api/characters/{character_id}/offers"].(map[string]any)
@@ -380,9 +380,8 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("OfferDoc required fields = %v, want all %v -- a nullable field is present as null, never omitted",
 			required, wantOfferProperties)
 	}
-	// api.md step 13: "separate CSRF header documentation". The mutation
-	// documents X-CSRF-Token as its own parameter, not folded into the
-	// cookie scheme.
+	// The mutation documents X-CSRF-Token as its own parameter, not folded
+	// into the cookie scheme.
 	var sawCSRFHeader bool
 	for _, parameter := range overridePath["put"].(map[string]any)["parameters"].([]any) {
 		p, _ := parameter.(map[string]any)
@@ -394,7 +393,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Error("PUT /api/characters/{character_id}/overrides/{uuid} does not document its X-CSRF-Token header parameter")
 	}
 
-	// The PKCE code exchange (issue #92): the form grammar, the exact closed
+	// The PKCE code exchange: the form grammar, the exact closed
 	// credential response, the OAuth error schema on every failure status, and
 	// the absence of any refresh credential or realistic secret.
 	tokenPath, ok := paths["/api/auth/token"].(map[string]any)
@@ -462,7 +461,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			len(tokenProperties), len(wantTokenProperties), wantTokenProperties)
 	}
 	// access_token and expires_in are absent together from a recovery whose
-	// access credential has expired (issue #233); the rest always appear.
+	// access credential has expired; the rest always appear.
 	wantRequired := []string{"refresh_token", "scope", "token_type"}
 	var tokenRequired []string
 	for _, name := range tokenSchema["required"].([]any) {
@@ -491,7 +490,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		}
 	}
 
-	// Refresh-credential logout (issue #236): the same form grammar and OAuth
+	// Refresh-credential logout: the same form grammar and OAuth
 	// error schema, no security requirement, and an empty 200 for every
 	// well-formed credential.
 	revokePath, ok := paths["/api/auth/revoke"].(map[string]any)
@@ -549,18 +548,17 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok || browserSession["type"] != "apiKey" || browserSession["in"] != "header" || browserSession["name"] != "Cookie" {
 		t.Errorf("BrowserSession = %v, want Swagger 2.0 Cookie-header apiKey", browserSession)
 	}
-	// Issue #93 wires up the bearer verifier: PluginBearer is now a real
-	// scheme, documented as an apiKey in the Authorization header (Swagger
-	// 2.0 cannot express "Bearer <token>" natively either).
+	// PluginBearer is a real scheme, documented as an apiKey in the
+	// Authorization header (Swagger 2.0 cannot express "Bearer <token>"
+	// natively either).
 	pluginBearer, ok := securityDefinitions["PluginBearer"].(map[string]any)
 	if !ok || pluginBearer["type"] != "apiKey" || pluginBearer["in"] != "header" || pluginBearer["name"] != "Authorization" {
 		t.Errorf("PluginBearer = %v, want Swagger 2.0 Authorization-header apiKey", pluginBearer)
 	}
 
 	// Generated operations may describe only paths actually present in this
-	// build's centralized route registry. This prevents a future/final API
-	// inventory from leaking into today's document merely because it appears
-	// in plans/userlogin/contracts/api.md.
+	// build's centralized route registry, so a planned route cannot appear
+	// in the document before it is served.
 	s := newTestServer(t, nil, nil)
 	for route, methods := range paths {
 		for method := range methods.(map[string]any) {
@@ -578,7 +576,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 const browserSessionRegenerateHint = "add `// @Security BrowserSession` above the handler's @Router line and regenerate with go generate ./cmd/flip"
 
 // pluginBearerRegenerateHint is browserSessionRegenerateHint's PluginBearer
-// counterpart (issue #93).
+// counterpart.
 const pluginBearerRegenerateHint = "add `// @Security PluginBearer` above the handler's @Router line and regenerate with go generate ./cmd/flip"
 
 // documentsSecurityScheme reports whether spec's operation at method+path
@@ -626,25 +624,23 @@ func loadSwaggerSpec(t *testing.T) map[string]any {
 
 // TestBrowserRoutesDocumentTheBrowserSessionRequirement pins the generated
 // spec's security blocks against the route registry, which is the actual
-// authority on what a route requires (policy.go). PR #68 added the
-// BrowserSession securityDefinition but applied @Security to only the two
-// session-management routes, so the spec documented GET /api/me and
-// POST /api/auth/logout -- same PolicyBrowser cookie requirement -- as
-// taking no credentials. TestSwaggerArtifactsAreValidAndAligned above only
-// checks that the DEFINITION exists, which is exactly why that drift went
-// unnoticed; this test checks that it is APPLIED, in both directions.
+// authority on what a route requires (policy.go). A securityDefinition
+// applied to only some of its routes documents the rest as taking no
+// credentials. TestSwaggerArtifactsAreValidAndAligned above only checks that
+// the DEFINITION exists; this test checks that it is APPLIED, in both
+// directions.
 //
 // Scoped to BrowserSession, which is now the documented requirement of
 // policies: PolicyBrowser (a live cookie session, pending Accounts
 // included), PolicyVerifiedBrowser (the same cookie plus a verified active
 // Account -- an additional constraint on the same credential, spelled out in
 // each operation's @Description rather than as a second Swagger 2.0 scheme,
-// which cannot express it), and PolicyBrowserOrPlugin (issue #93's
-// GET /api/me, which accepts a Browser cookie as one of two independent
-// credentials -- see TestPluginRoutesDocumentThePluginBearerRequirement for
-// its other half). Page policies are not JSON API operations and Swagger's
-// own operational routes do not describe themselves in the generated
-// document, so neither belongs in this check.
+// which cannot express it), and PolicyBrowserOrPlugin (GET /api/me, which
+// accepts a Browser cookie as one of two independent credentials -- see
+// TestPluginRoutesDocumentThePluginBearerRequirement for its other half).
+// Page policies are not JSON API operations and Swagger's own operational
+// routes do not describe themselves in the generated document, so neither
+// belongs in this check.
 func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 	s := newTestServer(t, nil, nil)
@@ -680,12 +676,12 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 
 // TestPluginRoutesDocumentThePluginBearerRequirement is
 // TestBrowserRoutesDocumentTheBrowserSessionRequirement's counterpart for
-// issue #93's bearer scheme: every PolicyPlugin route (the fixed-scope
-// offer-upload routes), PolicyBrowserOrPlugin's GET /api/me (any scope) and
+// the bearer scheme: every PolicyPlugin route (the fixed-scope offer-upload
+// routes), PolicyBrowserOrPlugin's GET /api/me (any scope) and
 // PolicyPluginSession's Character detection must document a PluginBearer
-// requirement, and no other route may -- a
-// route the policy registry does not check a bearer token for must not
-// promise a generated client that it accepts one.
+// requirement, and no other route may -- a route the policy registry does
+// not check a bearer token for must not promise a generated client that it
+// accepts one.
 func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
 	spec := loadSwaggerSpec(t)
 	s := newTestServer(t, nil, nil)
@@ -764,8 +760,7 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 	}
 
 	// The wire shape is closed: an omitempty on a nullable field would make
-	// it disappear from a response instead of appearing as null, which
-	// api.md forbids ("nullable fields are present as null").
+	// it disappear from a response instead of appearing as null.
 	offerType := reflect.TypeOf(offerJSON{})
 	for i := 0; i < offerType.NumField(); i++ {
 		field := offerType.Field(i)
@@ -775,9 +770,9 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 	}
 }
 
-// TestRecommendationsDocMatchesTheServedContract pins issue #158's documented
+// TestRecommendationsDocMatchesTheServedContract pins the documented
 // request and response against what POST /api/characters/{character_id}/recommendations accepts and
-// sends, plus issue #159's required Idempotency-Key, 409 and 429: the documented body members are exactly the ones the strict decoder
+// sends, plus the required Idempotency-Key, 409 and 429: the documented body members are exactly the ones the strict decoder
 // accepts (gold and slots required), and the documented response schemas
 // name exactly the served structs' fields, every one required.
 func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
@@ -818,7 +813,7 @@ func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
 			t.Errorf("POST /api/characters/{character_id}/recommendations documents no %s response", status)
 		}
 	}
-	// Issue #159: the Idempotency-Key header is documented and required.
+	// The Idempotency-Key header is documented and required.
 	documentedKey := false
 	for _, raw := range operation["parameters"].([]any) {
 		param := raw.(map[string]any)

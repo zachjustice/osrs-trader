@@ -1,9 +1,8 @@
 package web
 
-// errors.go is the shared {detail, code} error contract from
-// plans/userlogin/contracts/api.md's "Common rules and types": detail is a
+// errors.go is the shared {detail, code} error contract: detail is a
 // safe human-readable message, code is the machine-readable discriminator,
-// and the status code itself follows that file's fixed mapping. writeError
+// and the status code itself follows a fixed mapping. writeError
 // (used throughout this package's existing handlers) keeps its original
 // two-argument shape and derives code from status automatically, so no
 // existing call site needed to change for this issue; writeErrorCode is for
@@ -24,11 +23,10 @@ type errorBody struct {
 	Code   string `json:"code"`
 }
 
-// defaultCodeForStatus is api.md's status table, minus the statuses this
-// package never returns for a JSON API error (401/403/404/409/413/422/429
+// defaultCodeForStatus is the API's status-to-code table, minus the statuses
+// this package never returns for a JSON API error (401/403/404/409/413/422/429
 // stay generic here; a handler that needs a more specific discriminator --
-// e.g. 403 "email_verification_required" once step 04 exists -- calls
-// writeErrorCode directly).
+// e.g. 403 "email_verification_required" -- calls writeErrorCode directly).
 var defaultCodeForStatus = map[int]string{
 	http.StatusBadRequest:            "bad_request",
 	http.StatusUnauthorized:          "authentication_required",
@@ -42,7 +40,7 @@ var defaultCodeForStatus = map[int]string{
 	http.StatusServiceUnavailable:    "unavailable",
 }
 
-// codeForStatus returns api.md's discriminator for status, or "error" for
+// codeForStatus returns the discriminator for status, or "error" for
 // any status this package has no specific mapping for.
 func codeForStatus(status int) string {
 	if code, ok := defaultCodeForStatus[status]; ok {
@@ -57,11 +55,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeError mirrors FastAPI's HTTPException JSON body plus api.md's
+// writeError mirrors FastAPI's HTTPException JSON body plus a
 // machine-readable "code", derived from status. detail must never contain
-// filesystem, SQL, or third-party library error text (api.md: "Do not
-// expose SQL/errors containing personal values") -- callers here already
-// pass operator-safe strings; nothing in this function inspects err values.
+// filesystem, SQL, or third-party library error text, which can carry
+// personal values -- callers here already pass operator-safe strings;
+// nothing in this function inspects err values.
 func writeError(w http.ResponseWriter, status int, detail string) {
 	writeErrorCode(w, status, codeForStatus(status), detail)
 }
@@ -73,11 +71,11 @@ func writeErrorCode(w http.ResponseWriter, status int, code, detail string) {
 }
 
 // rejectQueryAndBody answers the request and reports true when a route that
-// takes neither a query string nor a body was given one. api.md's common
-// rule is that unlisted query parameters are not supported, and several
-// routes here have no body grammar at all, so the same two checks open every
-// such handler; route is the caller's own "METHOD /path" spelling, for a
-// message that names what the client actually called.
+// takes neither a query string nor a body was given one. Unlisted query
+// parameters are not supported, and several routes here have no body grammar
+// at all, so the same two checks open every such handler; route is the
+// caller's own "METHOD /path" spelling, for a message that names what the
+// client actually called.
 //
 // It deliberately runs AFTER a personal route has authenticated its caller:
 // an unauthenticated request must get the same 401 whatever it put in its

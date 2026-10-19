@@ -111,11 +111,11 @@ func decodeTimeseries(raw json.RawMessage) ([]series.Row, error) {
 // /1h snapshot and clock.Now(), and every historical cycle in the replay is
 // then scored only over that present-day panel. The wiki API has no
 // historical full-market snapshot to select against, so this is deliberate
-// and permanent, not a bug to fix — see the package doc comment and
-// plans/done/2026_08_30-test-backtest-no-lookahead.md. Evaluation WITHIN each already-
-// selected item still uses only completed pre-cycle buckets. Source DB's
-// UniverseTopVolume/UniversePrefilter are the causal alternative: their
-// candidate universe is re-derived per cycle from historical data only.
+// and permanent, not a bug to fix — see the package doc comment. Evaluation
+// WITHIN each already-selected item still uses only completed pre-cycle
+// buckets. Source DB's UniverseTopVolume/UniversePrefilter are the causal
+// alternative: their candidate universe is re-derived per cycle from
+// historical data only.
 //
 // Item order: evaluate.Prefilter's own output order (edge-flow descending,
 // truncated to MaxPrefilterItems), truncated again to topN, with any item
@@ -156,8 +156,7 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, l
 	// timestamp: it picks TODAY's candidate universe against today's
 	// market.db, not a state to replay. This routes that "live wall clock"
 	// read through internal/clock so FLIP_NOW still freezes it hermetically
-	// for tests, per the seam's own contract (root CLAUDE.md, "no stray
-	// time.Now()").
+	// for tests, per the seam's own contract (internal/clock).
 	universe, err := evaluate.Prefilter(mapping, oneHour, cfg, st, clock.Now())
 	if err != nil {
 		return nil, err

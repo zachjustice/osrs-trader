@@ -14,15 +14,15 @@ import (
 )
 
 // This file is an env-gated EXPERIMENT DRIVER, not a regression test. It
-// exists because validation 5 of plans/done/2026_08_30-sweep-slot-accounting.md asks for a
-// sweep the shipped CLI cannot express: fix the buy window at H = 1h and
-// vary the sell window S over {0.5, 1, 2, 4}. config.tierWindows splits a
-// tier 50/50 (`return h, h`), so --horizon moves BOTH windows together and
-// can only ever produce S == H; the former horizon_hours / sell_window_hours
-// keys are in config.RemovedKeys, so a hand-written config.yaml is refused
-// too. HorizonHours and SellWindowHours are nonetheless plain fields on
-// *config.Config and runDBWithStart takes one directly, so an IN-PACKAGE
-// driver can set them independently even though no operator can.
+// exists to run a sweep the shipped CLI cannot express: fix the buy window
+// at H = 1h and vary the sell window S over {0.5, 1, 2, 4}.
+// config.tierWindows splits a tier 50/50 (`return h, h`), so --horizon moves
+// BOTH windows together and can only ever produce S == H; the former
+// horizon_hours / sell_window_hours keys are in config.RemovedKeys, so a
+// hand-written config.yaml is refused too. HorizonHours and SellWindowHours
+// are nonetheless plain fields on *config.Config and runDBWithStart takes
+// one directly, so an IN-PACKAGE driver can set them independently even
+// though no operator can.
 //
 // It follows internal/experiment/panel's convention: absent its env vars it
 // skips, so an ordinary `go test ./internal/...` never opens the operator's
@@ -48,10 +48,10 @@ var errSweepNotConfigured = errors.New("backtest: set SWEEP_SLOT_OUT to run the 
 // The pinned span, shared by every arm.
 //
 // sweepLastDecisionTS is endTS - H - S for the LONGEST arm (H=1h, S=4h),
-// which is the arm the derived edge (lastTS - horizonS - sellWindowS)
-// binds on. Every arm is pinned to it, which is the whole point of
-// plans/done/2026_08_30-sweep-pinned-span.md: an arm that cannot reach it refuses with an
-// *InsufficientDataError rather than silently scoring a shorter period.
+// which is the arm the derived edge (lastTS - horizonS - sellWindowS) binds
+// on. Every arm is pinned to it, which is the whole point: an arm that
+// cannot reach it refuses with an *InsufficientDataError rather than
+// silently scoring a shorter period.
 const (
 	sweepEndTS          int64 = 1788110100
 	sweepStartTS        int64 = 1787500000
@@ -104,9 +104,8 @@ func orderString(order []int) string {
 	return strings.Join(parts, " > ")
 }
 
-// TestSweepSellWindowSlotAccounting is validation 5 of
-// plans/done/2026_08_30-sweep-slot-accounting.md: with the buy window pinned at 1h and one
-// pinned decision span, does GPPerHour rank the sell-window arms
+// TestSweepSellWindowSlotAccounting asks: with the buy window pinned at 1h
+// and one pinned decision span, does GPPerHour rank the sell-window arms
 // differently from GPPerSlotH, and are the long-S arms the ones that move?
 //
 // Each arm is a full DB replay and takes roughly a minute or two, so run

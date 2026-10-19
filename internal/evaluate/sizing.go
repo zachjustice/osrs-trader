@@ -211,7 +211,7 @@ func chooseQty(base Quote, curve *estimators.FillCurve, sellCurve *estimators.Se
 		// While ordering more only ever helped, the walk never landed on a
 		// size too small to fill and the rule could live entirely in the
 		// check table. Once the sell leg started charging for size
-		// (plans/done/2026_08_26-sell-leg-fill.md) the objective turned over, and the walk
+		// the objective turned over, and the walk
 		// began preferring a 1-unit order on thin items — which the check
 		// table then rejected, discarding the whole item. Measured on the
 		// panel at end_ts=1787625000 that was 12,597 candidates, of which

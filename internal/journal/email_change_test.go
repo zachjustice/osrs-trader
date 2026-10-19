@@ -224,7 +224,7 @@ func TestConfirmEmailChangeRefusesAStoredTargetThatNoLongerNormalizes(t *testing
 }
 
 // TestTwoAccountsRacingForOneAddressProduceExactlyOneWinner is the
-// synchronized claim race issue #75 requires. Both confirmations are
+// synchronized claim race. Both confirmations are
 // released at the same instant against the same free address; the database's
 // UNIQUE constraint is what decides, and the loser must come away with its
 // former identity, its unconsumed token, and no security event.

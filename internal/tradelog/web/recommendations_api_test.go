@@ -1,6 +1,6 @@
 package web
 
-// recommendations_api_test.go covers issue #158's POST /api/recommendations
+// recommendations_api_test.go covers POST /api/recommendations
 // through SecureHandler with real cookie-backed sessions, real minted Plugin
 // bearer credentials and a real journal: who may call it, the strict body,
 // snapshot freshness, the personal overlay per Account, and the save that

@@ -169,7 +169,7 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 //   - lastDecisionTS pins the GRID's right edge directly. Without it that
 //     edge is derived as `last bucket - horizon - sell_window`, so it moves
 //     with the very parameters a horizon sweep varies and two arms are
-//     silently scored over different periods (plans/done/2026_08_30-sweep-pinned-span.md).
+//     silently scored over different periods.
 //     When it is supplied and the data cannot cover it, this returns an
 //     *InsufficientDataError rather than quietly scoring the shorter period
 //     the data does support: a sweep with a mis-set span must produce a

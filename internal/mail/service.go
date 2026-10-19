@@ -15,11 +15,9 @@ package mail
 // Service is the composed mail boundary one `flip web` process holds for
 // its lifetime.
 //
-// Its zero value is the legitimate "this deployment has no mail
-// configured" state, which Configured reports and which the lifecycle
-// endpoints answer with a uniform 503 (api.md step 04: "SMTP configuration
-// is mandatory for registration to become available; missing transport
-// gives uniform 503"). It is a struct of exported fields rather than an
+// Its zero value is the legitimate "this deployment has no mail configured"
+// state, which Configured reports and which the lifecycle endpoints answer
+// with a uniform 503. It is a struct of exported fields rather than an
 // opaque type so a test can substitute a Sink for Transport while keeping
 // the real LinkBuilder and Limiters.
 type Service struct {

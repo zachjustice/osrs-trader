@@ -1,7 +1,7 @@
 package web
 
 // docs_personal_contract_test.go pins the authenticated Plugin contract's
-// generated Swagger spec (issue #166) against the route registry and the
+// generated Swagger spec against the route registry and the
 // served types: cookie-or-bearer alternatives and their scopes, the Browser's
 // CSRF header and the Idempotency-Key, the strict recommendation and Decision
 // bodies, the Quote's required queries, exact response schemas, every

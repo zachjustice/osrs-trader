@@ -1,12 +1,10 @@
-# 0013: Account-scoped TypeScript frontend
+# Account-scoped TypeScript frontend
 
 ## Decision
 
 React and Vite remain inside the Go-served application. Production and tests
-use strict TypeScript. The frontend is replaced in stages: foundations and
-sign-in (#281), Home (#273), supporting access (#274), Account (#275–#277),
-then History (#278–#280). Unfinished routes explain availability; importing
-the retired trading workspace would make the new boundaries optional.
+use strict TypeScript. Routes are built on the boundaries below, never on the
+retired trading workspace, whose code would make those boundaries optional.
 
 TanStack Router owns typed navigation and access coordination. TanStack Query
 owns server responses; loaders resolve Query without retaining personal
@@ -38,18 +36,16 @@ cover the delivered feature behavior.
 
 Tailwind expresses Landing C's semantic visual tokens. Native controls cover
 the delivered forms and decisions; React Aria wrappers are added only when
-complex controls need their interaction model. No complex interaction in
-this slice justifies installing React Aria yet. Native forms, React state and
+complex controls need their interaction model. Native forms, React state and
 Zod provide accessible submission without another form or global state owner.
 Prettier, ESLint, TypeScript, Vitest and Playwright provide one executable
 verification path; browser projects include Firefox and real WebKit.
 
 ## Consequences
 
-Personal investigation state will have one Account-scoped in-memory owner in
-History's tickets. It must survive navigation within a document while staying
-out of URLs, browser history payloads and persistent storage. No unused
-History state scaffolding is introduced here.
+Personal investigation state has one Account-scoped in-memory owner, discarded
+when its Account generation retires. It survives navigation within a document
+while staying out of URLs, browser history payloads and persistent storage.
 
 The authorization referrer boundary requires full document navigation.
 Native approval/denial still use the backend's CSRF fields and callback
@@ -58,7 +54,3 @@ All other credentials, personal data and raw exceptions stay out of storage,
 logs and error diagnostics. Recovery offers retry/reload using safe copy.
 Hosted reporting relays a closed failure grammar through the Go server
 ([ADR 0014](0014-relay-browser-failures-to-sentry-eu.md)).
-
-Backend contracts, fixture producers and security/Plugin journeys remain
-independent of staged UI delivery. Browser tests for retired screens are
-replaced by delivered-slice tests; their server contracts and fixtures remain.

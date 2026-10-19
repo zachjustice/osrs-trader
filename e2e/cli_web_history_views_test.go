@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #189: the server behavior the history page's Flip Log, cashflow
+// The server behavior the history page's Flip Log, cashflow
 // graph and Top Earners rely on, against the compiled `flip web` over real
 // HTTPS -- and the producer of web/tests/fixtures/history-responses.json,
 // which web/tests/history.pw.js imports instead of hand-written literals

@@ -1,10 +1,10 @@
 package web
 
-// slots.go is issue #122's GET /api/slots (plans/userlogin/contracts/api.md
-// step 06): which Offers the server believes occupy each of the eight Grand
-// Exchange slots. A verified Plugin with trades:read reads exactly its own
-// Account's occupancy; the request carries no query and no body, so nothing
-// the caller sends can select an owner or filter the answer.
+// slots.go is GET /api/slots: which Offers the server believes occupy each
+// of the eight Grand Exchange slots. A verified Plugin with trades:read
+// reads exactly its own Character's occupancy; the request carries no query
+// and no body, so nothing the caller sends can select an owner or filter
+// the answer.
 //
 // An Offer occupies its slot while it has that slot, has not departed and is
 // not a duplicate. A terminal Offer nobody has collected still occupies. An
@@ -31,7 +31,7 @@ type slotsResponse struct {
 }
 
 // @Summary      Read Slot occupancy
-// @Description  Plugin bearer, scope trades:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. No query parameters or body. Returns exactly eight entries ordered by slot 0 through 7, each listing the authenticated Account's Offers that occupy it as normalized Parents: those with that slot that have not departed and are not duplicates, oldest-established first. A terminal Offer that has not departed still occupies its slot. An empty `offers` list is an empty slot; more than one entry means departure evidence is missing, which the reading device can report with a `departed` Observation on POST /api/offer-observations.
+// @Description  Plugin bearer, scope trades:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. No query parameters or body. Returns exactly eight entries ordered by slot 0 through 7, each listing the Character's Offers that occupy it as normalized Parents: those with that slot that have not departed and are not duplicates, oldest-established first. A terminal Offer that has not departed still occupies its slot. An empty `offers` list is an empty slot; more than one entry means departure evidence is missing, which the reading device can report with a `departed` Observation on POST /api/offer-observations.
 // @Tags         offers
 // @Produce      json
 // @Security     PluginBearer

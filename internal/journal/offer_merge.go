@@ -7,10 +7,10 @@ import (
 	"fmt"
 )
 
-// offer_merge.go is issue #120's monotonic merge of normalized Parent
-// uploads (plans/userlogin/contracts/api.md step 06). An Offer's current
-// state is a pure function of the SET of Parents any of the Account's Linked
-// devices have uploaded, whatever the order or device they arrive from:
+// offer_merge.go is the monotonic merge of normalized Parent uploads. An
+// Offer's current state is a pure function of the SET of Parents any of the
+// Account's Linked devices have uploaded, whatever the order or device they
+// arrive from:
 //
 //   - item, side, typed price and total quantity are fixed by the first
 //     Parent that establishes the Offer; slot is set once from null. Origin
@@ -76,14 +76,14 @@ type ParentMergeResult struct {
 	Reasons    []string
 }
 
-// MergeParents merges parents into this Account's Offers in one immediate
+// MergeParents merges parents into this Character's Offers in one immediate
 // transaction, after rechecking the Account, Plugin session and Linked device
 // inside it.
 func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
 	return s.mergeParents(ctx, &writer, parents, nowMs)
 }
 
-// MergeImported merges records into this Account's Offers as origin=imported
+// MergeImported merges records into this Character's Offers as origin=imported
 // with no Linked device, through the same monotonic merge and pairing as
 // MergeParents, in one immediate transaction. It is the write path of the
 // one-time Offer History File import: there is no Plugin session to

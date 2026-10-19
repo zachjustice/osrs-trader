@@ -60,13 +60,12 @@ type LastBuyDoc struct {
 	LastBuyPrice *int64 `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
 }
 
-// OfferDoc documents one GET /api/offers row -- api.md step 03's Offer
-// type. Every field is required in the sense that matters on the wire: a
-// nullable column is PRESENT as null, never omitted. spent is the stored
-// observation (zero and null both meaningful), independent of price and
-// qty_filled; timestamps are Unix milliseconds under their owned-schema
-// `_ms` names. No ownership field appears: GET /api/me identifies whose
-// ledger this is.
+// OfferDoc documents one GET /api/offers row, the Offer type. Every field
+// is required in the sense that matters on the wire: a nullable column is
+// PRESENT as null, never omitted. spent is the stored observation (zero and
+// null both meaningful), independent of price and qty_filled; timestamps
+// are Unix milliseconds under their owned-schema `_ms` names. No ownership
+// field appears: GET /api/me identifies whose ledger this is.
 type OfferDoc struct {
 	UUID          string  `json:"uuid" binding:"required"`
 	ItemID        int64   `json:"item_id" binding:"required"`
@@ -234,7 +233,7 @@ type SetOverrideResultDoc struct {
 	Override    *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
-// MatchedLotDoc is api.md step 03's Lot: matching.MatchedLot's actual wire
+// MatchedLotDoc is the Lot type: matching.MatchedLot's actual wire
 // shape (its MarshalJSON flattens stored fields plus derived money fields),
 // which diverges from matching.MatchedLot's own struct tags. Every field is
 // present; the three nullable ones are null when unknown.
@@ -315,7 +314,7 @@ type HistoryResponseDoc struct {
 	NextCursor     *string             `json:"next_cursor" binding:"required" extensions:"x-nullable"`
 }
 
-// ItemSummaryDoc is api.md step 03's ItemSummary (Totals plus item_id,
+// ItemSummaryDoc is the ItemSummary type (Totals plus item_id,
 // item_name and lots), mirroring matching.ItemSummary with Lots pointed at
 // MatchedLotDoc so its nested shape is accurate too.
 type ItemSummaryDoc struct {
@@ -329,7 +328,7 @@ type ItemSummaryDoc struct {
 	LotCount int             `json:"lot_count" binding:"required"`
 }
 
-// TotalsDoc is api.md step 03's Totals, mirroring matching.Totals.
+// TotalsDoc is the Totals type, mirroring matching.Totals.
 type TotalsDoc struct {
 	Qty      int64 `json:"qty" binding:"required"`
 	Profit   int64 `json:"profit" binding:"required"`
@@ -346,7 +345,7 @@ type SummaryResultDoc struct {
 	Totals      TotalsDoc        `json:"totals" binding:"required"`
 }
 
-// DayDoc is api.md step 03's Day, mirroring matching.Day: one calendar day
+// DayDoc is the Day type, mirroring matching.Day: one calendar day
 // (YYYY-MM-DD) in the request's tz of the dense series.
 type DayDoc struct {
 	Date          string `json:"date" binding:"required" example:"2026-08-01"`
@@ -370,7 +369,7 @@ type TopItemsDoc struct {
 	Items       []TopItemDoc `json:"items" binding:"required"`
 }
 
-// TopItemDoc is api.md step 03's TopItem (Totals plus item_id, item_name and
+// TopItemDoc is the TopItem type (Totals plus item_id, item_name and
 // the two nullable ratios), mirroring matching.TopItem.
 type TopItemDoc struct {
 	ItemID        int      `json:"item_id" binding:"required"`

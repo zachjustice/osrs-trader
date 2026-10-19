@@ -1,9 +1,9 @@
 package web
 
-// token_api.go is issue #92's POST /api/auth/token: the second and last leg
-// of the loopback PKCE flow the RuneLite Plugin uses (issue #6's product
-// decision, "loopback PKCE"). Issue #89 created the pending request, #90
-// previewed it, #91 turned a verified Browser Principal's consent into a
+// token_api.go is POST /api/auth/token: the second and last leg
+// of the loopback PKCE flow the RuneLite Plugin uses. GET
+// /api/auth/authorize created the pending request, the Browser previewed
+// it, and approval turned a verified Browser Principal's consent into a
 // two-minute authorization code delivered to the Plugin's own loopback
 // listener. This route is where that code -- and only the holder of the
 // verifier whose S256 hash the code was bound to -- becomes a usable Plugin
@@ -16,9 +16,7 @@ package web
 //     the Account" must mean the CODE and nothing else, so a request that
 //     also carries a session is ambiguous by construction. It takes no CSRF
 //     token for the same reason -- there is no cookie-authenticated action
-//     here to protect (api.md: "Token acquisition endpoints using
-//     form-encoded public-client grants do not accept browser cookies and do
-//     not use cookie identity").
+//     here to protect.
 //   - It does not authenticate the client. Both accepted IDs are PUBLIC
 //     capability names, not secrets, and a public client that shipped a secret
 //     inside a RuneLite plugin jar would be handing it to every user. An
@@ -26,7 +24,7 @@ package web
 //     -- is answered 401 `invalid_client` exactly as RFC 6749 §5.2 requires
 //     when client authentication was attempted and is not supported.
 //
-// Both grants return a refresh credential (ADR 0012, issue #232). The
+// Both grants return a refresh credential (ADR 0012). The
 // refresh_token grant rotates it inside the same Plugin session: the session
 // is the credential family, so a refresh adds an access credential and
 // replaces the refresh credential without creating a session, changing the
@@ -36,7 +34,7 @@ package web
 // and never logged; neither it nor the client id authenticates anything.
 //
 // A retry of a committed refresh with its original refresh_request_id
-// recovers the same pair for 24 hours (issue #233). Recovery never extends
+// recovers the same pair for 24 hours. Recovery never extends
 // access: when the recovered access credential has under a second left, the
 // 200 response omits access_token and expires_in and carries only
 // refresh_token, token_type and scope. The Plugin saves that refresh
@@ -155,15 +153,14 @@ type oauthErrorBody struct {
 // credential, its type, its whole-second remaining lifetime, the granted
 // scope, and the refresh credential that replaces any presented one. There is
 // deliberately no Account id, device id, session id or request id -- a Plugin
-// needs none of them to use the credential, and GET /api/me (issue #93's
-// bearer-accepting policy) is how identity is learned.
-// token_type, scope and refresh_token are always present. access_token and
-// expires_in are present together on every answer except a refresh recovery
-// whose access credential has already expired (issue #233): that answer
-// omits both rather than advertise a credential that cannot be used.
-// There is deliberately no example value for either credential: a
-// realistic-looking credential in a published contract is one a reader may
-// try, and one a scanner may flag.
+// needs none of them to use the credential, and GET /api/me (which accepts a
+// bearer) is how identity is learned. token_type, scope and refresh_token are
+// always present. access_token and expires_in are present together on every
+// answer except a refresh recovery whose access credential has already
+// expired: that answer omits both rather than advertise a credential that
+// cannot be used. There is deliberately no example value for either
+// credential: a realistic-looking credential in a published contract is one a
+// reader may try, and one a scanner may flag.
 type tokenResponse struct {
 	AccessToken  string `json:"access_token,omitempty"`
 	TokenType    string `json:"token_type" binding:"required" enums:"Bearer"`
@@ -486,8 +483,8 @@ func (s *Server) writeTokenMiddlewareError(w http.ResponseWriter, r *http.Reques
 }
 
 // writeOAuthRetryAfter is writeRetryAfter in this route's own error schema:
-// api.md's "abuse limits may return 429 with Retry-After" applies to the
-// token endpoints too, but an OAuth client parses `error`, not `code`.
+// abuse limits may return 429 with Retry-After on the token endpoints too,
+// but an OAuth client parses `error`, not `code`.
 func writeOAuthRetryAfter(w http.ResponseWriter, d time.Duration) {
 	seconds := int((d + time.Second - 1) / time.Second)
 	if seconds < 1 {

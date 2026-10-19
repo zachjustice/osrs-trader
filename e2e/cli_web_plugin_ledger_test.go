@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #195: a Plugin holding trades:read reads its own last-buy price and
+// A Plugin holding trades:read reads its own last-buy price and
 // realized Flips through GET .../last-buy/{item_id} and GET .../flips under
 // its Character, authenticated through the real token exchange against the
 // compiled `flip web`. Two Accounts hold the same item ids at different

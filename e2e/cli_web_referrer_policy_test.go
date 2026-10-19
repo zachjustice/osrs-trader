@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #238: the compiled `flip web`, serving the built web/dist shell,
+// The compiled `flip web`, serving the built web/dist shell,
 // gives /authorize -- and only /authorize -- a same-origin referrer policy, in
 // its header and in the shell's meta tag alike, stated before anything the
 // shell loads. Its Approve and Deny forms are native posts, and under

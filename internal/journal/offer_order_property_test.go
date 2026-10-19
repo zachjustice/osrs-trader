@@ -12,7 +12,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
-// offer_order_property_test.go is issue #123's order-independence property,
+// offer_order_property_test.go is the order-independence property,
 // the epic's central proof: one physical history, observed by two Linked
 // devices of one Account and cut into upload batches, is delivered in many
 // orders. Every order must leave the same merged progress, outcomes,

@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #184: the server behavior the routed, authenticated web client
+// The server behavior the routed, authenticated web client
 // relies on, against the compiled `flip web` over real HTTPS -- and the
 // producer of web/tests/fixtures/session-responses.json, which
 // web/tests/session.pw.js imports instead of hand-written literals

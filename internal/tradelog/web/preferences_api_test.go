@@ -1,6 +1,6 @@
 package web
 
-// preferences_api_test.go covers issue #139's GET /api/preferences through
+// preferences_api_test.go covers GET /api/preferences through
 // SecureHandler, with real cookie-backed sessions, the same way
 // offers_api_test.go covers the owned ledger.
 

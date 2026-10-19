@@ -66,8 +66,7 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 // GETs and a multi-hour prefilter scan over market.db -- is
 // horizon-INDEPENDENT, while scoring is not: the Prefilter's gates are all
 // per-hour-normalised and its lookback is the fixed
-// evaluate.PrefilterWindowHours constant, so one fetch serves every tier
-// (plans/done/2026_08_29-trade-horizon-tiers.md, section 2).
+// evaluate.PrefilterWindowHours constant, so one fetch serves every tier.
 //
 // Measuring under the global profile rather than the operator's own is
 // what lets one fetch serve every Account: no Personal preference can have

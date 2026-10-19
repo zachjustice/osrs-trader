@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #93: the Plugin bearer middleware, driven end to end against the
+// The Plugin bearer middleware, driven end to end against the
 // compiled `flip web` binary over real HTTPS, with no --user -- the ordinary production shape
 // (harness.ValidWebEnv). internal/tradelog/web's own httptest suite
 // (plugin_bearer_test.go) already pins the middleware's logic in detail:
@@ -200,7 +200,7 @@ func pushOfferObservationsAsPlugin(t *testing.T, proc *harness.WebProcess, token
 
 // getOffersAsBrowser lists the caller's own ledger through a fresh,
 // independently logged-in Browser session -- the same route GET /api/offers
-// issue #31 already proves is Account-scoped, reused here to prove a Plugin
+// whose own tests prove it Account-scoped, reused here to prove a Plugin
 // push landed in exactly the ledger its bearer named.
 func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []map[string]any {
 	t.Helper()
@@ -221,7 +221,7 @@ func getOffersAsBrowser(t *testing.T, proc *harness.WebProcess, email string) []
 	return e2eDecodeOffers(t, body)
 }
 
-// TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount is issue #93's
+// TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount is the bearer's
 // central route-matrix proof: two Accounts, each with their own genuinely
 // minted Plugin bearer credential, push offers through the SAME running
 // process -- which has no server-wide owner (ordinary production

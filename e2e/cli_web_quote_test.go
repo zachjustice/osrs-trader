@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #161: GET /api/quote/{item_id}, driven against the compiled
+// GET /api/quote/{item_id}, driven against the compiled
 // `flip web` binary over real HTTPS. The production scheduler publishes one
 // shared Market Snapshot per tier from the frozen testdata/wiki market; a
 // Quote reads an item from it when it holds the item, evaluates it on demand

@@ -10,7 +10,7 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-// Issue #29 (T2): browser login, GET /api/me and logout with durable,
+// Browser login, GET /api/me and logout with durable,
 // cookie-backed sessions, exercised end to end through the compiled `flip
 // web` server -- the same real-HTTPS-process boundary
 // TestWebServesOnlyThePublicSurface already drives (e2e/cli_web_test.go).
@@ -114,8 +114,7 @@ func e2ePostCSRF(t *testing.T, proc *harness.WebProcess, path string) *http.Resp
 }
 
 // TestWebLoginSetsAConformingSessionCookie exercises the full login success
-// path over real HTTPS and pins every documented cookie attribute
-// (schema.md step 03) at once.
+// path over real HTTPS and pins every documented cookie attribute at once.
 func TestWebLoginSetsAConformingSessionCookie(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -243,8 +242,8 @@ func TestWebPendingAccountLoginMeLogout(t *testing.T) {
 
 // TestWebSessionSurvivesRestartWithinLifetime proves durability: a session
 // created against one `flip web` process remains valid when a NEW process
-// opens the SAME journal.db, matching schema.md step 03's "Active sessions
-// remain valid across restart only within both limits."
+// opens the SAME journal.db. Active sessions survive a restart, but only
+// within both the idle and the absolute limit.
 func TestWebSessionSurvivesRestartWithinLifetime(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -338,7 +337,7 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 const maxActiveSessionsPerAccount = 20
 
 // TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement is the
-// complete issue #30 capacity contract at the compiled-server boundary. It
+// complete session capacity contract at the compiled-server boundary. It
 // creates real cookie-backed credentials (never fabricated database rows),
 // uses process restarts to reset only the in-memory login limiter, races two
 // creations for the final slot, proves a later cap refusal evicts nobody,

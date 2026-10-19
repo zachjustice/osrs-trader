@@ -1,11 +1,11 @@
 package web
 
-// authorize_api_test.go covers issue #89's GET /api/auth/authorize: the
+// authorize_api_test.go covers GET /api/auth/authorize: the
 // loopback PKCE authorization entry point the RuneLite Plugin's external
 // browser navigates to. It only ever creates an unowned, 30-minute pending
 // request (internal/journal's PluginAuthorizations.Create) -- Browser
-// preview/consent (#90), approval/denial (#91) and the code exchange (#92)
-// are separate, later slices this ticket does not implement or gate on.
+// preview/consent, approval/denial and the code exchange are tested with
+// their own routes.
 
 import (
 	"database/sql"
@@ -165,8 +165,8 @@ func TestAuthorizeCanonicalizesAnUppercaseRequestedDeviceIDHint(t *testing.T) {
 	}
 }
 
-// TestAuthorizeEachRequestIsIndependentAndRepeatable pins the acceptance
-// criterion that opening or repeating the authorization GET performs no
+// TestAuthorizeEachRequestIsIndependentAndRepeatable pins that opening or
+// repeating the authorization GET performs no
 // approval, device creation, restoration, session creation, or code
 // issuance -- each hit creates its own independent pending row, and nothing
 // else in the journal changes.
@@ -474,7 +474,7 @@ func TestAuthorizeResponseIsNoStoreThroughSecureHandler(t *testing.T) {
 // this entry point never consults Browser session state at all: an
 // anonymous caller and a fully verified, signed-in caller both simply
 // create the same shape of unowned pending request. Deciding what an
-// authenticated caller sees next belongs to #90's preview route.
+// authenticated caller sees next belongs to the preview route.
 func TestAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers(t *testing.T) {
 	s := secureTestServer(t)
 	const authorizeSignedInOwner = "89898989-8989-4989-8989-898989898989"

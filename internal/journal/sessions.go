@@ -11,12 +11,10 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// MaxActiveSessionsPerAccount is the cap plans/userlogin/contracts/api.md's
-// step 03 fixes for Browser sessions (and, once it exists, Plugin credential
-// families) per Account: "Limit session lists by a maximum 20 active
-// browser/plugin families per account". Commit enforces it atomically
-// against concurrent logins for the same Account; it never evicts an
-// existing session to make room.
+// MaxActiveSessionsPerAccount caps the active Browser sessions and Plugin
+// credential families per Account, so session lists stay bounded. Commit
+// enforces it atomically against concurrent logins for the same Account; it
+// never evicts an existing session to make room.
 const MaxActiveSessionsPerAccount = 20
 
 // ErrSessionLimitReached is Commit's refusal when an Account already holds
@@ -33,10 +31,9 @@ var ErrSessionLimitReached = errors.New("journal: account already holds the maxi
 var ErrSessionRevoked = errors.New("journal: session has been revoked")
 
 // Sessions owns every query against browser_sessions, the durable store
-// behind issue #29's Browser login (plans/userlogin/contracts/schema.md step
-// 03). Like Accounts, it is unscoped: a session's owner is exactly what a
-// caller is trying to establish by presenting a token, so there is no
-// Account to bind it to in advance.
+// behind the Browser login. Like Accounts, it is unscoped: a session's
+// owner is exactly what a caller is trying to establish by presenting a
+// token, so there is no Account to bind it to in advance.
 //
 // It never returns a token or its hash to a caller; nothing here is a
 // generic key-value store. Find, Commit, and Revoke mirror
@@ -152,9 +149,8 @@ type SessionOwner struct {
 // Commit atomically upserts one browser_sessions row: the opaque data blob,
 // its refreshed last_seen_at_ms/expires_at_ms, and -- exactly once, the
 // moment a token is first attached to an Account -- its owner and
-// authenticated_at_ms, all in the same statement (issue #29 acceptance criteria:
-// "authenticated saves require Account ownership and authentication time
-// together").
+// authenticated_at_ms, all in the same statement, so an authenticated save
+// never has an owner without its authentication time.
 //
 // Three cases, decided by what already exists for tokenHash:
 //
@@ -299,9 +295,8 @@ func countSessionCapacity(ctx context.Context, q capacityQuerier, userID auth.Us
 // token is a no-op success -- matching scs.Store.Delete's documented
 // contract ("If the token does not exist then Delete should be a no-op").
 // The row and its data are retained (a tombstone, not a delete) through
-// absolute expiry. Nothing reclaims these rows yet; the future owner-agnostic
-// expiry-sweep slice will remove them, per schema.md step 03: "Use a
-// revocation tombstone until absolute expiry."
+// absolute expiry, so a revoked token stays refused until it would have
+// expired anyway. Nothing reclaims these rows yet.
 func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) error {
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE browser_sessions SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE token_hash = ?`,

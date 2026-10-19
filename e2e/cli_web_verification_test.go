@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #77: POST /api/auth/email/verification, the standalone resend, driven
+// POST /api/auth/email/verification, the standalone resend, driven
 // end to end against the compiled `flip web` binary over real HTTPS with the
 // real SMTP capture server.
 //

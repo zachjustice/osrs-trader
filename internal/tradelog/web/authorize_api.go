@@ -1,20 +1,20 @@
 package web
 
-// authorize_api.go is issue #89's GET /api/auth/authorize: the fixed public
+// authorize_api.go is GET /api/auth/authorize: the fixed public
 // client `flip-runelite`'s Authorization Code + S256 PKCE entry point,
 // opened by the RuneLite Plugin's external-browser navigation
-// (docs: issue #6's product decision, "loopback PKCE").
+// (docs: the product decision, "loopback PKCE").
 //
 // This handler does exactly one thing: validate the incoming request as
 // strictly as the loopback PKCE contract requires, then persist it as one
-// unowned, 30-minute pending row through journal.PluginAuthorizations.Create
-// (issue #103). It authorizes nothing and issues no credential -- there is
+// unowned, 30-minute pending row through journal.PluginAuthorizations.Create.
+// It authorizes nothing and issues no credential -- there is
 // no Browser session check here at all, deliberately: an anonymous caller
 // and a signed-in caller create the identical shape of unowned row, because
-// deciding what a caller sees or may do next is Browser preview (#90) and
-// approval/denial (#91), handled by separate routes. The
-// created row's request_id is the "server-side opaque handle" #90's own
-// preview route consumes; nothing here ever writes it into a `return_to`
+// deciding what a caller sees or may do next is Browser preview and
+// approval/denial, handled by separate routes. The
+// created row's request_id is the server-side opaque handle the preview
+// route consumes; nothing here ever writes it into a `return_to`
 // value or any other redirect target, so there is no raw request body,
 // verifier, or owner for such a value to carry.
 //
@@ -58,22 +58,21 @@ import (
 
 // pluginRedirectCallbackPath is the one fixed local path every loopback
 // redirect_uri must use. It is fixed for every Plugin build, not chosen per
-// request, so validating it here is what makes "the fixed callback path"
-// (issue #89's acceptance criteria) a real check rather than a comment.
+// request, so validating it here is what makes the fixed callback path a
+// real check rather than a comment.
 const pluginRedirectCallbackPath = "/callback"
 
-// pluginLoopbackHosts is the only two hosts issue #89 accepts, spelled
-// exactly as the acceptance criteria states them: numeric IPv4 and IPv6
-// loopback, never a DNS name (not even "localhost"), never a wildcard, and
-// never any other address in the loopback block.
+// pluginLoopbackHosts is the only two hosts a redirect_uri may name:
+// numeric IPv4 and IPv6 loopback, never a DNS name (not even "localhost"),
+// never a wildcard, and never any other address in the loopback block.
 var pluginLoopbackHosts = map[string]bool{"127.0.0.1": true, "::1": true}
 
 // pluginAuthorizeKnownParams is every protocol parameter this endpoint
 // recognizes. A duplicate of one of THESE must be rejected; a parameter
 // outside this set is simply ignored, whether it appears once or many
-// times, per the acceptance criteria's "Unrecognized OAuth request
-// parameters are ignored unless a cited standard requires otherwise" (no
-// parameter this route accepts cites such a standard).
+// times: unrecognized OAuth request parameters are ignored unless a cited
+// standard requires otherwise (no parameter this route accepts cites such a
+// standard).
 var pluginAuthorizeKnownParams = []string{
 	"response_type", "client_id", "redirect_uri", "code_challenge",
 	"code_challenge_method", "state", "scope", "device_name", "requested_device_id",
@@ -207,13 +206,13 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// validPluginLoopbackRedirectURI is the redirect-parser security boundary
-// the acceptance criteria calls out by name. It accepts only a numeric
-// loopback host, a nonzero port, and the exact fixed callback path, and
-// refuses userinfo, a fragment, a query string, an opaque (no-authority)
-// form, and any scheme other than plain loopback HTTP -- the Plugin's local
-// listener has no certificate to terminate TLS with, and HTTPS is this
-// deployment's requirement for every NON-loopback hop, not this one.
+// validPluginLoopbackRedirectURI is the redirect-parser security boundary.
+// It accepts only a numeric loopback host, a nonzero port, and the exact
+// fixed callback path, and refuses userinfo, a fragment, a query string, an
+// opaque (no-authority) form, and any scheme other than plain loopback HTTP
+// -- the Plugin's local listener has no certificate to terminate TLS with,
+// and HTTPS is this deployment's requirement for every NON-loopback hop,
+// not this one.
 //
 // EscapedPath, not Path, is compared against the fixed path: EscapedPath
 // returns the request's own raw encoding when that encoding is valid for

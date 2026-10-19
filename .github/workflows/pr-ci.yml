@@ -17,12 +17,11 @@ concurrency:
 
 jobs:
   changes:
-    # A draft is still being reviewed and fixed, and every run on this private
-    # repo bills, so drafts skip CI. Every other job needs this one, so a draft
-    # push bills nothing. Marking the PR ready runs CI on its head.
+    # Drafts skip CI while review and fixes are in progress, leaving the
+    # laptop runner free. Marking the PR ready runs CI on its head.
     # workflow_dispatch has no PR and always runs.
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     outputs:
       go: ${{ steps.filter.outputs.go }}
       go_src: ${{ steps.filter.outputs.go_src }}
@@ -70,7 +69,7 @@ jobs:
   go:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
@@ -163,7 +162,7 @@ jobs:
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: web
@@ -192,7 +191,7 @@ jobs:
   runelite-plugin:
     needs: changes
     if: needs.changes.outputs.runelite == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: runelite-plugin
@@ -222,7 +221,7 @@ jobs:
   scripts:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v6
 

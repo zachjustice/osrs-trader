@@ -12,9 +12,9 @@ import javax.annotation.Nullable;
  * Which items the operator still holds an unsold part of a GE buy of, and
  * the price of that buy, from their own offers.
  *
- * Break-even is worked out from this price while an item is held (issue
- * #151). Once the buy is fully sold, an old break-even only stretches the
- * Spread Rail, so the card uses its own buy price instead.
+ * Break-even is worked out from this price while an item is held. Once the
+ * buy is fully sold, an old break-even only stretches the Spread Rail, so
+ * the card uses its own buy price instead.
  *
  * The price is local, not the server's last buy price: the server learns of
  * a new buy only when the evidence is next delivered, so after a re-buy it

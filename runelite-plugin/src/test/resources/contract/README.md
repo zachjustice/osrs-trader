@@ -9,7 +9,7 @@ the shared `{detail, code}` error body. Every Portfolio response names the
 `character_id` it was served for, the detected Character of
 `character-detection-response.json`.
 Every side checks them, so none can drift alone. `last-buy-response*.json`
-and `flips-response.json` (issue #195) have no Java DTO yet; the Go server
+and `flips-response.json` have no Java DTO yet; the Go server
 and the live e2e comparison hold them:
 
 - `FlipApiClientTest` (Java) asserts the plugin sends exactly each

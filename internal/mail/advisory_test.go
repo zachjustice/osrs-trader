@@ -1,7 +1,7 @@
 package mail
 
-// advisory_test.go covers KindEmailChanged, the token-free advisory issue
-// #75 sends to the address a confirmed email change replaced. Everything
+// advisory_test.go covers KindEmailChanged, the token-free advisory sent to
+// the address a confirmed email change replaced. Everything
 // interesting about it is what it must NOT contain, so the tests are mostly
 // refusals.
 

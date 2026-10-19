@@ -215,8 +215,8 @@ type Quote struct {
 // stored slot time would survive that scaling unrecomputed. That is
 // harmless only while the time is independent of Qty, and it stops being
 // harmless the moment the buy leg's time depends on how many units were
-// ordered (plans/done/2026_08_26-order-size-time.md, phase 4). Computing on demand from
-// the stored inputs means a scaled copy cannot carry a stale answer.
+// ordered. Computing on demand from the stored inputs means a scaled copy
+// cannot carry a stale answer.
 //
 // A missing median -> conservatively the whole window. With neither median
 // present this reduces to HorizonH + SellWindowH exactly, whatever the
@@ -235,7 +235,7 @@ func (q Quote) SlotHours() float64 {
 // times by one to two orders of magnitude. Measured against the operator's
 // own filled orders over 2026-08, the first-touch charge understated the
 // realized buy-leg occupancy by 1.6x overall and by 3.0x for orders of ten
-// thousand units or more (plans/done/2026_08_26-order-size-time-log.md, phase 0).
+// thousand units or more.
 //
 // FillH is already censored at the buy window by the estimator, so an
 // order that does not finish is charged the whole horizon on BOTH branches
@@ -260,15 +260,13 @@ func (q Quote) buyLegHours() float64 {
 //
 // It reads RT.HoldH — the median gap to the FIRST trade at your ask — and
 // NOT SellH, the median time to sell the whole position. That is a
-// deliberate decision against the obvious symmetry with buyLegHours, and it
-// is the one part of plans/done/2026_08_26-sell-leg-fill.md that did not ship. Read the
-// reason before "fixing" it.
+// deliberate decision against the obvious symmetry with buyLegHours. Read
+// the reason before "fixing" it.
 //
 // The defect is real. Measured on the operator's own terminal sell orders
 // over 2026-08, the first-touch charge understates the sell leg by 1.5x at
-// ten thousand units and above (plans/done/2026_08_26-sell-leg-fill-log.md, phase 0). SellH
-// is computed, carried on the Quote and printed by `flip explain`, so the
-// measurement is available and auditable.
+// ten thousand units and above. SellH is computed, carried on the Quote and
+// printed by `flip explain`, so the measurement is available and auditable.
 //
 // It did not ship because it lost, consistently, and the experiment that
 // says so is the same harness the buy-leg change was validated on: charging
@@ -334,7 +332,7 @@ func (q Quote) markPerUnit() float64 {
 // right the whole time, and marks out at -1.27%. Charging the first rate
 // against the second event over-penalises partial fills by about 2x, which
 // is exactly what made this model size orders down too hard on its first
-// pass (plans/done/2026_08_26-sell-leg-fill-log.md).
+// pass.
 //
 // Neither branch scores at zero: a stuck position is a loss, not merely a
 // missed opportunity.

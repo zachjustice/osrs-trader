@@ -1,13 +1,10 @@
 # flip web client
 
-The Go-served React application has strict TypeScript foundations, sign-in and
-a native Plugin decision bridge. Home is public. Supporting access and
-Account/History content are staged in #274–#280; their routes currently
-explain availability.
-Backend recovery, verification, Account actions and Plugin contracts remain
-covered by Go journeys. The retired JavaScript workspace, styling, preference
-theme switching and its browser tests are removed. Server-produced fixtures
-and all backend fixture producers remain.
+The Go-served React application has strict TypeScript foundations, sign-in,
+Characters, Account and History pages, and a native Plugin decision bridge.
+Home is public. Backend recovery, verification, Account actions and Plugin
+contracts are covered by Go journeys, which also produce the server fixtures
+the browser tests use.
 
 Read [AGENTS.md](AGENTS.md) for implementation patterns and exact commands,
 and [ADR 0013](../docs/adr/0013-account-scoped-typescript-frontend.md) for the

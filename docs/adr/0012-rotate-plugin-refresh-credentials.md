@@ -4,12 +4,11 @@ status: accepted
 
 # Keep the Plugin connected across restarts with recoverable refresh rotation
 
-Closing RuneLite should not end an operator's connection. Issue #6 chose
-loopback PKCE for Connect, but its first release keeps the bearer only in
-memory and ends the Plugin session after 12 hours. Every restart therefore
-requires another Browser approval. We retain PKCE for approval and introduce a
-persisted refresh credential so ordinary restarts, access expiry and computer
-sleep recover silently.
+Closing RuneLite should not end an operator's connection. Loopback PKCE
+approves Connect, but a bearer kept only in memory makes every restart need
+another Browser approval. We keep PKCE for approval and add a persisted
+refresh credential so ordinary restarts, access expiry and computer sleep
+recover silently.
 
 The decision includes recovery from interrupted rotation. The server can commit
 a refresh before RuneLite receives or saves the result. Treating every retry
@@ -103,41 +102,22 @@ Reconnect. Losing or corrupting the local file also requires Reconnect.
 
 ## Installation storage and concurrent clients
 
-The Plugin stores one credential file per canonical server origin beneath its
-directory in `RuneLite.RUNELITE_DIR`. It contains the origin, verified Linked
-device ID, refresh credential, a local revision, and any pending refresh
-request ID. The non-secret device hint may remain in RuneLite configuration;
-credentials must never enter configuration or profile sync, logs, telemetry,
-error messages or diagnostic exports. Access credentials remain in memory.
+The Plugin keeps the refresh credential, verified Linked device ID, a local
+revision and any pending refresh request ID in one private file per canonical
+server origin beneath `RuneLite.RUNELITE_DIR`; access credentials stay in
+memory. Credentials never enter RuneLite configuration or profile sync, logs,
+telemetry, error messages or diagnostic exports. Storage that cannot be made
+private is an actionable error, never a write with weaker permissions, and a
+backup copy of the file is still a bearer secret. Shutdown keeps the file and
+any pending operation and revokes nothing.
 
-The credential directory, lock file and temporary files are private from
-creation. POSIX directories use `0700` and files `0600`; Windows uses an ACL
-that excludes unrelated users. Writes flush the temporary file and atomically
-replace the destination, with directory durability where supported. Symlinks
-and unexpected ownership or permissions are rejected. Unsupported private
-storage produces an actionable error rather than silently writing a secret
-with weaker permissions. Backup copies remain bearer secrets.
-
-All clients use a stable sibling lock file, which is never replaced or removed
-while clients may be running. The lock covers rereading state, saving a pending
-operation, the bounded network exchange, and saving its result. A second
-process resumes a pending operation if the first process exits. Failure to
-obtain a lock defers the operation; an unlocked refresh is never attempted.
-Supported storage must provide reliable local locking and atomic replacement.
-
-Connect completion, refresh, logout and terminal cleanup use the same lock
-and compare the local revision before writing or deleting. A stale response
-cannot overwrite or delete a newer connection. Each process also rejects
-callbacks from an earlier in-memory generation. Browser interaction does not
-hold the filesystem lock; completion checks that its original revision is
-still current before installing credentials.
-
-An obsolete completion installs nothing. It ends the server session it created
-with that session's own access credential, which can end only its own family,
-and the process resumes the newer saved connection instead. A Connect that
-could not read its original revision treats any saved connection as newer.
-The first revision of a new saved connection is random, so a removed file
-saved again does not repeat a revision another process still holds.
+Every RuneLite process of one installation shares that file under a stable
+sibling lock, so a second process joins by refresh rather than another
+approval and resumes a pending operation the first left behind. Writes compare
+the local revision, so a stale response cannot overwrite or delete a newer
+connection, and a logout tombstone lets every process see an
+installation-wide Log out. The mechanics are invariants of the Plugin's `auth`
+package (`runelite-plugin/src/main/java/com/flipcopilot/auth/package-info.java`).
 
 The revision check cannot protect a newer connection from a reauthorization.
 Reauthorization revokes the device's earlier sessions when the Browser approves
@@ -146,83 +126,49 @@ with the same device hint, and the earlier request is approved after the other
 process has saved its connection, that approval revokes the saved connection.
 The obsolete process then resumes it, so both processes are disconnected and
 the next Connect restores them. Nothing crosses an Account or Linked device
-boundary. We accept this (issue #256). Operators ordinarily approve one client
-and then Connect the next, which does not trigger it. Preventing it would mean
+boundary. We accept this. Operators ordinarily approve one client and then
+Connect the next, which does not trigger it. Preventing it would mean
 deferring revocation until the code exchange or adding a provisional approval
 that the Plugin activates. Either would change the reauthorization and
 session-capacity contract to cover a rare case.
 
-We use a private file for the first release to keep the Java Plugin portable.
-OS credential stores can reduce exposure from copied files and backups and
-remain a possible improvement; they are not dismissed as useless. This choice
-accepts that a readable file can be copied and redeemed elsewhere. File
-permissions do not defend against all software running as the same OS user,
-and rotation cannot secure an installation under persistent malware control.
+We use a private file to keep the Java Plugin portable. OS credential stores
+can reduce exposure from copied files and backups and remain a possible
+improvement; they are not dismissed as useless. This choice accepts that a
+readable file can be copied and redeemed elsewhere. File permissions do not
+defend against all software running as the same OS user, and rotation cannot
+secure an installation under persistent malware control.
 
 ## Startup, expiry and logout
 
-Startup silently resumes a pending operation or refreshes the saved credential,
-then checks `/api/me` against the stored Linked device before enabling personal
-traffic. No identity or authorization is inferred from file contents alone.
-Normal shutdown preserves the file and pending operation; it does not revoke
-the session. Closing RuneLite during refresh must not discard recovery state.
-
-The Plugin refreshes before access expiry and checks expiry again before use
-and after sleep. Concurrent callers share one refresh operation within a
-process, with the filesystem lock coordinating processes. A 401 from the
-current access credential triggers at most one immediate silent refresh; if
-the verified successor is refused too within a minute, personal traffic pauses
-with the saved credential kept and the next check waits a growing, bounded
-backoff, because neither `invalid_grant` nor an identity mismatch has occurred.
-A late 401 for a replaced credential cannot sign out its successor.
-Successful recovery does not blindly replay personal writes: retries follow
-each operation's existing idempotency contract.
-
-Network failures, timeouts, 429s and 5xx responses preserve the saved credential
-and pending request. They use bounded exponential backoff with jitter and
-honor `Retry-After`. An unusable success response also preserves pending state
-for recovery. Personal traffic pauses when no valid access credential exists;
-the UI distinguishes temporary connectivity failure from Reconnect. Refresh
-requests have bounded timeouts so an unavailable server cannot hold the shared
-lock indefinitely. Token responses are non-cacheable, credentials travel only
-to their exact configured origin over HTTPS (apart from explicit loopback
-local development), and token requests never follow redirects.
-
-A definitive `invalid_grant` or verified identity mismatch stops personal
-traffic and removes only the matching local revision under the lock. Changed
-state is reread rather than deleted. File errors and protocol/configuration
-errors are surfaced without repeatedly sending the user through Browser
-approval when approval cannot fix them.
+Startup resumes a pending operation or refreshes the saved credential, then
+enables personal traffic only after `/api/me` names the stored Linked device;
+file contents alone authorize nothing. The Plugin renews before access expiry
+and after sleep. A 401 triggers at most one silent refresh, and a late 401 for
+a replaced credential cannot sign out its successor. Network failures,
+timeouts, 429s, 5xx responses and unusable answers keep the saved credential
+and pending request and retry with bounded, jittered backoff that honors
+`Retry-After`; the UI distinguishes temporary connectivity failure from
+Reconnect. Only a definitive `invalid_grant` or a verified identity mismatch
+removes the saved connection. Recovery does not replay personal writes on its
+own: retries follow each operation's idempotency contract. Token responses are
+non-cacheable, and credentials travel only to their exact configured origin
+over HTTPS (apart from explicit loopback), never following a redirect.
 
 When `invalid_grant` refuses a saved pending refresh request, the Plugin says
 interrupted recovery is no longer possible and offers Reconnect. The 24-hour
 window is a maximum; Account, Linked device, or session revocation can end it
 earlier, and the sanitized response does not identify which condition applied.
 
-Explicit Log out stops personal traffic immediately and prevents any pending
-callback from restoring the connection. Under the shared lock it records the
-local logout revision and removes the saved credential. The server must
-support family revocation using a refresh credential even when no access
-credential is available, including a recognized predecessor from an interrupted
-refresh; this operation can only revoke that credential's own family. Successful
-revocation ends access for all processes sharing the connection. An offline
-logout cannot promise remote revocation: the UI reports the unconfirmed result
-and directs the operator to revoke the Linked device on the website. Other
-processes observe local logout before refreshing or starting further personal
-work; an already in-flight request may complete.
-
-The family revocation is `POST /api/auth/revoke`, RFC 7009 revocation for the
-public client restricted to refresh credentials. Any refresh credential the
-family ever issued names it, so the consumed predecessor of a lost refresh
-works; every well-formed request receives the same empty 200 whether or not it
-revoked anything. Locally, Log out writes a non-secret tombstone holding a
-revision above every earlier one before it removes the credential. Revisions
-saved later are numbered above it, a saved connection at or below it is one a
-logout ended before removing it, and a process seeing a tombstone other than
-the one it last saw has been logged out. Log out removes the installation's
-current credential whatever its revision: it ends the shared connection, not
-one process's view of it. A Connect whose baseline predates the tombstone
-installs nothing and ends its own session.
+Log out is installation-wide: it stops personal traffic immediately, removes
+the saved credential under the shared lock whatever its revision, and revokes
+the family through `POST /api/auth/revoke`, RFC 7009 revocation for the public
+client restricted to refresh credentials. The revoke needs no access
+credential and accepts any refresh credential the family issued, so the
+consumed predecessor of a lost refresh still works; every well-formed request
+receives the same empty 200. An offline Log out cannot promise remote
+revocation, so the UI reports the unconfirmed result and directs the operator
+to revoke the Linked device on the website.
 
 ## Security limits and alternatives
 
@@ -255,38 +201,14 @@ credential to one hour.
   and Linked devices for ordinary multi-client use.
 - **Sender-constrained refresh credentials:** a possible later design, with
   additional device-key storage and lifecycle costs. A copied private key can
-  still undermine its protection. We choose rotation and explicit recovery
-  for this release.
+  still undermine its protection.
 
-## Delivery and acceptance
+## Compatibility and limits
 
-Ship server support and Plugin persistence, recovery, expiry handling and
-logout before reducing access lifetime to one hour. One operator runs both the
-Plugin and the server and upgrades them together, so older Plugin builds are
-unsupported rather than given a compatibility path; an older installation
-reconnects once after upgrading.
-
-Implementation updates the journal schema and goldens, token and revocation
-contracts, Swagger, Plugin auth invariants and documentation. Longer sessions
-occupy `MaxActiveSessionsPerAccount` slots longer, but restarts and refreshes
-must not consume additional slots. Rate limits must accommodate normal refresh
-and bounded recovery while limiting unauthenticated abuse. Record rotation,
-recovery, reuse and revocation outcomes without recording secrets.
-
-Acceptance covers the production path and fault injection at the persistence
-boundaries:
-
-- Close and reopen RuneLite, including two concurrent clients, without Browser
-  interaction inside the applicable deadlines.
-- Lose the response after server commit; crash before local replacement;
-  recover the same successor after process and server restart within 24 hours.
-- Resume after access expiry, tolerate 429s and outages, and ignore stale 401s
-  without losing a recoverable connection or duplicating personal writes.
-- Reject mismatched reuse immediately, including within 30 seconds; revoke
-  the family and reject every access credential on subsequent requests.
-- Exercise matching recovery before/after its deadline, after successor use,
-  and against revoked, expired or ineligible families without extending access.
-- Race refresh with Connect, logout and device revocation; prove stale work
-  cannot restore a connection, delete newer state or undo revocation.
-- Verify private storage on supported operating systems, failed locks and
-  writes, encrypted recovery records, cleanup, and absence of secret logging.
+One operator runs both the Plugin and the server and upgrades them together,
+so older Plugin builds are unsupported rather than given a compatibility path;
+an older installation reconnects once after upgrading. Longer sessions occupy
+`MaxActiveSessionsPerAccount` slots longer, but restarts and refreshes consume
+no additional slots. Rate limits accommodate normal refresh and bounded
+recovery while limiting unauthenticated abuse. Rotation, recovery, reuse and
+revocation outcomes are recorded without recording secrets.

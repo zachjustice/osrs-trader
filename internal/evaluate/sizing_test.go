@@ -98,7 +98,7 @@ func TestSizeQty(t *testing.T) {
 //
 // The shape is not fixed across items, so the test does not assert one.
 // Since the sell leg started depending on the position size
-// (plans/done/2026_08_26-sell-leg-fill.md) the objective has a real maximum inside the GE
+// the objective has a real maximum inside the GE
 // buy limit for any item whose sell side is thinner than its buy side —
 // Law rune peaks around 7,200 units and scores MINUS 249 gp/slot-hr at its
 // full 18,000 limit — while an item with a deeper sell side still rises and

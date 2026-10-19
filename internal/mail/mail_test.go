@@ -49,9 +49,8 @@ func TestMessageValidateRejectsOversizedLink(t *testing.T) {
 // TestErrorsNeverIncludeSecretMaterial scans every error message produced
 // by Message.validate's rejections for a set of sentinel values that must
 // never appear in an error string: a raw email address, a raw action
-// token, and a raw SMTP credential. This is the "secret-free logs and
-// errors" acceptance criterion applied directly to this package's own
-// error surface.
+// token, and a raw SMTP credential. Logs and errors stay secret-free, and
+// this applies that rule directly to this package's own error surface.
 func TestErrorsNeverIncludeSecretMaterial(t *testing.T) {
 	const sentinelEmail = "victim-address@example.com"
 	const sentinelToken = "super-secret-token-value-should-never-leak"

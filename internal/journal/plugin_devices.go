@@ -9,11 +9,11 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// PluginDevices owns plugin_devices for issue #95: the durable Linked-device
+// PluginDevices owns plugin_devices: the durable Linked-device
 // identity a Plugin session's revocable access period is layered on top of.
 // Revoking a device tombstones every Plugin session minted for it, in one
 // transaction, while retaining the device row and its
-// provenance -- the central distinction this slice draws between a
+// provenance -- the central distinction between a
 // revocable access period and a durable installation identity.
 type PluginDevices struct {
 	db     *sql.DB
@@ -86,8 +86,8 @@ func (d *PluginDevices) List(ctx context.Context) ([]LinkedDevice, error) {
 // still restore it. A missing or foreign device id returns
 // ErrNoSuchLinkedDevice, keeping the ownership boundary from turning a
 // device id into a cross-Account existence oracle. An already-revoked
-// device returns the same error without writing (issue #192: the same 404
-// as a missing device), so its original tombstone and single revocation
+// device returns the same error without writing (the same 404 as a missing
+// device), so its original tombstone and single revocation
 // event stand -- an intentional divergence from this package's other,
 // idempotent tombstones.
 func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64) error {

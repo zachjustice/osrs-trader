@@ -1,6 +1,6 @@
 package web
 
-// password_reset_api.go is issue #78's two-endpoint forgotten-password
+// password_reset_api.go is the two-endpoint forgotten-password
 // recovery: POST /api/auth/password/reset-request mails a single-use,
 // 30-minute reset link to an eligible Account's registered address, and the
 // public POST /api/auth/password/reset redeems that link's token to replace
@@ -13,10 +13,10 @@ package web
 // journal.RevokingEveryCredential{...}) -- one transaction that rechecks
 // Account eligibility, replaces the password hash, closes every credential
 // family and outstanding action, and appends the audit event, or commits
-// nothing at all. That composition already exists (issue #71's actions,
-// issue #72's revocation registry); this file is the HTTP surface over it,
-// the same shape issue #75's email-change request/confirm pair and issue
-// #76's PUT /api/me/password already established.
+// nothing at all. That composition already exists (the actions,
+// the revocation registry); this file is the HTTP surface over it,
+// the same shape as the email-change request/confirm pair and
+// PUT /api/me/password.
 //
 // Three rules run through every branch below:
 //
@@ -131,7 +131,7 @@ const requestPasswordResetAcceptedMessage = "If that email is registered and eli
 // eligibleForPasswordReset reports whether status may receive a reset
 // action: pending (an unverified Account may still have forgotten its
 // password) and active. Deactivated and disabled Accounts are excluded in
-// both directions -- issue #5's "Password reset checks the current Account
+// both directions -- the "Password reset checks the current Account
 // status again during redemption" -- and are re-checked at redemption time
 // by journal.ReplacePasswordHash's own requireLiveAccount, so an Account
 // that changes status between the request and a still-live token is refused

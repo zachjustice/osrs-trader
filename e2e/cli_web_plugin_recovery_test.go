@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #233 (ADR 0012): recovery of an interrupted refresh, driven against
+// Recovery of an interrupted refresh (ADR 0012), driven against
 // the compiled `flip web` binary. The test client plays a Plugin whose
 // refresh committed on the server but whose answer was lost (the response
 // never arrived, or RuneLite crashed before saving it): it kept the old
@@ -71,7 +71,7 @@ func strictTokenAnswer(t *testing.T, body string) tokenSuccessBody {
 	return answer
 }
 
-// TestWebPluginRecoversALostRefreshAcrossServerRestarts is the ticket's
+// TestWebPluginRecoversALostRefreshAcrossServerRestarts is the end-to-end
 // demonstration: the response to a committed refresh is lost, both the
 // server and the Plugin restart, and the retry with the saved request ID
 // recovers the same successor without the Browser -- inside the access

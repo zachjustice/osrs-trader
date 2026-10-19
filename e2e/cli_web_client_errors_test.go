@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #282: the compiled `flip web` relays browser failure reports to the
+// The compiled `flip web` relays browser failure reports to the
 // hosted provider (ADR 0014). A fake provider stands in for the hosted
 // ingestion endpoint, trusted through FLIP_ERROR_REPORTING_CA_FILE exactly as
 // a private-CA provider would be. These tests hold what reaches it -- a

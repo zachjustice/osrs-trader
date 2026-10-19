@@ -1,6 +1,6 @@
 package web
 
-// email_change_api.go is issue #75's two-endpoint email change:
+// email_change_api.go is the two-endpoint email change:
 // POST /api/me/email proposes an address and proves the caller's current
 // password; POST /api/auth/email/change-confirm proves control of that
 // address and makes it authoritative.
@@ -59,7 +59,7 @@ type confirmEmailChangeRequest struct {
 	Token string `json:"token"`
 }
 
-// messageResponse is api.md's shared Message type, the body of every
+// messageResponse is the shared Message type, the body of every
 // deliberately uninformative 202 in the lifecycle surface.
 type messageResponse struct {
 	Message string `json:"message"`
@@ -76,7 +76,7 @@ const maxEmailChangeBodyBytes = 4 << 10
 // already holds. It describes what the person must do next without
 // asserting that anything was delivered, because saying "we sent it" for an
 // address that is already registered would be a lie, and saying anything
-// else would be the disclosure api.md forbids.
+// else would disclose that it is registered.
 const emailChangeAcceptedMessage = "If that address can be used, a confirmation link has been sent to it. " +
 	"The link expires in 30 minutes, and your current address stays in place until you follow it."
 
@@ -147,8 +147,8 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
 		return
 	}
-	// Syntax is a field error and may be explained (api.md: "Field errors
-	// may explain syntax"); it says nothing about any Account.
+	// Syntax is a field error and may be explained; it says nothing about
+	// any Account.
 	proposed, err := auth.NormalizeEmail(req.NewEmail)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "new_email must be a valid email address.")
@@ -214,11 +214,11 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		// surviving action would answer the question the response refuses
 		// to: propose a second address, then re-test the link already held,
 		// and a link that still works has just reported that the second
-		// address is registered. Superseding on both paths is also what
-		// issue #5 asks for literally -- a newer request supersedes the
-		// prior ones "regardless of target" -- and it costs this caller
-		// nothing they did not ask for, since only the Account's own
-		// authenticated owner can reach this line.
+		// address is registered. Superseding on both paths also keeps the
+		// rule that a newer request supersedes the prior ones regardless of
+		// target, and it costs this caller nothing they did not ask for,
+		// since only the Account's own authenticated owner can reach this
+		// line.
 		if err := j.AccountActions().Supersede(r.Context(), principal.UserID, auth.ActionChangeEmail, nowMS()); err != nil {
 			s.logger.Printf("flip web: supersede email-change actions: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not start the email change")

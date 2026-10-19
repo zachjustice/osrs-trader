@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// upgradeV16ToV17 adds plugin_refresh_tokens (issue #232, ADR 0012). Existing
+// upgradeV16ToV17 adds plugin_refresh_tokens (ADR 0012). Existing
 // Plugin sessions get no refresh row: they were issued without a refresh
 // credential and end at their stored deadline, so an upgraded Plugin keeps
 // its one Browser approval. The statements are frozen at version 17.

@@ -43,7 +43,7 @@ func NewLinkBuilder(origin string) (LinkBuilder, error) {
 // than in the path or query so that ordinary GET navigation -- a browser
 // following the link, an intermediate proxy, a link-preview crawler --
 // never transmits it to any server; only client-side script reading
-// window.location.hash can see it. Redemption (issue #5) must therefore
+// window.location.hash can see it. Redemption must therefore
 // happen through an explicit POST body, never a GET the fragment could be
 // mistaken for authorizing.
 func (b LinkBuilder) Link(purpose auth.ActionPurpose, token auth.ActionToken) (string, error) {

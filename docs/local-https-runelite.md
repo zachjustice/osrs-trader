@@ -1,25 +1,12 @@
-# Local HTTPS for the RuneLite cutover
+# Local HTTPS for RuneLite
 
 How an operator gets RuneLite's Plugin to reach an authenticated `flip web`
-over HTTPS with a locally generated CA. Certificate verification stays on:
-the Plugin has no skip-verification switch, and this guide adds none.
+over HTTPS with a locally generated CA. Certificate verification stays on: the
+Plugin has no skip-verification switch, so a failure is fixed in trust, the
+SAN or the origin.
 
-The cutover itself (real data, Accounts, Plugin approval) is the operator's
-job under #204; this only covers the trust path.
-
-**Verified** against the current code (`internal/tradelog/web/security.go`,
-`internal/mail/config.go`, `runelite-plugin/.../auth/ServerOrigin.java`) and
-with throwaway certificates and a throwaway server, using `openssl`, `curl`,
-a Java client and `keytool` from RuneLite's bundled JRE (Temurin 17) on macOS.
-The macOS standalone bundle was also checked: its launcher is a native Mach-O
-executable and its bundled runtime has `lib/server/libjvm.dylib`, `bin/keytool`
-and `lib/security/cacerts`. The process-selection procedure below was rehearsed
-with unrelated RuneLite Plugin test JVMs in the process listing. A deliberately
-blocked certificate directory stopped before creating a key in the starting
-directory.
-**Not verified by an agent:** anything inside a running RuneLite client (the
-Plugin's Connect flow, its settings panel, the Jagex Launcher paths). Those
-are marked *operator step*.
+Steps marked *operator step* happen inside the RuneLite client or the browser
+it opens, where an agent cannot act.
 
 ## 1. Pick one hostname
 
@@ -70,7 +57,7 @@ Only `ca.pem` (public) is ever imported anywhere. `server.key` goes only to
 
 All settings are environment variables; `flip web` takes no flags and refuses
 to start (before opening the journal or binding a port) on a missing or
-malformed one. Names below were checked against the code.
+malformed one.
 
 | Variable | Value |
 | --- | --- |
@@ -82,16 +69,11 @@ malformed one. Names below were checked against the code.
 | `FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` | absolute path of a private (`chmod 600`) key file **outside** the journal's `data/` directory, e.g. `~/.flip-tls/recovery.keys`; see below |
 
 Mail is optional at startup, but with none set the mail-dependent Account
-routes answer 503. Setting any `FLIP_MAIL_*` variable requires all of
-`FLIP_MAIL_SMTP_HOST`, `_SMTP_PORT`, `_SMTP_USERNAME`, `_SMTP_PASSWORD`,
-`_SENDER`, `_ORIGIN` (the same value as `FLIP_WEB_ORIGIN`),
-`_EMAIL_HASH_KEY` (64 hex characters) and `_MAX_CONCURRENT_SENDS` (1-256);
-`FLIP_MAIL_SMTP_CA_FILE` is the one optional addition (extra roots for a
-private SMTP relay; it does not affect the Plugin). The authoritative
-reference is the doc comments in `internal/mail/config.go`,
-[`architecture.md`](architecture.md#deployment-configuration) and
-`bin/flip web --help`. Keep the SMTP password and keys out of shell history
-and of any file under version control.
+routes answer 503, and a partial `FLIP_MAIL_*` setting fails startup. The
+variables are documented in `internal/mail/config.go`; `FLIP_MAIL_ORIGIN` must
+equal `FLIP_WEB_ORIGIN`, and `FLIP_MAIL_SMTP_CA_FILE` trusts a private SMTP
+relay, not the Plugin's CA. Keep the SMTP password and keys out of shell
+history and of any file under version control.
 
 ```sh
 ( umask 077 && echo "1 $(openssl rand -hex 32)" > ~/.flip-tls/recovery.keys )   # once; see below
@@ -123,16 +105,6 @@ old line for at least 24 hours before deleting it. Removing a version earlier,
 replacing a version's key, or an unreadable file makes refreshes that need it
 answer `503 temporarily_unavailable`; the Plugin keeps its saved connection
 and retries, and nothing is revoked. Restore the file and they recover.
-
-The Plugin gets one-hour access when you Connect. It keeps the
-refresh credential privately and renews after restart, sleep, or access
-expiry. Each successful new rotation moves the idle deadline to at most 30
-days ahead, subject to 90 days from approval. A lost committed response can
-be recovered with the saved request ID for at most 24 hours. At either session
-limit, or after an unrecoverable interrupted operation, the card says
-**Reconnect required** and asks for a new Browser approval. Log out removes the
-shared saved connection and asks the server to revoke the family. If offline,
-check the website's Linked devices and revoke it there.
 
 Check the port is yours first (`lsof -nP -iTCP:8443 -sTCP:LISTEN`): another
 process already listening makes the server fail to bind, and a client may then
@@ -252,8 +224,7 @@ In RuneLite's Flip Copilot settings set **Server address** to exactly
 only, no path or credentials, and plain `http` is accepted only for
 `127.0.0.1`/`[::1]`). Restart RuneLite after the keystore import so the JVM
 re-reads it. Confirm the browser-trust check in step 4 has passed, then use the
-Plugin's Connect flow. `FLIP_WEB_LOCAL_USER_ID`, the old plain-HTTP loopback
-bridge, was removed; `flip web` refuses to start while it is set.
+Plugin's Connect flow.
 
 After the first approval, closing and reopening RuneLite reconnects silently
 for up to 30 days without use (90 days at most after the approval). One case is
@@ -262,7 +233,8 @@ a crash, RuneLite closed mid-renewal), the Plugin can finish it for only 24
 hours. After that the connection card says **Reconnect required** with "An
 interrupted renewal can be finished only within 24 hours", and one Browser
 approval reconnects. **Server not reachable** means the saved connection is
-kept: check again once the server answers.
+kept: check again once the server answers. If Log out says the server could
+not confirm it, revoke the Linked device on the website.
 
 A second RuneLite started from the same RuneLite folder shares that connection:
 it reconnects silently on start, with no second approval and no new Linked
@@ -313,13 +285,3 @@ checks the store's contents, not which JVM RuneLite uses; step 4 does that.)
 | `invalid deployment configuration for FLIP_WEB_TLS_CERT_FILE/FLIP_WEB_TLS_KEY_FILE: could not load as a matching certificate/key pair` | Wrong path, wrong file (e.g. `ca.key`), or key not for this cert | Point both at `server.pem` and its `server.key` |
 | `bind: address already in use` | Another listener on the port | Free it or change `FLIP_WEB_ADDR` and the origin together |
 | Expired certificate | `server.pem` (397 days) or CA (825) expired | Re-issue |
-
-The first four rows were reproduced against a throwaway server with a
-throwaway CA; the Plugin's own error messages for them were not.
-
-## Not covered
-
-No Plugin skip-verification or relaxed-TLS mode exists or is wanted; if
-verification fails, fix trust, the SAN or the origin. A real trading journal,
-real Accounts and the Plugin approval walk-through remain the operator-run
-cutover (#204); a manual smoke test in RuneLite has not been run by this guide.

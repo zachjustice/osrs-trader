@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #98: a loopback Plugin approval completed from a cold Browser start,
+// A loopback Plugin approval completed from a cold Browser start,
 // as the whole chain, against the compiled `flip web` over real HTTPS and the
 // suite's real SMTP capture server -- with no browser.
 //

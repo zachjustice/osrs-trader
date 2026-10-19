@@ -123,7 +123,7 @@ hermeticity env: `FLIP_API_BASE` pointed at the fake wiki, `FLIP_NOW` frozen
 to a specific unix timestamp, `COLUMNS=200`, `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
 (an older plugin's Offer History File would resolve under `$HOME/.runelite/flipcopilot/`; no current code reads it).
 
-`flip web` runs a market scheduler from its first moment (issue #158), so
+`flip web` runs a market scheduler from its first moment, so
 `Workdir.StartWeb` points `FLIP_API_BASE` at a closed local port
 (`harness.OfflineAPIBase`) unless the test names its own: its ticks fail
 fast, offline, and `POST /api/recommendations` answers 503. A test about
@@ -412,7 +412,7 @@ built.
 
 ## The Plugin cold-start journey and the page fixtures
 
-`cli_web_authorize_cold_start_test.go` (issue #98) drives the whole loopback
+`cli_web_authorize_cold_start_test.go` drives the whole loopback
 Plugin approval from a cold Browser start without a browser: the HTML entry at
 `GET /api/auth/authorize`, registration, the real mailed verification link,
 a pending and then a verified sign-in, preview, a form-encoded approval whose
@@ -438,7 +438,7 @@ The production browser journey follows a real Plugin request through its
 loopback decision callback. The cold-start Go journey also exchanges the code
 for a Plugin token.
 
-`cli_web_workspace_recommendations_test.go` (issue #185) is the trading
+`cli_web_workspace_recommendations_test.go` is the trading
 workspace's producer the same way, for `web/tests/fixtures/workspace-responses.json`:
 against the frozen market it records the preferences the page preselects its
 Horizon from, a 503 before the first tick, a run whose Suggestions carry both
@@ -448,14 +448,14 @@ and pending-Account 403 answers, and pins that the same Idempotency-Key with
 the identical body replays the stored run byte for byte. Regenerate with
 `go test . -run TestWebWorkspaceRecommendations -update`.
 
-`cli_web_ledger_test.go` (issue #188) produces `web/tests/fixtures/ledger-responses.json`
+`cli_web_ledger_test.go` produces `web/tests/fixtures/ledger-responses.json`
 for the `/history` Offer ledger: two Accounts holding the same uuid with
 different rows and conflicting overrides, an override set and cleared under
 CSRF, a 404 for another Account's Offer, an empty Portfolio, and the pending
 Account the page restricts; it also pins the anonymous 303 to sign-in.
 Regenerate with `go test . -run TestWebLedgerPage -update`.
 
-`cli_web_history_views_test.go` (issue #189) produces
+`cli_web_history_views_test.go` produces
 `web/tests/fixtures/history-responses.json` for the same page's Flip Log,
 daily profit and cashflow graph, and Top Earners: one Account's flips with a
 null `standing_ms` and a null `roi`, the unknown-time `unrecognized_income`

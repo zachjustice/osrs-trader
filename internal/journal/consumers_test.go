@@ -31,11 +31,11 @@ import (
 // personalTables are the tables whose rows belong to one Account. They are
 // the seven trading tables, plus plugin_devices (personal for
 // the same reason even though nothing writes it yet), the two credential
-// stores browser_sessions and account_actions, and step 05's Plugin
+// stores browser_sessions and account_actions, and the Plugin
 // authorization and session tables: plugin_authorizations, plugin_sessions,
-// and plugin_access_tokens; issue #139's user_preferences; and the
-// Character links, Primary selection, slots and assignments; and the Free
-// tier's Usage windows, ideas, uses and allocated buys.
+// and plugin_access_tokens; user_preferences; the Character links, Primary
+// selection, slots and assignments; and the Free tier's Usage windows, ideas,
+// uses and allocated buys.
 //
 // browser_sessions, account_actions and plugin_authorizations are reached
 // through UNSCOPED repositories rather than through ForUser, because the

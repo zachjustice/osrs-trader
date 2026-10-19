@@ -1,6 +1,6 @@
 package web
 
-// offers_upload_test.go is issue #120's POST /api/offers: the strict
+// offers_upload_test.go is POST /api/offers: the strict
 // normalized Parent grammar, the monotonic merge across Linked devices and
 // Accounts, the shared upload budgets, and the refusal of the removed
 // pre-login array shape.

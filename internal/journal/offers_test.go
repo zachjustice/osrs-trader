@@ -319,8 +319,8 @@ func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 	}
 }
 
-// TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations pins issue
-// #119's fourth acceptance criterion at the repository layer: every reader of
+// TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations pins, at
+// the repository layer, that every reader of
 // "the current, counted state of a Portfolio" sees only pairing='none'
 // Offers, every observation read sees only resolved rows of those Offers, and
 // the monotonic-progress history UpsertObservationBatch validates against
@@ -469,8 +469,8 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 // TestReadersTolerateDepartedObservations pins that a 'departed' row -- the
 // one kind the schema lets carry NULL cumulative fields -- neither breaks a
 // reader's scan nor leaks into derived results, and that it reserves its
-// offer_seq without acting as a progress neighbour. Nothing writes this
-// kind until issue #122, so the rows are seeded raw.
+// offer_seq without acting as a progress neighbour. The rows are seeded raw
+// so the test reads them without the upload path.
 func TestReadersTolerateDepartedObservations(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")

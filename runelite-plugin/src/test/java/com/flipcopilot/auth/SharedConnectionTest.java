@@ -28,8 +28,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 /**
- * Two RuneLite processes of one installation sharing its saved connection
- * (issue #234), each a {@link SessionHarness} over the same hint file and
+ * Two RuneLite processes of one installation sharing its saved connection,
+ * each a {@link SessionHarness} over the same hint file and
  * connections directory and one scripted server. A second process joins
  * through refresh, never another Browser approval or family; each keeps its
  * own access credential; a Connect approved after the file moved on cannot

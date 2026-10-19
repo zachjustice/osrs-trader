@@ -28,7 +28,7 @@
 //     ranks items by summed traded volume over each cycle's own trailing
 //     LookbackHours window, ending the window at t0-1 so a row stamped at
 //     the decision instant is never counted as prior evidence
-//     (plans/done/2026_08_30-test-backtest-no-lookahead.md) — an --item-ids override is the
+//     — an --item-ids override is the
 //     one exception, since a caller-stated experiment panel is not a claim
 //     about historical liquidity. UniversePrefilter instead builds a causal
 //     hourly admission schedule from completed historical hours, applying
@@ -363,8 +363,8 @@ type Options struct {
 	// nil, that cap is DERIVED as `last bucket - horizon - sell_window`, so
 	// it moves with the horizon -- two arms of a sweep given identical
 	// StartTS and EndTS are still scored over different periods, and the
-	// shorter-horizon arm silently gets the more recent data
-	// (plans/done/2026_08_30-sweep-pinned-span.md). Supplying it makes the decision grid an
+	// shorter-horizon arm silently gets the more recent data.
+	// Supplying it makes the decision grid an
 	// input the caller states rather than an output nobody reads, and an
 	// arm whose data cannot cover the requested cap fails with an
 	// *InsufficientDataError instead of answering about a shorter period.

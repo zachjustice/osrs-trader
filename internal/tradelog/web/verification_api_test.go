@@ -1,6 +1,6 @@
 package web
 
-// verification_api_test.go covers issue #77's two verification-link routes --
+// verification_api_test.go covers the two verification-link routes --
 // POST /api/auth/email/verification and POST /api/auth/email/verify -- through
 // SecureHandler, against the same hermetic mail.Sink and real limiters
 // registration_api_test.go uses.

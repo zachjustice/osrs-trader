@@ -19,7 +19,7 @@ import (
 // deadline, but never creates a session, changes the Account or Linked device,
 // or widens the scope.
 //
-// Issue #233 adds recovery of an interrupted rotation. Every rotation also
+// An interrupted rotation is recoverable. Every rotation also
 // stores its issued pair, encrypted (auth.SealPluginRecovery), so a retry of
 // the SAME operation -- the consumed credential with its original request ID
 // -- gets the same pair back while its successor is unused, the family is
@@ -431,7 +431,7 @@ func recordPluginRefreshEvent(ctx context.Context, conn *sql.Conn, s PluginSessi
 }
 
 // RevokeReasonRefreshLogout: the Plugin logged out by presenting a refresh
-// credential of the family, current or consumed (issue #236).
+// credential of the family, current or consumed.
 const RevokeReasonRefreshLogout = "refresh_logout"
 
 // RevokePluginRefreshFamily is what POST /api/auth/revoke submits: a refresh
@@ -444,7 +444,7 @@ type RevokePluginRefreshFamily struct {
 }
 
 // RevokeByRefresh ends the one credential family a refresh credential belongs
-// to, so a Plugin can log out with no live access credential (issue #236).
+// to, so a Plugin can log out with no live access credential.
 // The credential may be the family's current one or any consumed
 // predecessor, including one whose rotation committed but never reached the
 // Plugin: consumed digests are kept for the family's lifetime for reuse

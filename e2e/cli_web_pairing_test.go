@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #123: an Offer a Linked device adopted at login is paired with the
+// An Offer a Linked device adopted at login is paired with the
 // posted evidence of the device that placed it, so the one physical order is
 // counted once -- driven against the compiled `flip web` binary over HTTPS
 // with real Plugin bearer credentials. internal/journal's

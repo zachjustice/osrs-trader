@@ -35,12 +35,11 @@ func TestConfigUnknownKey(t *testing.T) {
 	}
 }
 
-// TestConfigRemovedKey: a key that existed on main but was relocated to a
-// code constant (internal/config's RemovedKeys) must fail with a message
-// pointing at WHERE the value went, not just "unknown" -- this is the
-// operator-facing contract that stops a stale config.yaml from silently
-// dropping intent (root CLAUDE.md Rule 4, "no new knobs"). Cover both a
-// deleted-with-no-replacement key (`rho`) and a relocated one
+// TestConfigRemovedKey: a key that existed on main but was relocated to a code
+// constant (internal/config's RemovedKeys) must fail with a message pointing
+// at WHERE the value went, not just "unknown" -- this is the operator-facing
+// contract that stops a stale config.yaml from silently dropping intent. Cover
+// both a deleted-with-no-replacement key (`rho`) and a relocated one
 // (`lookback_hours` -> internal/evaluate.LookbackHours) since the message body
 // differs between the two.
 func TestConfigRemovedKey(t *testing.T) {
@@ -68,7 +67,7 @@ func TestConfigRemovedKey(t *testing.T) {
 				t.Errorf("expected stderr to name %q; got:\n%s", tc.wantText, res.Stderr)
 			}
 			if !strings.Contains(res.Stderr, "no longer operator knobs") {
-				t.Errorf("expected stderr to carry the Rule-4 relocation pointer; got:\n%s", res.Stderr)
+				t.Errorf("expected stderr to carry the relocation pointer; got:\n%s", res.Stderr)
 			}
 		})
 	}

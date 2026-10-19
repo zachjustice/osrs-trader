@@ -1,6 +1,6 @@
 package e2e
 
-// Issue #279: GET /api/history's date and item selection through the
+// GET /api/history's date and item selection through the
 // compiled `flip web` binary over real HTTPS. The server process runs in
 // America/New_York while Accounts save other zones, so every bound below
 // proves the Account's calendar wins. A mutable FLIP_NOW crosses local

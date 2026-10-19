@@ -5,8 +5,7 @@
 Flip Copilot is a RuneLite plugin. RuneLite is a third-party OSRS game
 client. The plugin shows the `flip` CLI's live shortlist inside the game
 client and reads Grand Exchange offer data from the game.
-`plans/done/2026_08_16-runelite-plugin.md` is the spec for this plugin. Read it before you
-change plugin behavior. Domain vocabulary is in the root `CONTEXT.md`.
+Domain vocabulary is in the root `CONTEXT.md`.
 
 ## Rule: no automatic fills
 
@@ -232,7 +231,7 @@ the invariants. Rules a change must keep:
   (`SavedConnections`/`ConnectionStore`). Startup and an origin change resume
   through one locked refresh and bind only if `/api/me` names the saved
   device; shutdown keeps the file, Log out removes it for the installation.
-- An interrupted refresh is recovered, never re-sent under a new ID (#233). A
+- An interrupted refresh is recovered, never re-sent under a new ID. A
   pending `refresh_request_id` on disk is resumed as is after a timeout, lost
   answer, failed replacement write or restart; the server returns the same
   successor for 24 hours. A failed pending write sends nothing. An unusable
@@ -248,7 +247,7 @@ the invariants. Rules a change must keep:
   earlier on revocation.
   In-process renewal before expiry, after sleep and on a current 401 is in
   `PluginSession`; Log out is below.
-- Every RuneLite process of one installation shares the saved connection (#234),
+- Every RuneLite process of one installation shares the saved connection,
   each with its own in-memory access credential; a peer's refresh never ends
   another's, and a new process joins by refresh, never another approval or
   family. The sibling lock file is never replaced or removed; each operation
@@ -273,7 +272,7 @@ the invariants. Rules a change must keep:
   `/api/me` verified the device, is the only writer.
 - Never log or print a code, verifier, state or token. The one accepted
   exception is RuneLite's own `LinkBrowser` log line, which holds the
-  authorization URL and so its `state` and `code_challenge` (issue #99): state
+  authorization URL and so its `state` and `code_challenge`: state
   is a two-minute CSRF nonce. Tests drive the flow
   with `AuthorizationHarness` (real listener, scripted scheduler, Browser,
   exchanger and clock) and never sleep.
@@ -327,7 +326,7 @@ device hint in a temporary file, and hand-run executors, scheduler, clock and
 Browser. `PluginSessionTest` holds the scenarios; `SessionRedactionTest`
 proves the bearer reaches no log, file, snapshot or `toString`.
 
-Log out (`PluginSession.logout()`, #236) is installation-wide. It bumps the
+Log out (`PluginSession.logout()`) is installation-wide. It bumps the
 generation and clears the credential and the Account from the Sidebar first.
 On the storage executor, under the shared lock (waiting out a peer's refresh,
 up to `SavedConnections.LOGOUT_LOCK_ATTEMPTS` lock waits),

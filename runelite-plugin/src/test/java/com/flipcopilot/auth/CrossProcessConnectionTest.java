@@ -42,7 +42,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 /**
- * The saved connection shared by separate RuneLite processes (issue #234),
+ * The saved connection shared by separate RuneLite processes,
  * with real JVMs ({@link ConnectionPeer}) on one temporary private directory
  * and one scripted token server that enforces rotation and reuse. Proves that
  * simultaneous startups rotate one at a time from whatever is current on
@@ -51,7 +51,7 @@ import org.junit.rules.TemporaryFolder;
  * holds the lock while a peer waits or defers, that a late approval or a
  * stale cleanup cannot replace or delete a newer revision, and that a lock
  * held elsewhere, failing or insecure never permits a refresh. The lock file
- * itself is never replaced. Log out (issue #236) waits for a peer's refresh
+ * itself is never replaced. Log out waits for a peer's refresh
  * under the lock and removes what it rotated; a peer sees the logout before
  * refreshing; a Connect begun before it installs nothing; and a process killed
  * between the tombstone and the removal still leaves the connection ended.
@@ -546,7 +546,7 @@ public class CrossProcessConnectionTest
 		assertEquals(1, refreshes().size());
 	}
 
-	// -- log out (issue #236) --------------------------------------------------
+	// -- log out -------------------------------------------------------------
 
 	@Test
 	public void logoutWaitsForAPeersRefreshAndRemovesTheCredentialItRotated() throws Exception

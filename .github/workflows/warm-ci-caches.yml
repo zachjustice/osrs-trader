@@ -33,9 +33,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One job, so a warming run bills once.
   warm:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6

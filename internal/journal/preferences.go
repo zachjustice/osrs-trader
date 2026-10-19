@@ -15,7 +15,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
-// preferencesSchema is issue #139's table: exactly one Personal preferences
+// preferencesSchema is the table: exactly one Personal preferences
 // row per Account, keyed by user_id and removed with the Account.
 //
 // display_json and notifications_json (and the blacklist) are a storage
@@ -219,7 +219,7 @@ func (r *UserPreferences) Get(ctx context.Context) (preferences.Stored, error) {
 // the row's current one. Nothing was changed.
 var ErrPreferencesVersionConflict = errors.New("journal: Personal preferences version is not current")
 
-// Replace is issue #140's write: it replaces every writable field of the
+// Replace is the write: it replaces every writable field of the
 // Account's row with p and returns the committed row, but only when the row's
 // version is still expectedVersion. The comparison and the replacement are one
 // UPDATE, so a stale writer changes nothing (ErrPreferencesVersionConflict)
