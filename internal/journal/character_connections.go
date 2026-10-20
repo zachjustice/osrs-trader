@@ -162,9 +162,13 @@ func (c *Characters) Connection(ctx context.Context, handle auth.ConnectionHandl
 // ErrFreeSlotChanged or ErrSlotChanged with nothing linked. Capacity is read
 // inside the transaction, so of two confirmations racing for the last slot
 // exactly one is assigned. A connection already confirmed answers its
-// original outcome and writes nothing. A connection whose identity is
-// already linked some other way is a conflict, and an unknown, foreign or
-// expired one is unavailable. The Primary character never changes.
+// original outcome and makes no connection-specific change. It still settles
+// an expired renewal grace period before that read; settlement can change
+// billing, retire purchased slots and assign the Primary character to the free
+// slot. A
+// connection whose identity is already linked some other way is a conflict,
+// and an unknown, foreign or expired one is unavailable. The Primary
+// character never changes through connection confirmation itself.
 func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.ConnectionHandle, choice CapacityChoice, nowMs int64) (CharacterConnection, error) {
 	if !choice.Valid() {
 		return CharacterConnection{}, fmt.Errorf("journal: unknown assignment choice %q", choice.Choice)

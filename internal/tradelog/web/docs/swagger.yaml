@@ -3581,12 +3581,15 @@ paths:
         unavailable or retired slot (409 slot_unavailable), or running cooldown (409
         reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two
         confirmations racing for the last slot exactly one is assigned. The Primary
-        character and every other assignment are unchanged. A retry of a completed
-        confirmation answers its original outcome and links, assigns and starts nothing.
-        Beyond those, refusals are those of GET /api/character-connections/{handle}:
-        404 connection_unavailable for an unknown, malformed, expired or foreign handle,
-        and 409 connection_conflict when the identity is already linked by another
-        connection. Every response is Cache-Control: no-store.'
+        character and every other assignment are unchanged through confirmation. A
+        retry of a completed confirmation answers its original outcome and makes no
+        connection-specific change, but it still settles a reached renewal grace deadline;
+        that settlement can change billing, retire purchased slots and assign the
+        Primary character to the free slot. Beyond those, refusals are those of GET
+        /api/character-connections/{handle}: 404 connection_unavailable for an unknown,
+        malformed, expired or foreign handle, and 409 connection_conflict when the
+        identity is already linked by another connection. Every response is Cache-Control:
+        no-store.'
       parameters:
       - description: Connection handle
         in: path
