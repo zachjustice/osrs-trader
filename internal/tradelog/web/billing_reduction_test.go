@@ -10,12 +10,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestReductionSchedulesNamedSelectionAndAppliesAtPaidBoundary(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
-	provider := httptest.NewServer(fake.Handler())
+	var failFutureUpdate atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failFutureUpdate.Load() && r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/subscription_schedules/") {
+			http.Error(w, "future update unavailable", http.StatusBadRequest)
+			return
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
 	defer provider.Close()
 	fake.SetPublicURL(provider.URL)
 	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
@@ -72,9 +80,25 @@ func TestReductionSchedulesNamedSelectionAndAppliesAtPaidBoundary(t *testing.T) 
 	if gone.Code != 404 {
 		t.Fatalf("removed Character: %d %s", gone.Code, gone.Body.String())
 	}
-	set := post("/api/billing/reductions", fmt.Sprintf(`{"characters":1,"kept_character_ids":[%q],"revision":0,"mutation_key":"reduce-first"}`, kept))
+	request := fmt.Sprintf(`{"characters":1,"kept_character_ids":[%q],"revision":0,"mutation_key":"reduce-first"}`, kept)
+	failFutureUpdate.Store(true)
+	failed := post("/api/billing/reductions", request)
+	if failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("provider failure: %d %s", failed.Code, failed.Body.String())
+	}
+	failFutureUpdate.Store(false)
+	set := post("/api/billing/reductions", request)
 	if set.Code != 200 {
-		t.Fatalf("schedule: %d %s", set.Code, set.Body.String())
+		t.Fatalf("same-key retry: %d %s", set.Code, set.Body.String())
+	}
+	var futureUpdates int
+	for _, req := range fake.Requests() {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.Path, "/v1/subscription_schedules/") {
+			futureUpdates++
+		}
+	}
+	if futureUpdates != 1 {
+		t.Fatalf("same-key retry did not update provider future: %d updates", futureUpdates)
 	}
 	if got := billingOf(t, client); got.Capacity != 3 || got.Future == nil || got.Future.Capacity != 1 {
 		t.Fatalf("scheduled summary: %+v", got)

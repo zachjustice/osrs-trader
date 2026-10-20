@@ -228,6 +228,10 @@ func (s *Server) handleReduction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeReductionReplay(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, stored string) {
+	if err := s.syncBillingFuture(r.Context(), j); err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
 	var p reductionPreview
 	if stored != "" {
 		if err := json.Unmarshal([]byte(stored), &p); err != nil {
