@@ -87,7 +87,7 @@ CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id)
 CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_future_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, renew INTEGER NOT NULL CHECK(renew IN (0,1)), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
-` + billingGraceSchema
+` + billingGraceSchema + billingCancellationSchema
 
 var (
 	ErrBillingMutationConflict    = errors.New("journal: billing mutation key used with different input")
@@ -145,6 +145,13 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		}
 		if exists > 0 {
 			return ErrBillingPurchasePending
+		}
+		var active bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, b.userID).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return ErrBillingPurchaseUnavailable
 		}
 		var capacity int
 		var overdue bool
@@ -266,7 +273,9 @@ func (b *BillingRepository) BeginReconciliation(ctx context.Context) (Reconcilia
 	var t ReconciliationTicket
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
 		var status string
-		if err := conn.QueryRowContext(ctx, `SELECT coalesce(a.customer_id,''),a.reconciliation_seq,u.status FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&t.CustomerID, &t.Seq, &status); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce(a.customer_id,''),a.reconciliation_seq,u.status FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&t.CustomerID, &t.Seq, &status); errors.Is(err, sql.ErrNoRows) {
+			return ErrBillingPurchaseUnavailable
+		} else if err != nil {
 			return err
 		}
 		if status != "active" || t.CustomerID == "" {
@@ -306,7 +315,10 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		var priorEnd int64
 		var priorSub string
 		var currentSeq int64
-		if err := conn.QueryRowContext(ctx, `SELECT a.customer_id,u.status,a.stripe_period_end_ms,a.stripe_invoice_created,a.stripe_invoice_id,a.stripe_stage,a.capacity,coalesce(a.period_end_ms,0),coalesce(a.subscription_id,''),a.reconciliation_seq FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&customerID, &status, &marker.PeriodEndMs, &marker.InvoiceCreatedUnix, &marker.InvoiceID, &marker.Stage, &priorCapacity, &priorEnd, &priorSub, &currentSeq); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT a.customer_id,u.status,a.stripe_period_end_ms,a.stripe_invoice_created,a.stripe_invoice_id,a.stripe_stage,a.capacity,coalesce(a.period_end_ms,0),coalesce(a.subscription_id,''),a.reconciliation_seq FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?`, b.userID).Scan(&customerID, &status, &marker.PeriodEndMs, &marker.InvoiceCreatedUnix, &marker.InvoiceID, &marker.Stage, &priorCapacity, &priorEnd, &priorSub, &currentSeq); errors.Is(err, sql.ErrNoRows) {
+			// Deletion removed the billing association after this ticket began.
+			return nil
+		} else if err != nil {
 			return err
 		}
 		newInvoiceAtSameSecond := false

@@ -86,6 +86,15 @@ so no caller can leave half an invariant behind.
   `character_assignments` hold one effective assignment per Character and per
   slot. Release only ends the assignment row, so the slot keeps its last
   holder, and detection never writes assignments, so a release sticks.
+- **Deleting a paying Account** writes a Cancellation obligation holding only
+  the Stripe Customer and Subscription references, then removes the billing
+  rows in the same transaction. Removing them removes the Customer mapping, so
+  late reconciliations and signed events grant nothing. Stripe is called after
+  the commit, and the billing sweep retries until Stripe confirms. Account
+  deletion (#12) must call `retainBillingCancellation` inside its erasure
+  transaction before erasing billing rows, then attempt cancellation as
+  `endAccessForDeletion` does. Its confirmation must say that any remaining paid
+  access is lost.
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

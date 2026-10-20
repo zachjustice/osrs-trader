@@ -472,6 +472,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	32: seedV32Rows,
 	33: seedV33Rows,
 	34: seedV34Rows,
+	35: seedV35Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1299,6 +1300,14 @@ func seedV34Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV33Rows(t, db)
 	if _, err := db.Exec(`UPDATE billing_accounts SET grace_period_end_ms=2000,grace_deadline_ms=3000 WHERE user_id='u1'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedV35Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV34Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_cancellations(customer_id,subscription_id,retained_at_ms,keep_until_ms,next_attempt_at_ms) VALUES('cus_deleted','sub_deleted',4000,4000,4000)`); err != nil {
 		t.Fatal(err)
 	}
 }

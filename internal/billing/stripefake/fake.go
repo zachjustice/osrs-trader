@@ -472,6 +472,19 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 			return notFound("subscription")
 		}
 		return ok(f.subscriptionJSON(s))
+	case r.Method == http.MethodDelete && len(parts) == 2 && parts[0] == "subscriptions":
+		s, found := f.subscriptions[parts[1]]
+		if !found {
+			return notFound("subscription")
+		}
+		if form.Get("prorate") != "false" || form.Get("invoice_now") != "false" {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "cancellation must neither prorate nor invoice")
+		}
+		if s.status == "canceled" || s.status == "incomplete_expired" {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "subscription already canceled")
+		}
+		s.status = "canceled"
+		return withEvents(ok(f.subscriptionJSON(s)))(f.event("customer.subscription.deleted", f.subscriptionJSON(s)))
 	case r.Method == http.MethodPost && len(parts) == 2 && parts[0] == "subscriptions":
 		s, found := f.subscriptions[parts[1]]
 		if !found {

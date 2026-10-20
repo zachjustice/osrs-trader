@@ -143,3 +143,8 @@ _Avoid_: strategy configuration, live budget
 The minimal retained record that an Account was deleted, used to prevent a
 restore from resurrecting it.
 _Avoid_: account archive, backup
+
+**Cancellation obligation**:
+The Stripe Customer and Subscription references kept after an Account is
+deleted, until Stripe confirms that nothing can charge the deleted Account.
+_Avoid_: pending refund, billing archive
