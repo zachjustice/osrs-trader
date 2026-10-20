@@ -93,10 +93,11 @@ func (s *Server) handleCharacterConnection(w http.ResponseWriter, r *http.Reques
 	if !ok || rejectQueryAndBody(w, r, "GET /api/character-connections/{handle}") {
 		return
 	}
-	if !s.settleRenewalGrace(w, r, j, "could not read the character connection") {
+	nowMs := nowMS()
+	if !s.settleRenewalGraceAt(w, r, j, "could not read the character connection", nowMs) {
 		return
 	}
-	connection, err := j.Characters().Connection(r.Context(), handle, nowMS())
+	connection, err := j.Characters().Connection(r.Context(), handle, nowMs)
 	s.writeConnection(w, connection, err)
 }
 
@@ -130,9 +131,6 @@ func (s *Server) handleConfirmCharacterConnection(w http.ResponseWriter, r *http
 	}
 	choice, ok := decodeConfirmChoice(w, r)
 	if !ok {
-		return
-	}
-	if !s.settleRenewalGrace(w, r, j, "could not complete the character connection") {
 		return
 	}
 	connection, err := j.Characters().ConfirmConnection(r.Context(), handle, choice, nowMS())

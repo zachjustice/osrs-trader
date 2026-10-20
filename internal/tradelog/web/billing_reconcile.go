@@ -39,7 +39,11 @@ func (s *Server) StartBillingReconciler(ctx context.Context) func() {
 // assignment changes observe the fallback on their next request without
 // waiting for the sweep or a webhook.
 func (s *Server) settleRenewalGrace(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, detail string) bool {
-	if _, err := j.Billing().ExpireGrace(r.Context(), nowMS()); err != nil {
+	return s.settleRenewalGraceAt(w, r, j, detail, nowMS())
+}
+
+func (s *Server) settleRenewalGraceAt(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, detail string, nowMs int64) bool {
+	if _, err := j.Billing().ExpireGrace(r.Context(), nowMs); err != nil {
 		s.logger.Printf("flip web: expire renewal grace: %v", err)
 		writeError(w, http.StatusInternalServerError, detail)
 		return false

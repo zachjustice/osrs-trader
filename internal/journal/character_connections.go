@@ -171,6 +171,9 @@ func (c *Characters) ConfirmConnection(ctx context.Context, handle auth.Connecti
 	}
 	var out CharacterConnection
 	err := withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := expireGrace(ctx, conn, c.userID, nowMs); err != nil {
+			return err
+		}
 		row, err := loadConnection(ctx, conn, c.userID, handle, nowMs)
 		if err != nil {
 			return err

@@ -303,6 +303,41 @@ func TestConnectionRoutesSettleGraceAtDeadline(t *testing.T) {
 	}
 }
 
+func TestConnectionConfirmationExpiresGraceWhenDeadlinePassesAfterSettlement(t *testing.T) {
+	f := newGraceFixture(t)
+	f.failRenewal(t)
+	owner := ownerOf(t, f.s.journalPath)
+	hash, err := journal.ParseAccountHash("342099")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detected, err := owner.Characters().Detect(t.Context(), journal.CharacterDetection{
+		AccountHash: hash, DisplayName: "Late", Membership: journal.MembershipMember, NowMs: f.deadlineMs - 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detected.ConnectionHandle == "" {
+		t.Fatalf("no pending connection: %+v", detected)
+	}
+	if expired, err := owner.Billing().ExpireGrace(t.Context(), f.deadlineMs-1); err != nil || expired {
+		t.Fatalf("settlement before deadline = %t, %v", expired, err)
+	}
+
+	confirmed, err := owner.Characters().ConfirmConnection(t.Context(), detected.ConnectionHandle,
+		journal.CapacityChoice{Choice: journal.AssignOpenSlot}, f.deadlineMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !confirmed.Confirmed || confirmed.Outcome != journal.ConnectionInactive || confirmed.SlotCapacity != 1 ||
+		confirmed.Character == nil || confirmed.Character.Access != journal.AccessNoCapacity {
+		t.Fatalf("confirmation at deadline = %+v, want linked inactive with free capacity", confirmed)
+	}
+	if plan := billingOfRaw(t, f.s); plan.Capacity != 0 || plan.RenewalGrace == nil || !plan.RenewalGrace.Expired {
+		t.Fatalf("confirmation did not expire grace: %+v", plan)
+	}
+}
+
 func TestPaymentInsideGraceClearsNoticeAndKeepsAssignments(t *testing.T) {
 	f := newGraceFixture(t)
 	before := f.characters(t)
