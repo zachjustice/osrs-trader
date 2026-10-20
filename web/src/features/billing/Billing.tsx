@@ -341,6 +341,18 @@ function BillingChoices({
               account.refetch().catch(() => {})
             }}
           />
+          <IntervalControl
+            session={session}
+            current={account.data?.interval ?? 'monthly'}
+            future={
+              account.data?.future?.interval ??
+              account.data?.interval ??
+              'monthly'
+            }
+            onChanged={() => {
+              account.refetch().catch(() => {})
+            }}
+          />
           <Portal session={session} onCheckout={onCheckout} />
         </section>
       ) : null}
@@ -480,6 +492,125 @@ function BillingChoices({
         </form>
       ) : null}
     </Page>
+  )
+}
+
+function IntervalControl({
+  session,
+  current,
+  future,
+  onChanged,
+}: {
+  session: AccountSession
+  current: BillingInterval
+  future: BillingInterval
+  onChanged: () => void
+}) {
+  const [preview, setPreview] = useState<Awaited<
+    ReturnType<AccountSession['previewInterval']>
+  > | null>(null)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [success, setSuccess] = useState('')
+  const submitting = useRef(false)
+  const key = useRef(crypto.randomUUID())
+  function showPreview(interval: BillingInterval) {
+    if (submitting.current) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    setSuccess('')
+    setPreview(null)
+    key.current = crypto.randomUUID()
+    session.previewInterval(interval).then(
+      (result) => {
+        submitting.current = false
+        setPending(false)
+        setPreview(result)
+      },
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        setFailure(safeMessage(error))
+      },
+    )
+  }
+  function confirm() {
+    if (submitting.current || !preview) return
+    submitting.current = true
+    setPending(true)
+    setFailure('')
+    session
+      .setInterval(preview.future_interval, preview.revision, key.current)
+      .then(
+        () => {
+          submitting.current = false
+          setPending(false)
+          setPreview(null)
+          setSuccess(
+            `${preview.future_interval} billing is scheduled for the next renewal.`,
+          )
+          onChanged()
+        },
+        (error: unknown) => {
+          submitting.current = false
+          setPending(false)
+          setFailure(safeMessage(error))
+          if (error instanceof ApiError && error.code === 'stale_preview') {
+            setPreview(null)
+            onChanged()
+          }
+        },
+      )
+  }
+  return (
+    <div className="grid gap-3">
+      <h3>Billing interval</h3>
+      <p>
+        Current: {current}. At renewal: {future}.
+      </p>
+      <div className="flex flex-wrap gap-3">
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => showPreview('monthly')}
+          pending={pending}
+        >
+          Preview monthly billing
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => showPreview('annual')}
+          pending={pending}
+        >
+          Preview annual billing
+        </Button>
+      </div>
+      {preview ? (
+        <div aria-live="polite" className="grid gap-2">
+          <p>
+            Current: {preview.current_capacity} Character slots ·{' '}
+            {preview.current_interval} · {money(preview.current_amount_cents)}{' '}
+            per period.
+          </p>
+          <p>
+            On {new Date(preview.effective_at_ms).toLocaleDateString()}:{' '}
+            {preview.future_capacity} Character slots ·{' '}
+            {money(preview.future_amount_cents)} {preview.future_interval}{' '}
+            {preview.renew
+              ? 'at renewal'
+              : 'if renewal resumes; renewal remains stopped'}
+            .
+          </p>
+          <Button type="button" onClick={confirm} pending={pending}>
+            Schedule {preview.future_interval} billing
+          </Button>
+        </div>
+      ) : null}
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+      {success ? <Notice>{success}</Notice> : null}
+    </div>
   )
 }
 

@@ -468,6 +468,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	28: seedV28Rows,
 	29: seedV29Rows,
 	30: seedV30Rows,
+	31: seedV31Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -708,6 +709,14 @@ func seedV30Rows(t *testing.T, db *sql.DB) {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func seedV31Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV30Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_interval_mutations(user_id,mutation_key,revision,interval,result_revision) VALUES('u1','interval-key',1,'annual',2)`); err != nil {
+		t.Fatal(err)
 	}
 }
 

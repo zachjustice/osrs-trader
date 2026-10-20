@@ -1994,6 +1994,8 @@ definitions:
     type: object
   web.renewalPreview:
     properties:
+      currency:
+        type: string
       current_amount_cents:
         type: integer
       current_capacity:
@@ -2001,6 +2003,8 @@ definitions:
       current_interval:
         $ref: '#/definitions/billing.Interval'
       effective_at_ms:
+        type: integer
+      future_amount_cents:
         type: integer
       future_capacity:
         type: integer
@@ -2013,6 +2017,8 @@ definitions:
     type: object
   web.renewalRequest:
     properties:
+      interval:
+        type: string
       mutation_key:
         type: string
       renew:

@@ -335,3 +335,47 @@ func TestIncreaseReactivatesRetiredSlotAndAppliesTargetOnce(t *testing.T) {
 		t.Fatalf("late target changed grant: %+v", listed)
 	}
 }
+
+func TestSnapshotReadBeforeIncreaseCannotExpireIt(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	detectFirst(t, account, "1001")
+	repo := account.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := repo.StartPurchase(t.Context(), "initial-key", plan, "", "https://example.com", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), "cus_test_buyer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCheckout(t.Context(), p.ID, "cs_test_initial", "https://checkout.example"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: 1, InvoiceID: "in_initial", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, Quantity: 1, CurrentPeriodEndMs: 1000000}, Paid: true, Capacity: 1, Outcomes: map[string]billing.Outcome{"cs_test_initial": billing.OutcomeCompleted}}
+	if _, err := repo.ApplyReconciliation(t.Context(), ticket, initial, "", 200); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := repo.StartIncrease(t.Context(), "increase-key", 3, "", 1, 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetIncreaseInvoice(t.Context(), inc.ID, "in_increase"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ApplyReconciliation(t.Context(), stale, initial, "", 310); err != nil {
+		t.Fatal(err)
+	}
+	increases, err := repo.Increases(t.Context())
+	if err != nil || len(increases) != 1 || increases[0].Status != "pending" {
+		t.Fatalf("increase after stale snapshot: %+v %v", increases, err)
+	}
+}

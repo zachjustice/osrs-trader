@@ -205,6 +205,8 @@ export const renewalPreviewSchema = z.object({
     z.literal(7),
   ]),
   future_interval: z.enum(['monthly', 'annual']),
+  future_amount_cents: z.number().int().nonnegative(),
+  currency: z.literal('usd'),
   renew: z.boolean(),
 })
 export const billingPreviewSchema = z.object({

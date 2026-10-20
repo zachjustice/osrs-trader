@@ -35,11 +35,14 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 			return err
 		}
 		a := state.Account
-		if state.Revision == 0 || a.SubscriptionID == "" || a.PeriodEndMs <= nowMS() {
+		if state.Revision == 0 || a.Capacity == 0 || a.SubscriptionID == "" || a.PeriodEndMs <= nowMS() {
 			return nil
 		}
-		renew := state.Future.SubscriptionID == "" || state.Future.SubscriptionID != a.SubscriptionID || state.Future.Renew
-		observed, err := s.billing.RenewalState(ctx, a.SubscriptionID)
+		future := billing.FutureState{Renew: true, Interval: a.Interval, Quantity: int64((a.Capacity + 1) / 2)}
+		if state.Future.SubscriptionID == a.SubscriptionID {
+			future = billing.FutureState{Renew: state.Future.Renew, Interval: state.Future.Interval, Quantity: state.Future.Quantity}
+		}
+		observed, err := s.billing.FutureState(ctx, a.SubscriptionID)
 		if err != nil {
 			return err
 		}
@@ -50,13 +53,13 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 		if latest.Revision != state.Revision || latest.Account.SubscriptionID != a.SubscriptionID {
 			continue
 		}
-		if observed != renew {
+		if !sameFutureState(observed, future) {
 			// Each corrective write needs a fresh key: Stripe may have cached an
 			// earlier response for this journal revision before a delayed write.
-			if err := s.billing.SetRenewal(ctx, a.SubscriptionID, renew, uuid.NewString()); err != nil {
+			if err := s.billing.SetFuture(ctx, a.SubscriptionID, future, uuid.NewString()); err != nil {
 				return err
 			}
-			observed, err = s.billing.RenewalState(ctx, a.SubscriptionID)
+			observed, err = s.billing.FutureState(ctx, a.SubscriptionID)
 			if err != nil {
 				return err
 			}
@@ -65,15 +68,20 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 		if err != nil {
 			return err
 		}
-		if latest.Revision == state.Revision && latest.Account.SubscriptionID == a.SubscriptionID && observed == renew {
+		if latest.Revision == state.Revision && latest.Account.SubscriptionID == a.SubscriptionID && sameFutureState(observed, future) {
 			return nil
 		}
 	}
 	return journal.ErrBillingFutureChanged
 }
 
+func sameFutureState(observed, wanted billing.FutureState) bool {
+	return observed.Renew == wanted.Renew && (!wanted.Renew || observed.Interval == wanted.Interval && observed.Quantity == wanted.Quantity)
+}
+
 type renewalRequest struct {
 	Renew       *bool  `json:"renew"`
+	Interval    string `json:"interval,omitempty"`
 	Revision    int64  `json:"revision,omitempty"`
 	MutationKey string `json:"mutation_key,omitempty"`
 }
@@ -86,10 +94,12 @@ type renewalPreview struct {
 	CurrentAmountCents int64            `json:"current_amount_cents"`
 	FutureCapacity     int              `json:"future_capacity"`
 	FutureInterval     billing.Interval `json:"future_interval"`
+	FutureAmountCents  int64            `json:"future_amount_cents"`
+	Currency           string           `json:"currency"`
 	Renew              bool             `json:"renew"`
 }
 
-func (s *Server) renewalPreview(r *http.Request, j *journal.UserJournal, renew *bool) (renewalPreview, error) {
+func (s *Server) renewalPreview(r *http.Request, j *journal.UserJournal, renew *bool, interval billing.Interval) (renewalPreview, error) {
 	state, err := j.Billing().RenewalState(r.Context())
 	if err != nil {
 		return renewalPreview{}, err
@@ -109,6 +119,12 @@ func (s *Server) renewalPreview(r *http.Request, j *journal.UserJournal, renew *
 	if renew != nil {
 		p.Renew = *renew
 	}
+	if interval != "" {
+		p.FutureInterval = interval
+	}
+	futurePlan, _ := billing.ParsePlan(p.FutureCapacity, string(p.FutureInterval))
+	p.FutureAmountCents = futurePlan.AmountCents()
+	p.Currency = billing.Currency
 	return p, nil
 }
 
@@ -141,11 +157,11 @@ func (s *Server) handleRenewalPreview(w http.ResponseWriter, r *http.Request) {
 	if !decodeExactJSONObject(w, r, 1<<10, "Choose renewal on or off.", &req) {
 		return
 	}
-	if req.Renew == nil || req.MutationKey != "" || req.Revision != 0 {
+	if (req.Renew == nil) == (req.Interval == "") || req.MutationKey != "" || req.Revision != 0 || (req.Interval != "" && req.Interval != string(billing.Monthly) && req.Interval != string(billing.Annual)) {
 		writeError(w, http.StatusUnprocessableEntity, "choose renewal on or off")
 		return
 	}
-	p, err := s.renewalPreview(r, j, req.Renew)
+	p, err := s.renewalPreview(r, j, req.Renew, billing.Interval(req.Interval))
 	if errors.Is(err, journal.ErrBillingFutureUnavailable) {
 		writeErrorCode(w, http.StatusConflict, "no_paid_period", "No active paid period to change.")
 		return
@@ -186,11 +202,16 @@ func (s *Server) handleRenewal(w http.ResponseWriter, r *http.Request) {
 	if !decodeExactJSONObject(w, r, 1<<10, "Choose renewal, revision and mutation_key.", &req) {
 		return
 	}
-	if req.Renew == nil || req.Revision < 0 || len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
+	if (req.Renew == nil) == (req.Interval == "") || req.Revision < 0 || len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") || (req.Interval != "" && req.Interval != string(billing.Monthly) && req.Interval != string(billing.Annual)) {
 		writeError(w, http.StatusUnprocessableEntity, "choose renewal, revision and mutation key")
 		return
 	}
-	_, err := j.Billing().SetRenewal(r.Context(), req.MutationKey, req.Revision, *req.Renew, nowMS())
+	var err error
+	if req.Renew != nil {
+		_, err = j.Billing().SetRenewal(r.Context(), req.MutationKey, req.Revision, *req.Renew, nowMS())
+	} else {
+		_, err = j.Billing().SetFutureInterval(r.Context(), req.MutationKey, req.Revision, billing.Interval(req.Interval), nowMS())
+	}
 	switch {
 	case errors.Is(err, journal.ErrBillingMutationConflict):
 		writeErrorCode(w, http.StatusConflict, "mutation_conflict", "Mutation key has different input.")
@@ -209,7 +230,7 @@ func (s *Server) handleRenewal(w http.ResponseWriter, r *http.Request) {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	p, err := s.renewalPreview(r, j, nil)
+	p, err := s.renewalPreview(r, j, nil, "")
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return

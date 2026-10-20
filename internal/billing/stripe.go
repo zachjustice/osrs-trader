@@ -384,6 +384,111 @@ func (c *Client) RenewalState(ctx context.Context, subscriptionID string) (bool,
 	return !sub.CancelAtPeriodEnd, nil
 }
 
+// FutureState is the provider's next-period configuration. A schedule owns
+// the price transition; cancellation remains the Subscription's end flag.
+type FutureState struct {
+	Renew    bool
+	Interval Interval
+	Quantity int64
+}
+
+func (c *Client) FutureState(ctx context.Context, subscriptionID string) (FutureState, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return FutureState{}, fmt.Errorf("billing: read future: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 || sub.Items.Data[0].Price == nil {
+		return FutureState{}, errors.New("billing: subscription has no single priced item")
+	}
+	item := sub.Items.Data[0]
+	interval, ok := c.cfg.Prices.Interval(item.Price.ID)
+	if !ok {
+		return FutureState{}, ErrPriceMismatch
+	}
+	state := FutureState{Renew: !sub.CancelAtPeriodEnd, Interval: interval, Quantity: item.Quantity}
+	if sub.Schedule != nil && sub.Schedule.ID != "" {
+		schedule, err := c.sc.V1SubscriptionSchedules.Retrieve(ctx, sub.Schedule.ID, nil)
+		if err != nil {
+			return FutureState{}, fmt.Errorf("billing: read schedule: %w", err)
+		}
+		if schedule.Status == stripe.SubscriptionScheduleStatusActive && len(schedule.Phases) > 1 && len(schedule.Phases[1].Items) == 1 && schedule.Phases[1].Items[0].Price != nil {
+			if next, ok := c.cfg.Prices.Interval(schedule.Phases[1].Items[0].Price.ID); ok {
+				state.Interval, state.Quantity = next, schedule.Phases[1].Items[0].Quantity
+			}
+		}
+	}
+	return state, nil
+}
+
+// SetFuture keeps the current phase's price and quantity, then switches to
+// the chosen recurring Price at the existing period boundary. The second
+// phase lasts one period and releases the Subscription to renew normally.
+func (c *Client) SetFuture(ctx context.Context, subscriptionID string, future FutureState, key string) error {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return fmt.Errorf("billing: read future subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 || sub.Items.Data[0].Price == nil {
+		return errors.New("billing: subscription has no single priced item")
+	}
+	item := sub.Items.Data[0]
+	current, ok := c.cfg.Prices.Interval(item.Price.ID)
+	if !ok {
+		return ErrPriceMismatch
+	}
+	if !future.Renew || future.Interval == current && future.Quantity == item.Quantity {
+		if sub.Schedule != nil && sub.Schedule.ID != "" {
+			if _, err := c.sc.V1SubscriptionSchedules.Release(ctx, sub.Schedule.ID, &stripe.SubscriptionScheduleReleaseParams{}); err != nil {
+				return fmt.Errorf("billing: release schedule: %w", err)
+			}
+		}
+		if sub.CancelAtPeriodEnd == future.Renew {
+			return c.SetRenewal(ctx, subscriptionID, future.Renew, key)
+		}
+		return nil
+	}
+	if err := c.VerifyPrice(ctx, future.Interval); err != nil {
+		return err
+	}
+	// Stripe rejects end-flag edits on a scheduled Subscription, and a schedule
+	// created from a canceling one would inherit the cancellation.
+	if sub.CancelAtPeriodEnd {
+		if err := c.SetRenewal(ctx, subscriptionID, true, key); err != nil {
+			return err
+		}
+	}
+	var scheduleID string
+	if sub.Schedule != nil {
+		scheduleID = sub.Schedule.ID
+	}
+	if scheduleID == "" {
+		params := &stripe.SubscriptionScheduleCreateParams{FromSubscription: stripe.String(subscriptionID)}
+		params.SetIdempotencyKey("flip-future-create-" + key)
+		schedule, err := c.sc.V1SubscriptionSchedules.Create(ctx, params)
+		if err != nil {
+			return fmt.Errorf("billing: create schedule: %w", err)
+		}
+		scheduleID = schedule.ID
+	}
+	period := "month"
+	if future.Interval == Annual {
+		period = "year"
+	}
+	params := &stripe.SubscriptionScheduleUpdateParams{
+		EndBehavior:       stripe.String("release"),
+		ProrationBehavior: stripe.String("none"),
+		Phases: []*stripe.SubscriptionScheduleUpdatePhaseParams{
+			{StartDate: stripe.Int64(item.CurrentPeriodStart), EndDate: stripe.Int64(item.CurrentPeriodEnd), Items: []*stripe.SubscriptionScheduleUpdatePhaseItemParams{{Price: stripe.String(item.Price.ID), Quantity: stripe.Int64(item.Quantity)}}},
+			{Duration: &stripe.SubscriptionScheduleUpdatePhaseDurationParams{Interval: stripe.String(period), IntervalCount: stripe.Int64(1)}, Items: []*stripe.SubscriptionScheduleUpdatePhaseItemParams{{Price: stripe.String(c.cfg.Prices.ID(future.Interval)), Quantity: stripe.Int64(future.Quantity)}}, ProrationBehavior: stripe.String("none")},
+		},
+	}
+	params.SetIdempotencyKey("flip-future-update-" + key)
+	if _, err := c.sc.V1SubscriptionSchedules.Update(ctx, scheduleID, params); err != nil {
+		return fmt.Errorf("billing: update schedule: %w", err)
+	}
+	return nil
+}
+
 // PortalURL opens a Customer Portal session limited to payment methods and
 // invoices: the website owns capacity, interval and cancellation because the
 // portal cannot name Characters.

@@ -4,7 +4,33 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/billing"
 )
+
+func TestSetFutureIntervalKeepsQuantityAndRenewal(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	if _, err := j.db.Exec(`INSERT INTO billing_accounts(user_id,subscription_id,interval,capacity,period_end_ms,future_revision) VALUES(?,?,?,?,?,?)`, account.UserID(), "sub_paid", "monthly", 5, 9000, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO billing_futures(user_id,subscription_id,quantity,interval,renew,effective_at_ms) VALUES(?,?,?,?,?,?)`, account.UserID(), "sub_paid", 2, "monthly", 0, 9000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := account.Billing().SetFutureInterval(t.Context(), "interval-change", 1, billing.Annual, 1000); err != nil {
+		t.Fatal(err)
+	}
+	state, err := account.Billing().RenewalState(t.Context())
+	if err != nil || state.Future.Quantity != 2 || state.Future.Interval != billing.Annual || state.Future.Renew || state.Revision != 2 {
+		t.Fatalf("future = %+v, %v", state, err)
+	}
+	if _, err := account.Billing().SetFutureInterval(t.Context(), "interval-change", 1, billing.Annual, 1000); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := account.Billing().SetFutureInterval(t.Context(), "stale-choice", 1, billing.Monthly, 1000); err != ErrBillingFutureChanged {
+		t.Fatalf("stale write: %v", err)
+	}
+}
 
 func TestRenewalStateKeepsIncreaseAndRevisionInOneSnapshot(t *testing.T) {
 	j := newTestJournal(t)

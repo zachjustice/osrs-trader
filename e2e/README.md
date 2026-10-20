@@ -86,7 +86,10 @@ through a pending invoice and page reload, then confirms the added capacity.
 It also previews, cancels and resumes renewal on the website. The separate
 billing boundary journey gives fake Stripe a short paid period and advances
 the QA clock to its exact end, checking that two linked Characters keep
-access until then and the Primary returns to the free slot afterward.
+access until then and the Primary returns to the free slot afterward. The
+billing interval journey uses the same clock to schedule annual billing on a
+monthly plan, then moves fake Stripe across the boundary and pays the renewal,
+checking that capacity is kept and the annual price is applied.
 
 The Free allowance journey checks Account's billing panel and its unopened
 Usage window, then has `tools/seed-usage-idea` record one served idea in the

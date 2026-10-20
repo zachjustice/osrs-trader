@@ -60,6 +60,175 @@ func TestRenewalRoutesRejectDisabledBillingForPaidAccount(t *testing.T) {
 	}
 }
 
+func TestIntervalChoiceKeepsCapacityUntilPaidBoundary(t *testing.T) {
+	for _, pair := range []struct {
+		from, to string
+		amount   int64
+		target   int
+	}{{"monthly", "annual", 2000, 3}, {"annual", "monthly", 100, 1}} {
+		t.Run(pair.from+"_to_"+pair.to, func(t *testing.T) {
+			fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+			provider := httptest.NewServer(fake.Handler())
+			defer provider.Close()
+			fake.SetPublicURL(provider.URL)
+			s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+			client := verifiedRenewalClient(t, s)
+			alt := seedAlternateCharacter(t, s.journalPath, testOwnerID)
+			post := func(path, body string) *httptest.ResponseRecorder {
+				return client.do(http.MethodPost, path, []byte(body), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+			}
+			checkout := post("/api/billing/checkout", fmt.Sprintf(`{"characters":3,"interval":%q,"mutation_key":"purchase-interval","target_character_id":%q}`, pair.from, alt))
+			if checkout.Code != http.StatusOK {
+				t.Fatalf("checkout: %d %s", checkout.Code, checkout.Body.String())
+			}
+			if err := fake.Pay(fake.Snapshot().Sessions[0].ID, stripefake.Paid); err != nil {
+				t.Fatal(err)
+			}
+			s.reconcileAllBilling(t.Context())
+			if pair.target == 1 {
+				db := openJournalFile(t, s.journalPath)
+				if _, err := db.Exec(`INSERT INTO billing_futures(user_id,subscription_id,quantity,interval,renew,effective_at_ms) SELECT user_id,subscription_id,1,interval,1,period_end_ms FROM billing_accounts WHERE user_id=?`, testOwnerID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preview := post("/api/billing/renewal/preview", fmt.Sprintf(`{"interval":%q}`, pair.to))
+			var quote renewalPreview
+			if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &quote) != nil || quote.FutureAmountCents != pair.amount || quote.FutureCapacity != pair.target || quote.EffectiveAtMs <= nowMS() {
+				t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+			}
+			set := post("/api/billing/renewal", fmt.Sprintf(`{"interval":%q,"revision":%d,"mutation_key":"change-interval"}`, pair.to, quote.Revision))
+			if set.Code != http.StatusOK {
+				t.Fatalf("schedule: %d %s", set.Code, set.Body.String())
+			}
+			if got := billingOfRaw(t, s); got.Capacity != 3 || string(got.Interval) != pair.from || got.Future == nil || string(got.Future.Interval) != pair.to {
+				t.Fatalf("before boundary: %+v", got)
+			}
+			if retry := post("/api/billing/renewal", fmt.Sprintf(`{"interval":%q,"revision":%d,"mutation_key":"change-interval"}`, pair.to, quote.Revision)); retry.Code != http.StatusOK {
+				t.Fatalf("retry: %d %s", retry.Code, retry.Body.String())
+			}
+			if stale := post("/api/billing/renewal", fmt.Sprintf(`{"interval":%q,"revision":%d,"mutation_key":"stale-interval"}`, pair.from, quote.Revision)); stale.Code != http.StatusConflict {
+				t.Fatalf("stale edit: %d %s", stale.Code, stale.Body.String())
+			}
+			if revised := post("/api/billing/renewal", fmt.Sprintf(`{"interval":%q,"revision":%d,"mutation_key":"revise-interval"}`, pair.from, quote.Revision+1)); revised.Code != http.StatusOK {
+				t.Fatalf("revise: %d %s", revised.Code, revised.Body.String())
+			}
+			if restored := post("/api/billing/renewal", fmt.Sprintf(`{"interval":%q,"revision":%d,"mutation_key":"restore-interval"}`, pair.to, quote.Revision+2)); restored.Code != http.StatusOK {
+				t.Fatalf("restore: %d %s", restored.Code, restored.Body.String())
+			}
+			sub := fake.Snapshot().Subscriptions[0].ID
+			future, err := s.billing.FutureState(t.Context(), sub)
+			if err != nil || string(future.Interval) != pair.to || future.Quantity != int64((pair.target+1)/2) {
+				t.Fatalf("provider schedule: %+v %v", future, err)
+			}
+			for i, renew := range []bool{false, true} {
+				if r := post("/api/billing/renewal", fmt.Sprintf(`{"renew":%t,"revision":%d,"mutation_key":"renew-%t-key"}`, renew, quote.Revision+3+int64(i), renew)); r.Code != http.StatusOK {
+					t.Fatalf("renew=%t: %d %s", renew, r.Code, r.Body.String())
+				}
+				future, err := s.billing.FutureState(t.Context(), sub)
+				if got := billingOfRaw(t, s); err != nil || future.Renew != renew || got.Future == nil || string(got.Future.Interval) != pair.to || got.Future.Capacity != pair.target {
+					t.Fatalf("renew=%t: provider %+v %v; account %+v", renew, future, err, got.Future)
+				}
+			}
+			if renewed, err := s.billing.FutureState(t.Context(), sub); err != nil || string(renewed.Interval) != pair.to {
+				t.Fatalf("resumed schedule: %+v %v", renewed, err)
+			}
+			if pair.from == "monthly" {
+				increasePreview := post("/api/billing/increases/preview", `{"characters":5}`)
+				var increaseQuote struct {
+					ProrationDate int64 `json:"proration_date"`
+				}
+				if increasePreview.Code != http.StatusOK || json.Unmarshal(increasePreview.Body.Bytes(), &increaseQuote) != nil {
+					t.Fatalf("increase preview: %d %s", increasePreview.Code, increasePreview.Body.String())
+				}
+				increase := post("/api/billing/increases", fmt.Sprintf(`{"characters":5,"proration_date":%d,"mutation_key":"pending-at-transition"}`, increaseQuote.ProrationDate))
+				if increase.Code != http.StatusOK {
+					t.Fatalf("pending increase: %d %s", increase.Code, increase.Body.String())
+				}
+				if got := billingOfRaw(t, s); got.Capacity != 3 || got.Future == nil || got.Future.Interval != billing.Annual {
+					t.Fatalf("pending increase changed future: %+v", got)
+				}
+			}
+			t.Setenv("FLIP_NOW", fmt.Sprintf("%.3f", float64(quote.EffectiveAtMs)/1000))
+			fake.SetNow(time.UnixMilli(quote.EffectiveAtMs))
+			s.reconcileAllBilling(t.Context())
+			if got := billingOfRaw(t, s); got.Capacity != 0 {
+				t.Fatalf("unpaid renewal granted capacity: %+v", got)
+			}
+			if pair.from == "monthly" {
+				increases, err := ownerOf(t, s.journalPath).Billing().Increases(t.Context())
+				if err != nil || len(increases) != 1 || increases[0].Status != "failed" {
+					t.Fatalf("expired pending update: %+v %v", increases, err)
+				}
+			}
+			if err := fake.PayInvoice(sub); err != nil {
+				t.Fatal(err)
+			}
+			s.reconcileAllBilling(t.Context())
+			s.reconcileAllBilling(t.Context())
+			if got := billingOfRaw(t, s); got.Capacity != pair.target || string(got.Interval) != pair.to || got.Future != nil {
+				t.Fatalf("paid renewal: %+v; requests: %+v; provider: %+v", got, fake.Requests(), fake.Snapshot())
+			}
+		})
+	}
+}
+
+func TestPaidIncreaseLeavesScheduledIntervalFutureUnchanged(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	client := verifiedRenewalClient(t, s)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		return client.do(http.MethodPost, path, []byte(body), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	}
+	if checkout := post("/api/billing/checkout", `{"characters":3,"interval":"monthly","mutation_key":"purchase-carry"}`); checkout.Code != http.StatusOK {
+		t.Fatalf("checkout: %d %s", checkout.Code, checkout.Body.String())
+	}
+	if err := fake.Pay(fake.Snapshot().Sessions[0].ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	var quote renewalPreview
+	if preview := post("/api/billing/renewal/preview", `{"interval":"annual"}`); preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &quote) != nil {
+		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+	}
+	if set := post("/api/billing/renewal", fmt.Sprintf(`{"interval":"annual","revision":%d,"mutation_key":"carry-interval"}`, quote.Revision)); set.Code != http.StatusOK {
+		t.Fatalf("schedule: %d %s", set.Code, set.Body.String())
+	}
+	var increaseQuote struct {
+		ProrationDate int64 `json:"proration_date"`
+	}
+	if p := post("/api/billing/increases/preview", `{"characters":5}`); p.Code != http.StatusOK || json.Unmarshal(p.Body.Bytes(), &increaseQuote) != nil {
+		t.Fatalf("increase preview: %d %s", p.Code, p.Body.String())
+	}
+	if inc := post("/api/billing/increases", fmt.Sprintf(`{"characters":5,"proration_date":%d,"mutation_key":"carry-increase"}`, increaseQuote.ProrationDate)); inc.Code != http.StatusOK {
+		t.Fatalf("increase: %d %s", inc.Code, inc.Body.String())
+	}
+	sub := fake.Snapshot().Subscriptions[0].ID
+	if err := fake.SettleUpgrade(sub, true); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	s.reconcileAllBilling(t.Context())
+	if got := billingOfRaw(t, s); got.Capacity != 5 || got.Interval != "monthly" || got.Future == nil || got.Future.Interval != billing.Annual || got.Future.Capacity != 3 {
+		t.Fatalf("after increase: %+v", got)
+	}
+	if future, err := s.billing.FutureState(t.Context(), sub); err != nil || future.Interval != billing.Annual || future.Quantity != 2 {
+		t.Fatalf("provider schedule: %+v %v", future, err)
+	}
+	t.Setenv("FLIP_NOW", fmt.Sprintf("%.3f", float64(quote.EffectiveAtMs)/1000))
+	fake.SetNow(time.UnixMilli(quote.EffectiveAtMs))
+	s.reconcileAllBilling(t.Context())
+	if err := fake.PayInvoice(sub); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	if got := billingOfRaw(t, s); got.Capacity != 3 || got.Interval != "annual" || got.AmountCents != 2000 || got.Future != nil {
+		t.Fatalf("renewed: %+v", got)
+	}
+}
+
 func TestDelayedCancellationResponseCannotUndoResume(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
 	cancelStarted := make(chan struct{})

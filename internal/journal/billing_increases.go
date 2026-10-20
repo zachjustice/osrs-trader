@@ -94,7 +94,19 @@ func (b *BillingRepository) Increases(ctx context.Context) ([]BillingIncrease, e
 	return out, rows.Err()
 }
 
+// SetIncreaseInvoice also invalidates in-flight reconciliations: a Stripe
+// read taken before the update lacks its pending quantity and would otherwise
+// look like the update had expired.
 func (b *BillingRepository) SetIncreaseInvoice(ctx context.Context, id, invoiceID string) error {
-	_, err := b.db.ExecContext(ctx, `UPDATE billing_increases SET invoice_id=? WHERE user_id=? AND increase_id=? AND status='pending' AND (invoice_id='' OR invoice_id=?)`, invoiceID, b.userID, id, invoiceID)
-	return err
+	return withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `UPDATE billing_increases SET invoice_id=? WHERE user_id=? AND increase_id=? AND status='pending' AND invoice_id=''`, invoiceID, b.userID, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `UPDATE billing_accounts SET reconciliation_seq=reconciliation_seq+1 WHERE user_id=?`, b.userID)
+		return err
+	})
 }
