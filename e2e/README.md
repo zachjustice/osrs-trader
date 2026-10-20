@@ -91,6 +91,8 @@ billing interval journey uses the same clock to schedule annual billing on a
 monthly plan, then moves fake Stripe across the boundary and pays the renewal,
 checking that capacity is kept and the annual price is applied.
 
+The capacity reduction journey uses the same compiled HTTPS deployment and fake Stripe through `tools/qa`. It names the Characters to keep, revises and clears the selection, then verifies the next paid boundary and Character access. `e2e/setup.sh` prepares every binary and browser it needs.
+
 The Free allowance journey checks Account's billing panel and its unopened
 Usage window, then has `tools/seed-usage-idea` record one served idea in the
 disposable journal, since a QA deployment has no market to advise from. The

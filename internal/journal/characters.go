@@ -33,6 +33,9 @@ import (
 //     takes it out of capacity without deleting it, so its identity, its
 //     assignment history and its clock are all still there when it is
 //     restored. The free slot never has either.
+//     A scheduled reduction may override a running cooldown to place a
+//     selected Character. This starts a new clock only when the Account had
+//     paid capacity before the boundary and the slot's last holder differs.
 //   - character_assignments keeps current and previous assignments; ended_at_ms
 //     closes one. The two partial unique indexes are the capacity invariant:
 //     at most one effective assignment per Character and one Character per

@@ -16,15 +16,16 @@ type increaseRequest struct {
 	ProrationDate     int64  `json:"proration_date,omitempty"`
 }
 type increasePreview struct {
-	AmountCents       int64            `json:"amount_cents"`
-	Currency          string           `json:"currency"`
-	Effective         string           `json:"effective"`
-	CurrentCapacity   int              `json:"current_capacity"`
-	ResultingCapacity int              `json:"resulting_capacity"`
-	PeriodEndMs       int64            `json:"period_end_ms"`
-	Interval          billing.Interval `json:"interval"`
-	ScheduledFuture   *int             `json:"scheduled_future"`
-	ProrationDate     int64            `json:"proration_date"`
+	AmountCents             int64                `json:"amount_cents"`
+	Currency                string               `json:"currency"`
+	Effective               string               `json:"effective"`
+	CurrentCapacity         int                  `json:"current_capacity"`
+	ResultingCapacity       int                  `json:"resulting_capacity"`
+	PeriodEndMs             int64                `json:"period_end_ms"`
+	Interval                billing.Interval     `json:"interval"`
+	ScheduledFuture         *int                 `json:"scheduled_future"`
+	ScheduledKeptCharacters []reductionCharacter `json:"scheduled_kept_characters"`
+	ProrationDate           int64                `json:"proration_date"`
 }
 type increaseResponse struct {
 	IncreaseID        string `json:"increase_id"`
@@ -85,7 +86,23 @@ func (s *Server) handleIncreasePreview(w http.ResponseWriter, r *http.Request) {
 		capacity := billing.CapacityForQuantity(future.Quantity)
 		scheduled = &capacity
 	}
-	writeJSON(w, http.StatusOK, increasePreview{AmountCents: quote.AmountCents, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval, ScheduledFuture: scheduled, ProrationDate: quote.ProrationDate})
+	kept := make([]reductionCharacter, 0, len(future.KeptCharacterIDs))
+	if scheduled != nil {
+		listed, err := j.Characters().List(r.Context(), nowMS())
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		for _, id := range future.KeptCharacterIDs {
+			for _, ch := range listed.Characters {
+				if ch.CharacterID == id {
+					kept = append(kept, reductionCharacter{CharacterID: id, DisplayLabel: ch.Label()})
+					break
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, increasePreview{ScheduledKeptCharacters: kept, AmountCents: quote.AmountCents, Currency: billing.Currency, Effective: "after payment confirmation", CurrentCapacity: account.Capacity, ResultingCapacity: req.Characters, PeriodEndMs: account.PeriodEndMs, Interval: account.Interval, ScheduledFuture: scheduled, ProrationDate: quote.ProrationDate})
 }
 
 // @Summary Increase purchased Character capacity

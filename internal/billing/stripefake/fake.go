@@ -97,19 +97,15 @@ type session struct {
 
 type subscription struct {
 	id, customer, status, priceID, latestInvoice string
-	scheduleID                                   string
 	quantity                                     int64
 	created, periodStart, periodEnd              int64
 	metadata                                     map[string]string
 	pendingQuantity                              int64
 	cancelAtPeriodEnd                            bool
-}
-
-// schedule holds only the next phase: the current phase mirrors the live
-// Subscription, as Stripe updates it when the Subscription itself changes.
-type schedule struct {
-	id, subscription, futurePrice, status string
-	futureQuantity                        int64
+	scheduleID                                   string
+	scheduledQuantity                            int64
+	scheduledPriceID                             string
+	scheduledAt                                  int64
 }
 
 type invoice struct {
@@ -139,7 +135,6 @@ type Fake struct {
 	customers     map[string]*customer
 	sessions      map[string]*session
 	subscriptions map[string]*subscription
-	schedules     map[string]*schedule
 	invoices      map[string]*invoice
 	portalConfigs []*portalConfig
 	portals       map[string]*portalSession
@@ -175,7 +170,7 @@ func New(opts Options) *Fake {
 	return &Fake{
 		opts: opts, now: time.Now,
 		customers: map[string]*customer{}, sessions: map[string]*session{},
-		subscriptions: map[string]*subscription{}, schedules: map[string]*schedule{}, invoices: map[string]*invoice{},
+		subscriptions: map[string]*subscription{}, invoices: map[string]*invoice{},
 		portals: map[string]*portalSession{}, idempotent: map[string]recorded{},
 		failNext: map[string]int{},
 	}
@@ -200,33 +195,32 @@ func (f *Fake) SetNow(at time.Time) {
 func (f *Fake) endDueSubscriptions() []Event {
 	var events []Event
 	for _, sub := range f.subscriptions {
-		if sub.scheduleID != "" && f.now().Unix() >= sub.periodEnd {
-			s := f.schedules[sub.scheduleID]
-			if s != nil && s.status == "active" && s.futurePrice != "" {
-				if sub.pendingQuantity != 0 {
-					f.invoices[sub.latestInvoice].status = "void"
-					events = append(events, f.event("invoice.voided", f.invoiceJSON(f.invoices[sub.latestInvoice])))
+		if sub.scheduledQuantity > 0 && sub.scheduledAt == sub.periodEnd && f.now().Unix() >= sub.periodEnd {
+			if sub.pendingQuantity != 0 {
+				if pending := f.invoices[sub.latestInvoice]; pending != nil {
+					pending.status = "void"
+					events = append(events, f.event("invoice.voided", f.invoiceJSON(pending)))
 				}
-				sub.priceID, sub.quantity, sub.pendingQuantity = s.futurePrice, s.futureQuantity, 0
-				sub.periodStart = sub.periodEnd
-				at := time.Unix(sub.periodEnd, 0)
-				if sub.priceID == f.opts.PriceAnnual {
-					sub.periodEnd = at.AddDate(1, 0, 0).Unix()
-				} else {
-					sub.periodEnd = at.AddDate(0, 1, 0).Unix()
-				}
-				if f.opts.ShortPeriodSeconds > 0 {
-					sub.periodEnd = sub.periodStart + f.opts.ShortPeriodSeconds
-				}
-				unit := int64(100)
-				if sub.priceID == f.opts.PriceAnnual {
-					unit = 1000
-				}
-				inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: unit * sub.quantity, amountDue: unit * sub.quantity, created: f.now().Unix()}
-				f.invoices[inv.id], sub.latestInvoice = inv, inv.id
-				s.futurePrice = ""
-				events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(sub)), f.event("invoice.created", f.invoiceJSON(inv)))
 			}
+			sub.priceID, sub.quantity, sub.pendingQuantity = sub.scheduledPriceID, sub.scheduledQuantity, 0
+			sub.scheduledQuantity, sub.scheduleID = 0, ""
+			sub.periodStart = sub.periodEnd
+			at := time.Unix(sub.periodEnd, 0)
+			if sub.priceID == f.opts.PriceAnnual {
+				sub.periodEnd = at.AddDate(1, 0, 0).Unix()
+			} else {
+				sub.periodEnd = at.AddDate(0, 1, 0).Unix()
+			}
+			if f.opts.ShortPeriodSeconds > 0 {
+				sub.periodEnd = sub.periodStart + f.opts.ShortPeriodSeconds
+			}
+			unit := int64(100)
+			if sub.priceID == f.opts.PriceAnnual {
+				unit = 1000
+			}
+			inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: unit * sub.quantity, amountDue: unit * sub.quantity, created: f.now().Unix()}
+			f.invoices[inv.id], sub.latestInvoice = inv, inv.id
+			events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(sub)), f.event("invoice.created", f.invoiceJSON(inv)))
 		}
 		if sub.cancelAtPeriodEnd && sub.status != "canceled" && f.now().Unix() >= sub.periodEnd {
 			sub.status = "canceled"
@@ -362,42 +356,45 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		return f.price(parts[1])
 	case r.Method == http.MethodPost && path == "subscription_schedules":
 		sub := f.subscriptions[form.Get("from_subscription")]
-		if sub == nil || sub.scheduleID != "" {
-			return stripeError(http.StatusBadRequest, "invalid_request_error", "subscription unavailable for schedule")
+		if sub == nil {
+			return notFound("subscription")
 		}
-		if sub.cancelAtPeriodEnd {
-			return stripeError(http.StatusBadRequest, "invalid_request_error", "resume the subscription before scheduling a change")
+		if sub.scheduleID == "" {
+			sub.scheduleID = f.id("sub_sched")
 		}
-		s := &schedule{id: f.id("subsch"), subscription: sub.id, status: "active"}
-		f.schedules[s.id], sub.scheduleID = s, s.id
-		return ok(f.scheduleJSON(s))
+		return ok(f.scheduleJSON(sub))
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "subscription_schedules":
-		s := f.schedules[parts[1]]
-		if s == nil {
-			return notFound("subscription schedule")
+		sub := f.scheduleSubscription(parts[1])
+		if sub == nil {
+			return notFound("subscription_schedule")
 		}
-		return ok(f.scheduleJSON(s))
-	case r.Method == http.MethodPost && len(parts) == 2 && parts[0] == "subscription_schedules":
-		s := f.schedules[parts[1]]
-		if s == nil || s.status != "active" {
-			return notFound("active subscription schedule")
-		}
-		price := form.Get("phases[1][items][0][price]")
-		quantity, err := strconv.ParseInt(form.Get("phases[1][items][0][quantity]"), 10, 64)
-		sub := f.subscriptions[s.subscription]
-		if (price != f.opts.PriceMonthly && price != f.opts.PriceAnnual) || quantity < 1 || quantity > 4 || err != nil || form.Get("phases[0][items][0][price]") != sub.priceID || form.Get("phases[0][items][0][quantity]") != strconv.FormatInt(sub.quantity, 10) || form.Get("proration_behavior") != "none" {
-			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid schedule phases")
-		}
-		s.futurePrice, s.futureQuantity = price, quantity
-		return ok(f.scheduleJSON(s))
+		return ok(f.scheduleJSON(sub))
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "subscription_schedules" && parts[2] == "release":
-		s := f.schedules[parts[1]]
-		if s == nil || s.status != "active" {
-			return notFound("active subscription schedule")
+		sub := f.scheduleSubscription(parts[1])
+		if sub == nil {
+			return notFound("subscription_schedule")
 		}
-		s.status = "released"
-		f.subscriptions[s.subscription].scheduleID = ""
-		return ok(f.scheduleJSON(s))
+		out := f.scheduleJSON(sub)
+		sub.scheduleID = ""
+		sub.scheduledQuantity = 0
+		return ok(out)
+	case r.Method == http.MethodPost && len(parts) == 2 && parts[0] == "subscription_schedules":
+		sub := f.scheduleSubscription(parts[1])
+		if sub == nil {
+			return notFound("subscription_schedule")
+		}
+		quantity, err := strconv.ParseInt(form.Get("phases[1][items][0][quantity]"), 10, 64)
+		if err != nil || quantity < 1 {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid scheduled quantity")
+		}
+		end, err := strconv.ParseInt(form.Get("phases[0][end_date]"), 10, 64)
+		if err != nil || end != sub.periodEnd {
+			return stripeError(http.StatusBadRequest, "invalid_request_error", "invalid phase end")
+		}
+		sub.scheduledQuantity = quantity
+		sub.scheduledPriceID = form.Get("phases[1][items][0][price]")
+		sub.scheduledAt = end
+		return ok(f.scheduleJSON(sub))
 	case r.Method == http.MethodPost && path == "checkout/sessions":
 		return f.createSession(form)
 	case r.Method == http.MethodGet && path == "checkout/sessions":
@@ -486,9 +483,6 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 			}
 			if s.status == "canceled" {
 				return stripeError(http.StatusBadRequest, "invalid_request_error", "subscription already canceled")
-			}
-			if s.scheduleID != "" {
-				return stripeError(http.StatusBadRequest, "invalid_request_error", "subscription is managed by a schedule")
 			}
 			s.cancelAtPeriodEnd = flag == "true"
 			return withEvents(ok(f.subscriptionJSON(s)))(f.event("customer.subscription.updated", f.subscriptionJSON(s)))
@@ -679,10 +673,16 @@ func (f *Fake) Settle(subscriptionID string, paid bool) error {
 // Subscription still reports active.
 func (f *Fake) OpenInvoice(subscriptionID string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	sub, ok := f.subscriptions[subscriptionID]
 	if !ok {
+		f.mu.Unlock()
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
+	}
+	if sub.scheduledQuantity > 0 && sub.scheduledAt == sub.periodEnd {
+		sub.quantity = sub.scheduledQuantity
+		sub.priceID = sub.scheduledPriceID
+		sub.scheduledQuantity = 0
+		sub.scheduleID = ""
 	}
 	sub.periodStart = sub.periodEnd
 	period := time.Unix(sub.periodEnd, 0)
@@ -699,6 +699,9 @@ func (f *Fake) OpenInvoice(subscriptionID string) error {
 	inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: amount, amountDue: amount + f.customers[sub.customer].balance, created: f.now().Unix()}
 	f.invoices[inv.id] = inv
 	sub.latestInvoice = inv.id
+	event := f.event("invoice.created", f.invoiceJSON(inv))
+	f.mu.Unlock()
+	f.publish([]Event{event})
 	return nil
 }
 
@@ -710,12 +713,16 @@ func (f *Fake) PayInvoice(subscriptionID string) error {
 		f.mu.Unlock()
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
 	}
-	inv := f.invoices[sub.latestInvoice]
-	inv.status = "paid"
+	invoice := f.invoices[sub.latestInvoice]
+	if invoice == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("stripefake: no open renewal invoice")
+	}
+	invoice.status = "paid"
 	f.customers[sub.customer].balance = 0
-	events := []Event{f.event("invoice.paid", f.invoiceJSON(inv)), f.event("customer.subscription.updated", f.subscriptionJSON(sub))}
+	event := f.event("invoice.paid", f.invoiceJSON(invoice))
 	f.mu.Unlock()
-	f.publish(events)
+	f.publish([]Event{event})
 	return nil
 }
 
@@ -1034,26 +1041,10 @@ func (f *Fake) subscriptionJSON(s *subscription) map[string]any {
 	if s.pendingQuantity > 0 {
 		pending = map[string]any{"subscription_items": []any{map[string]any{"id": item["id"], "quantity": s.pendingQuantity}}}
 	}
-	var scheduleID any
-	if s.scheduleID != "" {
-		scheduleID = s.scheduleID
-	}
 	return map[string]any{"id": s.id, "object": "subscription", "status": s.status, "customer": s.customer, "cancel_at_period_end": s.cancelAtPeriodEnd,
 		"created": s.created, "latest_invoice": s.latestInvoice, "metadata": s.metadata, "livemode": false,
-		"pending_update": pending, "schedule": scheduleID,
+		"pending_update": pending, "schedule": s.scheduleID,
 		"items": list("/v1/subscription_items?subscription="+s.id, []any{item})}
-}
-
-func (f *Fake) scheduleJSON(s *schedule) map[string]any {
-	phase := func(price string, quantity, start, end int64) map[string]any {
-		return map[string]any{"start_date": start, "end_date": end, "items": []any{map[string]any{"price": map[string]any{"id": price, "object": "price"}, "quantity": quantity}}}
-	}
-	sub := f.subscriptions[s.subscription]
-	phases := []any{phase(sub.priceID, sub.quantity, sub.periodStart, sub.periodEnd)}
-	if s.futurePrice != "" {
-		phases = append(phases, phase(s.futurePrice, s.futureQuantity, sub.periodEnd, 0))
-	}
-	return map[string]any{"id": s.id, "object": "subscription_schedule", "status": s.status, "subscription": s.subscription, "phases": phases, "end_behavior": "release"}
 }
 
 func (f *Fake) proration(s *subscription, quantity, date int64) int64 {
@@ -1270,4 +1261,21 @@ func (f *Fake) servePortalPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fake Stripe portal</title></head><body><main>
 <h1>Payment details and invoices</h1><p><a href="%s">Return</a></p></main></body></html>`, html.EscapeString(p.returnURL))
+}
+
+func (f *Fake) scheduleSubscription(id string) *subscription {
+	for _, sub := range f.subscriptions {
+		if sub.scheduleID == id {
+			return sub
+		}
+	}
+	return nil
+}
+
+func (f *Fake) scheduleJSON(sub *subscription) map[string]any {
+	phases := []any{map[string]any{"start_date": sub.periodStart, "end_date": sub.periodEnd, "items": []any{map[string]any{"price": sub.priceID, "quantity": sub.quantity}}}}
+	if sub.scheduledQuantity > 0 {
+		phases = append(phases, map[string]any{"start_date": sub.scheduledAt, "items": []any{map[string]any{"price": sub.scheduledPriceID, "quantity": sub.scheduledQuantity}}})
+	}
+	return map[string]any{"id": sub.scheduleID, "object": "subscription_schedule", "status": "active", "subscription": sub.id, "current_phase": map[string]any{"start_date": sub.periodStart, "end_date": sub.periodEnd}, "phases": phases, "end_behavior": "release"}
 }

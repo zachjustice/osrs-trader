@@ -19,6 +19,7 @@ import {
   charactersSchema,
   billingSchema,
   renewalPreviewSchema,
+  reductionPreviewSchema,
   billingPreviewSchema,
   increasePreviewSchema,
   increaseSchema,
@@ -597,6 +598,40 @@ export class Session {
       retry: retryRead,
     })
   }
+  async previewReduction(characters: number, keptCharacterIDs: string[]) {
+    return this.http.request(
+      '/api/billing/reductions/preview',
+      reductionPreviewSchema,
+      this.capture(),
+      {
+        method: 'POST',
+        personal: true,
+        body: { characters, kept_character_ids: keptCharacterIDs },
+      },
+    )
+  }
+  async setReduction(
+    characters: number,
+    keptCharacterIDs: string[],
+    revision: number,
+    mutationKey: string,
+  ) {
+    return this.http.request(
+      '/api/billing/reductions',
+      reductionPreviewSchema,
+      this.capture(),
+      {
+        method: 'POST',
+        personal: true,
+        body: {
+          characters,
+          kept_character_ids: keptCharacterIDs,
+          revision,
+          mutation_key: mutationKey,
+        },
+      },
+    )
+  }
   async previewRenewal(renew: boolean) {
     return this.http.request(
       '/api/billing/renewal/preview',
@@ -660,6 +695,11 @@ export class Session {
         ),
       staleTime: 60_000,
       retry: retryRead,
+    })
+  }
+  invalidateIncreasePreview(characters: Capacity) {
+    return this.queryClient.invalidateQueries({
+      queryKey: this.increasePreviewOptions(characters).queryKey,
     })
   }
   increasePreviewOptions(characters: Capacity) {
@@ -1127,11 +1167,14 @@ export type AccountSession = Pick<
   | 'devicesOptions'
   | 'charactersOptions'
   | 'billingOptions'
+  | 'previewReduction'
+  | 'setReduction'
   | 'previewRenewal'
   | 'setRenewal'
   | 'previewInterval'
   | 'setInterval'
   | 'billingPreviewOptions'
+  | 'invalidateIncreasePreview'
   | 'increasePreviewOptions'
   | 'increaseCapacity'
   | 'createBillingContext'

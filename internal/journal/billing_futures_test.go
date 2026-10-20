@@ -62,3 +62,27 @@ func TestRenewalStateKeepsIncreaseAndRevisionInOneSnapshot(t *testing.T) {
 		t.Fatalf("committed increase not visible: %+v, %v", after, err)
 	}
 }
+
+func TestIntervalEditPreservesScheduledReductionAndNamedCharacter(t *testing.T) {
+	_, account, kept, _, _ := paidReductionFixture(t, 3)
+	if _, err := account.Billing().SetReduction(t.Context(), "reduce", 0, 1, []string{kept}, 210); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := account.Billing().SetFutureInterval(t.Context(), "annual", 1, billing.Annual, 210); err != nil {
+		t.Fatal(err)
+	}
+	state, err := account.Billing().RenewalState(t.Context())
+	if err != nil || state.Future.Quantity != 1 || state.Future.Interval != billing.Annual || !state.Future.Renew || !state.Future.Reduction || len(state.Future.KeptCharacterIDs) != 1 || state.Future.KeptCharacterIDs[0] != kept {
+		t.Fatalf("combined future after interval edit: %+v, %v", state, err)
+	}
+	if _, err := account.Billing().SetRenewal(t.Context(), "cancel", 2, false, 210); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := account.Billing().SetRenewal(t.Context(), "resume", 3, true, 210); err != nil {
+		t.Fatal(err)
+	}
+	state, err = account.Billing().RenewalState(t.Context())
+	if err != nil || !state.Future.Renew || state.Future.Interval != billing.Annual || !state.Future.Reduction || len(state.Future.KeptCharacterIDs) != 1 || state.Future.KeptCharacterIDs[0] != kept {
+		t.Fatalf("combined future after renewal edits: %+v, %v", state, err)
+	}
+}

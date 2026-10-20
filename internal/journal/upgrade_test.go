@@ -469,6 +469,8 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	29: seedV29Rows,
 	30: seedV30Rows,
 	31: seedV31Rows,
+	32: seedV32Rows,
+	33: seedV33Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -715,7 +717,20 @@ func seedV30Rows(t *testing.T, db *sql.DB) {
 func seedV31Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV30Rows(t, db)
-	if _, err := db.Exec(`INSERT INTO billing_interval_mutations(user_id,mutation_key,revision,interval,result_revision) VALUES('u1','interval-key',1,'annual',2)`); err != nil {
+	for _, stmt := range []string{
+		`UPDATE billing_futures SET kept_character_ids='["c1"]' WHERE user_id='u1'`,
+		`INSERT INTO billing_reduction_mutations(user_id,mutation_key,revision,quantity,kept_character_ids,result_revision) VALUES('u1','reduce-key',1,1,'["c1"]',2)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func seedV32Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV31Rows(t, db)
+	if _, err := db.Exec(`UPDATE billing_reduction_mutations SET result_json='{"revision":2,"future_capacity":1}' WHERE user_id='u1'`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1268,5 +1283,13 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	}
 	if _, err := j.db.Exec(`UPDATE ge_offers SET origin = 'posted' WHERE uuid = 'offer-1'`); err == nil || !strings.Contains(err.Error(), "origin is immutable") {
 		t.Errorf("changing origin = %v, want the immutability trigger", err)
+	}
+}
+
+func seedV33Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV32Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_interval_mutations(user_id,mutation_key,revision,interval,result_revision) VALUES('u1','interval-key',2,'annual',3)`); err != nil {
+		t.Fatal(err)
 	}
 }

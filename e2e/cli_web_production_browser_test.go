@@ -81,7 +81,7 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 			t.Run(name+"/"+project, func(t *testing.T) {
 				t.Parallel()
 				clockFile := ""
-				if name == "billing-boundary" || name == "billing-interval" {
+				if name == "billing-boundary" || name == "billing-interval" || name == "billing-reduction" {
 					clockFile = filepath.Join(t.TempDir(), "clock")
 					if err := os.WriteFile(clockFile, []byte(fmt.Sprint(time.Now().Unix())), 0o600); err != nil {
 						t.Fatal(err)

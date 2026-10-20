@@ -228,8 +228,8 @@ jobs:
           node-version: '22'
 
       # Every *.test.mjs, not one named file: post-review-findings,
-      # strip-code-fence, validate-review-findings and finish-fix all ship
-      # tests that no workflow was running.
+      # validate-review-findings and finish-fix all ship tests that no
+      # workflow was running.
       - name: PR automation script tests
         run: node --test '.github/scripts/*.test.mjs'
 

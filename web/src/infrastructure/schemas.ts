@@ -161,6 +161,31 @@ export const allowanceSchema = z.object({
   limit: z.number().int().positive(),
   window_end_ms: z.number().int().safe().nullable(),
 })
+export const keptCharacterSchema = z.object({
+  character_id: z.string().min(1),
+  display_label: z.string().min(1),
+})
+export const reductionPreviewSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  effective_at_ms: z.number().int().safe(),
+  current_capacity: z.union([
+    z.literal(1),
+    z.literal(3),
+    z.literal(5),
+    z.literal(7),
+  ]),
+  current_amount_cents: z.number().int().nonnegative(),
+  future_capacity: z.union([
+    z.literal(1),
+    z.literal(3),
+    z.literal(5),
+    z.literal(7),
+  ]),
+  future_amount_cents: z.number().int().nonnegative(),
+  future_interval: z.enum(['monthly', 'annual']),
+  renew: z.boolean(),
+  kept_characters: z.array(keptCharacterSchema),
+})
 export const billingSchema = z.object({
   plan: z.enum(['free', 'paid']),
   billing_notice: billingNoticeSchema,
@@ -184,6 +209,7 @@ export const billingSchema = z.object({
       interval: z.enum(['monthly', 'annual']),
       renew: z.boolean(),
       effective_at_ms: z.number().int().safe(),
+      kept_characters: z.array(keptCharacterSchema).default([]),
     })
     .optional(),
 })
@@ -226,6 +252,7 @@ export const increasePreviewSchema = z.object({
   period_end_ms: z.number().int().safe(),
   interval: z.enum(['monthly', 'annual']),
   scheduled_future: z.number().int().nullable(),
+  scheduled_kept_characters: z.array(keptCharacterSchema).default([]),
 })
 export const increaseSchema = z.object({
   increase_id: z.string().uuid(),

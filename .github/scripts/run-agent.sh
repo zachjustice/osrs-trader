@@ -210,13 +210,20 @@ run_claude() {
     review)
       # stdout is the JSON payload, so it cannot be teed to the console;
       # diagnostics go to the log and are shown once the run ends.
+      #
+      # The findings come from .structured_output, which the CLI validated
+      # against the schema, never from .result: that is the model's closing
+      # prose, and a review that searched the web ends it with a Sources list
+      # after the JSON. A run with no structured output leaves the findings
+      # file empty, so validation fails and limit detection reads the log.
       claude "${args[@]}" --permission-mode auto --output-format json \
+        --json-schema "$(cat "$SCHEMA_FILE")" \
         -p "$(cat "$PROMPT_FILE")" \
         > "$RUNNER_TEMP/claude-review.json" 2> "$log"
       status=$?
       if [[ $status -eq 0 ]]; then
-        jq -r '.result' "$RUNNER_TEMP/claude-review.json" > "$OUT_FILE" 2>>"$log"
-        node "$SCRIPT_DIR/strip-code-fence.mjs" "$OUT_FILE" >>"$log" 2>&1
+        jq '.structured_output // empty' "$RUNNER_TEMP/claude-review.json" \
+          > "$OUT_FILE" 2>>"$log"
       fi
       # `claude -p` can report a usage limit in its result and still exit 0, so
       # the payload has to be part of what detection reads.
@@ -252,7 +259,7 @@ run_claude() {
 }
 
 # review is the one mode with a machine-checked result: codex's --output-schema
-# enforces review-findings.schema.json at the API level, but that schema cannot
+# and claude's --json-schema enforce review-findings.schema.json, but it cannot
 # express "fixModel/fixEffort required when disposition is agent-fixable", so
 # both engines' payloads go through the same conditional check.
 validate_if_review() {

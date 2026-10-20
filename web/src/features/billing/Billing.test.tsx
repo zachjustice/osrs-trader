@@ -8,6 +8,7 @@ import { createSession } from '../../infrastructure/session'
 import {
   billingFixtures,
   billingIncreaseFixtures,
+  billingReductionFixtures,
   charactersFixtures,
   getFixture,
   response,
@@ -242,6 +243,48 @@ it('previews and schedules annual billing with the future charge and retained ca
     screen.getByRole('button', { name: 'Schedule annual billing' }),
   )
   expect(await screen.findByText(/Next change.*annual/)).toBeTruthy()
+})
+
+it('hides reduction controls when a paid Account already has the smallest pack', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  expect(
+    (await screen.findByRole('region', { name: 'Current membership' }))
+      .textContent,
+  ).toContain('1 Character slots')
+  expect(screen.queryByLabelText('Schedule capacity reduction')).toBeNull()
 })
 
 it('confirms the visible renewal preview after the Account summary refreshes', async () => {
@@ -677,4 +720,112 @@ it('shows a saved purchase awaiting verification without a conflicting default p
   expect(
     screen.queryByRole('form', { name: 'Choose Character capacity' }),
   ).toBeNull()
+})
+
+it('lets a paid Account preview a named Character reduction', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/reductions/preview')
+      return Promise.resolve(
+        response(getFixture(billingReductionFixtures, 'reduction_preview')),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  await userEvent
+    .setup()
+    .click(
+      await screen.findByRole('button', { name: 'Preview capacity reduction' }),
+    )
+  expect(await screen.findByText(/On .*: 1 Character slots/)).toBeTruthy()
+})
+
+it('discards a reduction preview when the selected Characters change during the request', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  let release: (value: Response) => void = () => {
+    throw new Error('reduction preview did not start')
+  }
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
+    if (path === '/api/billing/reductions/preview')
+      return new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Preview capacity reduction' }),
+  )
+  await user.click(screen.getByRole('checkbox', { name: 'Zezima' }))
+  await act(async () => {
+    release(response(getFixture(billingReductionFixtures, 'reduction_preview')))
+    await Promise.resolve()
+  })
+  expect(
+    screen.queryByRole('button', { name: 'Confirm capacity reduction' }),
+  ).toBeNull()
+  expect(screen.queryByText(/On .*: 1 Character slots/)).toBeNull()
 })
