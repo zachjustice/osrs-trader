@@ -1,0 +1,486 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/access"
+	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
+)
+
+// graceFixture is a paid Account with three purchased slots: the target Alt
+// and the Primary character hold two, and two more Characters are linked
+// without an assignment.
+type graceFixture struct {
+	s                       *Server
+	fake                    *stripefake.Fake
+	client                  *authClient
+	main, alt, third, spare string
+	subscription            string
+	periodEndMs, deadlineMs int64
+	post                    func(path, body string) *httptest.ResponseRecorder
+}
+
+func newGraceFixture(t *testing.T) *graceFixture {
+	t.Helper()
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	t.Cleanup(provider.Close)
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	client := verifiedRenewalClient(t, s)
+	f := &graceFixture{s: s, fake: fake, client: client, main: characterOf(testOwnerID), alt: seedAlternateCharacter(t, s.journalPath, testOwnerID),
+		third: "e3420000-0000-4000-8000-000000000003", spare: "e3420000-0000-4000-8000-000000000004"}
+	for i, id := range []string{f.third, f.spare} {
+		if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO characters(character_id,user_id,account_hash,display_name,membership,linked_at_ms) VALUES(?,?,?,?,'unknown',?)`, id, testOwnerID, 3420+i, []string{"Third", "Spare"}[i], 3+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Browser requests only happen before the fake clock moves: a Browser
+	// session does not outlive the months these tests cross, so later reads
+	// use the raw Handler with the owner's Principal.
+	f.post = func(path, body string) *httptest.ResponseRecorder {
+		return client.do(http.MethodPost, path, []byte(body), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	}
+	if rr := f.post("/api/billing/checkout", fmt.Sprintf(`{"characters":3,"interval":"monthly","mutation_key":"grace-purchase","target_character_id":%q}`, f.alt)); rr.Code != http.StatusOK {
+		t.Fatalf("checkout: %d %s", rr.Code, rr.Body.String())
+	}
+	if err := fake.Pay(fake.Snapshot().Sessions[0].ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileAllBilling(t.Context())
+	paid := billingOfRaw(t, s)
+	if paid.Capacity != 3 || paid.PeriodEndMs == 0 {
+		t.Fatalf("purchase: %+v", paid)
+	}
+	f.subscription = fake.Snapshot().Subscriptions[0].ID
+	f.periodEndMs = paid.PeriodEndMs
+	// Stripe creates the renewal invoice at the period boundary.
+	f.deadlineMs = f.periodEndMs + access.RenewalGraceMs
+	return f
+}
+
+func (f *graceFixture) at(t *testing.T, ms int64) {
+	t.Helper()
+	t.Setenv("FLIP_NOW", fmt.Sprintf("%d.%03d", ms/1000, ms%1000))
+	f.fake.SetNow(time.UnixMilli(ms))
+}
+
+// failRenewal declines the renewal at the period boundary and lets a sweep
+// one minute later observe it.
+func (f *graceFixture) failRenewal(t *testing.T) {
+	t.Helper()
+	f.at(t, f.periodEndMs)
+	if err := f.fake.FailRenewal(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	f.at(t, f.periodEndMs+60_000)
+	f.s.reconcileAllBilling(t.Context())
+}
+
+func (f *graceFixture) characters(t *testing.T) map[string]characterJSON {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	f.s.Handler().ServeHTTP(rr, asPrincipal(httptest.NewRequest(http.MethodGet, "/api/characters", nil), testOwnerID))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("characters: %d %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Characters []characterJSON `json:"characters"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]characterJSON{}
+	for _, c := range body.Characters {
+		out[c.CharacterID] = c
+	}
+	return out
+}
+
+func slotKindOf(c characterJSON) string {
+	if c.SlotKind == nil {
+		return ""
+	}
+	return *c.SlotKind
+}
+
+// slotClocks is every purchased slot's cooldown, retired or not.
+func (f *graceFixture) slotClocks(t *testing.T) map[string]int64 {
+	t.Helper()
+	rows, err := openJournalFile(t, f.s.journalPath).Query(`SELECT slot_id,coalesce(cooldown_ends_at_ms,0) FROM character_slots WHERE user_id=? AND kind='purchased'`, testOwnerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = at
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func wantGraceNotice(t *testing.T, where string, got *access.BillingNotice, deadlineMs int64) {
+	t.Helper()
+	if got == nil || got.Kind != "renewal_grace" || got.DeadlineMs == nil || *got.DeadlineMs != deadlineMs {
+		t.Fatalf("%s billing notice = %+v, want renewal_grace until %d", where, got, deadlineMs)
+	}
+}
+
+func TestFailedRenewalKeepsPaidAccessForExactlySevenDays(t *testing.T) {
+	f := newGraceFixture(t)
+	f.failRenewal(t)
+	plan := billingOfRaw(t, f.s)
+	if plan.Plan != "paid" || plan.Capacity != 3 || plan.PeriodEndMs <= f.periodEndMs || plan.RenewalGrace == nil || plan.RenewalGrace.DeadlineMs != f.deadlineMs || plan.RenewalGrace.Expired {
+		t.Fatalf("plan in grace: %+v", plan)
+	}
+	wantGraceNotice(t, "billing", plan.BillingNotice, f.deadlineMs)
+	for _, id := range []string{f.main, f.alt} {
+		c := f.characters(t)[id]
+		if c.AccessDecision.State != access.StatePaid {
+			t.Fatalf("%s in grace: %+v", c.DisplayLabel, c.AccessDecision)
+		}
+		wantGraceNotice(t, c.DisplayLabel, c.BillingNotice, f.deadlineMs)
+	}
+	second, _ := billing.ParsePlan(1, "monthly")
+	if _, err := ownerOf(t, f.s.journalPath).Billing().StartPurchase(t.Context(), "second-subscription", second, "", "https://example.com", nowMS()); err != journal.ErrBillingPaymentOverdue {
+		t.Fatalf("second purchase in grace = %v", err)
+	}
+
+	// Stripe's retries, a redelivered event and later sweeps keep the deadline.
+	f.at(t, f.periodEndMs+3*24*60*60*1000)
+	if err := f.fake.RetryInvoice(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	owner := ownerOf(t, f.s.journalPath)
+	for range 2 {
+		if err := f.s.reconcileBilling(t.Context(), owner, "evt_test_retry"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.s.reconcileAllBilling(t.Context())
+	wantGraceNotice(t, "after retries", billingOfRaw(t, f.s).BillingNotice, f.deadlineMs)
+
+	f.at(t, f.deadlineMs-1)
+	if c := f.characters(t)[f.alt]; c.AccessDecision.State != access.StatePaid {
+		t.Fatalf("one millisecond before the deadline: %+v", c.AccessDecision)
+	}
+
+	// No sweep and no webhook: the next request observes the fallback.
+	f.at(t, f.deadlineMs)
+	after := f.characters(t)
+	if c := after[f.main]; slotKindOf(c) != "free" || c.AccessDecision.State != access.StateFree || c.BillingNotice == nil || c.BillingNotice.Kind != "payment_failed" {
+		t.Fatalf("Primary at the deadline: %+v %+v", c.AccessDecision, c.BillingNotice)
+	}
+	for _, id := range []string{f.alt, f.third, f.spare} {
+		if c := after[id]; c.AccessDecision.State != access.StateInactive {
+			t.Fatalf("%s at the deadline: %+v", c.DisplayLabel, c.AccessDecision)
+		}
+	}
+	if plan := billingOfRaw(t, f.s); plan.Plan != "free" || plan.Capacity != 0 || plan.BillingNotice == nil || plan.BillingNotice.Kind != "payment_failed" || plan.RenewalGrace == nil || !plan.RenewalGrace.Expired {
+		t.Fatalf("plan after the deadline: %+v", plan)
+	}
+}
+
+func TestPaymentInsideGraceClearsNoticeAndKeepsAssignments(t *testing.T) {
+	f := newGraceFixture(t)
+	before := f.characters(t)
+	f.failRenewal(t)
+	f.at(t, f.deadlineMs-60_000)
+	if err := f.fake.PayInvoice(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	f.s.reconcileAllBilling(t.Context())
+	plan := billingOfRaw(t, f.s)
+	if plan.Plan != "paid" || plan.Capacity != 3 || plan.BillingNotice != nil || plan.Restored != nil {
+		t.Fatalf("paid inside grace: %+v", plan)
+	}
+	f.at(t, f.deadlineMs+60_000)
+	f.s.reconcileAllBilling(t.Context())
+	after := f.characters(t)
+	for id, c := range before {
+		if after[id].Access != c.Access || slotKindOf(after[id]) != slotKindOf(c) || after[id].BillingNotice != nil {
+			t.Fatalf("%s changed: %+v -> %+v", c.DisplayLabel, c, after[id])
+		}
+	}
+}
+
+func TestOverdueRenewalPaidAfterGraceRestoresPaidAssignments(t *testing.T) {
+	for _, during := range []string{"untouched", "released", "free_replacement"} {
+		t.Run(during, func(t *testing.T) {
+			f := newGraceFixture(t)
+			owner := ownerOf(t, f.s.journalPath)
+			chars := owner.Characters()
+			// The day before renewal, Third takes Alt's slot, the slot's first
+			// switch, which starts a clock still running at recovery; Alt then
+			// takes the never-held slot.
+			now := f.periodEndMs - 24*60*60*1000
+			listed, err := chars.List(t.Context(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var altSlot string
+			for _, slot := range listed.Slots {
+				if slot.CharacterID == f.alt {
+					altSlot = slot.SlotID
+				}
+			}
+			if _, err := chars.Release(t.Context(), f.alt, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chars.Assign(t.Context(), f.third, journal.CapacityChoice{Choice: journal.AssignReassignment, SlotID: altSlot}, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chars.Assign(t.Context(), f.alt, journal.CapacityChoice{Choice: journal.AssignOpenSlot}, now); err != nil {
+				t.Fatal(err)
+			}
+			clocks := f.slotClocks(t)
+			if clocks[altSlot] <= now {
+				t.Fatalf("no clock on the switched slot: %+v", clocks)
+			}
+			paidSlots := map[string]string{}
+			for id, c := range f.characters(t) {
+				if slotKindOf(c) == "purchased" {
+					paidSlots[id] = c.CharacterID
+				}
+			}
+			if len(paidSlots) != 3 {
+				t.Fatalf("paid holders before grace: %+v", paidSlots)
+			}
+
+			f.failRenewal(t)
+			// The sweep expires grace even while Stripe cannot be read.
+			f.at(t, f.deadlineMs)
+			f.fake.FailNext("GET /v1/subscriptions", 5)
+			f.s.reconcileAllBilling(t.Context())
+			f.fake.FailNext("GET /v1/subscriptions", 0)
+			if got := f.slotClocks(t); !maps.Equal(got, clocks) {
+				t.Fatalf("fallback changed slot clocks: %+v -> %+v", clocks, got)
+			}
+			if c := f.characters(t)[f.main]; slotKindOf(c) != "free" {
+				t.Fatalf("Primary after fallback: %+v", c)
+			}
+			want := []string{f.main, f.alt, f.third}
+			switch during {
+			case "released":
+				if _, err := chars.Release(t.Context(), f.main, nowMS()); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{f.alt, f.third}
+			case "free_replacement":
+				if _, err := chars.Assign(t.Context(), f.spare, journal.CapacityChoice{Choice: journal.AssignFreeReplacement, ExpectedHolder: f.main}, nowMS()); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{f.alt, f.third, f.spare}
+			}
+
+			f.at(t, f.deadlineMs+24*60*60*1000)
+			if err := f.fake.PayInvoice(f.subscription); err != nil {
+				t.Fatal(err)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			plan := billingOfRaw(t, f.s)
+			if plan.Plan != "paid" || plan.Capacity != 3 || plan.BillingNotice != nil || plan.Restored == nil {
+				t.Fatalf("restored plan: %+v", plan)
+			}
+			var covered []string
+			for _, c := range plan.Restored.Characters {
+				covered = append(covered, c.CharacterID)
+			}
+			slices.Sort(covered)
+			slices.Sort(want)
+			if !slices.Equal(covered, want) {
+				t.Fatalf("restored plan covers %v, want %v", covered, want)
+			}
+			after := f.characters(t)
+			for _, id := range []string{f.main, f.alt, f.third, f.spare} {
+				if active := slotKindOf(after[id]) == "purchased"; active != slices.Contains(want, id) {
+					t.Fatalf("%s after recovery: %+v", after[id].DisplayLabel, after[id])
+				}
+			}
+			if got := f.slotClocks(t); !maps.Equal(got, clocks) {
+				t.Fatalf("recovery changed slot clocks: %+v -> %+v", clocks, got)
+			}
+			if c := after[f.third]; c.ReassignmentDeadlineMs == nil || *c.ReassignmentDeadlineMs != clocks[altSlot] {
+				t.Fatalf("Third's restored slot deadline: %+v, want %d", c.ReassignmentDeadlineMs, clocks[altSlot])
+			}
+			if during != "untouched" {
+				if c := after[f.main]; c.Access == "active" {
+					t.Fatalf("an explicitly released Primary was restored: %+v", c)
+				}
+			}
+		})
+	}
+}
+
+// A reduction scheduled for the renewal that fails takes effect at the
+// boundary all the same: grace holds the reduced plan, and paying afterwards
+// restores it rather than the capacity the user gave up.
+func TestScheduledReductionAppliesThroughGraceAndRecovery(t *testing.T) {
+	f := newGraceFixture(t)
+	plan := billingOfRaw(t, f.s)
+	if rr := f.post("/api/billing/reductions", fmt.Sprintf(`{"characters":1,"kept_character_ids":[%q],"revision":%d,"mutation_key":"reduce-before-failure"}`, f.alt, plan.FutureRevision)); rr.Code != http.StatusOK {
+		t.Fatalf("schedule reduction: %d %s", rr.Code, rr.Body.String())
+	}
+	// The schedule's next phase opens the renewal invoice at the boundary.
+	f.failRenewal(t)
+	inGrace := billingOfRaw(t, f.s)
+	if inGrace.Capacity != 1 || inGrace.Future != nil {
+		t.Fatalf("grace kept superseded capacity: %+v", inGrace)
+	}
+	wantGraceNotice(t, "reduced grace", inGrace.BillingNotice, f.deadlineMs)
+	if c := f.characters(t); c[f.alt].AccessDecision.State != access.StatePaid || c[f.main].AccessDecision.State != access.StateInactive {
+		t.Fatalf("selection in grace: alt %+v, main %+v", c[f.alt].AccessDecision, c[f.main].AccessDecision)
+	}
+	f.at(t, f.deadlineMs)
+	f.s.reconcileAllBilling(t.Context())
+	if c := f.characters(t); slotKindOf(c[f.main]) != "free" || c[f.alt].AccessDecision.State != access.StateInactive {
+		t.Fatalf("fallback: main %+v, alt %+v", c[f.main], c[f.alt])
+	}
+	f.at(t, f.deadlineMs+60_000)
+	if err := f.fake.PayInvoice(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	f.s.reconcileAllBilling(t.Context())
+	restored := billingOfRaw(t, f.s)
+	if restored.Capacity != 1 || restored.Restored == nil || len(restored.Restored.Characters) != 1 || restored.Restored.Characters[0].CharacterID != f.alt {
+		t.Fatalf("restored reduced plan: %+v", restored)
+	}
+	if c := f.characters(t); c[f.alt].AccessDecision.State != access.StatePaid || c[f.main].AccessDecision.State != access.StateInactive {
+		t.Fatalf("paid capacity did not replace free: alt %+v, main %+v", c[f.alt].AccessDecision, c[f.main].AccessDecision)
+	}
+}
+
+func TestFailedPurchaseAndIncreaseNeverEnterGrace(t *testing.T) {
+	graceColumn := func(t *testing.T, s *Server) bool {
+		t.Helper()
+		var set bool
+		if err := openJournalFile(t, s.journalPath).QueryRow(`SELECT coalesce((SELECT grace_deadline_ms IS NOT NULL FROM billing_accounts WHERE user_id=?),0)`, testOwnerID).Scan(&set); err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	t.Run("initial purchase", func(t *testing.T) {
+		fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+		provider := httptest.NewServer(fake.Handler())
+		defer provider.Close()
+		fake.SetPublicURL(provider.URL)
+		s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+		client := verifiedRenewalClient(t, s)
+		if rr := client.do(http.MethodPost, "/api/billing/checkout", []byte(`{"characters":3,"interval":"monthly","mutation_key":"declined"}`), map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()}); rr.Code != http.StatusOK {
+			t.Fatalf("checkout: %d %s", rr.Code, rr.Body.String())
+		}
+		if err := fake.Pay(fake.Snapshot().Sessions[0].ID, stripefake.Processing); err != nil {
+			t.Fatal(err)
+		}
+		if err := fake.Settle(fake.Snapshot().Subscriptions[0].ID, false); err != nil {
+			t.Fatal(err)
+		}
+		s.reconcileAllBilling(t.Context())
+		if got := billingOfRaw(t, s); got.Capacity != 0 || got.BillingNotice == nil || got.BillingNotice.Kind != "payment_failed" || graceColumn(t, s) {
+			t.Fatalf("failed purchase: %+v", got)
+		}
+	})
+	t.Run("capacity increase", func(t *testing.T) {
+		f := newGraceFixture(t)
+		var quote struct {
+			ProrationDate int64 `json:"proration_date"`
+		}
+		if rr := f.post("/api/billing/increases/preview", `{"characters":5}`); rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &quote) != nil {
+			t.Fatalf("increase preview: %d %s", rr.Code, rr.Body.String())
+		}
+		if rr := f.post("/api/billing/increases", fmt.Sprintf(`{"characters":5,"proration_date":%d,"mutation_key":"declined-increase"}`, quote.ProrationDate)); rr.Code != http.StatusOK {
+			t.Fatalf("increase: %d %s", rr.Code, rr.Body.String())
+		}
+		if err := f.fake.SettleUpgrade(f.subscription, false); err != nil {
+			t.Fatal(err)
+		}
+		f.s.reconcileAllBilling(t.Context())
+		if got := billingOfRaw(t, f.s); got.Capacity != 3 || got.BillingNotice == nil || got.BillingNotice.Kind != "payment_failed" || graceColumn(t, f.s) {
+			t.Fatalf("failed increase: %+v", got)
+		}
+	})
+}
+
+// Advice reads access on every request: the Plugin needs no reconnect to see
+// grace, its expiry or the restored plan. The renewal state is a persisted
+// fixture, because the advice fixture's market has no Stripe beside it.
+func TestAdviceObservesGraceExpiryAndRecoveryOnTheNextRequest(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	db := openJournalFile(t, f.s.journalPath)
+	primary := seedAlternateCharacter(t, f.s.journalPath, recOwnerA)
+	advised := characterOf(recOwnerA)
+	now := nowMS()
+	deadline := now + 60_000
+	for _, stmt := range []string{
+		`UPDATE primary_characters SET character_id=?2 WHERE user_id=?1`,
+		`UPDATE character_assignments SET ended_at_ms=assigned_at_ms WHERE user_id=?1 AND ended_at_ms IS NULL`,
+		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a1',?1,'purchased',1)`,
+		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a2',?1,'e3420000-0000-4000-8000-0000000000a1',?3,2)`,
+		`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage,grace_period_end_ms,grace_deadline_ms)
+			VALUES(?1,'cus_test_advice','sub_test_advice','past_due','monthly',1,?4,?4,100,'in_test_renewal',1,?4,?5)`,
+	} {
+		if _, err := db.Exec(stmt, string(recOwnerA), primary, advised, now+30*24*60*60*1000, deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type advice struct {
+		AccessDecision access.Decision       `json:"access_decision"`
+		BillingNotice  *access.BillingNotice `json:"billing_notice"`
+	}
+	inGrace := postRecs(f.a, adviceBody)
+	got := decode[advice](t, inGrace.Body.Bytes())
+	if inGrace.Code != http.StatusOK || got.AccessDecision.State != access.StatePaid {
+		t.Fatalf("Recommendation in grace = %d %s", inGrace.Code, inGrace.Body.String())
+	}
+	wantGraceNotice(t, "Recommendation", got.BillingNotice, deadline)
+
+	t.Setenv("FLIP_NOW", fmt.Sprintf("%d.%03d", deadline/1000, deadline%1000))
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"Recommendation": postRecs(f.a, adviceBody),
+		"Quote":          getQuote(f.a, recOutside, adviceQuery),
+	} {
+		if rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "character_inactive" {
+			t.Fatalf("%s after the deadline = %d %s", name, rr.Code, rr.Body.String())
+		}
+	}
+
+	scoped, err := openJournal(t, f.s.journalPath).ForUser(recOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := scoped.Billing()
+	ticket, err := repo.BeginReconciliation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid := billing.Decision{Marker: billing.Marker{PeriodEndMs: now + 30*24*60*60*1000, InvoiceCreatedUnix: 100, InvoiceID: "in_test_renewal", Stage: 2},
+		Current: &billing.Current{SubscriptionID: "sub_test_advice", Status: "active", Interval: billing.Monthly, Quantity: 1, CurrentPeriodEndMs: now + 30*24*60*60*1000, LatestInvoiceID: "in_test_renewal", LatestInvoiceStatus: "paid"},
+		Paid:    true, Capacity: 1, Outcomes: map[string]billing.Outcome{}}
+	if applied, err := repo.ApplyReconciliation(t.Context(), ticket, paid, "", nowMS()); err != nil || !applied {
+		t.Fatalf("overdue payment: applied %v, %v", applied, err)
+	}
+	restored := postRecs(f.a, adviceBody)
+	got = decode[advice](t, restored.Body.Bytes())
+	if restored.Code != http.StatusOK || got.AccessDecision.State != access.StatePaid || got.BillingNotice != nil {
+		t.Fatalf("Recommendation after recovery = %d %s", restored.Code, restored.Body.String())
+	}
+}

@@ -1186,6 +1186,17 @@ definitions:
       renew:
         type: boolean
     type: object
+  web.billingGraceResponse:
+    properties:
+      deadline_ms:
+        description: DeadlineMs is when grace ends, fixed by the first failed attempt.
+        type: integer
+      expired:
+        description: |-
+          Expired: the deadline passed and the Account is on the Free tier until
+          the overdue invoice is paid.
+        type: boolean
+    type: object
   web.billingPreview:
     properties:
       amount_cents:
@@ -1248,10 +1259,29 @@ definitions:
         - free
         - paid
         type: string
+      renewal_grace:
+        allOf:
+        - $ref: '#/definitions/web.billingGraceResponse'
+        description: RenewalGrace is present while a renewal is unpaid.
+      restored:
+        allOf:
+        - $ref: '#/definitions/web.billingRestoredResponse'
+        description: |-
+          Restored names the Characters the plan covered when it was last
+          restored by paying an overdue renewal after grace expired.
     required:
     - allowance
     - billing_notice
     - plan
+    type: object
+  web.billingRestoredResponse:
+    properties:
+      characters:
+        items:
+          $ref: '#/definitions/web.reductionCharacter'
+        type: array
+      restored_at_ms:
+        type: integer
     type: object
   web.capacityReason:
     enum:
@@ -3067,8 +3097,16 @@ paths:
         window_end_ms, when the window resets; window_end_ms is null and uses 0 while
         no window is open, and the next advice request from the Character on the free
         slot opens one ending exactly 24 hours later. Advice for Characters on purchased
-        slots is unmetered. billing_notice is null until billing exists. The Account
-        comes only from the Principal. Every response is Cache-Control: no-store.'
+        slots is unmetered. billing_notice is null until billing exists; it is payment_pending
+        or payment_failed for the latest purchase or capacity change, renewal_grace
+        with deadline_ms while a failed renewal keeps paid access (fix the payment
+        method through the portal before then), and payment_failed once grace expired
+        and the Account fell back to the Free tier on its Primary character (paying
+        the overdue invoice restores the paid assignments). renewal_grace is present
+        while a renewal is unpaid, with its fixed deadline_ms and whether it expired.
+        restored names the Characters the plan covered when an overdue renewal paid
+        after grace restored it, until the next renewal. The Account comes only from
+        the Principal. Every response is Cache-Control: no-store.'
       produces:
       - application/json
       responses:
@@ -3105,10 +3143,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: Verified Browser with CSRF. A mutation key is scoped to the Account
+      description: 'Verified Browser with CSRF. A mutation key is scoped to the Account
         and fixed input. A pending intent is saved before redirect; paid access waits
         for server reconciliation. Clients cannot supply a Stripe Customer, Price,
-        quantity or amount.
+        quantity or amount. While a renewal is unpaid, in grace or after it, the answer
+        is 409 payment_overdue: paying the overdue invoice through the portal restores
+        the plan instead.'
       parameters:
       - description: Purchase
         in: body
@@ -3181,6 +3221,7 @@ paths:
       description: Verified Browser with CSRF. The Account-scoped mutation key fixes
         the target capacity, optional Character, and proration_date from the preview.
         The current plan remains active while Stripe settles the proration invoice.
+        While a renewal is unpaid the answer is 409 payment_overdue.
       parameters:
       - description: Increase
         in: body
@@ -3438,7 +3479,10 @@ paths:
       - application/json
       description: Stripe signature policy verifies the raw body before this handler.
         Event payloads only trigger a current-state reconciliation; manual refunds
-        alone do not change access. Event ids and their effects commit together.
+        alone do not change access. Event ids and their effects commit together. The
+        first failed renewal of a period starts seven days of grace from the renewal
+        invoice's creation; retries and redelivered events keep that deadline, and
+        the deadline falls back to the Free tier without any further event.
       produces:
       - application/json
       responses:

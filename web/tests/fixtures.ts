@@ -11,6 +11,7 @@ import characters from './fixtures/characters-responses.json' with { type: 'json
 import billing from './fixtures/billing-responses.json' with { type: 'json' }
 import billingIncrease from './fixtures/billing-increase-responses.json' with { type: 'json' }
 import billingReduction from './fixtures/billing-reduction-responses.json' with { type: 'json' }
+import billingGrace from './fixtures/billing-grace-responses.json' with { type: 'json' }
 import characterConnection from './fixtures/character-connection-responses.json' with { type: 'json' }
 import characterAssignment from './fixtures/character-assignment-responses.json' with { type: 'json' }
 import historySnapshot from './fixtures/history-snapshot-responses.json' with { type: 'json' }
@@ -33,6 +34,7 @@ export const charactersFixtures = recorded.parse(characters)
 export const billingFixtures = recorded.parse(billing)
 export const billingIncreaseFixtures = recorded.parse(billingIncrease)
 export const billingReductionFixtures = recorded.parse(billingReduction)
+export const billingGraceFixtures = recorded.parse(billingGrace)
 export const characterConnectionFixtures = recorded.parse(characterConnection)
 export const characterAssignmentFixtures = recorded.parse(characterAssignment)
 export const historySnapshotFixtures = recorded.parse(historySnapshot)

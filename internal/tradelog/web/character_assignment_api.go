@@ -104,6 +104,9 @@ func (s *Server) handlePutAssignment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, malformed)
 		return
 	}
+	if !s.settleRenewalGrace(w, r, j, "could not change the assignment") {
+		return
+	}
 	result, err := j.Characters().Assign(r.Context(), pf.CharacterID(), choice, nowMS())
 	s.writeAssignment(w, result, err)
 }
@@ -152,6 +155,9 @@ func (s *Server) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) 
 	const route = "DELETE /api/characters/{character_id}/assignment"
 	j, pf, ok := s.ownedPortfolio(w, r, "could not release the assignment")
 	if !ok || rejectQueryAndBody(w, r, route) || !s.acceptAccountMutation(w, r, j, route) {
+		return
+	}
+	if !s.settleRenewalGrace(w, r, j, "could not release the assignment") {
 		return
 	}
 	character, err := j.Characters().Release(r.Context(), pf.CharacterID(), nowMS())

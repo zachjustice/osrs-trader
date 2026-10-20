@@ -2,7 +2,10 @@ package web
 
 import (
 	"context"
+	"net/http"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // StartBillingReconciler recovers open purchases and ended periods even when
@@ -31,6 +34,19 @@ func (s *Server) StartBillingReconciler(ctx context.Context) func() {
 	return func() { cancel(); <-done }
 }
 
+// settleRenewalGrace applies a grace deadline that has passed before a
+// request reads or changes access, so advice, Character lists and
+// assignment changes observe the fallback on their next request without
+// waiting for the sweep or a webhook.
+func (s *Server) settleRenewalGrace(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, detail string) bool {
+	if _, err := j.Billing().ExpireGrace(r.Context(), nowMS()); err != nil {
+		s.logger.Printf("flip web: expire renewal grace: %v", err)
+		writeError(w, http.StatusInternalServerError, detail)
+		return false
+	}
+	return true
+}
+
 func (s *Server) reconcileAllBilling(ctx context.Context) {
 	raw, err := s.rawJournal()
 	if err != nil {
@@ -50,6 +66,11 @@ func (s *Server) reconcileAllBilling(ctx context.Context) {
 		if err != nil {
 			s.logger.Printf("flip web: billing sweep scope: %v", err)
 			continue
+		}
+		// The deadline needs no Stripe read, so an unreachable Stripe cannot
+		// hold an Account in grace past it.
+		if _, err := account.Billing().ExpireGrace(ctx, nowMS()); err != nil {
+			s.logger.Printf("flip web: billing sweep expire grace: %v", err)
 		}
 		if err := s.reconcileBilling(ctx, account, ""); err != nil && ctx.Err() == nil {
 			s.logger.Printf("flip web: billing sweep reconcile: %v", err)

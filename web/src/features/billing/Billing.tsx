@@ -262,7 +262,10 @@ function BillingChoices({
         }
   const confirmedFree =
     account.isSuccess && !account.isFetching && account.data.plan === 'free'
-  const showForm = status !== 'verified' || confirmedFree
+  const grace = account.data?.renewal_grace
+  // A second Subscription would bill twice; paying the overdue renewal is
+  // what restores the plan.
+  const showForm = status !== 'verified' || (confirmedFree && !grace)
   return (
     <Page title="Character membership" eyebrow="PLAN AND BILLING">
       <p className="page-intro">
@@ -296,6 +299,14 @@ function BillingChoices({
           </Button>
         </Notice>
       ) : null}
+      {grace ? (
+        <RenewalGrace
+          session={session}
+          deadlineMs={grace.deadline_ms}
+          expired={grace.expired}
+          onCheckout={onCheckout}
+        />
+      ) : null}
       {paid ? (
         <section className="account-section" aria-label="Current membership">
           <h2>Current plan</h2>
@@ -316,6 +327,17 @@ function BillingChoices({
           <p>
             Empty purchased slots remain on your bill until you change capacity.
           </p>
+          {account.data?.restored ? (
+            <p>
+              Your overdue payment restored this plan. It covers{' '}
+              {account.data.restored.characters.length > 0
+                ? account.data.restored.characters
+                    .map((character) => character.display_label)
+                    .join(', ')
+                : 'no Characters yet'}
+              .
+            </p>
+          ) : null}
           {account.data?.future ? (
             <p>
               Next change{' '}
@@ -385,7 +407,7 @@ function BillingChoices({
           <Portal session={session} onCheckout={onCheckout} />
         </section>
       ) : null}
-      {paid && account.data && (account.data.capacity ?? 0) < 7 ? (
+      {paid && !grace && account.data && (account.data.capacity ?? 0) < 7 ? (
         <IncreasePacks
           key={account.data.capacity ?? 0}
           session={session}
@@ -1187,12 +1209,51 @@ function IncreasePacks({
   )
 }
 
-function Portal({
+function RenewalGrace({
   session,
+  deadlineMs,
+  expired,
   onCheckout,
 }: {
   session: AccountSession
+  deadlineMs: number
+  expired: boolean
   onCheckout: (url: string) => void
+}) {
+  const deadline = new Date(deadlineMs).toLocaleString()
+  return (
+    <section className="account-section" aria-label="Renewal payment">
+      <h2>{expired ? 'Renewal payment overdue' : 'Renewal payment failed'}</h2>
+      {expired ? (
+        <Notice tone="error">
+          Paid access ended on {deadline}. Your Primary character uses the free
+          slot and your other Characters are inactive. Pay the overdue invoice
+          to restore your previous Characters and their slots.
+        </Notice>
+      ) : (
+        <Notice tone="error">
+          Stripe could not collect your renewal. Your Characters keep paid
+          access until {deadline}. Update your payment method so the invoice can
+          be paid.
+        </Notice>
+      )}
+      <Portal
+        session={session}
+        onCheckout={onCheckout}
+        label="Update payment method"
+      />
+    </section>
+  )
+}
+
+function Portal({
+  session,
+  onCheckout,
+  label = 'Payment details and invoices',
+}: {
+  session: AccountSession
+  onCheckout: (url: string) => void
+  label?: string
 }) {
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
@@ -1213,7 +1274,7 @@ function Portal({
   return (
     <div className="page-actions">
       <Button variant="secondary" pending={pending} onClick={open}>
-        Payment details and invoices
+        {label}
       </Button>
       {failure ? <Notice tone="error">{failure}</Notice> : null}
     </div>

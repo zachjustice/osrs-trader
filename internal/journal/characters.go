@@ -227,6 +227,8 @@ type Character struct {
 	// FreeUsage is the Account's Free allowance while the Character holds the
 	// free slot, nil otherwise.
 	FreeUsage *FreeUsage
+	// RenewalGrace is the Account's failed renewal, nil while none is unpaid.
+	RenewalGrace *RenewalGrace
 }
 
 // CharacterSlot is one Character slot the Account can assign now; a retired
@@ -280,6 +282,8 @@ type CharacterList struct {
 	// FreeUsage is the Account's current Usage window, whichever Character
 	// holds the free slot.
 	FreeUsage FreeUsage
+	// RenewalGrace is the Account's failed renewal, nil while none is unpaid.
+	RenewalGrace *RenewalGrace
 }
 
 // DetectionOutcome is what a detection did for the Account.
@@ -336,7 +340,7 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 		return CharacterList{}, err
 	}
 	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(),
-		SlotsAssigned: state.assigned(), FreeUsage: state.usage}, nil
+		SlotsAssigned: state.assigned(), FreeUsage: state.usage, RenewalGrace: state.grace}, nil
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
@@ -503,6 +507,7 @@ type slotState struct {
 	paidCapacity bool
 	nowMs        int64
 	usage        FreeUsage
+	grace        *RenewalGrace
 }
 
 // loadSlotState reads the Account's assignable slots with their holders and
@@ -551,6 +556,9 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	}
 	if out.usage, err = readFreeUsage(ctx, q, userID, nowMs); err != nil {
 		return slotState{}, err
+	}
+	if out.grace, err = readRenewalGrace(ctx, q, userID); err != nil {
+		return slotState{}, fmt.Errorf("journal: read renewal grace: %w", err)
 	}
 	return out, nil
 }
@@ -663,6 +671,7 @@ func queryCharacters(ctx context.Context, q rowQuerier, state slotState, suffix 
 			ch.MembershipObservedAtMs = &observedAt.Int64
 		}
 		ch.Access, ch.ReassignmentDeadlineMs = state.access(ch.CharacterID)
+		ch.RenewalGrace = state.grace
 		if slot, ok := state.heldBy(ch.CharacterID); ok {
 			ch.SlotKind = slot.Kind
 			if slot.Kind == SlotFree {

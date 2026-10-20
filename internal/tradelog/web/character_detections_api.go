@@ -140,6 +140,9 @@ func (s *Server) handleCharacterDetection(w http.ResponseWriter, r *http.Request
 		writeErrorCode(w, http.StatusUnprocessableEntity, code, detail)
 		return
 	}
+	if !s.settleRenewalGrace(w, r, j, "could not resolve character") {
+		return
+	}
 	detection.NowMs = nowMS()
 
 	result, err := j.Characters().Detect(r.Context(), detection)

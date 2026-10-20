@@ -15,7 +15,22 @@ func decisionForCharacter(c journal.Character) access.Contract {
 		InactiveReason:         access.Reason(c.Access),
 		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
 		Allowance:              allowanceOf(c.FreeUsage),
+		BillingNotice:          graceNotice(c.RenewalGrace),
 	})
+}
+
+// graceNotice is the remedy a failed renewal needs: fixing the payment
+// method before the deadline, or paying the overdue invoice after the
+// fallback to restore the paid plan.
+func graceNotice(grace *journal.RenewalGrace) *access.BillingNotice {
+	if grace == nil {
+		return nil
+	}
+	if grace.ExpiredAtMs != nil {
+		return &access.BillingNotice{Kind: "payment_failed"}
+	}
+	deadline := grace.DeadlineMs
+	return &access.BillingNotice{Kind: "renewal_grace", DeadlineMs: &deadline}
 }
 
 // allowanceOf is the Free allowance a client shows for usage; nil usage is
@@ -28,6 +43,9 @@ func allowanceOf(usage *journal.FreeUsage) *access.Allowance {
 }
 
 func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {
+	if !s.settleRenewalGrace(w, r, j, "could not check Character access") {
+		return access.Contract{}, false
+	}
 	listed, err := j.Characters().List(r.Context(), nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: check character access: %v", err)

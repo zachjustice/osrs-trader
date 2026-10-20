@@ -32,8 +32,12 @@ func (b *BillingRepository) StartIncrease(ctx context.Context, key string, chara
 		}
 		var sub string
 		var capacity int
-		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),capacity FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&sub, &capacity); err != nil {
+		var overdue bool
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),capacity,grace_deadline_ms IS NOT NULL FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&sub, &capacity, &overdue); err != nil {
 			return err
+		}
+		if overdue {
+			return ErrBillingPaymentOverdue
 		}
 		if sub == "" || capacity == 0 || characters <= capacity {
 			return ErrBillingAlreadyPaid

@@ -1,0 +1,78 @@
+{
+  "grace": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 200,
+      "billing_notice": {
+        "deadline_ms": 1790604800000,
+        "kind": "renewal_grace"
+      },
+      "capacity": 3,
+      "future_revision": 1,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid",
+      "renewal_grace": {
+        "deadline_ms": 1790604800000,
+        "expired": false
+      }
+    }
+  },
+  "overdue": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "billing_notice": {
+        "deadline_ms": null,
+        "kind": "payment_failed"
+      },
+      "future_revision": 2,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "free",
+      "renewal_grace": {
+        "deadline_ms": 1790604800000,
+        "expired": true
+      }
+    }
+  },
+  "restored": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 200,
+      "billing_notice": null,
+      "capacity": 3,
+      "future_revision": 2,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid",
+      "restored": {
+        "characters": [
+          {
+            "character_id": "e3420000-0000-4000-8000-0000000000c2",
+            "display_label": "Grace Alt"
+          },
+          {
+            "character_id": "e3420000-0000-4000-8000-0000000000c3",
+            "display_label": "Grace Spare"
+          }
+        ],
+        "restored_at_ms": 1790700000000
+      }
+    }
+  }
+}
