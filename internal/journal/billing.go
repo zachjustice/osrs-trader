@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -77,7 +78,8 @@ CREATE TABLE billing_increases (
  UNIQUE(user_id,mutation_key)
 );
 CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) WHERE status='pending';
-CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE, subscription_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 4), interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), renew INTEGER NOT NULL CHECK(renew IN (0,1)), effective_at_ms INTEGER NOT NULL);
+CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE, subscription_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 4), interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), renew INTEGER NOT NULL CHECK(renew IN (0,1)), effective_at_ms INTEGER NOT NULL, kept_character_ids TEXT NOT NULL DEFAULT '[]', reduction INTEGER NOT NULL DEFAULT 0 CHECK(reduction IN (0,1)));
+CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_future_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, renew INTEGER NOT NULL CHECK(renew IN (0,1)), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
 `
 
@@ -339,6 +341,22 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				}
 			}
 		}
+		var kept []string
+		var futureQuantity int64
+		var futureSub, keptJSON string
+		var futureEnd int64
+		var reduction int
+		futureErr := conn.QueryRowContext(ctx, `SELECT subscription_id,quantity,effective_at_ms,kept_character_ids,reduction FROM billing_futures WHERE user_id=?`, b.userID).Scan(&futureSub, &futureQuantity, &futureEnd, &keptJSON, &reduction)
+		if futureErr != nil && !errors.Is(futureErr, sql.ErrNoRows) {
+			return futureErr
+		}
+		transitionFuture := d.Current != nil && d.Paid && futureSub == d.Current.SubscriptionID && priorEnd > 0 && d.Current.CurrentPeriodEndMs > futureEnd && capacity == billing.CapacityForQuantity(futureQuantity)
+		applySelection := transitionFuture && reduction != 0
+		if applySelection {
+			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {
+				return err
+			}
+		}
 		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET subscription_id=?,subscription_status=?,interval=?,capacity=?,period_end_ms=?,stripe_period_end_ms=?,stripe_invoice_created=?,stripe_invoice_id=?,stripe_stage=? WHERE user_id=?`, subID, subStatus, interval, capacity, end, d.Marker.PeriodEndMs, d.Marker.InvoiceCreatedUnix, d.Marker.InvoiceID, d.Marker.Stage, b.userID); err != nil {
 			return err
 		}
@@ -348,7 +366,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if capacity == 0 && priorCapacity > 0 {
+		if capacity == 0 && priorCapacity > 0 && d.Current == nil {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
 				return err
 			}
@@ -372,8 +390,13 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				}
 			}
 		}
-		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs); err != nil {
+		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs, kept, applySelection); err != nil {
 			return err
+		}
+		if transitionFuture {
+			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
 		}
 		if eventID != "" {
 			if _, err := conn.ExecContext(ctx, `INSERT INTO billing_events(event_id,customer_id,applied_at_ms) VALUES(?,?,?)`, eventID, t.CustomerID, nowMs); err != nil {
@@ -386,7 +409,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 	return applied, err
 }
 
-func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64) error {
+func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64, kept []string, applyFuture bool) error {
 	// Move the existing free holder before opening paid capacity. The move is
 	// an initial assignment, so insertAssignment does not start a cooldown.
 	if capacity > 0 {
@@ -418,6 +441,74 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		if err != nil {
 			return err
 		}
+		if !applyFuture {
+			activeSlots, retiredSlots := make([]string, 0, len(slots)), make([]string, 0, len(slots))
+			for _, id := range slots {
+				var retired sql.NullInt64
+				if err := conn.QueryRowContext(ctx, `SELECT retired_at_ms FROM character_slots WHERE user_id=? AND slot_id=?`, userID, id).Scan(&retired); err != nil {
+					return err
+				}
+				if retired.Valid {
+					retiredSlots = append(retiredSlots, id)
+				} else {
+					activeSlots = append(activeSlots, id)
+				}
+			}
+			slots = append(activeSlots, retiredSlots...)
+		}
+		if applyFuture {
+			keep := make(map[string]bool, len(kept))
+			for _, id := range kept {
+				keep[id] = true
+			}
+			type vacantSlot struct {
+				id, last string
+				lastAt   int64
+			}
+			var selected, other []string
+			var vacant []vacantSlot
+			reserved := make(map[string]bool, len(kept))
+			for _, id := range slots {
+				var holder string
+				err := conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, userID, id).Scan(&holder)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if holder != "" && keep[holder] {
+					selected = append(selected, id)
+					reserved[holder] = true
+				} else if holder == "" {
+					var last string
+					var lastAt int64
+					lastErr := conn.QueryRowContext(ctx, `SELECT character_id,assigned_at_ms FROM character_assignments WHERE user_id=? AND slot_id=? ORDER BY assigned_at_ms DESC,assignment_id DESC LIMIT 1`, userID, id).Scan(&last, &lastAt)
+					if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
+						return lastErr
+					}
+					vacant = append(vacant, vacantSlot{id, last, lastAt})
+				} else {
+					if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
+						return err
+					}
+					other = append(other, id)
+				}
+			}
+			preferred := make(map[string]vacantSlot, len(kept))
+			for _, slot := range vacant {
+				prior, hasPrior := preferred[slot.last]
+				if keep[slot.last] && !reserved[slot.last] && (!hasPrior || slot.lastAt > prior.lastAt) {
+					preferred[slot.last] = slot
+				}
+			}
+			var open []string
+			for _, slot := range vacant {
+				if preferred[slot.last].id == slot.id {
+					selected = append(selected, slot.id)
+				} else {
+					open = append(open, slot.id)
+				}
+			}
+			slots = append(append(selected, open...), other...)
+		}
 		for len(slots) < capacity {
 			id, err := uuid.NewRandom()
 			if err != nil {
@@ -429,18 +520,53 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 			slots = append(slots, id.String())
 		}
 		for i, id := range slots {
-			var retired any
 			if i >= capacity {
-				retired = nowMs
+				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=coalesce(retired_at_ms,?) WHERE user_id=? AND slot_id=?`, nowMs, userID, id); err != nil {
+					return err
+				}
+			} else {
+				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=NULL WHERE user_id=? AND slot_id=?`, userID, id); err != nil {
+					return err
+				}
 			}
-			if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=? WHERE user_id=? AND slot_id=?`, retired, userID, id); err != nil {
-				return err
-			}
-			if retired != nil {
+			if i >= capacity {
 				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
 					return err
 				}
 			}
+		}
+		if applyFuture {
+			for _, characterID := range kept {
+				var active int
+				if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND ended_at_ms IS NULL`, userID, characterID).Scan(&active); err != nil {
+					return err
+				}
+				if active != 0 {
+					continue
+				}
+				var slot string
+				err := conn.QueryRowContext(ctx, `SELECT s.slot_id FROM character_slots s WHERE s.user_id=? AND s.kind='purchased' AND s.retired_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM character_assignments a WHERE a.user_id=s.user_id AND a.slot_id=s.slot_id AND a.ended_at_ms IS NULL) ORDER BY EXISTS(SELECT 1 FROM character_assignments a WHERE a.user_id=s.user_id AND a.slot_id=s.slot_id AND a.character_id=?) DESC,s.created_at_ms,s.slot_id LIMIT 1`, userID, characterID).Scan(&slot)
+				if err != nil {
+					return err
+				}
+				// A scheduled selection must take effect even when this slot's
+				// previous clock is running. Only an already-paid Account starts a
+				// new clock when the selected Character switches its last holder.
+				var last string
+				lastErr := conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments WHERE user_id=? AND slot_id=? ORDER BY assigned_at_ms DESC,assignment_id DESC LIMIT 1`, userID, slot).Scan(&last)
+				if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
+					return lastErr
+				}
+				if err := insertAssignment(ctx, conn, userID, slot, characterID, nowMs); err != nil {
+					return err
+				}
+				if priorCapacity > 0 && last != "" && last != characterID {
+					if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET cooldown_ends_at_ms=? WHERE user_id=? AND slot_id=?`, nowMs+ReassignmentCooldownMs, userID, slot); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
 		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.

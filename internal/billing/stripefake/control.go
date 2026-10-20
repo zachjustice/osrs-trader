@@ -58,6 +58,7 @@ func (f *Fake) controlRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /_fake/subscriptions/{id}/near-period-end", func(w http.ResponseWriter, r *http.Request) { controlResult(w, f.NearPeriodEnd(r.PathValue("id"))) })
 	mux.HandleFunc("POST /_fake/subscriptions/{id}/open-invoice", func(w http.ResponseWriter, r *http.Request) { controlResult(w, f.OpenInvoice(r.PathValue("id"))) })
+	mux.HandleFunc("POST /_fake/subscriptions/{id}/pay-invoice", func(w http.ResponseWriter, r *http.Request) { controlResult(w, f.PayInvoice(r.PathValue("id"))) })
 	mux.HandleFunc("POST /_fake/subscriptions/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		controlResult(w, f.Cancel(r.PathValue("id")))
 	})

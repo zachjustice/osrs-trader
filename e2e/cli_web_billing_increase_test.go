@@ -210,6 +210,19 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
 		t.Fatalf("settled after renewal: %+v", got)
 	}
+	reductionStatus, reductionRaw := post("/api/billing/reductions/preview", `{"characters":1,"kept_character_ids":[]}`)
+	if reductionStatus != http.StatusOK {
+		t.Fatalf("reduction preview: %d %s", reductionStatus, reductionRaw)
+	}
+	var reductionBody map[string]any
+	if err := json.Unmarshal([]byte(reductionRaw), &reductionBody); err != nil {
+		t.Fatal(err)
+	}
+	reductionBody["effective_at_ms"] = float64(1790000000000)
+	reductionNormalized, _ := json.Marshal(reductionBody)
+	reductionFixtures := newPageFixtures("billing-reduction-responses.json", nil)
+	reductionFixtures.record(t, "reduction_preview", reductionStatus, string(reductionNormalized))
+	reductionFixtures.require(t)
 	_, date = preview(5, "")
 	status, raw = increase(5, "increase-e2e-failed", date)
 	if status != http.StatusOK {

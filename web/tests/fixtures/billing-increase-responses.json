@@ -26,7 +26,8 @@
       "period_end_ms": 1790000000000,
       "proration_date": 1790000000,
       "resulting_capacity": 3,
-      "scheduled_future": null
+      "scheduled_future": null,
+      "scheduled_kept_characters": []
     }
   },
   "increase_preview_refreshed": {
@@ -40,7 +41,8 @@
       "period_end_ms": 1790000000000,
       "proration_date": 1790000601,
       "resulting_capacity": 3,
-      "scheduled_future": null
+      "scheduled_future": null,
+      "scheduled_kept_characters": []
     }
   }
 }

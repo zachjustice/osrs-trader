@@ -468,6 +468,8 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	28: seedV28Rows,
 	29: seedV29Rows,
 	30: seedV30Rows,
+	31: seedV31Rows,
+	32: seedV32Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -708,6 +710,27 @@ func seedV30Rows(t *testing.T, db *sql.DB) {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func seedV31Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV30Rows(t, db)
+	for _, stmt := range []string{
+		`UPDATE billing_futures SET kept_character_ids='["c1"]' WHERE user_id='u1'`,
+		`INSERT INTO billing_reduction_mutations(user_id,mutation_key,revision,quantity,kept_character_ids,result_revision) VALUES('u1','reduce-key',1,1,'["c1"]',2)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func seedV32Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV31Rows(t, db)
+	if _, err := db.Exec(`UPDATE billing_reduction_mutations SET result_json='{"revision":2,"future_capacity":1}' WHERE user_id='u1'`); err != nil {
+		t.Fatal(err)
 	}
 }
 
