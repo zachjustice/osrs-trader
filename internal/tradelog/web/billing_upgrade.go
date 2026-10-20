@@ -106,7 +106,7 @@ func (s *Server) handleIncreasePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Increase purchased Character capacity
-// @Description Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice.
+// @Description Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice. While a renewal is unpaid the answer is 409 payment_overdue.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -158,6 +158,9 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, journal.ErrBillingPurchasePending):
 		writeErrorCode(w, http.StatusConflict, "purchase_pending", "A capacity change is already pending.")
+		return
+	case errors.Is(err, journal.ErrBillingPaymentOverdue):
+		writeErrorCode(w, http.StatusConflict, "payment_overdue", "Update your payment method to pay the overdue renewal.")
 		return
 	case errors.Is(err, journal.ErrBillingAlreadyPaid):
 		writeErrorCode(w, http.StatusConflict, "invalid_increase", "Choose more capacity on an active subscription.")

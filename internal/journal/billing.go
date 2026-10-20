@@ -30,7 +30,12 @@ CREATE TABLE billing_accounts (
  stripe_invoice_created INTEGER NOT NULL DEFAULT 0,
  stripe_invoice_id TEXT NOT NULL DEFAULT '',
  stripe_stage INTEGER NOT NULL DEFAULT 0,
- future_revision INTEGER NOT NULL DEFAULT 0
+ future_revision INTEGER NOT NULL DEFAULT 0,
+ grace_period_end_ms INTEGER,
+ grace_deadline_ms INTEGER,
+ grace_expired_at_ms INTEGER,
+ restored_at_ms INTEGER,
+ restored_character_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE billing_purchases (
  purchase_id TEXT PRIMARY KEY,
@@ -82,7 +87,7 @@ CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id)
 CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_future_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, renew INTEGER NOT NULL CHECK(renew IN (0,1)), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
-`
+` + billingGraceSchema
 
 var (
 	ErrBillingMutationConflict    = errors.New("journal: billing mutation key used with different input")
@@ -142,8 +147,14 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 			return ErrBillingPurchasePending
 		}
 		var capacity int
-		if err := conn.QueryRowContext(ctx, `SELECT coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?),0)`, b.userID).Scan(&capacity); err != nil {
+		var overdue bool
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce((SELECT capacity FROM billing_accounts WHERE user_id=?1),0),EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=?1 AND grace_deadline_ms IS NOT NULL)`, b.userID).Scan(&capacity, &overdue); err != nil {
 			return err
+		}
+		// After grace expires the Subscription still exists; a second one
+		// would bill twice, and paying the overdue invoice restores the plan.
+		if overdue {
+			return ErrBillingPaymentOverdue
 		}
 		if capacity > 0 {
 			return ErrBillingAlreadyPaid
@@ -318,6 +329,15 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return nil
 			}
 		}
+		if d.Paid {
+			expired, err := expireGrace(ctx, conn, b.userID, nowMs)
+			if err != nil {
+				return err
+			}
+			if expired {
+				priorCapacity = 0
+			}
+		}
 		var subID, subStatus, interval any
 		var end any
 		if d.Current != nil {
@@ -325,6 +345,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			end = d.Current.CurrentPeriodEndMs
 		}
 		capacity := d.Capacity
+		openRenewal := d.Current != nil && !d.Paid && d.Current.Status == "active" && d.Current.LatestInvoiceStatus == "open" &&
+			priorSub == d.Current.SubscriptionID && priorCapacity > 0 && priorEnd > 0 && priorEnd <= nowMs && d.Current.CurrentPeriodEndMs > priorEnd
+		if openRenewal {
+			capacity = billing.CapacityForQuantity(d.Current.Quantity)
+		}
 		if d.Current != nil && !d.Paid && priorSub == d.Current.SubscriptionID && priorEnd > nowMs {
 			capacity = priorCapacity
 			end = priorEnd
@@ -342,6 +367,26 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				}
 			}
 		}
+		grace, err := decideGrace(ctx, conn, b.userID, d, priorSub, priorCapacity, nowMs)
+		if err != nil {
+			return err
+		}
+		switch grace {
+		case graceHold:
+			// The plan Stripe bills for the new period stays granted, so a
+			// reduction scheduled for this renewal still takes effect.
+			capacity = billing.CapacityForQuantity(d.Current.Quantity)
+			end = d.Current.CurrentPeriodEndMs
+		case graceExpire:
+			if _, err := expireGrace(ctx, conn, b.userID, nowMs); err != nil {
+				return err
+			}
+			capacity, priorCapacity = 0, 0
+		case graceClear:
+			if err := clearGrace(ctx, conn, b.userID); err != nil {
+				return err
+			}
+		}
 		var kept []string
 		var futureQuantity int64
 		var futureSub, keptJSON string
@@ -351,7 +396,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		if futureErr != nil && !errors.Is(futureErr, sql.ErrNoRows) {
 			return futureErr
 		}
-		transitionFuture := d.Current != nil && d.Paid && futureSub == d.Current.SubscriptionID && priorEnd > 0 && d.Current.CurrentPeriodEndMs > futureEnd && capacity == billing.CapacityForQuantity(futureQuantity)
+		transitionFuture := d.Current != nil && (d.Paid || grace == graceHold || openRenewal) && futureSub == d.Current.SubscriptionID && priorEnd > 0 && d.Current.CurrentPeriodEndMs > futureEnd && capacity == billing.CapacityForQuantity(futureQuantity)
 		applySelection := transitionFuture && reduction != 0
 		if applySelection {
 			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {
@@ -369,6 +414,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		}
 		if capacity == 0 && priorCapacity > 0 && d.Current == nil {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
+		}
+		if d.Paid && d.Current != nil && hasEnd && newEnd > priorEnd && grace != graceRestore {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET restored_at_ms=NULL,restored_character_ids='[]' WHERE user_id=?`, b.userID); err != nil {
 				return err
 			}
 		}
@@ -401,8 +451,13 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs, kept, applySelection); err != nil {
+		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs, kept, applySelection, grace == graceRestore); err != nil {
 			return err
+		}
+		if grace == graceRestore {
+			if err := clearGrace(ctx, conn, b.userID); err != nil {
+				return err
+			}
 		}
 		if transitionFuture {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
@@ -420,7 +475,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 	return applied, err
 }
 
-func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64, kept []string, applyFuture bool) error {
+// syncBillingSlots brings slots and assignments to capacity. restore is a
+// recovery from an expired renewal grace: the snapshot's slots are
+// reactivated first and its assignments put back instead of treating the
+// payment as a new purchase.
+func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64, kept []string, applyFuture, restore bool) error {
 	// Move the existing free holder before opening paid capacity. The move is
 	// an initial assignment, so insertAssignment does not start a cooldown.
 	if capacity > 0 {
@@ -428,6 +487,12 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		err := conn.QueryRowContext(ctx, `SELECT a.character_id FROM character_assignments a JOIN character_slots s ON s.slot_id=a.slot_id AND s.user_id=a.user_id WHERE a.user_id=? AND s.kind='free' AND a.ended_at_ms IS NULL`, userID).Scan(&freeHolder)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		var snapshot []graceAssignment
+		if restore {
+			if snapshot, err = readGraceAssignments(ctx, conn, userID); err != nil {
+				return err
+			}
 		}
 		if freeHolder != "" && priorCapacity == 0 {
 			if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND character_id=? AND ended_at_ms IS NULL`, nowMs, userID, freeHolder); err != nil {
@@ -466,6 +531,22 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 				}
 			}
 			slots = append(activeSlots, retiredSlots...)
+			if restore {
+				inSnapshot := make(map[string]bool, len(snapshot))
+				for _, g := range snapshot {
+					inSnapshot[g.slotID] = true
+				}
+				first := make([]string, 0, len(slots))
+				var rest []string
+				for _, id := range slots {
+					if inSnapshot[id] {
+						first = append(first, id)
+					} else {
+						rest = append(rest, id)
+					}
+				}
+				slots = append(first, rest...)
+			}
 		}
 		if applyFuture {
 			keep := make(map[string]bool, len(kept))
@@ -579,6 +660,9 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 			}
 			return nil
 		}
+		if restore {
+			return restoreGraceAssignments(ctx, conn, userID, snapshot, freeHolder, nowMs)
+		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.
 		if priorCapacity > 0 {
@@ -622,30 +706,13 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		return nil
 	}
 	// Ending a Subscription falls back to the Primary character on the free
-	// slot, while retired paid slots preserve their assignment history.
-	if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND ended_at_ms IS NULL AND slot_id IN (SELECT slot_id FROM character_slots WHERE user_id=? AND kind='purchased')`, nowMs, userID, userID); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=? WHERE user_id=? AND kind='purchased' AND retired_at_ms IS NULL`, nowMs, userID); err != nil {
-		return err
-	}
-	var primary, free string
-	if err := conn.QueryRowContext(ctx, `SELECT character_id FROM primary_characters WHERE user_id=?`, userID).Scan(&primary); errors.Is(err, sql.ErrNoRows) {
+	// slot, while retired paid slots preserve their assignment history. An
+	// Account that was already on the Free tier keeps its free slot as the
+	// user left it.
+	if priorCapacity == 0 {
 		return nil
-	} else if err != nil {
-		return err
 	}
-	if err := conn.QueryRowContext(ctx, `SELECT slot_id FROM character_slots WHERE user_id=? AND kind='free'`, userID).Scan(&free); err != nil {
-		return err
-	}
-	var n int
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, userID, free).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return insertAssignment(ctx, conn, userID, free, primary, nowMs)
-	}
-	return nil
+	return fallBackToPrimary(ctx, conn, userID, nowMs)
 }
 
 func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {

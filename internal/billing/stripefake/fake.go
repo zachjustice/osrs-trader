@@ -678,6 +678,54 @@ func (f *Fake) OpenInvoice(subscriptionID string) error {
 		f.mu.Unlock()
 		return fmt.Errorf("stripefake: no subscription %s", subscriptionID)
 	}
+	inv := f.renew(sub)
+	event := f.event("invoice.created", f.invoiceJSON(inv))
+	f.mu.Unlock()
+	f.publish([]Event{event})
+	return nil
+}
+
+// FailRenewal declines the Subscription's renewal invoice: the one a
+// scheduled phase already opened at the period boundary, or else a new one
+// for the next period. The Subscription is past_due while Stripe keeps the
+// invoice open for retries.
+func (f *Fake) FailRenewal(subscriptionID string) error {
+	f.mu.Lock()
+	sub, ok := f.subscriptions[subscriptionID]
+	if !ok || sub.status != "active" {
+		f.mu.Unlock()
+		return fmt.Errorf("stripefake: subscription %s is not active", subscriptionID)
+	}
+	inv := f.invoices[sub.latestInvoice]
+	if inv == nil || inv.status != "open" || sub.pendingQuantity != 0 {
+		inv = f.renew(sub)
+	}
+	sub.status = "past_due"
+	events := []Event{f.event("invoice.created", f.invoiceJSON(inv)),
+		f.event("invoice.payment_failed", f.invoiceJSON(inv)),
+		f.event("customer.subscription.updated", f.subscriptionJSON(sub))}
+	f.mu.Unlock()
+	f.publish(events)
+	return nil
+}
+
+// RetryInvoice is one more failed collection attempt on a past_due
+// Subscription's open invoice. Nothing in Stripe changes but the event.
+func (f *Fake) RetryInvoice(subscriptionID string) error {
+	f.mu.Lock()
+	sub, ok := f.subscriptions[subscriptionID]
+	if !ok || sub.status != "past_due" || f.invoices[sub.latestInvoice] == nil || f.invoices[sub.latestInvoice].status != "open" {
+		f.mu.Unlock()
+		return fmt.Errorf("stripefake: subscription %s has no failed renewal", subscriptionID)
+	}
+	events := []Event{f.event("invoice.payment_failed", f.invoiceJSON(f.invoices[sub.latestInvoice]))}
+	f.mu.Unlock()
+	f.publish(events)
+	return nil
+}
+
+// renew starts the Subscription's next period with an open invoice for it.
+func (f *Fake) renew(sub *subscription) *invoice {
 	if sub.scheduledQuantity > 0 && sub.scheduledAt == sub.periodEnd {
 		sub.quantity = sub.scheduledQuantity
 		sub.priceID = sub.scheduledPriceID
@@ -699,13 +747,11 @@ func (f *Fake) OpenInvoice(subscriptionID string) error {
 	inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: amount, amountDue: amount + f.customers[sub.customer].balance, created: f.now().Unix()}
 	f.invoices[inv.id] = inv
 	sub.latestInvoice = inv.id
-	event := f.event("invoice.created", f.invoiceJSON(inv))
-	f.mu.Unlock()
-	f.publish([]Event{event})
-	return nil
+	return inv
 }
 
-// PayInvoice settles the latest invoice without changing the Subscription.
+// PayInvoice settles the latest invoice. A past_due Subscription becomes
+// active again, as when the customer pays an overdue renewal.
 func (f *Fake) PayInvoice(subscriptionID string) error {
 	f.mu.Lock()
 	sub, ok := f.subscriptions[subscriptionID]
@@ -720,9 +766,13 @@ func (f *Fake) PayInvoice(subscriptionID string) error {
 	}
 	invoice.status = "paid"
 	f.customers[sub.customer].balance = 0
-	event := f.event("invoice.paid", f.invoiceJSON(invoice))
+	events := []Event{f.event("invoice.paid", f.invoiceJSON(invoice))}
+	if sub.status == "past_due" || sub.status == "unpaid" {
+		sub.status = "active"
+		events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(sub)))
+	}
 	f.mu.Unlock()
-	f.publish([]Event{event})
+	f.publish(events)
 	return nil
 }
 

@@ -56,6 +56,13 @@ An Account's recurring purchase of one Character slot and any Additional
 character packs under one shared monthly or annual billing schedule.
 _Avoid_: OSRS membership, character link
 
+**Renewal grace**:
+The seven days of continued Paid access after a Subscription's renewal
+payment first fails, ending at a deadline the app fixes from that renewal
+invoice. Paying afterwards restores the Character assignments that were paid
+when it ended, except Characters the user released meanwhile.
+_Avoid_: dunning, retry period
+
 **Primary character**:
 The Character selected to retain free access when an Account's paid access
 ends.

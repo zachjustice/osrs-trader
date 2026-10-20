@@ -84,6 +84,9 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.settleRenewalGrace(w, r, j, "could not list characters") {
+		return
+	}
 	listed, err := j.Characters().List(r.Context(), nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: list characters: %v", err)

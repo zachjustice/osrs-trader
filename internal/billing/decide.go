@@ -61,8 +61,17 @@ type Current struct {
 	CurrentPeriodEndMs  int64
 	LatestInvoiceID     string
 	LatestInvoiceStatus string
-	PendingUpdate       bool
+	// LatestInvoiceCreatedUnix is when Stripe created the latest invoice. For
+	// a failed renewal it is fixed however often Stripe retries collection.
+	LatestInvoiceCreatedUnix int64
+	PendingUpdate            bool
 }
+
+// RenewalFailed is a Subscription whose renewal invoice Stripe could not
+// collect and is still retrying. Only a Subscription that was paid can reach
+// these statuses: a failed first payment stays incomplete, and a failed
+// capacity increase leaves its pending update aside without changing status.
+func (c Current) RenewalFailed() bool { return c.Status == "past_due" || c.Status == "unpaid" }
 
 // Decision is what an Observation grants.
 type Decision struct {
@@ -155,7 +164,8 @@ func Decide(prices Prices, obs Observation) Decision {
 			continue
 		}
 		d.Current = &Current{SubscriptionID: sub.ID, Status: sub.Status, Interval: interval,
-			Quantity: sub.Quantity, CurrentPeriodEndMs: sub.CurrentPeriodEndMs, LatestInvoiceID: sub.LatestInvoiceID, LatestInvoiceStatus: sub.LatestInvoiceStatus, PendingUpdate: sub.PendingUpdate}
+			Quantity: sub.Quantity, CurrentPeriodEndMs: sub.CurrentPeriodEndMs, LatestInvoiceID: sub.LatestInvoiceID, LatestInvoiceStatus: sub.LatestInvoiceStatus,
+			LatestInvoiceCreatedUnix: sub.LatestInvoiceCreatedUnix, PendingUpdate: sub.PendingUpdate}
 		if paid(sub.Status, sub.LatestInvoiceStatus) {
 			d.Paid = true
 			d.Capacity = CapacityForQuantity(sub.Quantity)

@@ -7,6 +7,7 @@ import { Billing } from './Billing'
 import { createSession } from '../../infrastructure/session'
 import {
   billingFixtures,
+  billingGraceFixtures,
   billingIncreaseFixtures,
   billingReductionFixtures,
   charactersFixtures,
@@ -828,4 +829,97 @@ it('discards a reduction preview when the selected Characters change during the 
     screen.queryByRole('button', { name: 'Confirm capacity reduction' }),
   ).toBeNull()
   expect(screen.queryByText(/On .*: 1 Character slots/)).toBeNull()
+})
+
+function renderGraceState(name: string, onCheckout: (url: string) => void) {
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(response(getFixture(billingGraceFixtures, name)))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            characters: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          }),
+        ),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/portal' && init?.method === 'POST')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ url: 'https://billing.stripe.com/p/session/test' }),
+        ),
+      )
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  return session.resolveIdentity().then(() => {
+    render(
+      <QueryClientProvider client={session.queryClient}>
+        <Billing
+          session={session}
+          status="verified"
+          context={null}
+          purchase={null}
+          onContext={() => {}}
+          onCheckout={onCheckout}
+        />
+      </QueryClientProvider>,
+    )
+    return fetcher
+  })
+}
+
+it('shows renewal grace with its deadline and a payment-method remedy instead of more capacity', async () => {
+  const onCheckout = vi.fn<(url: string) => void>()
+  await renderGraceState('grace', onCheckout)
+  const notice = await screen.findByRole('region', { name: 'Renewal payment' })
+  expect(notice.textContent).toContain('Renewal payment failed')
+  expect(notice.textContent).toContain(new Date(1790604800000).toLocaleString())
+  expect(
+    screen.getByRole('region', { name: 'Current membership' }).textContent,
+  ).toContain('3 Character slots')
+  expect(screen.queryByRole('form', { name: 'Add Character packs' })).toBeNull()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Update payment method' }))
+  await vi.waitFor(() => {
+    expect(onCheckout).toHaveBeenCalledWith(
+      'https://billing.stripe.com/p/session/test',
+    )
+  })
+})
+
+it('offers only the overdue payment after grace expires, never a second subscription', async () => {
+  await renderGraceState('overdue', () => {})
+  const notice = await screen.findByRole('region', { name: 'Renewal payment' })
+  expect(notice.textContent).toContain('Renewal payment overdue')
+  expect(notice.textContent).toContain('Pay the overdue invoice')
+  expect(
+    screen.getByRole('button', { name: 'Update payment method' }),
+  ).toBeTruthy()
+  expect(
+    screen.queryByRole('form', { name: 'Choose Character capacity' }),
+  ).toBeNull()
+  expect(
+    screen.queryByRole('region', { name: 'Current membership' }),
+  ).toBeNull()
+})
+
+it('names the Characters a restored plan covers', async () => {
+  await renderGraceState('restored', () => {})
+  const plan = await screen.findByRole('region', { name: 'Current membership' })
+  expect(plan.textContent).toContain(
+    'Your overdue payment restored this plan. It covers Grace Alt, Grace Spare.',
+  )
+  expect(screen.queryByRole('region', { name: 'Renewal payment' })).toBeNull()
 })

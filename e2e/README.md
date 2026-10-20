@@ -91,6 +91,16 @@ billing interval journey uses the same clock to schedule annual billing on a
 monthly plan, then moves fake Stripe across the boundary and pays the renewal,
 checking that capacity is kept and the annual price is applied.
 
+The renewal grace journey runs fake Stripe's clock a week behind the QA
+clock, so the declined renewal's seven-day deadline falls a minute ahead of
+the server while the Browser session stays signed in. It checks the grace
+notice and its portal remedy, an unchanged deadline after a Stripe retry, the
+Primary character's fallback at the exact deadline, a free replacement during
+the fallback, and the restored plan after the overdue invoice is paid.
+`TestCompiledRenewalGraceExpiryAndRecovery` covers the same lifecycle through
+the compiled server's signed webhooks and records the billing summaries the
+website renders.
+
 The capacity reduction journey uses the same compiled HTTPS deployment and fake Stripe through `tools/qa`. It names the Characters to keep, revises and clears the selection, then verifies the next paid boundary and Character access. `e2e/setup.sh` prepares every binary and browser it needs.
 
 The Free allowance journey checks Account's billing panel and its unopened

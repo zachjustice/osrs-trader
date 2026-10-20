@@ -106,7 +106,7 @@ type checkoutResponse struct {
 }
 
 // @Summary Start hosted Stripe Checkout
-// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount.
+// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -175,6 +175,9 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, journal.ErrBillingPurchasePending):
 		writeErrorCode(w, http.StatusConflict, "purchase_pending", "A purchase is already pending.")
+		return
+	case errors.Is(err, journal.ErrBillingPaymentOverdue):
+		writeErrorCode(w, http.StatusConflict, "payment_overdue", "Update your payment method to pay the overdue renewal.")
 		return
 	case errors.Is(err, journal.ErrBillingAlreadyPaid):
 		writeErrorCode(w, http.StatusConflict, "already_paid", "Manage your existing subscription.")
@@ -582,7 +585,7 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 }
 
 // @Summary Receive signed Stripe events
-// @Description Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.
+// @Description Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together. The first failed renewal of a period starts seven days of grace from the renewal invoice's creation; retries and redelivered events keep that deadline, and the deadline falls back to the Free tier without any further event.
 // @Tags billing
 // @Accept json
 // @Produce json

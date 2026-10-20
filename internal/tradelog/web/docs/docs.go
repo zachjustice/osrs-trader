@@ -1159,7 +1159,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. allowance is the Account-wide Free allowance consumed by advice for the Character on the free slot, on either plan: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. Advice for Characters on purchased slots is unmetered. billing_notice is null until billing exists. The Account comes only from the Principal. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. plan is free while the Account holds no purchased Character slot, otherwise paid. allowance is the Account-wide Free allowance consumed by advice for the Character on the free slot, on either plan: uses (acted-on ideas charged to the current Usage window), limit, and window_end_ms, when the window resets; window_end_ms is null and uses 0 while no window is open, and the next advice request from the Character on the free slot opens one ending exactly 24 hours later. Advice for Characters on purchased slots is unmetered. billing_notice is null until billing exists; it is payment_pending or payment_failed for the latest purchase or capacity change, renewal_grace with deadline_ms while a failed renewal keeps paid access (fix the payment method through the portal before then), and payment_failed once grace expired and the Account fell back to the Free tier on its Primary character (paying the overdue invoice restores the paid assignments). renewal_grace is present while a renewal is unpaid, with its fixed deadline_ms and whether it expired. restored names the Characters the plan covered when an overdue renewal paid after grace restored it, until the next renewal. The Account comes only from the Principal. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1214,7 +1214,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount.",
+                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1321,7 +1321,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice.",
+                "description": "Verified Browser with CSRF. The Account-scoped mutation key fixes the target capacity, optional Character, and proration_date from the preview. The current plan remains active while Stripe settles the proration invoice. While a renewal is unpaid the answer is 409 payment_overdue.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1706,7 +1706,7 @@ const docTemplate = `{
         },
         "/api/billing/stripe-webhook": {
             "post": {
-                "description": "Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together.",
+                "description": "Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together. The first failed renewal of a period starts seven days of grace from the renewal invoice's creation; retries and redelivered events keep that deadline, and the deadline falls back to the Free tier without any further event.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1737,7 +1737,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. Reading changes nothing. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal grace deadline falls back to the Free tier before this preview reads capacity. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -1807,7 +1807,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. No query. The body is empty, exactly {\"choice\": \"free_replace\", \"replaces\": string}, or exactly {\"choice\": \"reassign\", \"slot_id\": string} with an optional \"replaces\": string (anything else is 422): the connection names the Character, and nothing in the request can name another -- \"replaces\" is the Character the caller previewed holding the slot (the free_slot_character for free_replace; for reassign the slot's holder, omitted when it was open), a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- and applies the explicit capacity choice in the same transaction. An empty body takes an eligible open slot (the free slot or a purchased slot no Character has held) when one exists, otherwise it stays linked and Inactive. An explicit free replacement takes the free slot and makes its holder Inactive, with no cooldown, unless another Character than \"replaces\" holds it (409 free_slot_changed, nothing linked). An explicit reassignment takes the named purchased slot even if another slot is open: its current holder becomes Inactive, and switching from a previous holder starts the 30-day Reassignment cooldown; a changed holder (409 slot_changed), unavailable or retired slot (409 slot_unavailable), or running cooldown (409 reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged. A retry of a completed confirmation answers its original outcome and links, assigns and starts nothing. Beyond those, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with CSRF. No query. A reached renewal grace deadline falls back to the Free tier before confirmation assigns capacity. The body is empty, exactly {\"choice\": \"free_replace\", \"replaces\": string}, or exactly {\"choice\": \"reassign\", \"slot_id\": string} with an optional \"replaces\": string (anything else is 422): the connection names the Character, and nothing in the request can name another -- \"replaces\" is the Character the caller previewed holding the slot (the free_slot_character for free_replace; for reassign the slot's holder, omitted when it was open), a precondition and never a Character to link. Links the Character the detection saw -- whatever that RuneLite window plays now -- and applies the explicit capacity choice in the same transaction. An empty body takes an eligible open slot (the free slot or a purchased slot no Character has held) when one exists, otherwise it stays linked and Inactive. An explicit free replacement takes the free slot and makes its holder Inactive, with no cooldown, unless another Character than \"replaces\" holds it (409 free_slot_changed, nothing linked). An explicit reassignment takes the named purchased slot even if another slot is open: its current holder becomes Inactive, and switching from a previous holder starts the 30-day Reassignment cooldown; a changed holder (409 slot_changed), unavailable or retired slot (409 slot_unavailable), or running cooldown (409 reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two confirmations racing for the last slot exactly one is assigned. The Primary character and every other assignment are unchanged through confirmation. A retry of a completed confirmation answers its original outcome and makes no connection-specific change, but it still settles a reached renewal grace deadline; that settlement can change billing, retire purchased slots and assign the Primary character to the free slot. Beyond those, refusals are those of GET /api/character-connections/{handle}: 404 connection_unavailable for an unknown, malformed, expired or foreign handle, and 409 connection_conflict when the identity is already linked by another connection. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6016,6 +6016,19 @@ const docTemplate = `{
                 }
             }
         },
+        "web.billingGraceResponse": {
+            "type": "object",
+            "properties": {
+                "deadline_ms": {
+                    "description": "DeadlineMs is when grace ends, fixed by the first failed attempt.",
+                    "type": "integer"
+                },
+                "expired": {
+                    "description": "Expired: the deadline passed and the Account is on the Free tier until\nthe overdue invoice is paid.",
+                    "type": "boolean"
+                }
+            }
+        },
         "web.billingPreview": {
             "type": "object",
             "required": [
@@ -6113,6 +6126,36 @@ const docTemplate = `{
                         "free",
                         "paid"
                     ]
+                },
+                "renewal_grace": {
+                    "description": "RenewalGrace is present while a renewal is unpaid.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.billingGraceResponse"
+                        }
+                    ]
+                },
+                "restored": {
+                    "description": "Restored names the Characters the plan covered when it was last\nrestored by paying an overdue renewal after grace expired.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/web.billingRestoredResponse"
+                        }
+                    ]
+                }
+            }
+        },
+        "web.billingRestoredResponse": {
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.reductionCharacter"
+                    }
+                },
+                "restored_at_ms": {
+                    "type": "integer"
                 }
             }
         },

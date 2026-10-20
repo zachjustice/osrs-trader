@@ -151,8 +151,8 @@ func TestIntervalChoiceKeepsCapacityUntilPaidBoundary(t *testing.T) {
 			t.Setenv("FLIP_NOW", fmt.Sprintf("%.3f", float64(quote.EffectiveAtMs)/1000))
 			fake.SetNow(time.UnixMilli(quote.EffectiveAtMs))
 			s.reconcileAllBilling(t.Context())
-			if got := billingOfRaw(t, s); got.Capacity != 0 {
-				t.Fatalf("unpaid renewal granted capacity: %+v", got)
+			if got := billingOfRaw(t, s); got.Capacity != pair.target || got.RenewalGrace != nil {
+				t.Fatalf("open renewal invoice changed capacity or started grace: %+v", got)
 			}
 			if pair.from == "monthly" {
 				increases, err := ownerOf(t, s.journalPath).Billing().Increases(t.Context())

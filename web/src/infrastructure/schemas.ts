@@ -212,6 +212,15 @@ export const billingSchema = z.object({
       kept_characters: z.array(keptCharacterSchema).default([]),
     })
     .optional(),
+  renewal_grace: z
+    .object({ deadline_ms: z.number().int().safe(), expired: z.boolean() })
+    .optional(),
+  restored: z
+    .object({
+      restored_at_ms: z.number().int().safe(),
+      characters: z.array(keptCharacterSchema),
+    })
+    .optional(),
 })
 export const renewalPreviewSchema = z.object({
   revision: z.number().int().nonnegative(),
