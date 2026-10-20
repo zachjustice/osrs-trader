@@ -87,6 +87,9 @@ func retainBillingCancellation(ctx context.Context, conn *sql.Conn, userID auth.
 		if _, err := conn.ExecContext(ctx, `INSERT INTO billing_cancellations(customer_id,subscription_id,retained_at_ms,keep_until_ms,next_attempt_at_ms) VALUES(?,?,?,?,?) ON CONFLICT(customer_id) DO NOTHING`, customerID, subscriptionID, nowMs, keepUntil, nowMs); err != nil {
 			return err
 		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM billing_events WHERE customer_id=?`, customerID); err != nil {
+			return err
+		}
 	}
 	if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND ended_at_ms IS NULL AND slot_id IN (SELECT slot_id FROM character_slots WHERE user_id=? AND kind='purchased')`, nowMs, userID, userID); err != nil {
 		return err

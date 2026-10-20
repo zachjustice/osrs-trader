@@ -174,7 +174,7 @@ var ErrCheckoutNotOpen = errors.New("billing: checkout session is not open")
 
 // ExpireOpenCheckouts expires every open Checkout Session of the Customer
 // except keep, so at most one can still be paid. A Session that completed
-// meanwhile is ErrCheckoutNotOpen.
+// meanwhile is ErrCheckoutNotOpen, after the remaining Sessions are expired.
 func (c *Client) ExpireOpenCheckouts(ctx context.Context, customerID, keep string) error {
 	params := &stripe.CheckoutSessionListParams{Customer: stripe.String(customerID), Status: stripe.String("open")}
 	params.Limit = stripe.Int64(100)
@@ -187,10 +187,18 @@ func (c *Client) ExpireOpenCheckouts(ctx context.Context, customerID, keep strin
 			open = append(open, session.ID)
 		}
 	}
+	var notOpen bool
 	for _, id := range open {
 		if err := c.ExpireCheckout(ctx, id); err != nil {
+			if errors.Is(err, ErrCheckoutNotOpen) {
+				notOpen = true
+				continue
+			}
 			return err
 		}
+	}
+	if notOpen {
+		return ErrCheckoutNotOpen
 	}
 	return nil
 }

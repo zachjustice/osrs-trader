@@ -68,6 +68,11 @@ func TestDeletionBoundaryEndsPaidAccessAndRetainsOnlyCancellationReferences(t *t
 	j := newTestJournal(t)
 	deleted := paidTestAccount(t, j, "deleted")
 	paidTestAccount(t, j, "unrelated")
+	for _, event := range []struct{ id, customer string }{{"evt_deleted", "cus_deleted"}, {"evt_unrelated", "cus_unrelated"}} {
+		if _, err := j.db.Exec(`INSERT INTO billing_events(event_id,customer_id,applied_at_ms) VALUES(?,?,?)`, event.id, event.customer, 250); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if openAssignments(t, j, "deleted") == 0 {
 		t.Fatal("fixture: no paid assignment to end")
 	}
@@ -103,6 +108,10 @@ func TestDeletionBoundaryEndsPaidAccessAndRetainsOnlyCancellationReferences(t *t
 		if err := j.db.QueryRow(`SELECT count(*) FROM ` + table + ` WHERE user_id='deleted'`).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("%s keeps %d rows (%v)", table, n, err)
 		}
+	}
+	var eventID string
+	if err := j.db.QueryRow(`SELECT event_id FROM billing_events`).Scan(&eventID); err != nil || eventID != "evt_unrelated" {
+		t.Fatalf("billing event after deletion = %q, %v; want only unrelated event", eventID, err)
 	}
 
 	// Neither the in-flight reconciliation, a late signed event nor a new
