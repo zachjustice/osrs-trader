@@ -86,7 +86,10 @@ through a pending invoice and page reload, then confirms the added capacity.
 It also previews, cancels and resumes renewal on the website. The separate
 billing boundary journey gives fake Stripe a short paid period and advances
 the QA clock to its exact end, checking that two linked Characters keep
-access until then and the Primary returns to the free slot afterward.
+access until then and the Primary returns to the free slot afterward. The
+billing interval journey uses the same clock to schedule annual billing on a
+monthly plan, then moves fake Stripe across the boundary and pays the renewal,
+checking that capacity is kept and the annual price is applied.
 
 The capacity reduction journey uses the same compiled HTTPS deployment and fake Stripe through `tools/qa`. It names the Characters to keep, revises and clears the selection, then verifies the next paid boundary and Character access. `e2e/setup.sh` prepares every binary and browser it needs.
 

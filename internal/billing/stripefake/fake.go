@@ -195,6 +195,33 @@ func (f *Fake) SetNow(at time.Time) {
 func (f *Fake) endDueSubscriptions() []Event {
 	var events []Event
 	for _, sub := range f.subscriptions {
+		if sub.scheduledQuantity > 0 && sub.scheduledAt == sub.periodEnd && f.now().Unix() >= sub.periodEnd {
+			if sub.pendingQuantity != 0 {
+				if pending := f.invoices[sub.latestInvoice]; pending != nil {
+					pending.status = "void"
+					events = append(events, f.event("invoice.voided", f.invoiceJSON(pending)))
+				}
+			}
+			sub.priceID, sub.quantity, sub.pendingQuantity = sub.scheduledPriceID, sub.scheduledQuantity, 0
+			sub.scheduledQuantity, sub.scheduleID = 0, ""
+			sub.periodStart = sub.periodEnd
+			at := time.Unix(sub.periodEnd, 0)
+			if sub.priceID == f.opts.PriceAnnual {
+				sub.periodEnd = at.AddDate(1, 0, 0).Unix()
+			} else {
+				sub.periodEnd = at.AddDate(0, 1, 0).Unix()
+			}
+			if f.opts.ShortPeriodSeconds > 0 {
+				sub.periodEnd = sub.periodStart + f.opts.ShortPeriodSeconds
+			}
+			unit := int64(100)
+			if sub.priceID == f.opts.PriceAnnual {
+				unit = 1000
+			}
+			inv := &invoice{id: f.id("in"), customer: sub.customer, subscription: sub.id, status: "open", amount: unit * sub.quantity, amountDue: unit * sub.quantity, created: f.now().Unix()}
+			f.invoices[inv.id], sub.latestInvoice = inv, inv.id
+			events = append(events, f.event("customer.subscription.updated", f.subscriptionJSON(sub)), f.event("invoice.created", f.invoiceJSON(inv)))
+		}
 		if sub.cancelAtPeriodEnd && sub.status != "canceled" && f.now().Unix() >= sub.periodEnd {
 			sub.status = "canceled"
 			events = append(events, f.event("customer.subscription.deleted", f.subscriptionJSON(sub)))

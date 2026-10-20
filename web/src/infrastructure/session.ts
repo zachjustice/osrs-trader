@@ -640,6 +640,30 @@ export class Session {
       { method: 'POST', personal: true, body: { renew } },
     )
   }
+  async previewInterval(interval: BillingInterval) {
+    return this.http.request(
+      '/api/billing/renewal/preview',
+      renewalPreviewSchema,
+      this.capture(),
+      { method: 'POST', personal: true, body: { interval } },
+    )
+  }
+  async setInterval(
+    interval: BillingInterval,
+    revision: number,
+    mutationKey: string,
+  ) {
+    return this.http.request(
+      '/api/billing/renewal',
+      renewalPreviewSchema,
+      this.capture(),
+      {
+        method: 'POST',
+        personal: true,
+        body: { interval, revision, mutation_key: mutationKey },
+      },
+    )
+  }
   async setRenewal(renew: boolean, revision: number, mutationKey: string) {
     return this.http.request(
       '/api/billing/renewal',
@@ -1147,6 +1171,8 @@ export type AccountSession = Pick<
   | 'setReduction'
   | 'previewRenewal'
   | 'setRenewal'
+  | 'previewInterval'
+  | 'setInterval'
   | 'billingPreviewOptions'
   | 'invalidateIncreasePreview'
   | 'increasePreviewOptions'

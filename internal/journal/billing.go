@@ -81,6 +81,7 @@ CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) W
 CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE, subscription_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 4), interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), renew INTEGER NOT NULL CHECK(renew IN (0,1)), effective_at_ms INTEGER NOT NULL, kept_character_ids TEXT NOT NULL DEFAULT '[]', reduction INTEGER NOT NULL DEFAULT 0 CHECK(reduction IN (0,1)));
 CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_future_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, renew INTEGER NOT NULL CHECK(renew IN (0,1)), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
+CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
 `
 
 var (
@@ -371,6 +372,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
+		if d.Paid && d.Current != nil && hasEnd && newEnd > priorEnd {
+			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=? AND subscription_id=? AND effective_at_ms<=? AND interval=? AND quantity=? AND renew=1`, b.userID, d.Current.SubscriptionID, nowMs, d.Current.Interval, d.Current.Quantity); err != nil {
+				return err
+			}
+		}
 		for sessionID, outcome := range d.Outcomes {
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_purchases SET status=? WHERE user_id=? AND session_id=? AND status='pending'`, outcome, b.userID, sessionID); err != nil {
 				return err
@@ -388,6 +394,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND status='pending' AND invoice_id=?`, b.userID, invoiceID); err != nil {
 					return err
 				}
+			}
+		}
+		if d.Current != nil && !d.Current.PendingUpdate {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id!='' AND characters!=?`, b.userID, d.Current.SubscriptionID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+				return err
 			}
 		}
 		if err := syncBillingSlots(ctx, conn, b.userID, capacity, priorCapacity, nowMs, kept, applySelection); err != nil {

@@ -114,6 +114,14 @@ func (b *BillingRepository) SetRenewal(ctx context.Context, key string, expected
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		var used int
+		err = conn.QueryRowContext(ctx, `SELECT 1 FROM billing_interval_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&used)
+		if err == nil {
+			return ErrBillingMutationConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		var sub, interval string
 		var capacity int
 		var end, revision int64
@@ -148,6 +156,77 @@ func (b *BillingRepository) SetRenewal(ctx context.Context, key string, expected
 			return err
 		}
 		_, err = conn.ExecContext(ctx, `INSERT INTO billing_future_mutations(user_id,mutation_key,revision,renew,result_revision) VALUES(?,?,?,?,?)`, b.userID, key, expected, renew, result)
+		return err
+	})
+	return result, err
+}
+
+// SetFutureInterval edits the same next-period choice as SetRenewal. The
+// conditional revision also protects an existing quantity and renewal choice.
+func (b *BillingRepository) SetFutureInterval(ctx context.Context, key string, expected int64, interval billing.Interval, nowMs int64) (int64, error) {
+	if _, err := billing.ParsePlan(1, string(interval)); err != nil {
+		return 0, err
+	}
+	var result int64
+	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
+		var priorExpected, priorResult int64
+		var priorInterval string
+		err := conn.QueryRowContext(ctx, `SELECT revision,interval,result_revision FROM billing_interval_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&priorExpected, &priorInterval, &priorResult)
+		if err == nil {
+			if priorExpected != expected || priorInterval != string(interval) {
+				return ErrBillingMutationConflict
+			}
+			result = priorResult
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var used int
+		err = conn.QueryRowContext(ctx, `SELECT 1 FROM billing_future_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&used)
+		if err == nil {
+			return ErrBillingMutationConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var sub, currentInterval string
+		var capacity int
+		var end, revision int64
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&sub, &currentInterval, &capacity, &end, &revision); errors.Is(err, sql.ErrNoRows) {
+			return ErrBillingFutureUnavailable
+		} else if err != nil {
+			return err
+		}
+		if sub == "" || capacity == 0 || end <= nowMs {
+			return ErrBillingFutureUnavailable
+		}
+		if revision != expected {
+			return ErrBillingFutureChanged
+		}
+		quantity := int64((capacity + 1) / 2)
+		renew := true
+		var storedRenew int
+		err = conn.QueryRowContext(ctx, `SELECT quantity,renew FROM billing_futures WHERE user_id=? AND subscription_id=?`, b.userID, sub).Scan(&quantity, &storedRenew)
+		if err == nil {
+			renew = storedRenew != 0
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		result = revision + 1
+		if renew && quantity == int64((capacity+1)/2) && string(interval) == currentInterval {
+			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO billing_futures(user_id,subscription_id,quantity,interval,renew,effective_at_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET subscription_id=excluded.subscription_id,quantity=excluded.quantity,interval=excluded.interval,renew=excluded.renew,effective_at_ms=excluded.effective_at_ms`, b.userID, sub, quantity, interval, renew, end); err != nil {
+				return err
+			}
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET future_revision=? WHERE user_id=?`, result, b.userID); err != nil {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_interval_mutations(user_id,mutation_key,revision,interval,result_revision) VALUES(?,?,?,?,?)`, b.userID, key, expected, interval, result)
 		return err
 	})
 	return result, err

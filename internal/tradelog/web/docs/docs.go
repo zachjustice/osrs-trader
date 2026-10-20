@@ -7220,6 +7220,9 @@ const docTemplate = `{
         "web.renewalPreview": {
             "type": "object",
             "properties": {
+                "currency": {
+                    "type": "string"
+                },
                 "current_amount_cents": {
                     "type": "integer"
                 },
@@ -7230,6 +7233,9 @@ const docTemplate = `{
                     "$ref": "#/definitions/billing.Interval"
                 },
                 "effective_at_ms": {
+                    "type": "integer"
+                },
+                "future_amount_cents": {
                     "type": "integer"
                 },
                 "future_capacity": {
@@ -7249,6 +7255,9 @@ const docTemplate = `{
         "web.renewalRequest": {
             "type": "object",
             "properties": {
+                "interval": {
+                    "type": "string"
+                },
                 "mutation_key": {
                     "type": "string"
                 },

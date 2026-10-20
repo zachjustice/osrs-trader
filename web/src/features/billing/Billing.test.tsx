@@ -145,6 +145,106 @@ it('shows a paid Account its current plan without a purchase form', async () => 
   ).toBeNull()
 })
 
+it('previews and schedules annual billing with the future charge and retained capacity', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const base = z.record(z.string(), z.unknown()).parse(paid.body)
+  let account: Record<string, unknown> = {
+    ...base,
+    capacity: 3,
+    interval: 'monthly',
+    amount_cents: 200,
+  }
+  const preview = {
+    revision: 0,
+    effective_at_ms: Date.now() + 86400000,
+    current_capacity: 3,
+    current_interval: 'monthly',
+    current_amount_cents: 200,
+    future_capacity: 3,
+    future_interval: 'annual',
+    future_amount_cents: 2000,
+    currency: 'usd',
+    renew: true,
+  }
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing')
+      return Promise.resolve(response({ ...paid, body: account }))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        response({
+          status: 200,
+          body: {
+            characters: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          },
+        }),
+      )
+    if (path === '/api/billing/renewal/preview') {
+      expect(
+        JSON.parse(typeof init?.body === 'string' ? init.body : ''),
+      ).toEqual({ interval: 'annual' })
+      return Promise.resolve(response({ status: 200, body: preview }))
+    }
+    if (path === '/api/billing/renewal') {
+      expect(
+        z
+          .object({
+            interval: z.literal('annual'),
+            revision: z.literal(0),
+            mutation_key: z.string(),
+          })
+          .parse(JSON.parse(typeof init?.body === 'string' ? init.body : ''))
+          .mutation_key,
+      ).toBeTruthy()
+      account = {
+        ...account,
+        future: {
+          capacity: 3,
+          interval: 'annual',
+          renew: true,
+          effective_at_ms: preview.effective_at_ms,
+        },
+      }
+      return Promise.resolve(response({ status: 200, body: preview }))
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Preview annual billing' }),
+  )
+  expect((await screen.findByText(/\$20\.00.*annual/)).textContent).toContain(
+    '3 Character slots',
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Schedule annual billing' }),
+  )
+  expect(await screen.findByText(/Next change.*annual/)).toBeTruthy()
+})
+
 it('hides reduction controls when a paid Account already has the smallest pack', async () => {
   const paid = getFixture(billingFixtures, 'paid_unopened')
   const fetcher = vi.fn<typeof fetch>((path) => {
@@ -204,6 +304,8 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     current_amount_cents: 200,
     future_capacity: 3,
     future_interval: 'monthly',
+    future_amount_cents: 0,
+    currency: 'usd',
     renew: false,
   }
   let submittedRenew: boolean | null = null
