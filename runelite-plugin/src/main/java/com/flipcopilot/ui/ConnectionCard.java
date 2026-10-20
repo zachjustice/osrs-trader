@@ -411,7 +411,7 @@ public final class ConnectionCard extends JPanel
 		urlRow.add(url, BorderLayout.CENTER);
 		urlRow.add(copy, BorderLayout.EAST);
 
-		buttons.setLayout(new BoxLayout(buttons, BoxLayout.X_AXIS));
+		buttons.setLayout(new BoxLayout(buttons, BoxLayout.Y_AXIS));
 		buttons.setOpaque(false);
 
 		add(holder(title));
@@ -511,7 +511,7 @@ public final class ConnectionCard extends JPanel
 		{
 			if (buttons.getComponentCount() > 0)
 			{
-				buttons.add(Box.createHorizontalStrut(6));
+				buttons.add(Box.createVerticalStrut(6));
 			}
 			JButton button = button(action.label, action.help);
 			button.addActionListener(e -> run(action));

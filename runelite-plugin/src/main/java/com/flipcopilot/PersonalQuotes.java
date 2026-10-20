@@ -161,6 +161,13 @@ public final class PersonalQuotes
 		default void onInactive(CharacterDetection.Character character)
 		{
 		}
+
+		/** Return false when a newer access answer makes this refusal stale. */
+		default boolean onInactive(CharacterDetection.Character character, long revision)
+		{
+			onInactive(character);
+			return true;
+		}
 	}
 
 	private final FlipApiClient api;
@@ -345,7 +352,7 @@ public final class PersonalQuotes
 				@Override
 				public void onFailure(IOException e)
 				{
-					refused(auth, key, flight, e);
+				refused(auth, key, flight, e, revision);
 				}
 			});
 	}
@@ -390,7 +397,7 @@ public final class PersonalQuotes
 		ui.execute(listener::onAvailable);
 	}
 
-	private void refused(SessionAuthorization auth, Key key, Flight flight, IOException failure)
+	private void refused(SessionAuthorization auth, Key key, Flight flight, IOException failure, long revision)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
@@ -408,46 +415,56 @@ public final class PersonalQuotes
 			{
 				return;
 			}
-			if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
+			if (transport == null || transport.kind() != TransportException.Kind.CHARACTER_INACTIVE)
 			{
-				// No Quote asked before this answer may reach a highlighter.
-				LiveContext context = liveContext;
-				dropCache();
-				liveContext = context;
-				CharacterDetection.Character character = transport.character();
-				ui.execute(() -> listener.onInactive(character));
-				ui.execute(listener::onChanged);
-				return;
-			}
-			long now = clock.millis();
-			if (transport == null)
-			{
-				unreachable = true;
-				holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
-			}
-			else
-			{
-				switch (transport.kind())
+				long now = clock.millis();
+				if (transport == null)
 				{
-					case RATE_LIMITED:
-						quota.suppressedUntilMs = Math.max(quota.suppressedUntilMs,
-							saturatingAdd(now, retryAfterMs(transport)));
-						break;
-					case UNAVAILABLE:
-					case SERVER:
-						unreachable = true;
-						holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
-						break;
-					case AUTHENTICATION:
-					case SCOPE:
-						// The session has stopped personal traffic; nothing more to ask.
-						break;
-					default:
-						log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
-						holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
-						break;
+					unreachable = true;
+					holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
+				}
+				else
+				{
+					switch (transport.kind())
+					{
+						case RATE_LIMITED:
+							quota.suppressedUntilMs = Math.max(quota.suppressedUntilMs,
+								saturatingAdd(now, retryAfterMs(transport)));
+							break;
+						case UNAVAILABLE:
+						case SERVER:
+							unreachable = true;
+							holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
+							break;
+						case AUTHENTICATION:
+						case SCOPE:
+							// The session has stopped personal traffic; nothing more to ask.
+							break;
+						default:
+							log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
+							holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
+							break;
+					}
 				}
 			}
+		}
+		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
+		{
+			CharacterDetection.Character character = transport.character();
+			ui.execute(() -> {
+				if (listener.onInactive(character, revision))
+				{
+					synchronized (lock)
+					{
+						// No Quote asked before an accepted inactive answer may reach a highlighter.
+						LiveContext context = liveContext;
+						dropCache();
+						liveContext = context;
+					}
+				}
+				listener.onChanged();
+			});
+			return;
 		}
 		ui.execute(listener::onChanged);
 		if (unreachable)

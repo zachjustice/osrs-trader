@@ -1052,8 +1052,14 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onRecommendations(RecommendationSet set, long revision)
 				{
-					if (revision <= appliedAccessRevision || panel == null)
+					if (panel == null)
 					{
+						return;
+					}
+					if (revision <= appliedAccessRevision)
+					{
+						// A Quote can supersede access but cannot replace this shortlist.
+						fetchRecommendations();
 						return;
 					}
 					panel.clearPersonalUnreachable();
@@ -1083,12 +1089,12 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onInactive(CharacterDetection.Character character)
+				public void onInactive(CharacterDetection.Character character, long revision)
 				{
-					if (panel != null)
+					if (panel != null && revision > appliedAccessRevision)
 					{
 						panel.clearPersonalUnreachable();
-						applyAccess(character.currentAccess());
+						applyAccess(character.currentAccess(), revision);
 					}
 				}
 
@@ -1169,12 +1175,14 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onInactive(CharacterDetection.Character character)
+				public boolean onInactive(CharacterDetection.Character character, long revision)
 				{
-					if (panel != null)
+					if (panel == null || revision <= appliedAccessRevision)
 					{
-						applyAccess(character.currentAccess());
+						return false;
 					}
+					applyAccess(character.currentAccess(), revision);
+					return true;
 				}
 			}, accessRevision::incrementAndGet);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()

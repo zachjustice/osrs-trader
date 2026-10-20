@@ -2,6 +2,7 @@ package com.flipcopilot.auth;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -10,6 +11,7 @@ import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.PluginCredential;
+import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
@@ -153,9 +155,92 @@ public class AccessStatesTest
 		await(w::billingNoticeVisible);
 		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
 		assertTrue(w.cardButtons().toString(), w.cardButtons().contains("Fix payment"));
+		h.server.script(recommendations(MAIN), new Reply(200, served("free",
+			"{\"kind\":\"payment_failed\",\"deadline_ms\":null}")));
 		release.countDown();
+		await(() -> h.server.requests(recommendations(MAIN)).size() >= 3);
 		settleFor(Duration.ofMillis(300));
 		assertTrue("older Recommendation cannot clear the Quote notice", w.billingNoticeVisible());
+	}
+
+	@Test
+	public void olderInactiveRecommendationCannotUndoNewerQuoteAccess() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		CountDownLatch release = new CountDownLatch(1);
+		Reply old = new Reply(403, inactiveBody(MAIN, "no_capacity", 3, null));
+		old.hold = release;
+		h.server.script(recommendations(MAIN), old);
+		w.poll();
+		await(() -> h.server.requests(recommendations(MAIN)).size() >= 2);
+		h.server.script(quote(MAIN, 777), new Reply(200, servedQuote(777, "payment_failed")));
+		w.personalQuote(777);
+		await(w::billingNoticeVisible);
+		release.countDown();
+		settleFor(Duration.ofMillis(300));
+
+		assertEquals(555, w.pinnedItem());
+		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
+		assertFalse(w.cardButtons().contains("Upgrade"));
+	}
+
+	@Test
+	public void olderInactiveQuoteCannotUndoNewerQuoteAccess() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		CountDownLatch release = new CountDownLatch(1);
+		Reply old = new Reply(403, inactiveBody(MAIN, "no_capacity", 3, null));
+		old.hold = release;
+		h.server.script(quote(MAIN, 777), old);
+		w.personalQuote(777);
+		await(() -> !h.server.requests(quote(MAIN, 777)).isEmpty());
+		h.server.script(quote(MAIN, 778), new Reply(200, servedQuote(778, "payment_failed")));
+		w.personalQuote(778);
+		await(w::billingNoticeVisible);
+		release.countDown();
+		settleFor(Duration.ofMillis(300));
+
+		assertEquals(555, w.pinnedItem());
+		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
+		assertFalse(w.cardButtons().contains("Upgrade"));
+		assertNotNull("the stale refusal keeps the newer Quote", w.personalQuote(778));
+		assertEquals(1, h.server.requests(quote(MAIN, 778)).size());
+	}
+
+	@Test
+	public void quoteOvertakingRecommendationStartsReplacementShortlistPoll() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		CountDownLatch release = new CountDownLatch(1);
+		Reply old = new Reply(200, servedWithoutFirstItem("null"));
+		old.hold = release;
+		h.server.script(recommendations(MAIN), old);
+		w.poll();
+		await(() -> h.server.requests(recommendations(MAIN)).size() >= 2);
+		h.server.script(quote(MAIN, 777), new Reply(200, servedQuote(777, "payment_failed")));
+		w.personalQuote(777);
+		await(w::billingNoticeVisible);
+		h.server.script(recommendations(MAIN), new Reply(200, servedWithoutFirstItem(
+			"{\"kind\":\"payment_failed\",\"deadline_ms\":null}")));
+		release.countDown();
+		await(() -> h.server.requests(recommendations(MAIN)).size() >= 3 && w.shortlistFirstItem() == 557);
+
+		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
 	}
 
 	@Test
@@ -283,6 +368,13 @@ public class AccessStatesTest
 		body.getAsJsonObject("access_decision").addProperty("state", state);
 		body.add("billing_notice", new JsonParser().parse(notice));
 		body.add("allowance", com.google.gson.JsonNull.INSTANCE);
+		return body.toString();
+	}
+
+	private static String servedWithoutFirstItem(String notice) throws IOException
+	{
+		JsonObject body = new JsonParser().parse(served("free", notice)).getAsJsonObject();
+		body.getAsJsonArray("items").remove(0);
 		return body.toString();
 	}
 
@@ -592,6 +684,14 @@ public class AccessStatesTest
 			Method pinned = session.getClass().getDeclaredMethod("pinnedItemId");
 			pinned.setAccessible(true);
 			return (int) pinned.invoke(session);
+		}
+
+		int shortlistFirstItem() throws Exception
+		{
+			flushEdt();
+			@SuppressWarnings("unchecked")
+			List<ShortlistItem> items = (List<ShortlistItem>) getFrom(plugin, "currentItems");
+			return items.isEmpty() ? -1 : items.get(0).getItemId();
 		}
 
 		String sidebarTitle() throws Exception

@@ -16,6 +16,8 @@ import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.ui.ConnectionCard.Action;
 import com.flipcopilot.ui.ConnectionCard.Content;
 import com.google.gson.Gson;
+import java.awt.Container;
+import java.awt.Rectangle;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import org.junit.Test;
 
 /** What the Sidebar's session card says and offers in each state. */
@@ -362,6 +365,49 @@ public class ConnectionCardTest
 		Content usable = ConnectionCard.describe(connected, assigned);
 		assertEquals("usable access without a billing notice says nothing more", null, usable.body);
 		assertEquals(List.of(Action.LOG_OUT), usable.actions);
+	}
+
+	@Test
+	public void everyConnectionActionFitsTheSidebarWidth() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			ConnectionCard card = new ConnectionCard();
+			card.show(SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null));
+			try
+			{
+				card.showCharacter(detection("character-detection-response.json"));
+				for (String notice : new String[] {null, notice("payment_failed", null)})
+				{
+					card.showAccess(access("inactive", "no_capacity", null, notice, 3));
+					card.setSize(205, card.getPreferredSize().height);
+					layoutTree(card);
+					assertEquals(3, buttons(card).size());
+					for (javax.swing.JButton button : buttons(card))
+					{
+						Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), card);
+						assertTrue(button.getText(), bounds.x >= 0 && bounds.x + bounds.width <= card.getWidth());
+						assertTrue(button.getText(), bounds.width >= button.getPreferredSize().width);
+						assertTrue(button.getText(), bounds.height > 0);
+					}
+				}
+			}
+			catch (IOException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+	}
+
+	private static void layoutTree(Container container)
+	{
+		container.doLayout();
+		for (java.awt.Component child : container.getComponents())
+		{
+			if (child instanceof Container)
+			{
+				layoutTree((Container) child);
+			}
+		}
 	}
 
 	/**

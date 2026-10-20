@@ -109,6 +109,11 @@ public final class PersonalRecommendations
 		default void onInactive(CharacterDetection.Character character)
 		{
 		}
+
+		default void onInactive(CharacterDetection.Character character, long revision)
+		{
+			onInactive(character);
+		}
 	}
 
 	private final FlipApiClient api;
@@ -315,7 +320,7 @@ public final class PersonalRecommendations
 			@Override
 			public void onFailure(IOException e)
 			{
-				ui.execute(() -> pollFailed(poll, attempt, e));
+				ui.execute(() -> pollFailed(poll, attempt, e, revision));
 			}
 		});
 	}
@@ -335,7 +340,7 @@ public final class PersonalRecommendations
 		listener.onRecommendations(set, revision);
 	}
 
-	private void pollFailed(Poll poll, int attempt, IOException failure)
+	private void pollFailed(Poll poll, int attempt, IOException failure, long revision)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (!current(poll) || reportRefusal(poll.auth, transport))
@@ -344,7 +349,7 @@ public final class PersonalRecommendations
 		}
 		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
 		{
-			listener.onInactive(transport.character());
+			listener.onInactive(transport.character(), revision);
 			return;
 		}
 		if (transport != null && !retryable(transport))
