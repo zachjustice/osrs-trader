@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -149,7 +150,7 @@ func (s *Server) handleReductionPreview(w http.ResponseWriter, r *http.Request) 
 }
 
 // @Summary Schedule or clear a next-period Character capacity reduction
-// @Description Verified Browser with CSRF, Account-scoped idempotency, and a conditional future revision. The current paid capacity remains unchanged.
+// @Description Verified Browser with CSRF, Account-scoped idempotency, and a conditional future revision. A matching mutation key returns its original response even after a billing boundary or later edit. The current paid capacity remains unchanged.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -179,27 +180,67 @@ func (s *Server) handleReduction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "choose capacity and mutation key")
 		return
 	}
-	// Validation is repeated inside SetReduction while holding the write transaction.
-	if _, err := s.previewReduction(r, j, req); err != nil {
-		s.writeReductionError(w, err)
+	switch req.Characters {
+	case 0, 1, 3, 5, 7:
+	default:
+		s.writeReductionError(w, journal.ErrBillingInvalidReduction)
 		return
 	}
 	quantity := int64(0)
 	if req.Characters > 0 {
 		quantity = int64((req.Characters + 1) / 2)
 	}
-	if _, err := j.Billing().SetReduction(r.Context(), req.MutationKey, req.Revision, quantity, req.KeptCharacterIDs, nowMS()); err != nil {
+	replay, found, err := j.Billing().ReductionReplay(r.Context(), req.MutationKey, req.Revision, quantity, req.KeptCharacterIDs)
+	if err != nil {
 		s.writeReductionError(w, err)
+		return
+	}
+	if found {
+		s.writeReductionReplay(w, r, j, replay)
+		return
+	}
+	p, err := s.previewReduction(r, j, req)
+	if err != nil {
+		s.writeReductionError(w, err)
+		return
+	}
+	p.Revision = req.Revision + 1
+	encoded, err := json.Marshal(p)
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	// SetReduction repeats current-state validation under its write transaction.
+	_, replay, err = j.Billing().SetReductionWithResponse(r.Context(), req.MutationKey, req.Revision, quantity, req.KeptCharacterIDs, string(encoded), nowMS())
+	if err != nil {
+		s.writeReductionError(w, err)
+		return
+	}
+	if replay != "" {
+		s.writeReductionReplay(w, r, j, replay)
 		return
 	}
 	if err := s.syncBillingFuture(r.Context(), j); err != nil {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	p, err := s.previewScheduledReduction(r, j)
-	if err != nil {
-		s.writeReductionError(w, err)
-		return
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) writeReductionReplay(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, stored string) {
+	var p reductionPreview
+	if stored != "" {
+		if err := json.Unmarshal([]byte(stored), &p); err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+	} else {
+		var err error
+		p, err = s.previewScheduledReduction(r, j)
+		if err != nil {
+			s.writeReductionError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, p)
 }

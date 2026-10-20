@@ -104,4 +104,21 @@ func TestReductionSchedulesNamedSelectionAndAppliesAtPaidBoundary(t *testing.T) 
 	if got.Capacity != 1 {
 		t.Fatalf("paid reduction: %+v", got)
 	}
+	retryBody := fmt.Sprintf(`{"characters":1,"kept_character_ids":[%q],"revision":0,"mutation_key":"reduce-first"}`, kept)
+	if retry := post("/api/billing/reductions", retryBody); retry.Code != 200 || retry.Body.String() != set.Body.String() {
+		t.Fatalf("boundary retry: %d %s, want %s", retry.Code, retry.Body.String(), set.Body.String())
+	}
+	edit := post("/api/billing/renewal", fmt.Sprintf(`{"renew":false,"revision":%d,"mutation_key":"later-renewal-edit"}`, got.FutureRevision))
+	if edit.Code != 200 {
+		t.Fatalf("later edit: %d %s", edit.Code, edit.Body.String())
+	}
+	if retry := post("/api/billing/reductions", retryBody); retry.Code != 200 || retry.Body.String() != set.Body.String() {
+		t.Fatalf("retry after edit: %d %s, want %s", retry.Code, retry.Body.String(), set.Body.String())
+	}
+	if later := billingOf(t, client); later.Future == nil || later.Future.Renew {
+		t.Fatalf("retry changed later edit: %+v", later)
+	}
+	if changed := post("/api/billing/reductions", `{"characters":1,"revision":0,"mutation_key":"reduce-first"}`); changed.Code != 409 || !strings.Contains(changed.Body.String(), "mutation_conflict") {
+		t.Fatalf("changed key after boundary: %d %s", changed.Code, changed.Body.String())
+	}
 }

@@ -45,7 +45,10 @@ _Avoid_: deleted character, disconnected device
 **Reassignment cooldown**:
 The wait after a purchased Character slot is reassigned before it may be
 reassigned again. Initial assignment and reconnection of the same Character
-do not start this wait.
+do not start this wait. At a paid reduction boundary, a scheduled selected
+Character overrides a running cooldown and starts a new wait when it takes a
+slot last held by another Character. When paid capacity had lapsed before the
+boundary, the same selection is an initial assignment and starts no wait.
 _Avoid_: billing period, session expiry
 
 **Subscription**:

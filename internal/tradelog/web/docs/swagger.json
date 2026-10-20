@@ -1524,7 +1524,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF, Account-scoped idempotency, and a conditional future revision. The current paid capacity remains unchanged.",
+                "description": "Verified Browser with CSRF, Account-scoped idempotency, and a conditional future revision. A matching mutation key returns its original response even after a billing boundary or later edit. The current paid capacity remains unchanged.",
                 "consumes": [
                     "application/json"
                 ],

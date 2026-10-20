@@ -158,22 +158,51 @@ var ErrBillingInvalidReduction = errors.New("journal: invalid capacity reduction
 // SetReduction changes the capacity and named Characters in the one future.
 // Quantity zero clears only the reduction, leaving interval and renewal intact.
 func (b *BillingRepository) SetReduction(ctx context.Context, key string, expected int64, quantity int64, kept []string, nowMs int64) (int64, error) {
+	result, _, err := b.SetReductionWithResponse(ctx, key, expected, quantity, kept, "", nowMs)
+	return result, err
+}
+
+// ReductionReplay finds a recorded mutation before current capacity and
+// Character state are checked. Its response is the one originally committed.
+func (b *BillingRepository) ReductionReplay(ctx context.Context, key string, expected, quantity int64, kept []string) (string, bool, error) {
+	ids := append([]string(nil), kept...)
+	slices.Sort(ids)
+	encoded, _ := json.Marshal(ids)
+	var priorExpected, priorQuantity int64
+	var priorIDs, response string
+	err := b.db.QueryRowContext(ctx, `SELECT revision,quantity,kept_character_ids,result_json FROM billing_reduction_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&priorExpected, &priorQuantity, &priorIDs, &response)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if priorExpected != expected || priorQuantity != quantity || priorIDs != string(encoded) {
+		return "", true, ErrBillingMutationConflict
+	}
+	return response, true, nil
+}
+
+// SetReductionWithResponse stores the response with the mutation so a retry
+// after a boundary or later edit can return the original result.
+func (b *BillingRepository) SetReductionWithResponse(ctx context.Context, key string, expected int64, quantity int64, kept []string, responseJSON string, nowMs int64) (int64, string, error) {
 	var result int64
+	var replayJSON string
 	ids := append([]string(nil), kept...)
 	slices.Sort(ids)
 	if len(ids) > 0 && ids[0] == "" {
-		return 0, ErrBillingInvalidReduction
+		return 0, "", ErrBillingInvalidReduction
 	}
 	for i := 1; i < len(ids); i++ {
 		if ids[i] == ids[i-1] {
-			return 0, ErrBillingInvalidReduction
+			return 0, "", ErrBillingInvalidReduction
 		}
 	}
 	encoded, _ := json.Marshal(ids)
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
 		var priorExpected, priorQuantity, priorResult int64
 		var priorIDs string
-		err := conn.QueryRowContext(ctx, `SELECT revision,quantity,kept_character_ids,result_revision FROM billing_reduction_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&priorExpected, &priorQuantity, &priorIDs, &priorResult)
+		err := conn.QueryRowContext(ctx, `SELECT revision,quantity,kept_character_ids,result_revision,result_json FROM billing_reduction_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&priorExpected, &priorQuantity, &priorIDs, &priorResult, &replayJSON)
 		if err == nil {
 			if priorExpected != expected || priorQuantity != quantity || priorIDs != string(encoded) {
 				return ErrBillingMutationConflict
@@ -239,8 +268,8 @@ func (b *BillingRepository) SetReduction(ctx context.Context, key string, expect
 		if _, err = conn.ExecContext(ctx, `UPDATE billing_accounts SET future_revision=? WHERE user_id=?`, result, b.userID); err != nil {
 			return err
 		}
-		_, err = conn.ExecContext(ctx, `INSERT INTO billing_reduction_mutations(user_id,mutation_key,revision,quantity,kept_character_ids,result_revision) VALUES(?,?,?,?,?,?)`, b.userID, key, expected, requestedQuantity, string(encoded), result)
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_reduction_mutations(user_id,mutation_key,revision,quantity,kept_character_ids,result_revision,result_json) VALUES(?,?,?,?,?,?,?)`, b.userID, key, expected, requestedQuantity, string(encoded), result, responseJSON)
 		return err
 	})
-	return result, err
+	return result, replayJSON, err
 }

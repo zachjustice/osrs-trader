@@ -79,7 +79,7 @@ CREATE TABLE billing_increases (
 );
 CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) WHERE status='pending';
 CREATE TABLE billing_futures (user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE, subscription_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 4), interval TEXT NOT NULL CHECK(interval IN ('monthly','annual')), renew INTEGER NOT NULL CHECK(renew IN (0,1)), effective_at_ms INTEGER NOT NULL, kept_character_ids TEXT NOT NULL DEFAULT '[]', reduction INTEGER NOT NULL DEFAULT 0 CHECK(reduction IN (0,1)));
-CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
+CREATE TABLE billing_reduction_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, quantity INTEGER NOT NULL, kept_character_ids TEXT NOT NULL, result_revision INTEGER NOT NULL, result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,mutation_key));
 CREATE TABLE billing_future_mutations (user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, mutation_key TEXT NOT NULL, revision INTEGER NOT NULL, renew INTEGER NOT NULL CHECK(renew IN (0,1)), result_revision INTEGER NOT NULL, PRIMARY KEY(user_id,mutation_key));
 `
 
@@ -461,7 +461,13 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 			for _, id := range kept {
 				keep[id] = true
 			}
-			var selected, vacant, other []string
+			type vacantSlot struct {
+				id, last string
+				lastAt   int64
+			}
+			var selected, other []string
+			var vacant []vacantSlot
+			reserved := make(map[string]bool, len(kept))
 			for _, id := range slots {
 				var holder string
 				err := conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, userID, id).Scan(&holder)
@@ -470,17 +476,15 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 				}
 				if holder != "" && keep[holder] {
 					selected = append(selected, id)
+					reserved[holder] = true
 				} else if holder == "" {
 					var last string
-					lastErr := conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments WHERE user_id=? AND slot_id=? ORDER BY assigned_at_ms DESC,assignment_id DESC LIMIT 1`, userID, id).Scan(&last)
+					var lastAt int64
+					lastErr := conn.QueryRowContext(ctx, `SELECT character_id,assigned_at_ms FROM character_assignments WHERE user_id=? AND slot_id=? ORDER BY assigned_at_ms DESC,assignment_id DESC LIMIT 1`, userID, id).Scan(&last, &lastAt)
 					if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
 						return lastErr
 					}
-					if keep[last] {
-						selected = append(selected, id)
-					} else {
-						vacant = append(vacant, id)
-					}
+					vacant = append(vacant, vacantSlot{id, last, lastAt})
 				} else {
 					if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
 						return err
@@ -488,7 +492,22 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 					other = append(other, id)
 				}
 			}
-			slots = append(append(selected, vacant...), other...)
+			preferred := make(map[string]vacantSlot, len(kept))
+			for _, slot := range vacant {
+				prior, hasPrior := preferred[slot.last]
+				if keep[slot.last] && !reserved[slot.last] && (!hasPrior || slot.lastAt > prior.lastAt) {
+					preferred[slot.last] = slot
+				}
+			}
+			var open []string
+			for _, slot := range vacant {
+				if preferred[slot.last].id == slot.id {
+					selected = append(selected, slot.id)
+				} else {
+					open = append(open, slot.id)
+				}
+			}
+			slots = append(append(selected, open...), other...)
 		}
 		for len(slots) < capacity {
 			id, err := uuid.NewRandom()
@@ -530,8 +549,21 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 				if err != nil {
 					return err
 				}
+				// A scheduled selection must take effect even when this slot's
+				// previous clock is running. Only an already-paid Account starts a
+				// new clock when the selected Character switches its last holder.
+				var last string
+				lastErr := conn.QueryRowContext(ctx, `SELECT character_id FROM character_assignments WHERE user_id=? AND slot_id=? ORDER BY assigned_at_ms DESC,assignment_id DESC LIMIT 1`, userID, slot).Scan(&last)
+				if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
+					return lastErr
+				}
 				if err := insertAssignment(ctx, conn, userID, slot, characterID, nowMs); err != nil {
 					return err
+				}
+				if priorCapacity > 0 && last != "" && last != characterID {
+					if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET cooldown_ends_at_ms=? WHERE user_id=? AND slot_id=?`, nowMs+ReassignmentCooldownMs, userID, slot); err != nil {
+						return err
+					}
 				}
 			}
 			return nil

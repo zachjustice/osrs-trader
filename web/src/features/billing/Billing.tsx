@@ -344,7 +344,8 @@ function BillingChoices({
               account.refetch().catch(() => {})
             }}
           />
-          {account.data ? (
+          {account.data &&
+          capacities.some((value) => value < (account.data.capacity ?? 0)) ? (
             <ReductionControl
               session={session}
               capacity={account.data.capacity ?? 1}
@@ -531,15 +532,20 @@ function ReductionControl({
     options.find((value) => value === scheduledCapacity) ?? options.at(-1) ?? 1,
   )
   const [selected, setSelected] = useState<string[]>(scheduledIDs)
-  const [preview, setPreview] = useState<Awaited<
-    ReturnType<AccountSession['previewReduction']>
-  > | null>(null)
-  const [clearing, setClearing] = useState(false)
+  const [preview, setPreview] = useState<{
+    result: Awaited<ReturnType<AccountSession['previewReduction']>>
+    choice: {
+      characters: number
+      selected: string[]
+      clear: boolean
+      key: string
+    }
+  } | null>(null)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
   const [success, setSuccess] = useState('')
   const submitting = useRef(false)
-  const key = useRef(crypto.randomUUID())
+  const choiceVersion = useRef(0)
   function previewChoice(clear: boolean) {
     if (submitting.current) return
     if (!clear && selected.length > characters) {
@@ -551,34 +557,38 @@ function ReductionControl({
     setFailure('')
     setSuccess('')
     setPreview(null)
-    setClearing(clear)
-    key.current = crypto.randomUUID()
-    session
-      .previewReduction(clear ? 0 : characters, clear ? [] : selected)
-      .then(
-        (result) => {
-          submitting.current = false
-          setPending(false)
-          setPreview(result)
-        },
-        (error: unknown) => {
-          submitting.current = false
-          setPending(false)
-          setFailure(safeMessage(error))
-        },
-      )
+    const version = ++choiceVersion.current
+    const choice = {
+      characters: clear ? 0 : characters,
+      selected: clear ? [] : [...selected],
+      clear,
+      key: crypto.randomUUID(),
+    }
+    session.previewReduction(choice.characters, choice.selected).then(
+      (result) => {
+        submitting.current = false
+        setPending(false)
+        if (version === choiceVersion.current) setPreview({ result, choice })
+      },
+      (error: unknown) => {
+        submitting.current = false
+        setPending(false)
+        if (version === choiceVersion.current) setFailure(safeMessage(error))
+      },
+    )
   }
   function confirm() {
     if (submitting.current || !preview) return
+    const { result, choice } = preview
     submitting.current = true
     setPending(true)
     setFailure('')
     session
       .setReduction(
-        clearing ? 0 : characters,
-        clearing ? [] : selected,
-        preview.revision,
-        key.current,
+        choice.characters,
+        choice.selected,
+        result.revision,
+        choice.key,
       )
       .then(
         () => {
@@ -586,7 +596,7 @@ function ReductionControl({
           setPending(false)
           setPreview(null)
           setSuccess(
-            clearing
+            choice.clear
               ? 'Scheduled reduction cleared.'
               : 'Capacity reduction scheduled.',
           )
@@ -621,6 +631,7 @@ function ReductionControl({
                 checked={characters === value}
                 onChange={() => {
                   setCharacters(value)
+                  choiceVersion.current++
                   setPreview(null)
                 }}
               />
@@ -645,6 +656,7 @@ function ReductionControl({
                       ? [...selected, target.id]
                       : selected.filter((id) => id !== target.id),
                   )
+                  choiceVersion.current++
                   setPreview(null)
                 }}
               />
@@ -676,27 +688,27 @@ function ReductionControl({
       {preview ? (
         <div aria-live="polite" className="grid gap-2">
           <p>
-            Current: {preview.current_capacity} Character slots ·{' '}
-            {money(preview.current_amount_cents)} per {preview.future_interval}{' '}
-            period.
+            Current: {preview.result.current_capacity} Character slots ·{' '}
+            {money(preview.result.current_amount_cents)} per{' '}
+            {preview.result.future_interval} period.
           </p>
           <p>
-            On {new Date(preview.effective_at_ms).toLocaleDateString()}:{' '}
-            {preview.future_capacity} Character slots ·{' '}
-            {money(preview.future_amount_cents)} per {preview.future_interval}{' '}
-            period.
+            On {new Date(preview.result.effective_at_ms).toLocaleDateString()}:{' '}
+            {preview.result.future_capacity} Character slots ·{' '}
+            {money(preview.result.future_amount_cents)} per{' '}
+            {preview.result.future_interval} period.
           </p>
           <p>
             Keeping:{' '}
-            {preview.kept_characters.length > 0
-              ? preview.kept_characters
+            {preview.result.kept_characters.length > 0
+              ? preview.result.kept_characters
                   .map((character) => character.display_label)
                   .join(', ')
               : 'No Characters selected'}
             .
           </p>
           <Button type="button" onClick={confirm} pending={pending}>
-            {clearing
+            {preview.choice.clear
               ? 'Confirm clearing reduction'
               : 'Confirm capacity reduction'}
           </Button>

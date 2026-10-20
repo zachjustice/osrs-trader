@@ -1,0 +1,16 @@
+{
+  "reduction_preview": {
+    "status": 200,
+    "body": {
+      "current_amount_cents": 200,
+      "current_capacity": 3,
+      "effective_at_ms": 1790000000000,
+      "future_amount_cents": 100,
+      "future_capacity": 1,
+      "future_interval": "monthly",
+      "kept_characters": [],
+      "renew": true,
+      "revision": 1
+    }
+  }
+}
