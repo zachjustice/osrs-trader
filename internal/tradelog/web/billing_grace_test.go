@@ -199,6 +199,110 @@ func TestFailedRenewalKeepsPaidAccessForExactlySevenDays(t *testing.T) {
 	}
 }
 
+func TestOpenRenewalInvoiceKeepsNewPeriodCapacityUntilFailure(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduced=%t", reduced), func(t *testing.T) {
+			f := newGraceFixture(t)
+			want := 3
+			if reduced {
+				plan := billingOfRaw(t, f.s)
+				if rr := f.post("/api/billing/reductions", fmt.Sprintf(`{"characters":1,"kept_character_ids":[%q],"revision":%d,"mutation_key":"open-invoice-reduction"}`, f.alt, plan.FutureRevision)); rr.Code != http.StatusOK {
+					t.Fatalf("schedule reduction: %d %s", rr.Code, rr.Body.String())
+				}
+				want = 1
+			}
+			f.at(t, f.periodEndMs)
+			if err := f.fake.OpenInvoice(f.subscription); err != nil {
+				t.Fatal(err)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			open := billingOfRaw(t, f.s)
+			if open.Capacity != want || open.Plan != "paid" || open.PeriodEndMs <= f.periodEndMs || open.RenewalGrace != nil {
+				t.Fatalf("open renewal invoice: %+v", open)
+			}
+			if reduced {
+				chars := f.characters(t)
+				if chars[f.alt].AccessDecision.State != access.StatePaid || chars[f.main].AccessDecision.State != access.StateInactive {
+					t.Fatalf("open reduced invoice: alt %+v, main %+v", chars[f.alt], chars[f.main])
+				}
+			}
+			if err := f.fake.FailRenewal(f.subscription); err != nil {
+				t.Fatal(err)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			failed := billingOfRaw(t, f.s)
+			if failed.Capacity != want || failed.RenewalGrace == nil || failed.RenewalGrace.Expired || failed.RenewalGrace.DeadlineMs != f.deadlineMs {
+				t.Fatalf("failed after open renewal invoice: %+v", failed)
+			}
+		})
+	}
+}
+
+func TestPaymentAtGraceDeadlineRestoresWithoutPriorSettlement(t *testing.T) {
+	f := newGraceFixture(t)
+	f.failRenewal(t)
+	f.at(t, f.deadlineMs)
+	if err := f.fake.PayInvoice(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	// Reconcile directly so no sweep or access request expires grace first.
+	if err := f.s.reconcileBilling(t.Context(), ownerOf(t, f.s.journalPath), ""); err != nil {
+		t.Fatal(err)
+	}
+	plan := billingOfRaw(t, f.s)
+	if plan.Plan != "paid" || plan.Capacity != 3 || plan.Restored == nil || plan.Restored.RestoredAtMs != f.deadlineMs || len(plan.Restored.Characters) != 2 || plan.RenewalGrace != nil {
+		t.Fatalf("payment at deadline: %+v", plan)
+	}
+	chars := f.characters(t)
+	for _, id := range []string{f.main, f.alt} {
+		if chars[id].AccessDecision.State != access.StatePaid {
+			t.Fatalf("%s after recovery: %+v", id, chars[id])
+		}
+	}
+}
+
+func TestConnectionRoutesSettleGraceAtDeadline(t *testing.T) {
+	for _, route := range []string{"preview", "confirm"} {
+		t.Run(route, func(t *testing.T) {
+			f := newGraceFixture(t)
+			f.failRenewal(t)
+			deadline := time.Now().UnixMilli() + 1000
+			if _, err := openJournalFile(t, f.s.journalPath).Exec(`UPDATE billing_accounts SET grace_deadline_ms=? WHERE user_id=?`, deadline, testOwnerID); err != nil {
+				t.Fatal(err)
+			}
+			f.at(t, deadline-1000)
+			hash, err := journal.ParseAccountHash("342099")
+			if err != nil {
+				t.Fatal(err)
+			}
+			detected, err := ownerOf(t, f.s.journalPath).Characters().Detect(t.Context(), journal.CharacterDetection{AccountHash: hash, DisplayName: "Late", Membership: journal.MembershipMember, NowMs: nowMS()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle := string(detected.ConnectionHandle)
+			if handle == "" {
+				t.Fatalf("no pending connection: %+v", detected)
+			}
+			f.at(t, deadline)
+			var got characterConnectionResponse
+			if route == "preview" {
+				got = connectionOK(t, getConnection(f.client, handle))
+			} else {
+				got = connectionOK(t, confirmConnection(t, f.client, handle))
+			}
+			if got.SlotCapacity != 1 || got.Outcome != "inactive" {
+				t.Fatalf("%s at deadline: %+v", route, got)
+			}
+			if route == "confirm" && (got.Character == nil || got.Character.SlotKind != nil) {
+				t.Fatalf("confirmed Character got a paid slot: %+v", got.Character)
+			}
+			if plan := billingOfRaw(t, f.s); plan.Capacity != 0 || plan.RenewalGrace == nil || !plan.RenewalGrace.Expired {
+				t.Fatalf("%s did not settle grace: %+v", route, plan)
+			}
+		})
+	}
+}
+
 func TestPaymentInsideGraceClearsNoticeAndKeepsAssignments(t *testing.T) {
 	f := newGraceFixture(t)
 	before := f.characters(t)

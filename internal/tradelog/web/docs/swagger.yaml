@@ -3507,8 +3507,9 @@ paths:
         make Inactive; it is null otherwise. slots lists the Account''s assignable
         slots as GET /api/characters does, so a reassignment of a named purchased
         slot can be previewed: whether it would start the slot''s Reassignment cooldown
-        (reassignment_cooldown_ms long) or is refused while one runs. Reading changes
-        nothing. A handle that is unknown, malformed, expired (30 minutes after detection)
+        (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal
+        grace deadline falls back to the Free tier before this preview reads capacity.
+        A handle that is unknown, malformed, expired (30 minutes after detection)
         or another Account''s is 404 connection_unavailable, byte-identical in every
         case. A pending connection whose identity is already linked to the Account
         is 409 connection_conflict. The account hash never appears. Every response
@@ -3559,28 +3560,30 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Verified Browser with CSRF. No query. The body is empty, exactly
-        {"choice": "free_replace", "replaces": string}, or exactly {"choice": "reassign",
-        "slot_id": string} with an optional "replaces": string (anything else is 422):
-        the connection names the Character, and nothing in the request can name another
-        -- "replaces" is the Character the caller previewed holding the slot (the
-        free_slot_character for free_replace; for reassign the slot''s holder, omitted
-        when it was open), a precondition and never a Character to link. Links the
-        Character the detection saw -- whatever that RuneLite window plays now --
-        and applies the explicit capacity choice in the same transaction. An empty
-        body takes an eligible open slot (the free slot or a purchased slot no Character
-        has held) when one exists, otherwise it stays linked and Inactive. An explicit
-        free replacement takes the free slot and makes its holder Inactive, with no
-        cooldown, unless another Character than "replaces" holds it (409 free_slot_changed,
-        nothing linked). An explicit reassignment takes the named purchased slot even
-        if another slot is open: its current holder becomes Inactive, and switching
-        from a previous holder starts the 30-day Reassignment cooldown; a changed
-        holder (409 slot_changed), unavailable or retired slot (409 slot_unavailable),
-        or running cooldown (409 reassignment_cooldown with reassignment_deadline_ms)
-        links nothing. Of two confirmations racing for the last slot exactly one is
-        assigned. The Primary character and every other assignment are unchanged.
-        A retry of a completed confirmation answers its original outcome and links,
-        assigns and starts nothing. Beyond those, refusals are those of GET /api/character-connections/{handle}:
+      description: 'Verified Browser with CSRF. No query. A reached renewal grace
+        deadline falls back to the Free tier before confirmation assigns capacity.
+        The body is empty, exactly {"choice": "free_replace", "replaces": string},
+        or exactly {"choice": "reassign", "slot_id": string} with an optional "replaces":
+        string (anything else is 422): the connection names the Character, and nothing
+        in the request can name another -- "replaces" is the Character the caller
+        previewed holding the slot (the free_slot_character for free_replace; for
+        reassign the slot''s holder, omitted when it was open), a precondition and
+        never a Character to link. Links the Character the detection saw -- whatever
+        that RuneLite window plays now -- and applies the explicit capacity choice
+        in the same transaction. An empty body takes an eligible open slot (the free
+        slot or a purchased slot no Character has held) when one exists, otherwise
+        it stays linked and Inactive. An explicit free replacement takes the free
+        slot and makes its holder Inactive, with no cooldown, unless another Character
+        than "replaces" holds it (409 free_slot_changed, nothing linked). An explicit
+        reassignment takes the named purchased slot even if another slot is open:
+        its current holder becomes Inactive, and switching from a previous holder
+        starts the 30-day Reassignment cooldown; a changed holder (409 slot_changed),
+        unavailable or retired slot (409 slot_unavailable), or running cooldown (409
+        reassignment_cooldown with reassignment_deadline_ms) links nothing. Of two
+        confirmations racing for the last slot exactly one is assigned. The Primary
+        character and every other assignment are unchanged. A retry of a completed
+        confirmation answers its original outcome and links, assigns and starts nothing.
+        Beyond those, refusals are those of GET /api/character-connections/{handle}:
         404 connection_unavailable for an unknown, malformed, expired or foreign handle,
         and 409 connection_conflict when the identity is already linked by another
         connection. Every response is Cache-Control: no-store.'

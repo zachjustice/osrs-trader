@@ -329,6 +329,15 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return nil
 			}
 		}
+		if d.Paid {
+			expired, err := expireGrace(ctx, conn, b.userID, nowMs)
+			if err != nil {
+				return err
+			}
+			if expired {
+				priorCapacity = 0
+			}
+		}
 		var subID, subStatus, interval any
 		var end any
 		if d.Current != nil {
@@ -336,6 +345,11 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			end = d.Current.CurrentPeriodEndMs
 		}
 		capacity := d.Capacity
+		openRenewal := d.Current != nil && !d.Paid && d.Current.Status == "active" && d.Current.LatestInvoiceStatus == "open" &&
+			priorSub == d.Current.SubscriptionID && priorCapacity > 0 && priorEnd > 0 && priorEnd <= nowMs && d.Current.CurrentPeriodEndMs > priorEnd
+		if openRenewal {
+			capacity = billing.CapacityForQuantity(d.Current.Quantity)
+		}
 		if d.Current != nil && !d.Paid && priorSub == d.Current.SubscriptionID && priorEnd > nowMs {
 			capacity = priorCapacity
 			end = priorEnd
@@ -382,7 +396,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		if futureErr != nil && !errors.Is(futureErr, sql.ErrNoRows) {
 			return futureErr
 		}
-		transitionFuture := d.Current != nil && (d.Paid || grace == graceHold) && futureSub == d.Current.SubscriptionID && priorEnd > 0 && d.Current.CurrentPeriodEndMs > futureEnd && capacity == billing.CapacityForQuantity(futureQuantity)
+		transitionFuture := d.Current != nil && (d.Paid || grace == graceHold || openRenewal) && futureSub == d.Current.SubscriptionID && priorEnd > 0 && d.Current.CurrentPeriodEndMs > futureEnd && capacity == billing.CapacityForQuantity(futureQuantity)
 		applySelection := transitionFuture && reduction != 0
 		if applySelection {
 			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {

@@ -31,7 +31,7 @@ const stripeState = z.object({
   subscriptions: z.array(z.object({ id: z.string() })),
 })
 
-test('named reduction can be revised and cleared, then takes effect only after the next invoice is paid', async ({
+test('named reduction can be revised and cleared, then takes effect when the next invoice opens', async ({
   page,
   request,
 }) => {
@@ -177,15 +177,11 @@ test('named reduction can be revised and cleared, then takes effect only after t
       )
     ).status(),
   ).toBe(200)
-  const unsettled = z
-    .object({
-      plan: z.literal('free'),
-      capacity: z.number().optional(),
-      future: z.object({ capacity: z.literal(1) }).optional(),
-    })
-    .parse(await (await page.request.get('/api/billing')).json())
-  expect(unsettled.capacity ?? 0).toBe(0)
-  expect(unsettled.future?.capacity).toBe(1)
+  z.object({
+    plan: z.literal('paid'),
+    capacity: z.literal(1),
+    future: z.undefined().optional(),
+  }).parse(await (await page.request.get('/api/billing')).json())
   expect(
     (
       await request.post(
