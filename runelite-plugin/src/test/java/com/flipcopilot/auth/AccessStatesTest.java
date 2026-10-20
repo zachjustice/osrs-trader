@@ -218,6 +218,106 @@ public class AccessStatesTest
 	}
 
 	@Test
+	public void inactiveRecommendationBeforeNewerQuoteRecoversShortlist() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		CountDownLatch releaseInactive = new CountDownLatch(1);
+		CountDownLatch releaseQuote = new CountDownLatch(1);
+		CountDownLatch releaseRecovery = new CountDownLatch(1);
+		try
+		{
+			Reply inactive = new Reply(403, inactiveBody(MAIN, "no_capacity", 3, null));
+			inactive.hold = releaseInactive;
+			h.server.script(recommendations(MAIN), inactive);
+			w.poll();
+			await(() -> h.server.requests(recommendations(MAIN)).size() >= 2);
+
+			Reply newerQuote = new Reply(200, servedQuote(777, "payment_failed"));
+			newerQuote.hold = releaseQuote;
+			h.server.script(quote(MAIN, 777), newerQuote);
+			w.personalQuote(777);
+			await(() -> !h.server.requests(quote(MAIN, 777)).isEmpty());
+
+			Reply recovery = new Reply(200, served("free", "null"));
+			recovery.hold = releaseRecovery;
+			h.server.script(recommendations(MAIN), recovery);
+			releaseInactive.countDown();
+			await(() -> h.server.requests(recommendations(MAIN)).size() >= 3);
+			assertEquals("the stale 403 starts a current-context poll", 3,
+				h.server.requests(recommendations(MAIN)).size());
+			assertEquals("old advice is cleared while access is checked", -1, w.pinnedItem());
+
+			releaseQuote.countDown();
+			settleFor(Duration.ofMillis(300));
+			assertEquals("the newer Quote cannot restore a cleared shortlist", -1, w.pinnedItem());
+			releaseRecovery.countDown();
+			await(() -> w.pinnedItem() == 555);
+			assertFalse(w.cardButtons().contains("Upgrade"));
+		}
+		finally
+		{
+			releaseInactive.countDown();
+			releaseQuote.countDown();
+			releaseRecovery.countDown();
+		}
+	}
+
+	@Test
+	public void inactiveQuoteBeforeNewerRecommendationRecoversShortlist() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		CountDownLatch releaseInactive = new CountDownLatch(1);
+		CountDownLatch releaseRecommendation = new CountDownLatch(1);
+		CountDownLatch releaseRecovery = new CountDownLatch(1);
+		try
+		{
+			Reply inactive = new Reply(403, inactiveBody(MAIN, "no_capacity", 3, null));
+			inactive.hold = releaseInactive;
+			h.server.script(quote(MAIN, 777), inactive);
+			w.personalQuote(777);
+			await(() -> !h.server.requests(quote(MAIN, 777)).isEmpty());
+
+			Reply newerRecommendation = new Reply(200, served("free", "null"));
+			newerRecommendation.hold = releaseRecommendation;
+			h.server.script(recommendations(MAIN), newerRecommendation);
+			w.poll();
+			await(() -> h.server.requests(recommendations(MAIN)).size() >= 2);
+
+			Reply recovery = new Reply(200, served("free", "null"));
+			recovery.hold = releaseRecovery;
+			h.server.script(recommendations(MAIN), recovery);
+			releaseInactive.countDown();
+			await(() -> h.server.requests(recommendations(MAIN)).size() >= 3);
+			assertEquals("the stale 403 starts a current-context poll", 3,
+				h.server.requests(recommendations(MAIN)).size());
+			assertEquals("old advice is cleared while access is checked", -1, w.pinnedItem());
+
+			releaseRecommendation.countDown();
+			settleFor(Duration.ofMillis(300));
+			assertEquals("the invalidated answer cannot restore advice", -1, w.pinnedItem());
+			releaseRecovery.countDown();
+			await(() -> w.pinnedItem() == 555);
+			assertFalse(w.cardButtons().contains("Upgrade"));
+		}
+		finally
+		{
+			releaseInactive.countDown();
+			releaseRecommendation.countDown();
+			releaseRecovery.countDown();
+		}
+	}
+
+	@Test
 	public void quoteOvertakingRecommendationStartsReplacementShortlistPoll() throws Exception
 	{
 		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));

@@ -1091,10 +1091,9 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onInactive(CharacterDetection.Character character, long revision)
 				{
-					if (panel != null && revision > appliedAccessRevision)
+					if (applyInactiveAccess(character, revision))
 					{
 						panel.clearPersonalUnreachable();
-						applyAccess(character.currentAccess(), revision);
 					}
 				}
 
@@ -1177,12 +1176,7 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public boolean onInactive(CharacterDetection.Character character, long revision)
 				{
-					if (panel == null || revision <= appliedAccessRevision)
-					{
-						return false;
-					}
-					applyAccess(character.currentAccess(), revision);
-					return true;
+					return applyInactiveAccess(character, revision);
 				}
 			}, accessRevision::incrementAndGet);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
@@ -2225,6 +2219,22 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		appliedAccessRevision = revision;
 		applyAccess(next);
+	}
+
+	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
+	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
+	{
+		if (panel == null || revision <= appliedAccessRevision)
+		{
+			return false;
+		}
+		boolean newerRequestIssued = revision < accessRevision.get();
+		applyAccess(character.currentAccess(), revision);
+		if (newerRequestIssued)
+		{
+			fetchRecommendations();
+		}
+		return true;
 	}
 
 	private void applyAccess(@Nullable CharacterAccess next)
