@@ -16,7 +16,8 @@
       "reason": "cooldown"
     },
     "billing_notice": null,
-    "allowance": null
+    "allowance": null,
+    "slot_capacity": 3
   },
   "connection_handle": null,
   "website_path": "/account"

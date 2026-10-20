@@ -43,6 +43,35 @@ type RenewalGrace struct {
 	ExpiredAtMs *int64
 }
 
+// PaymentStatus is the outcome of the latest non-abandoned purchase or capacity
+// increase. A completed event clears an earlier pending or failed notice.
+type PaymentStatus string
+
+const (
+	PaymentPending PaymentStatus = "pending"
+	PaymentFailed  PaymentStatus = "failed"
+)
+
+func readPaymentStatus(ctx context.Context, q rowQuerier, userID auth.UserID) (PaymentStatus, error) {
+	var status sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT status FROM (
+		SELECT status,created_at_ms,purchase_id AS event_id FROM billing_purchases WHERE user_id=?1 AND status!='abandoned'
+		UNION ALL
+		SELECT status,created_at_ms,increase_id AS event_id FROM billing_increases WHERE user_id=?1
+	) ORDER BY created_at_ms DESC,event_id DESC LIMIT 1`, string(userID)).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch PaymentStatus(status.String) {
+	case PaymentPending, PaymentFailed:
+		return PaymentStatus(status.String), nil
+	}
+	return "", nil
+}
+
 // RestoredPlan is what the last recovery from an expired grace restored: the
 // Characters its purchased slots cover, in slot order.
 type RestoredPlan struct {

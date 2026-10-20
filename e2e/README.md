@@ -91,6 +91,13 @@ billing interval journey uses the same clock to schedule annual billing on a
 monthly plan, then moves fake Stripe across the boundary and pays the renewal,
 checking that capacity is kept and the annual price is applied.
 
+The Plugin upgrade journey has an authorized Plugin find its second
+Character inactive, then asks for a billing context with the Plugin's bearer
+and opens only the returned path in a signed-out browser. Signing in restores
+the purchase for that Character; a pending Checkout payment shows on the
+Plugin's next advice request as a payment notice, and the confirmed payment
+assigns the Character there.
+
 The renewal grace journey runs fake Stripe's clock a week behind the QA
 clock, so the declined renewal's seven-day deadline falls a minute ahead of
 the server while the Browser session stays signed in. It checks the grace

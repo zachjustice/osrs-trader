@@ -239,14 +239,14 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 		Character: &journal.Character{
 			CharacterID: "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", DisplayName: "Zezima", Primary: true,
 			LinkedAtMs: 1_787_273_000_000, Membership: journal.MembershipMember, MembershipObservedAtMs: &observed,
-			Access: journal.AccessActive, SlotKind: journal.SlotFree, FreeUsage: &journal.FreeUsage{},
+			Access: journal.AccessActive, SlotKind: journal.SlotFree, FreeUsage: &journal.FreeUsage{}, SlotCapacity: 1,
 		},
 	}))
 	assertSameJSON(t, "character-detection-response-inactive.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome: journal.DetectionInactive,
 		Character: &journal.Character{
 			CharacterID: "8a4e2c6f-0d3b-4f1e-a5c7-2b9d6e8f1a04", LinkedAtMs: 1_787_273_000_000,
-			Membership: journal.MembershipUnknown, Access: journal.AccessNoCapacity,
+			Membership: journal.MembershipUnknown, Access: journal.AccessNoCapacity, SlotCapacity: 1,
 		},
 	}))
 	deadline := int64(1_789_865_000_000)
@@ -255,9 +255,20 @@ func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 		Character: &journal.Character{
 			CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", DisplayName: "Alt Operator", LinkedAtMs: 1_787_273_000_000,
 			Membership: journal.MembershipF2P, MembershipObservedAtMs: &observed,
-			Access: journal.AccessCooldown, ReassignmentDeadlineMs: &deadline,
+			Access: journal.AccessCooldown, ReassignmentDeadlineMs: &deadline, SlotCapacity: 3,
 		},
 	}))
+	assertSameJSON(t, "character-inactive-response.json", characterInactiveBody{
+		Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
+		Character: toCharacterJSON(journal.Character{
+			CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", DisplayName: "Alt Operator", LinkedAtMs: 1_787_273_000_000,
+			Membership: journal.MembershipF2P, MembershipObservedAtMs: &observed,
+			Access: journal.AccessNoCapacity, SlotCapacity: 3, Payment: journal.PaymentPending,
+		}),
+	})
+	assertSameJSON(t, "billing-context-response.json", billingContextResponse{CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35",
+		WebsitePath: billingContextWebsitePath + "6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44",
+	})
 	assertSameJSON(t, "character-detection-response-confirmation.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome:          journal.DetectionConfirmationNeeded,
 		ConnectionHandle: auth.ConnectionHandle("BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY"),

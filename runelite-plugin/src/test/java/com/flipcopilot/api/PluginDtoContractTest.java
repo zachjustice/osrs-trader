@@ -104,10 +104,21 @@ public class PluginDtoContractTest
 			}
 		}
 		assertTrue("the fixtures must show an assigned, an inactive and a cooling-down Character", characters.size() == 3);
+		// An advice route's inactive refusal carries the same Character, with a billing notice.
+		characters.add(fixtureObject("character-inactive-response.json").getAsJsonObject("character"));
 		assertDeclares(CharacterDetection.Character.class, characters);
 		List<JsonObject> decisions = new ArrayList<>();
 		characters.forEach(character -> decisions.add(character.getAsJsonObject("access_decision")));
 		assertDeclares(AccessDecision.class, decisions);
+		List<JsonObject> notices = new ArrayList<>();
+		characters.forEach(character -> {
+			if (character.get("billing_notice").isJsonObject())
+			{
+				notices.add(character.getAsJsonObject("billing_notice"));
+			}
+		});
+		assertTrue("the fixtures must show a billing notice", !notices.isEmpty());
+		assertDeclares(AccessDecision.BillingNotice.class, notices);
 	}
 
 	@Test

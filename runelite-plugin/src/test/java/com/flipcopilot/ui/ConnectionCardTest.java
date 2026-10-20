@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.auth.PluginIdentity.AccountStatus;
 import com.flipcopilot.auth.SessionView;
@@ -15,14 +16,18 @@ import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.ui.ConnectionCard.Action;
 import com.flipcopilot.ui.ConnectionCard.Content;
 import com.google.gson.Gson;
+import java.awt.Container;
+import java.awt.Rectangle;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import org.junit.Test;
 
 /** What the Sidebar's session card says and offers in each state. */
@@ -346,24 +351,167 @@ public class ConnectionCardTest
 
 		Content inactive = ConnectionCard.describe(connected, detection("character-detection-response-inactive.json"));
 		assertEquals("Unnamed character", inactive.character);
-		assertTrue(inactive.body, inactive.body.contains("no free Character slot"));
-		assertEquals("the Character changes no session control", List.of(Action.LOG_OUT), inactive.actions);
+		assertTrue(inactive.body, inactive.body.contains("Your one character slot is in use."));
+		assertEquals("the remedy comes first and the session control stays",
+			List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), inactive.actions);
 
 		Content cooldown = ConnectionCard.describe(connected, detection("character-detection-response-cooldown.json"));
 		assertEquals("Alt Operator", cooldown.character);
 		assertTrue("the note names the deadline: " + cooldown.body,
-			cooldown.body.contains("A purchased Character slot is in its reassignment cooldown until")
-				&& cooldown.body.contains("2026"));
-		assertEquals(List.of(Action.LOG_OUT), cooldown.actions);
+			cooldown.body.contains("This slot can be reassigned on " + AccessGuide.DATE.format(Instant.ofEpochMilli(1_789_865_000_000L))));
+		assertEquals(List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), cooldown.actions);
 
-		CharacterDetection occupiedCooldown = new Gson().fromJson(
-			"{\"outcome\":\"inactive\",\"character\":{\"access\":\"no_capacity\","
-				+ "\"reassignment_deadline_ms\":1802592000000}}", CharacterDetection.class);
-		Content occupied = ConnectionCard.describe(connected, occupiedCooldown);
-		assertTrue("an occupied slot still names the deadline: " + occupied.body,
-			occupied.body.contains("no free Character slot")
-				&& occupied.body.contains("reassignment cooldown until")
-				&& occupied.body.contains("2027"));
+		CharacterDetection assigned = detection("character-detection-response.json");
+		Content usable = ConnectionCard.describe(connected, assigned);
+		assertEquals("usable access without a billing notice says nothing more", null, usable.body);
+		assertEquals(List.of(Action.LOG_OUT), usable.actions);
+	}
+
+	@Test
+	public void everyConnectionActionFitsTheSidebarWidth() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			ConnectionCard card = new ConnectionCard();
+			card.show(SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null));
+			try
+			{
+				card.showCharacter(detection("character-detection-response.json"));
+				for (String notice : new String[] {null, notice("payment_failed", null)})
+				{
+					card.showAccess(access("inactive", "no_capacity", null, notice, 3));
+					card.setSize(205, card.getPreferredSize().height);
+					layoutTree(card);
+					assertEquals(3, buttons(card).size());
+					for (javax.swing.JButton button : buttons(card))
+					{
+						Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), card);
+						assertTrue(button.getText(), bounds.x >= 0 && bounds.x + bounds.width <= card.getWidth());
+						assertTrue(button.getText(), bounds.width >= button.getPreferredSize().width);
+						assertTrue(button.getText(), bounds.height > 0);
+					}
+				}
+			}
+			catch (IOException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+	}
+
+	private static void layoutTree(Container container)
+	{
+		container.doLayout();
+		for (java.awt.Component child : container.getComponents())
+		{
+			if (child instanceof Container)
+			{
+				layoutTree((Container) child);
+			}
+		}
+	}
+
+	/**
+	 * Every access and billing state the card can show, with the remedy it
+	 * offers first; a later answer replaces what detection said.
+	 */
+	@Test
+	public void everyAccessStateNotesItsStateAndOffersItsFirstRemedy() throws Exception
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		CharacterDetection detected = detection("character-detection-response.json");
+		long deadline = 1_802_592_000_000L;
+		String date = AccessGuide.DATE.format(Instant.ofEpochMilli(deadline));
+		String time = AccessGuide.TIME.format(Instant.ofEpochMilli(deadline));
+		Object[][] cases = {
+			{access("inactive", "no_capacity", null, null, 3), "All 3 character slots are in use.", Action.UPGRADE},
+			{access("inactive", "no_capacity", null, null, 1), "Your one character slot is in use.", Action.UPGRADE},
+			{access("inactive", "cooldown", deadline, null, 3), "This slot can be reassigned on " + date, Action.UPGRADE},
+			{access("inactive", "unassigned", null, null, 3), "A character slot is open.", Action.MANAGE_CHARACTERS},
+			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "All 3 character slots are in use. Stripe is confirming an Account payment.", Action.MANAGE_CHARACTERS},
+			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "All 3 character slots are in use. Your last Account payment did not go through", Action.FIX_PAYMENT},
+			{access("inactive", "no_capacity", null, null, 7), "All 7 character slots are in use.", Action.MANAGE_CHARACTERS},
+			{access("inactive", "cooldown", deadline, null, 7), "This slot can be reassigned on " + date, Action.MANAGE_CHARACTERS},
+			{access("inactive", "no_capacity", null, notice("renewal_grace", deadline), 3), "by " + time, Action.FIX_PAYMENT},
+			{access("free_exhausted", null, null, null, 1), "You used all free ideas", Action.UPGRADE},
+			{access("free_exhausted", null, null, notice("payment_pending", null), 1), "Stripe is confirming your payment", null},
+			{access("paid", null, null, notice("payment_pending", null), 3), "Your advice continues while Stripe confirms it.", null},
+			{access("paid", null, null, notice("payment_failed", null), 3), "did not go through", Action.FIX_PAYMENT},
+			{access("paid", null, null, notice("renewal_grace", deadline), 3), "Advice continues until " + time, Action.FIX_PAYMENT},
+			{access("free", null, null, notice("payment_failed", null), 1), "did not go through", Action.FIX_PAYMENT},
+		};
+		for (Object[] c : cases)
+		{
+			CharacterAccess access = (CharacterAccess) c[0];
+			Content content = ConnectionCard.describe(connected, detected, access, ConnectionCard.Context.RESOLVED);
+			String label = access.state() + "/" + access.reason() + "/" + access.notice();
+			assertTrue(label + ": " + content.body, content.body != null && content.body.contains((String) c[1]));
+			List<Action> want;
+			if (access.inactive())
+			{
+				want = c[2] == Action.FIX_PAYMENT
+					? List.of(Action.FIX_PAYMENT, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
+					: c[2] == Action.UPGRADE
+						? List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
+						: List.of(Action.MANAGE_CHARACTERS, Action.LOG_OUT);
+			}
+			else
+			{
+				want = c[2] == null ? List.of(Action.LOG_OUT) : List.of((Action) c[2], Action.LOG_OUT);
+			}
+			assertEquals(label, want, content.actions);
+		}
+
+		// The card's own button opens the remedy the note names.
+		ConnectionCard card = new ConnectionCard();
+		List<AccessGuide.Remedy> opened = new java.util.ArrayList<>();
+		card.setActions(new RecordingActions()
+		{
+			@Override
+			public void openRemedy(AccessGuide.Remedy remedy)
+			{
+				opened.add(remedy);
+			}
+		});
+		card.show(connected);
+		card.showCharacter(detected);
+		card.showAccess(access("paid", null, null, notice("renewal_grace", deadline), 3));
+		press(card, "Fix payment");
+		card.showAccess(access("inactive", "cooldown", deadline, null, 3));
+		press(card, "Upgrade");
+		assertEquals(List.of(AccessGuide.Remedy.FIX_PAYMENT, AccessGuide.Remedy.UPGRADE), opened);
+		card.showAccess(access("free", null, null, null, 1));
+		assertFalse("usable access offers no remedy", buttonLabels(card).contains("Upgrade"));
+	}
+
+	/** An answer about another Character than the one the card names is not shown on it. */
+	@Test
+	public void anotherCharactersAccessNeverReachesTheCard() throws Exception
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		CharacterAccess other = new Gson().fromJson("{\"character_id\":\"someone-else\",\"display_label\":\"X\","
+			+ "\"access\":\"no_capacity\",\"slot_capacity\":3,\"access_decision\":{\"state\":\"inactive\","
+			+ "\"reason\":\"no_capacity\",\"reassignment_deadline_ms\":null},\"billing_notice\":null,\"allowance\":null}",
+			CharacterDetection.Character.class).currentAccess();
+		Content content = ConnectionCard.describe(connected, detection("character-detection-response.json"), other,
+			ConnectionCard.Context.RESOLVED);
+		assertEquals(null, content.body);
+		assertEquals(List.of(Action.LOG_OUT), content.actions);
+	}
+
+	/** The detected fixture Character's access in one state. */
+	static CharacterAccess access(String state, String reason, Long deadline, String notice, int capacity)
+	{
+		return new Gson().fromJson("{\"character_id\":\"3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93\",\"display_label\":\"Zezima\","
+			+ "\"access\":\"active\",\"slot_capacity\":" + capacity + ",\"access_decision\":{\"state\":\"" + state + "\","
+			+ "\"reason\":" + (reason == null ? "null" : "\"" + reason + "\"") + ",\"reassignment_deadline_ms\":" + deadline + "},"
+			+ "\"billing_notice\":" + (notice == null ? "null" : notice) + ",\"allowance\":"
+			+ ("free_exhausted".equals(state) ? "{\"uses\":10,\"limit\":10,\"window_end_ms\":1802592000000}" : "null") + "}",
+			CharacterDetection.Character.class).currentAccess();
+	}
+
+	static String notice(String kind, Long deadline)
+	{
+		return "{\"kind\":\"" + kind + "\",\"deadline_ms\":" + deadline + "}";
 	}
 
 	@Test
@@ -380,6 +528,56 @@ public class ConnectionCardTest
 				SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE), assigned);
 			assertNull(phase.toString(), content.character);
 		}
+	}
+
+	/** Card actions that do nothing unless a test overrides one. */
+	private static class RecordingActions implements ConnectionCard.Actions
+	{
+		@Override public void connect() { }
+		@Override public void cancel() { }
+		@Override public void acceptDeviceChange() { }
+		@Override public void keepDevice() { }
+		@Override public void recheck() { }
+		@Override public void logout() { }
+		@Override public void openWebsite(String path) { }
+		@Override public void openRemedy(AccessGuide.Remedy remedy) { }
+	}
+
+	private static List<javax.swing.JButton> buttons(java.awt.Container container)
+	{
+		List<javax.swing.JButton> out = new java.util.ArrayList<>();
+		for (java.awt.Component child : container.getComponents())
+		{
+			if (child instanceof javax.swing.JButton && child.isVisible())
+			{
+				out.add((javax.swing.JButton) child);
+			}
+			else if (child instanceof java.awt.Container && child.isVisible())
+			{
+				out.addAll(buttons((java.awt.Container) child));
+			}
+		}
+		return out;
+	}
+
+	private static List<String> buttonLabels(ConnectionCard card)
+	{
+		List<String> out = new java.util.ArrayList<>();
+		buttons(card).forEach(button -> out.add(button.getText()));
+		return out;
+	}
+
+	private static void press(ConnectionCard card, String label)
+	{
+		for (javax.swing.JButton button : buttons(card))
+		{
+			if (button.getText().equals(label))
+			{
+				button.doClick();
+				return;
+			}
+		}
+		throw new AssertionError("no " + label + " button: " + buttonLabels(card));
 	}
 
 	private static CharacterDetection detection(String fixture) throws IOException

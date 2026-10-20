@@ -397,14 +397,14 @@ public class FlipCopilotPluginTest
 		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, Collections.emptyList(), 1_787_359_402_000L));
 		assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
 		assertEquals("Upgrade to see more", ((JLabel) getField(panel, "messageTitle")).getText());
-		assertTrue(((javax.swing.JButton) getField(panel, "upgradeButton")).isVisible());
+		assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
 		for (int viewed : new int[]{555, 999})
 		{
 			setField(plugin, "viewingItemId", viewed);
 			SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
 			assertEquals("allocated or unrelated viewed item keeps upgrade", "Upgrade to see more",
 				((JLabel) getField(panel, "messageTitle")).getText());
-			assertTrue(((javax.swing.JButton) getField(panel, "upgradeButton")).isVisible());
+			assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
 			assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", FlipCopilotPlugin.NO_ITEM,
 				displayedItem.invoke(plugin));
 		}

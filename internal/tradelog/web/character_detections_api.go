@@ -77,6 +77,9 @@ type characterJSON struct {
 	// When a running Reassignment cooldown ends: the held slot's while active,
 	// the earliest purchased slot blocking a switch while inactive; null otherwise.
 	ReassignmentDeadlineMs *int64 `json:"reassignment_deadline_ms" binding:"required"`
+	// The Account's Character capacity: its one free slot before payment,
+	// its purchased slots after.
+	SlotCapacity int `json:"slot_capacity" binding:"required"`
 }
 
 // characterDetectionResponse is the exact 200 body. Character is null exactly
@@ -247,6 +250,7 @@ func toCharacterJSON(c journal.Character) *characterJSON {
 		MembershipObservedAtMs: c.MembershipObservedAtMs,
 		Access:                 string(c.Access),
 		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
+		SlotCapacity:           c.SlotCapacity,
 	}
 	if c.SlotKind != "" {
 		kind := string(c.SlotKind)

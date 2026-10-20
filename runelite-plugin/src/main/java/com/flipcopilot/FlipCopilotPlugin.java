@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetectionRequest;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.DecisionSubmission;
@@ -36,6 +37,7 @@ import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.EvidenceDelivery;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.offers.SessionSlotReader;
+import com.flipcopilot.ui.AccessGuide;
 import com.flipcopilot.ui.ConnectionCard;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
@@ -355,6 +357,17 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private CharacterDetection shownDetection;
 	private String shownDetectionBinding;
+	/**
+	 * The detected Character's access as the server last answered it, from
+	 * detection or a later advice response, so a payment, grace expiry or
+	 * website reassignment shows on the next request without reconnecting.
+	 * Null while no Character is shown. Written on the EDT; read by
+	 * {@link #personalQuote} from the client thread too.
+	 */
+	@Nullable
+	private volatile CharacterAccess currentAccess;
+	private final AtomicLong accessRevision = new AtomicLong();
+	private long appliedAccessRevision;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -793,7 +806,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void installSessionActions()
 	{
 		PluginSession session = pluginSession;
-		panel.setUpgradeAction(() -> openOnServer(session, BILLING_PATH));
+		panel.setRemedyAction(remedy -> openRemedy(session, remedy));
 		panel.setSessionActions(new ConnectionCard.Actions()
 		{
 			@Override
@@ -837,11 +850,66 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				openOnServer(session, path);
 			}
+
+			@Override
+			public void openRemedy(AccessGuide.Remedy remedy)
+			{
+				FlipCopilotPlugin.this.openRemedy(session, remedy);
+			}
 		});
 	}
 
-	/** The website's billing destination, where the upgrade card sends the operator. */
-	private static final String BILLING_PATH = "/billing";
+	/** Where an Account holder assigns and switches Characters when detection named no page. */
+	private static final String CHARACTERS_PATH = "/account";
+
+	/**
+	 * Opens the website for one of this window's access remedies. Billing
+	 * opens through a context the server stores for this window's own
+	 * Character, so the Browser arrives with that Character and never holds
+	 * the bearer; the plugin itself handles no payment. A context answered
+	 * after this window moved to another Character or session opens nothing.
+	 * EDT-only.
+	 */
+	private void openRemedy(PluginSession session, AccessGuide.Remedy remedy)
+	{
+		if (remedy == AccessGuide.Remedy.MANAGE)
+		{
+			CharacterDetection detection = shownDetection;
+			openOnServer(session, detection != null && detection.websitePath() != null
+				&& CharacterDetection.INACTIVE.equals(detection.outcome()) ? detection.websitePath() : CHARACTERS_PATH);
+			return;
+		}
+		SessionAuthorization auth = session.authorization();
+		DetectedCharacter character = apiClient.detectedCharacter();
+		if (auth == null || character == null)
+		{
+			return;
+		}
+		apiClient.openBillingContext(auth.credential(), character.characterId(), new FlipApiClient.BillingContextCallback()
+		{
+			@Override
+			public void onSuccess(String websitePath)
+			{
+				SwingUtilities.invokeLater(() -> {
+					if (session.isCurrent(auth) && character.equals(apiClient.detectedCharacter()))
+					{
+						openOnServer(session, websitePath);
+					}
+				});
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				if (e instanceof TransportException
+					&& ((TransportException) e).kind() == TransportException.Kind.AUTHENTICATION)
+				{
+					session.reportUnauthorized(auth);
+				}
+				log.warn("could not open billing: {}", e.getClass().getSimpleName());
+			}
+		});
+	}
 
 	/**
 	 * Opens {@code path} on the origin this RuneLite is connected to. The server
@@ -978,12 +1046,25 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onRecommendations(RecommendationSet set)
 				{
+					onRecommendations(set, accessRevision.incrementAndGet());
+				}
+
+				@Override
+				public void onRecommendations(RecommendationSet set, long revision)
+				{
 					if (panel == null)
 					{
 						return;
 					}
+					if (revision <= appliedAccessRevision)
+					{
+						// A Quote can supersede access but cannot replace this shortlist.
+						fetchRecommendations();
+						return;
+					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
+					applyAccess(set.currentAccess(), revision);
 					if (set.isExhausted())
 					{
 						applyExhaustion(set.sellGuidance(), set.allowance() == null ? null : set.allowance().windowEndMs());
@@ -1008,6 +1089,15 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
+				public void onInactive(CharacterDetection.Character character, long revision)
+				{
+					if (applyInactiveAccess(character, revision))
+					{
+						panel.clearPersonalUnreachable();
+					}
+				}
+
+				@Override
 				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
 				{
 					log.warn("decision {} was refused: {} ({})", decision.decisionId(), why.kind(), why.code());
@@ -1018,7 +1108,7 @@ public class FlipCopilotPlugin extends Plugin
 							: "The server refused this choice.");
 					}
 				}
-			}, this::personalAllowed);
+			}, this::personalAllowed, accessRevision::incrementAndGet);
 	}
 
 	/**
@@ -1049,6 +1139,15 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
+				public void onAccess(CharacterAccess access, long revision)
+				{
+					if (panel != null)
+					{
+						applyAccess(access, revision);
+					}
+				}
+
+				@Override
 				public void onAvailable()
 				{
 					if (panel != null)
@@ -1060,14 +1159,26 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onExhausted(@Nullable Long resetAtMs)
 				{
-					if (panel != null && session.exhaustion() == null)
+					onExhausted(resetAtMs, appliedAccessRevision);
+				}
+
+				@Override
+				public void onExhausted(@Nullable Long resetAtMs, long revision)
+				{
+					if (revision == appliedAccessRevision && panel != null && session.exhaustion() == null)
 					{
 						// The sell guidance comes with the next Recommendation.
 						applyExhaustion(Collections.emptyList(), resetAtMs);
 						fetchRecommendations();
 					}
 				}
-			});
+
+				@Override
+				public boolean onInactive(CharacterDetection.Character character, long revision)
+				{
+					return applyInactiveAccess(character, revision);
+				}
+			}, accessRevision::incrementAndGet);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
@@ -1098,7 +1209,10 @@ public class FlipCopilotPlugin extends Plugin
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
-				renderCurrentCandidate();
+					currentAccess = null;
+					applyAccess(detection == null || detection.character() == null ? null
+						: detection.character().currentAccess());
+					renderCurrentCandidate();
 				}
 				if (detection != null && detection.character() != null)
 				{
@@ -1198,7 +1312,8 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		PersonalQuotes quotes = personalQuotes;
 		LiveContext live = currentLiveContext();
-		if (quotes == null || live == null)
+		CharacterAccess access = currentAccess;
+		if (quotes == null || live == null || (access != null && access.inactive()))
 		{
 			return null;
 		}
@@ -1288,6 +1403,7 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			shownDetection = null;
 			shownDetectionBinding = null;
+			currentAccess = null;
 			panel.showGameContext(ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
 		panel.showSession(view);
@@ -1608,6 +1724,7 @@ public class FlipCopilotPlugin extends Plugin
 			shownCharacter = null;
 			shownDetection = null;
 			shownDetectionBinding = null;
+			currentAccess = null;
 			resetShownRecommendations();
 			resetPortfolio();
 			viewingItemId = NO_ITEM;
@@ -2058,21 +2175,87 @@ public class FlipCopilotPlugin extends Plugin
 		session.exhaust(guidance, resetAtMs);
 		if (first)
 		{
-			if (geSearchSuggestion != null)
-			{
-				geSearchSuggestion.clear();
-			}
-			currentItems = Collections.emptyList();
-			currentRemainingSlots = Integer.MAX_VALUE;
-			lastGeneratedAt = null;
-			viewingItemQuote = null;
-			viewingItemQuoteFailure = null;
-			personalPinQuoteItem = NO_ITEM;
+			dropHeldAdvice();
 			if (personalQuotes != null)
 			{
 				personalQuotes.exhaust();
 			}
-			panel.setShortlistAge(null);
+		}
+		renderCurrentCandidate();
+	}
+
+	/** Drops the shortlist, its search suggestion and the Viewing item's Quote. EDT-only. */
+	private void dropHeldAdvice()
+	{
+		if (geSearchSuggestion != null)
+		{
+			geSearchSuggestion.clear();
+		}
+		currentItems = Collections.emptyList();
+		currentRemainingSlots = Integer.MAX_VALUE;
+		lastGeneratedAt = null;
+		viewingItemQuote = null;
+		viewingItemQuoteFailure = null;
+		personalPinQuoteItem = NO_ITEM;
+		panel.setShortlistAge(null);
+	}
+
+	/**
+	 * The detected Character's access as the newest answer states it; null
+	 * when no Character is shown. An answer about another Character than this
+	 * window's is ignored, so one window's answer never moves another's
+	 * advice. Becoming inactive drops every piece of advice the plugin holds,
+	 * sell guidance included -- the pin, the shortlist, every cached or
+	 * in-flight Quote the highlighters read -- and moves the session
+	 * generation on, so no reply asked before it can bring any back. A later
+	 * answer that serves advice again lifts it. Recording and evidence
+	 * delivery are untouched. EDT-only.
+	 */
+	private void applyAccess(@Nullable CharacterAccess next, long revision)
+	{
+		if (revision <= appliedAccessRevision)
+		{
+			return;
+		}
+		appliedAccessRevision = revision;
+		applyAccess(next);
+	}
+
+	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
+	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
+	{
+		if (panel == null || revision <= appliedAccessRevision)
+		{
+			return false;
+		}
+		boolean newerRequestIssued = revision < accessRevision.get();
+		applyAccess(character.currentAccess(), revision);
+		if (newerRequestIssued)
+		{
+			fetchRecommendations();
+		}
+		return true;
+	}
+
+	private void applyAccess(@Nullable CharacterAccess next)
+	{
+		DetectedCharacter detected = apiClient.detectedCharacter();
+		if (next != null && (detected == null || !detected.characterId().equals(next.characterId())))
+		{
+			return;
+		}
+		CharacterAccess previous = currentAccess;
+		boolean wasInactive = previous != null && previous.inactive();
+		currentAccess = next == null ? null : next.orCapacityOf(previous);
+		panel.showAccess(currentAccess);
+		if (next != null && next.inactive() && !wasInactive)
+		{
+			session.deactivate();
+			dropHeldAdvice();
+			if (personalQuotes != null)
+			{
+				personalQuotes.reset();
+			}
 		}
 		renderCurrentCandidate();
 	}
@@ -2923,6 +3106,7 @@ public class FlipCopilotPlugin extends Plugin
 	// the field comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
+		panel.showBillingNotice(null);
 		if (pluginSession != null && sessionPhase != SessionView.Phase.CONNECTED)
 		{
 			panel.showNotConnected();
@@ -2938,7 +3122,13 @@ public class FlipCopilotPlugin extends Plugin
 			panel.showConfirmationNeeded();
 			return;
 		}
-		if (shownDetection != null && CharacterDetection.INACTIVE.equals(shownDetection.outcome()))
+		CharacterAccess access = currentAccess;
+		if (access != null && access.inactive())
+		{
+			panel.showAccessGuide(AccessGuide.inactive(access));
+			return;
+		}
+		if (access == null && shownDetection != null && CharacterDetection.INACTIVE.equals(shownDetection.outcome()))
 		{
 			panel.showInactiveCharacter();
 			return;
@@ -2949,16 +3139,16 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		RecommendationSession.Exhaustion exhaustion = session.exhaustion();
+		if (exhaustion != null && exhaustion.guidance.isEmpty())
+		{
+			// The upgrade card says what the billing notice would.
+			panel.showAccessGuide(AccessGuide.exhausted(exhaustion.resetAtMs, access == null ? null : access.notice()));
+			return;
+		}
+		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
 		if (exhaustion != null)
 		{
-			if (exhaustion.guidance.isEmpty())
-			{
-				panel.showUpgrade(exhaustion.resetAtMs);
-			}
-			else
-			{
-				panel.showSellGuidance(exhaustion.guidance);
-			}
+			panel.showSellGuidance(exhaustion.guidance);
 			return;
 		}
 		if (viewingItemId != NO_ITEM)

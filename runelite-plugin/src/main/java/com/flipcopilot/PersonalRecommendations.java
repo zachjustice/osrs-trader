@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.DecisionAck;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
@@ -52,7 +53,11 @@ import org.slf4j.LoggerFactory;
  * verified successor only while that binding, the session generation and the
  * tier still match; otherwise it is dropped.
  *
- * <b>Failures.</b> 403 goes to {@link PluginSession#reportForbidden}
+ * <b>Failures.</b> A 403 that says the Character is inactive goes to
+ * {@link Listener#onInactive} with the Character's current access: the
+ * session keeps running, since reads and evidence are still open to it, and
+ * the poll is not retried. Any other 403 goes to
+ * {@link PluginSession#reportForbidden}
  * (the session pauses, so nothing personal goes out until it resumes), 429
  * waits for {@code Retry-After}, and 503 or a network failure calls
  * {@link Listener#onUnavailable} so the Sidebar keeps its last good display
@@ -92,11 +97,23 @@ public final class PersonalRecommendations
 		/** A reply for the current question; apply it. */
 		void onRecommendations(RecommendationSet set);
 
+		default void onRecommendations(RecommendationSet set, long revision) { onRecommendations(set); }
+
 		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
 		void onUnavailable();
 
 		/** The server refused a Decision for good (409, 404, or a refused body); it was not and will not be retried. */
 		void onDecisionRefused(DecisionSubmission decision, TransportException why);
+
+		/** The current poll was refused because its Character holds no Character slot; {@code character} says why. */
+		default void onInactive(CharacterDetection.Character character)
+		{
+		}
+
+		default void onInactive(CharacterDetection.Character character, long revision)
+		{
+			onInactive(character);
+		}
 	}
 
 	private final FlipApiClient api;
@@ -105,6 +122,7 @@ public final class PersonalRecommendations
 	private final Scheduler scheduler;
 	private final Context context;
 	private final Listener listener;
+	private final java.util.function.LongSupplier accessRevision;
 	private final BooleanSupplier personalAllowed;
 
 	/** Identifies the newest logical poll; ui-confined. */
@@ -147,12 +165,20 @@ public final class PersonalRecommendations
 	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Context context, Listener listener, BooleanSupplier personalAllowed)
 	{
+		this(api, session, ui, scheduler, context, listener, personalAllowed,
+			new java.util.concurrent.atomic.AtomicLong()::incrementAndGet);
+	}
+
+	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
+		Context context, Listener listener, BooleanSupplier personalAllowed, java.util.function.LongSupplier accessRevision)
+	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.scheduler = scheduler;
 		this.context = context;
 		this.listener = listener;
+		this.accessRevision = accessRevision;
 		this.personalAllowed = personalAllowed;
 	}
 
@@ -282,18 +308,19 @@ public final class PersonalRecommendations
 			};
 			return;
 		}
+		long revision = accessRevision.getAsLong();
 		api.fetchRecommendations(poll.auth.credential(), poll.poll, new FlipApiClient.RecommendationSetCallback()
 		{
 			@Override
 			public void onSuccess(RecommendationSet recommendations)
 			{
-				ui.execute(() -> received(poll, recommendations));
+				ui.execute(() -> received(poll, recommendations, revision));
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				ui.execute(() -> pollFailed(poll, attempt, e));
+				ui.execute(() -> pollFailed(poll, attempt, e, revision));
 			}
 		});
 	}
@@ -304,20 +331,25 @@ public final class PersonalRecommendations
 			&& poll.horizonMinutes == context.horizonMinutes() && poll.liveRevision == context.liveRevision();
 	}
 
-	private void received(Poll poll, RecommendationSet set)
+	private void received(Poll poll, RecommendationSet set, long revision)
 	{
 		if (!current(poll))
 		{
 			return;
 		}
-		listener.onRecommendations(set);
+		listener.onRecommendations(set, revision);
 	}
 
-	private void pollFailed(Poll poll, int attempt, IOException failure)
+	private void pollFailed(Poll poll, int attempt, IOException failure, long revision)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (!current(poll) || reportRefusal(poll.auth, transport))
 		{
+			return;
+		}
+		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
+		{
+			listener.onInactive(transport.character(), revision);
 			return;
 		}
 		if (transport != null && !retryable(transport))

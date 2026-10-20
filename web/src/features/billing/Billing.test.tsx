@@ -694,6 +694,88 @@ it('shows a same-input quote as stale and blocks payment after refresh failure u
   expect(previews).toBe(3)
 })
 
+it('starts a paid Account from a Plugin billing link on more capacity for that Character', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const handle = '6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44'
+  const previews: unknown[] = []
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing/contexts/' + handle)
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            context: handle,
+            characters: 5,
+            interval: 'monthly',
+            target_character_id: 'character-alt',
+          }),
+        ),
+      )
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 1,
+            interval: 'monthly',
+            amount_cents: 100,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            characters: 5,
+            interval: 'monthly',
+            amount_cents: 300,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          }),
+        ),
+      )
+    if (path === '/api/billing/increases/preview') {
+      if (typeof init?.body !== 'string') throw new Error('Expected JSON body')
+      previews.push(JSON.parse(init.body))
+      return Promise.resolve(
+        response(getFixture(billingIncreaseFixtures, 'increase_preview')),
+      )
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={handle}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByLabelText('5 Characters')).toHaveProperty(
+    'checked',
+    true,
+  )
+  expect(previews).toContainEqual({ characters: 5 })
+  const target = await screen.findByRole('combobox', {
+    name: 'Assign a Character when payment confirms',
+  })
+  await vi.waitFor(() => {
+    expect(target).toHaveProperty('value', 'character-alt')
+  })
+})
+
 it('shows a saved purchase awaiting verification without a conflicting default price', async () => {
   const session = createSession({
     fetcher: (path) =>

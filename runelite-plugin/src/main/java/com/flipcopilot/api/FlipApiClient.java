@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -321,6 +322,23 @@ public class FlipApiClient
 			Collections.emptyMap(), this::parseCharacterDetection, callback::onSuccess, callback::onFailure);
 	}
 
+	/**
+	 * POST .../billing-contexts under {@code characterId}, the Character this
+	 * window shows: the website path that opens billing for it, through an
+	 * opaque context the server stored. The bearer never leaves this client;
+	 * only the path goes to the Browser. A path that is not the billing page
+	 * on the connected origin is MALFORMED_RESPONSE.
+	 */
+	public void openBillingContext(PluginCredential credential, String characterId, BillingContextCallback callback)
+	{
+		if (characterId == null || !characterId.matches("[A-Za-z0-9_-]+"))
+		{
+			throw new IllegalArgumentException("billing opens only for a detected Character");
+		}
+		callPortfolio(credential, characterId, "/billing-contexts", "", Collections.emptyMap(),
+			this::parseBillingContext, callback::onSuccess, callback::onFailure);
+	}
+
 	private <T> void callPortfolio(PluginCredential credential, String suffix, String jsonBody,
 		Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
 	{
@@ -371,6 +389,10 @@ public class FlipApiClient
 		{
 			builder.get();
 		}
+		else if (jsonBody.isEmpty())
+		{
+			builder.post(RequestBody.create(null, new byte[0]));
+		}
 		else
 		{
 			builder.post(RequestBody.create(MediaType.get("application/json; charset=utf-8"), jsonBody));
@@ -399,7 +421,7 @@ public class FlipApiClient
 				{
 					if (!r.isSuccessful())
 					{
-						fail.accept(statusFailure(r));
+						fail.accept(statusFailure(r, gson));
 						return;
 					}
 					if (r.code() != 200 || responseBody == null)
@@ -451,9 +473,17 @@ public class FlipApiClient
 		T parse(String body) throws TransportException;
 	}
 
-	private static TransportException statusFailure(Response r)
+	private static TransportException statusFailure(Response r, Gson gson)
 	{
 		int code = r.code();
+		if (code == 403 && "character_inactive".equals(errorCode(r)))
+		{
+			CharacterDetection.Character character = inactiveCharacter(r, gson);
+			if (character != null)
+			{
+				return new TransportException(character);
+			}
+		}
 		TransportException.Kind kind;
 		if (code == 401)
 		{
@@ -524,6 +554,32 @@ public class FlipApiClient
 			JsonObject body = new JsonParser().parse(r.peekBody(4096).string()).getAsJsonObject();
 			String code = body.get("code").getAsString();
 			return code.matches("[a-z][a-z0-9_]{0,63}") ? code : null;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * The Character a character_inactive refusal names, when it is a whole
+	 * inactive Character; null otherwise, which leaves the refusal a plain
+	 * {@link TransportException.Kind#SCOPE} one.
+	 */
+	@Nullable
+	private static CharacterDetection.Character inactiveCharacter(Response r, Gson gson)
+	{
+		try
+		{
+			JsonObject body = new JsonParser().parse(r.peekBody(16_384).string()).getAsJsonObject();
+			JsonObject c = body.getAsJsonObject("character");
+			requireString(c, "character_id");
+			requireString(c, "display_label");
+			requireString(c, "access");
+			requireLong(c, "slot_capacity");
+			CharacterDetection.Character character = gson.fromJson(c, CharacterDetection.Character.class);
+			CharacterAccess access = character.currentAccess();
+			return access != null && access.inactive() ? character : null;
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -1086,6 +1142,7 @@ public class FlipApiClient
 			requireNullableLong(c, "membership_observed_at_ms");
 			requireString(c, "access");
 			requireNullableString(c, "slot_kind");
+			requireLong(c, "slot_capacity");
 		}
 		CharacterDetection parsed = gson.fromJson(body, CharacterDetection.class);
 		if (parsed == null || (parsed.websitePath() != null && !sameOriginPath(parsed.websitePath())))
@@ -1093,6 +1150,18 @@ public class FlipApiClient
 			throw malformed("Invalid website_path");
 		}
 		return parsed;
+	}
+
+	private String parseBillingContext(String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid billing context response");
+		requireString(response, "website_path");
+		String path = response.get("website_path").getAsString();
+		if (!sameOriginPath(path) || !path.startsWith("/billing?"))
+		{
+			throw malformed("Invalid website_path");
+		}
+		return path;
 	}
 
 	/** A path on the connected origin: never absolute, protocol-relative or backslashed. */
@@ -1158,6 +1227,14 @@ public class FlipApiClient
 	public interface FlipStatsCallback
 	{
 		void onSuccess(FlipStats flipStats);
+
+		void onFailure(IOException e);
+	}
+
+	/** Receives the website path that opens billing for the Character. */
+	public interface BillingContextCallback
+	{
+		void onSuccess(String websitePath);
 
 		void onFailure(IOException e);
 	}

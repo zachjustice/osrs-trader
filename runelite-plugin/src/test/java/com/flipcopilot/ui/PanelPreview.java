@@ -105,7 +105,21 @@ public class PanelPreview
 		}
 		else if ("exhausted-upgrade".equals(mode))
 		{
-			panel.showUpgrade(now + 5 * 60 * 60 * 1000L);
+			panel.showAccessGuide(AccessGuide.exhausted(now + 5 * 60 * 60 * 1000L, null));
+		}
+		else if ("access-inactive".equals(mode))
+		{
+			// Every purchased slot holds another Character.
+			panel.showSession(sessionView("connected"));
+			panel.showAccessGuide(AccessGuide.inactive(previewAccess("inactive", "no_capacity", "null")));
+		}
+		else if ("billing-grace".equals(mode))
+		{
+			// A failed renewal keeps paid advice until its deadline.
+			panel.showSession(sessionView("connected"));
+			panel.showBillingNotice(AccessGuide.notice(previewAccess("paid", null,
+				"{\"kind\":\"renewal_grace\",\"deadline_ms\":" + (now + 6L * 24 * 60 * 60 * 1000) + "}")));
+			panel.showCandidate(item);
 		}
 		else if ("decision-refused".equals(mode))
 		{
@@ -213,5 +227,14 @@ public class PanelPreview
 				layoutDeep(child);
 			}
 		}
+	}
+
+	private static com.flipcopilot.api.CharacterAccess previewAccess(String state, String reason, String notice)
+	{
+		return new Gson().fromJson("{\"character_id\":\"preview\",\"display_label\":\"Alt\",\"access\":\"active\","
+			+ "\"slot_capacity\":3,\"access_decision\":{\"state\":\"" + state + "\",\"reason\":"
+			+ (reason == null ? "null" : "\"" + reason + "\"") + ",\"reassignment_deadline_ms\":null},"
+			+ "\"billing_notice\":" + notice + ",\"allowance\":null}",
+			com.flipcopilot.api.CharacterDetection.Character.class).currentAccess();
 	}
 }

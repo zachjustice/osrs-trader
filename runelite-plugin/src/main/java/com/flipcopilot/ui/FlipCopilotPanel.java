@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.api.ItemQuote;
@@ -19,9 +20,6 @@ import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -216,11 +214,23 @@ public class FlipCopilotPanel extends PluginPanel
 	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
 	private final JLabel messageBody = new JLabel("", SwingConstants.CENTER);
 	/**
-	 * The upgrade card's one button. Like the connection card's buttons it only
-	 * opens the website; it never touches the game.
+	 * The message card's access remedies ({@link AccessGuide}), at most two.
+	 * Like the connection card's buttons they only open the website; they
+	 * never touch the game.
 	 */
-	private final JButton upgradeButton = flatButton("Upgrade");
-	private Runnable upgradeAction = () -> { };
+	private final JButton[] remedyButtons = {flatButton(""), flatButton("")};
+	private final AccessGuide.Remedy[] shownRemedies = new AccessGuide.Remedy[2];
+	private Consumer<AccessGuide.Remedy> remedyAction = remedy -> { };
+
+	/**
+	 * The billing notice beside advice the Character keeps (a pending or
+	 * failed payment, or renewal grace), with its one remedy.
+	 */
+	private final JPanel billingNotice = new JPanel(new BorderLayout(0, 4));
+	private final JLabel billingNoticeText = new JLabel();
+	private final JButton billingNoticeButton = flatButton("");
+	@Nullable
+	private AccessGuide.Remedy billingNoticeRemedy;
 
 	private final JLabel fillHint = new JLabel();
 	private final JButton skipButton;
@@ -320,6 +330,7 @@ public class FlipCopilotPanel extends PluginPanel
 		unresolvedNotice.setVisible(false);
 		column.add(row(unresolvedNotice));
 		column.add(buildDecisionNotice());
+		column.add(buildBillingNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
 		column.add(buildActions(onTierChanged));
@@ -542,10 +553,48 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Character access inactive", "Manage this Character's slot on the website. The Connection card explains its status.");
 	}
 
-	/** What Upgrade does: open the website's billing page for this Account. */
-	public void setUpgradeAction(Runnable action)
+	/**
+	 * Replaces advice with what the Character's access needs, and offers the
+	 * guide's remedies.
+	 */
+	public void showAccessGuide(AccessGuide guide)
 	{
-		upgradeAction = action;
+		showMessage(guide.title, escape(guide.body));
+		for (int i = 0; i < remedyButtons.length; i++)
+		{
+			AccessGuide.Remedy remedy = i < guide.remedies.size() ? guide.remedies.get(i) : null;
+			shownRemedies[i] = remedy;
+			remedyButtons[i].setVisible(remedy != null);
+			if (remedy != null)
+			{
+				remedyButtons[i].setText(remedy.label);
+				remedyButtons[i].setToolTipText(PanelTheme.tooltip(remedy.help));
+			}
+		}
+	}
+
+	/** Shows {@code notice} above the advice it leaves in place; null hides it. */
+	public void showBillingNotice(@Nullable AccessGuide notice)
+	{
+		billingNotice.setVisible(notice != null);
+		billingNoticeRemedy = notice == null || notice.remedies.isEmpty() ? null : notice.remedies.get(0);
+		if (notice != null)
+		{
+			billingNoticeText.setText(wrapped(escape(notice.body)));
+			billingNoticeText.setToolTipText(PanelTheme.tooltip(notice.body));
+		}
+		billingNoticeButton.setVisible(billingNoticeRemedy != null);
+		if (billingNoticeRemedy != null)
+		{
+			billingNoticeButton.setText(billingNoticeRemedy.label);
+			billingNoticeButton.setToolTipText(PanelTheme.tooltip(billingNoticeRemedy.help));
+		}
+	}
+
+	/** What an access remedy does: open the website for this window's Character. */
+	public void setRemedyAction(Consumer<AccessGuide.Remedy> action)
+	{
+		remedyAction = action;
 	}
 
 	/**
@@ -583,18 +632,6 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Finish your trades", lines.toString());
 	}
 
-	/**
-	 * The Free allowance is spent and nothing it bought needs a sell. Says when
-	 * the allowance resets, and offers the website's billing page.
-	 */
-	public void showUpgrade(@Nullable Long resetAtMs)
-	{
-		String direction = resetAtMs == null
-			? "You used all free ideas for now."
-			: "You used all free ideas. More arrive " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
-		showMessage("Upgrade to see more", direction);
-		upgradeButton.setVisible(true);
-	}
 
 	/**
 	 * Says the server refused to save a Decision. {@code reason} is one plain
@@ -715,6 +752,14 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
 		connectionCard.showCharacter(detection);
+		revalidate();
+		repaint();
+	}
+
+	/** The shown Character's access as the server last answered it. EDT only. */
+	public void showAccess(@Nullable CharacterAccess access)
+	{
+		connectionCard.showAccess(access);
 		revalidate();
 		repaint();
 	}
@@ -947,9 +992,6 @@ public class FlipCopilotPanel extends PluginPanel
 		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()), price == null ? PanelTheme.DIM : known);
 	}
 
-	private static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("EEE HH:mm")
-		.withZone(ZoneId.systemDefault());
-
 	private static String escape(String text)
 	{
 		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
@@ -957,7 +999,10 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private void showMessage(String title, String direction)
 	{
-		upgradeButton.setVisible(false);
+		for (JButton remedy : remedyButtons)
+		{
+			remedy.setVisible(false);
+		}
 		messageTitle.setText(title);
 		messageBody.setText("<html><div style='text-align:center;width:" + TEXT_WRAP_PX + "px'>"
 			+ direction + "</div></html>");
@@ -1037,6 +1082,30 @@ public class FlipCopilotPanel extends PluginPanel
 		decisionNotice.setBorder(PanelTheme.pad(0, 2, 6, 2));
 		decisionNotice.setVisible(false);
 		return row(decisionNotice);
+	}
+
+	private JPanel buildBillingNotice()
+	{
+		billingNoticeText.setFont(PanelTheme.SMALL);
+		billingNoticeText.setForeground(PanelTheme.TEXT);
+		billingNoticeButton.addActionListener(e -> {
+			if (billingNoticeRemedy != null)
+			{
+				remedyAction.accept(billingNoticeRemedy);
+			}
+		});
+		JPanel action = new JPanel(new BorderLayout());
+		action.setOpaque(false);
+		action.add(billingNoticeButton, BorderLayout.WEST);
+		billingNotice.setBackground(PanelTheme.CARD);
+		billingNotice.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(PanelTheme.EDGE), PanelTheme.pad(6, 6, 6, 6)));
+		billingNotice.add(billingNoticeText, BorderLayout.CENTER);
+		billingNotice.add(action, BorderLayout.SOUTH);
+		billingNotice.setVisible(false);
+		JPanel holder = row(billingNotice);
+		holder.setBorder(PanelTheme.pad(0, 0, 6, 0));
+		return holder;
 	}
 
 	private JPanel buildOfflineNotice()
@@ -1140,12 +1209,20 @@ public class FlipCopilotPanel extends PluginPanel
 		card.add(messageTitle);
 		card.add(Box.createVerticalStrut(6));
 		card.add(messageBody);
-		upgradeButton.setToolTipText(PanelTheme.tooltip("Open the billing page on the website. You can see your plan there."));
-		upgradeButton.setAlignmentX(Component.CENTER_ALIGNMENT);
-		upgradeButton.addActionListener(e -> upgradeAction.run());
-		upgradeButton.setVisible(false);
-		card.add(Box.createVerticalStrut(8));
-		card.add(upgradeButton);
+		for (int i = 0; i < remedyButtons.length; i++)
+		{
+			int index = i;
+			remedyButtons[i].setAlignmentX(Component.CENTER_ALIGNMENT);
+			remedyButtons[i].addActionListener(e -> {
+				if (shownRemedies[index] != null)
+				{
+					remedyAction.accept(shownRemedies[index]);
+				}
+			});
+			remedyButtons[i].setVisible(false);
+			card.add(Box.createVerticalStrut(8));
+			card.add(remedyButtons[i]);
+		}
 
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);
 		return card;

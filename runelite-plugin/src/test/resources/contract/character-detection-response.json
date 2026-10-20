@@ -20,7 +20,8 @@
       "uses": 0,
       "limit": 10,
       "window_end_ms": null
-    }
+    },
+    "slot_capacity": 1
   },
   "connection_handle": null,
   "website_path": null

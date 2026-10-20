@@ -177,6 +177,18 @@ class RecommendationSession
 		exhaustion = new Exhaustion(guidance, resetAtMs);
 	}
 
+	/**
+	 * The Character holds no Character slot: no advice of any kind may stay on
+	 * screen, and every request in flight was asked while some was served.
+	 * The skip set stays, for when access returns.
+	 */
+	void deactivate()
+	{
+		clearPin();
+		exhaustion = null;
+		generation++;
+	}
+
 	/** An answer offered buy advice again (a new Usage window, or paid access). */
 	void restoreBuyAdvice()
 	{

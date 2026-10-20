@@ -93,6 +93,22 @@ public final class CharacterDetection
 		@SerializedName("reassignment_deadline_ms")
 		@Nullable
 		private Long reassignmentDeadlineMs;
+		@SerializedName("slot_capacity")
+		private int slotCapacity;
+
+		/** How many Character slots the Account holds: its free one, or the purchased ones that replace it. */
+		public int slotCapacity()
+		{
+			return slotCapacity;
+		}
+
+		/** The Character's access as this answer states it, or null when it carries no decision. */
+		@Nullable
+		public CharacterAccess currentAccess()
+		{
+			return accessDecision == null ? null
+				: new CharacterAccess(characterId, accessDecision, billingNotice, allowance, slotCapacity);
+		}
 
 		public String characterId()
 		{

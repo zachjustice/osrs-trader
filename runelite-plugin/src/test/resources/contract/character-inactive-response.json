@@ -1,0 +1,26 @@
+{
+  "detail": "This Character needs an assignment to receive advice.",
+  "code": "character_inactive",
+  "character": {
+    "character_id": "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35",
+    "display_label": "Alt Operator",
+    "is_primary": false,
+    "linked_at_ms": 1787273000000,
+    "membership": "f2p",
+    "membership_observed_at_ms": 1787273010000,
+    "access": "no_capacity",
+    "slot_kind": null,
+    "reassignment_deadline_ms": null,
+    "slot_capacity": 3,
+    "access_decision": {
+      "state": "inactive",
+      "reassignment_deadline_ms": null,
+      "reason": "no_capacity"
+    },
+    "billing_notice": {
+      "kind": "payment_pending",
+      "deadline_ms": null
+    },
+    "allowance": null
+  }
+}

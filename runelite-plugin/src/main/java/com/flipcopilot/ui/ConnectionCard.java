@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.auth.PluginIdentity;
 import com.flipcopilot.auth.SessionView;
@@ -9,10 +10,6 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -28,10 +25,12 @@ import javax.swing.JTextField;
 /**
  * The Sidebar's Plugin-session card: which Account and Linked device this
  * installation feeds, which Character the server resolved the logged-in game
- * character to (or that it needs confirmation on the website), and the one
+ * character to (or that it needs confirmation on the website), what that
+ * Character's access and billing need ({@link AccessGuide}), and the one
  * control that moves it on (Connect, Cancel, Reconnect, a device choice,
- * Check again, or opening the website to confirm the character). With no
- * server-origin setting it says so and offers nothing to press.
+ * Check again, or opening the website to confirm the character or for the
+ * access guide's remedies). With no server-origin setting it says so and
+ * offers nothing to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
  * asks the session to talk to the server or the Browser. Its text is short
@@ -42,9 +41,6 @@ public final class ConnectionCard extends JPanel
 {
 	private static final int TEXT_WRAP_PX = 162;
 	private static final int MAX_NAME_CHARS = 20;
-	/** A reassignment deadline in the player's own zone and locale. */
-	private static final DateTimeFormatter DEADLINE = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-		.withZone(ZoneId.systemDefault());
 
 	/** What the card's buttons ask of the session. Called on the EDT; each must hand off at once. */
 	public interface Actions
@@ -63,6 +59,9 @@ public final class ConnectionCard extends JPanel
 
 		/** Opens {@code path}, a path the server named, on the connected origin in the Browser. */
 		void openWebsite(String path);
+
+		/** Opens the website for one of the shown Character's access remedies. */
+		void openRemedy(AccessGuide.Remedy remedy);
 	}
 
 	enum Action
@@ -75,7 +74,10 @@ public final class ConnectionCard extends JPanel
 		LOG_OUT("Sign out on this device", "Sign out every RuneLite window on this installation. Your saved work stays on this computer."),
 		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin."),
 		CONFIRM_CHARACTER("Confirm on website",
-			"Open your Browser to confirm this character on the website. Then log in to the character again.");
+			"Open your Browser to confirm this character on the website. Then log in to the character again."),
+		UPGRADE(AccessGuide.Remedy.UPGRADE),
+		FIX_PAYMENT(AccessGuide.Remedy.FIX_PAYMENT),
+		MANAGE_CHARACTERS(AccessGuide.Remedy.MANAGE);
 
 		final String label;
 		final String help;
@@ -84,6 +86,24 @@ public final class ConnectionCard extends JPanel
 		{
 			this.label = label;
 			this.help = help;
+		}
+
+		Action(AccessGuide.Remedy remedy)
+		{
+			this(remedy.label, remedy.help);
+		}
+
+		static Action of(AccessGuide.Remedy remedy)
+		{
+			switch (remedy)
+			{
+				case UPGRADE:
+					return UPGRADE;
+				case FIX_PAYMENT:
+					return FIX_PAYMENT;
+				default:
+					return MANAGE_CHARACTERS;
+			}
 		}
 	}
 
@@ -144,6 +164,18 @@ public final class ConnectionCard extends JPanel
 
 	static Content describe(SessionView view, @Nullable CharacterDetection detection, Context context)
 	{
+		CharacterDetection.Character character = detection == null ? null : detection.character();
+		return describe(view, detection, character == null ? null : character.currentAccess(), context);
+	}
+
+	/**
+	 * As {@link #describe(SessionView, CharacterDetection, Context)}, with the
+	 * Character's access as the server last answered it: a later advice
+	 * response can move it on from what detection said.
+	 */
+	static Content describe(SessionView view, @Nullable CharacterDetection detection, @Nullable CharacterAccess access,
+		Context context)
+	{
 		Content content = describeSession(view);
 		if (view.phase() != SessionView.Phase.CONNECTED)
 		{
@@ -163,48 +195,34 @@ public final class ConnectionCard extends JPanel
 			return content;
 		}
 		CharacterDetection.Character character = detection.character();
-		String note = characterNote(detection);
+		String note = null;
+		List<Action> remedies = new ArrayList<>();
+		if (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome()))
+		{
+			note = "Your Account has a Character already. Confirm this character on the website to link it.";
+			if (detection.websitePath() != null) remedies.add(Action.CONFIRM_CHARACTER);
+		}
+		else if (access != null && character != null && character.characterId().equals(access.characterId()))
+		{
+			AccessGuide guide = AccessGuide.card(access);
+			if (guide != null)
+			{
+				note = guide.body;
+				for (AccessGuide.Remedy remedy : guide.remedies)
+				{
+					remedies.add(Action.of(remedy));
+				}
+			}
+		}
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
 		List<Action> actions = content.actions;
-		if (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome()) && detection.websitePath() != null)
+		if (!remedies.isEmpty())
 		{
-			actions = new ArrayList<>(List.of(Action.CONFIRM_CHARACTER));
+			actions = new ArrayList<>(remedies);
 			actions.addAll(content.actions);
 		}
 		return new Content(content.visible, content.title, body, content.account, content.device,
 			character == null ? "Not linked" : character.displayLabel(), content.copyableUrl, actions);
-	}
-
-	/** What the Account holder must do on the website for this Character, or null when nothing. */
-	@Nullable
-	private static String characterNote(CharacterDetection detection)
-	{
-		switch (detection.outcome())
-		{
-			case CharacterDetection.CONFIRMATION_NEEDED:
-				return "Your Account has a Character already. Confirm this character on the website to link it.";
-			case CharacterDetection.INACTIVE:
-				CharacterDetection.Character character = detection.character();
-				if (character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
-					&& character.reassignmentDeadlineMs() != null)
-				{
-					return "This character has no free Character slot. A purchased slot is in its reassignment cooldown until "
-						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
-						+ ". Manage your Characters on the website.";
-				}
-				if (character != null && CharacterDetection.COOLDOWN.equals(character.access())
-					&& character.reassignmentDeadlineMs() != null)
-				{
-					return "A purchased Character slot is in its reassignment cooldown until "
-						+ DEADLINE.format(Instant.ofEpochMilli(character.reassignmentDeadlineMs()))
-						+ ". Manage your Characters on the website.";
-				}
-				return character != null && CharacterDetection.NO_CAPACITY.equals(character.access())
-					? "This character has no free Character slot. Manage your Characters on the website."
-					: "This character is not assigned to a Character slot. Manage your Characters on the website.";
-			default:
-				return null;
-		}
 	}
 
 	private static Content describeSession(SessionView view)
@@ -219,7 +237,8 @@ public final class ConnectionCard extends JPanel
 					return content("Not connected", "Set the Server address in the plugin settings, then connect.",
 						view, List.of());
 				}
-				return content("Not connected", outcomeOr(view, "Connect this RuneLite to your Account."),
+				return content("Not connected", outcomeOr(view,
+					"Connect this RuneLite to your Account. Your Browser lets you sign in or create one."),
 					view, List.of(Action.CONNECT));
 			case AWAITING_BROWSER:
 				if (view.copyableUrl() == null)
@@ -360,6 +379,8 @@ public final class ConnectionCard extends JPanel
 	private SessionView view;
 	@Nullable
 	private CharacterDetection detection;
+	@Nullable
+	private CharacterAccess access;
 	private Context context = Context.RESOLVED;
 
 	public ConnectionCard()
@@ -390,7 +411,7 @@ public final class ConnectionCard extends JPanel
 		urlRow.add(url, BorderLayout.CENTER);
 		urlRow.add(copy, BorderLayout.EAST);
 
-		buttons.setLayout(new BoxLayout(buttons, BoxLayout.X_AXIS));
+		buttons.setLayout(new BoxLayout(buttons, BoxLayout.Y_AXIS));
 		buttons.setOpaque(false);
 
 		add(holder(title));
@@ -422,10 +443,22 @@ public final class ConnectionCard extends JPanel
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
 		this.detection = detection;
+		CharacterDetection.Character character = detection == null ? null : detection.character();
+		this.access = character == null ? null : character.currentAccess();
 		if (detection != null)
 		{
 			context = Context.RESOLVED;
 		}
+		if (view != null)
+		{
+			render();
+		}
+	}
+
+	/** The shown Character's access changed on a later answer. EDT only. */
+	public void showAccess(@Nullable CharacterAccess access)
+	{
+		this.access = access;
 		if (view != null)
 		{
 			render();
@@ -447,7 +480,7 @@ public final class ConnectionCard extends JPanel
 
 	private void render()
 	{
-		Content content = describe(view, detection, context);
+		Content content = describe(view, detection, access, context);
 		setVisible(content.visible);
 		if (!content.visible)
 		{
@@ -478,7 +511,7 @@ public final class ConnectionCard extends JPanel
 		{
 			if (buttons.getComponentCount() > 0)
 			{
-				buttons.add(Box.createHorizontalStrut(6));
+				buttons.add(Box.createVerticalStrut(6));
 			}
 			JButton button = button(action.label, action.help);
 			button.addActionListener(e -> run(action));
@@ -522,6 +555,15 @@ public final class ConnectionCard extends JPanel
 				{
 					actions.openWebsite(shown.websitePath());
 				}
+				break;
+			case UPGRADE:
+				actions.openRemedy(AccessGuide.Remedy.UPGRADE);
+				break;
+			case FIX_PAYMENT:
+				actions.openRemedy(AccessGuide.Remedy.FIX_PAYMENT);
+				break;
+			case MANAGE_CHARACTERS:
+				actions.openRemedy(AccessGuide.Remedy.MANAGE);
 				break;
 		}
 	}

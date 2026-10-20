@@ -1,6 +1,7 @@
 package com.flipcopilot.api;
 
 import java.io.IOException;
+import javax.annotation.Nullable;
 
 /**
  * A failed authenticated call, classified so the caller can tell why work was
@@ -17,6 +18,12 @@ public class TransportException extends IOException
 		AUTHENTICATION,
 		/** 403: valid credential whose scope does not cover the route. */
 		SCOPE,
+		/**
+		 * 403 character_inactive on an advice route: the credential is fine,
+		 * but the Character holds no Character slot. {@link #character()}
+		 * says why. The session keeps running: evidence and reads go on.
+		 */
+		CHARACTER_INACTIVE,
 		/** 429: over the per-device or per-Account upload budget. */
 		RATE_LIMITED,
 		/** 404: the named resource is not one this Account may act on (an unknown item, an unsuggested Decision target). */
@@ -41,6 +48,8 @@ public class TransportException extends IOException
 	private final int status;
 	private final long retryAfterSeconds;
 	private final String code;
+	@Nullable
+	private final CharacterDetection.Character character;
 
 	public TransportException(Kind kind, int status, long retryAfterSeconds, String message)
 	{
@@ -54,6 +63,18 @@ public class TransportException extends IOException
 		this.status = status;
 		this.retryAfterSeconds = retryAfterSeconds;
 		this.code = code;
+		this.character = null;
+	}
+
+	/** A {@link Kind#CHARACTER_INACTIVE} refusal and the Character it names. */
+	public TransportException(CharacterDetection.Character character)
+	{
+		super("Unexpected response: 403");
+		this.kind = Kind.CHARACTER_INACTIVE;
+		this.status = 403;
+		this.retryAfterSeconds = -1;
+		this.code = "character_inactive";
+		this.character = character;
 	}
 
 	public TransportException(Kind kind, int status, String message, Throwable cause)
@@ -63,6 +84,7 @@ public class TransportException extends IOException
 		this.status = status;
 		this.retryAfterSeconds = -1;
 		this.code = null;
+		this.character = null;
 	}
 
 	public Kind kind()
@@ -90,5 +112,12 @@ public class TransportException extends IOException
 	public String code()
 	{
 		return code;
+	}
+
+	/** For {@link Kind#CHARACTER_INACTIVE}: the Character as the server shows it now, with its access. */
+	@Nullable
+	public CharacterDetection.Character character()
+	{
+		return character;
 	}
 }
