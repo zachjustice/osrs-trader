@@ -585,7 +585,7 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 }
 
 // @Summary Receive signed Stripe events
-// @Description Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. Event ids and their effects commit together. The first failed renewal of a period starts seven days of grace from the renewal invoice's creation; retries and redelivered events keep that deadline, and the deadline falls back to the Free tier without any further event.
+// @Description Stripe signature policy verifies the raw body before this handler. Event payloads only trigger a current-state reconciliation; manual refunds alone do not change access. An event for a deleted Account's Customer grants nothing and only retries cancelling its Subscriptions. Event ids and their effects commit together. The first failed renewal of a period starts seven days of grace from the renewal invoice's creation; retries and redelivered events keep that deadline, and the deadline falls back to the Free tier without any further event.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -608,6 +608,17 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := raw.BillingAccountForCustomer(r.Context(), event.CustomerID)
 	if errors.Is(err, sql.ErrNoRows) {
+		// A deleted Account's Customer can still report a delayed payment
+		// or a Checkout that completed during deletion. That never grants
+		// access; it only brings the cancellation attempt forward.
+		c, retained, err := raw.BillingCancellationFor(r.Context(), event.CustomerID)
+		if err != nil {
+			s.writeBillingFailure(w, err)
+			return
+		}
+		if retained {
+			s.cancelRetained(r.Context(), raw, c)
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}

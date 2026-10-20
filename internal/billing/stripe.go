@@ -364,6 +364,51 @@ func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string
 	return updated.LatestInvoice.ID, nil
 }
 
+// CancelCustomer stops every charge a deleted Account's Customer could
+// still incur. Open Checkout Sessions are expired first, so none can start a
+// Subscription after the listing below. Each live Subscription, including
+// subscriptionID when the listing misses it, is canceled immediately without
+// proration or refund. nil means Stripe confirmed nothing remains chargeable.
+func (c *Client) CancelCustomer(ctx context.Context, customerID, subscriptionID string) error {
+	if err := c.ExpireOpenCheckouts(ctx, customerID, ""); err != nil && !errors.Is(err, ErrCheckoutNotOpen) {
+		return err
+	}
+	ids := map[string]bool{}
+	if subscriptionID != "" {
+		ids[subscriptionID] = true
+	}
+	params := &stripe.SubscriptionListParams{Customer: stripe.String(customerID), Status: stripe.String("all")}
+	params.Limit = stripe.Int64(100)
+	for sub, err := range c.sc.V1Subscriptions.List(ctx, params).All(ctx) {
+		if err != nil {
+			return fmt.Errorf("billing: list subscriptions: %w", err)
+		}
+		ids[sub.ID] = !ended(string(sub.Status))
+	}
+	for id, live := range ids {
+		if live {
+			if err := c.cancelSubscription(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// cancelSubscription is idempotent: a Subscription that is already ended
+// counts as canceled.
+func (c *Client) cancelSubscription(ctx context.Context, id string) error {
+	_, err := c.sc.V1Subscriptions.Cancel(ctx, id, &stripe.SubscriptionCancelParams{Prorate: stripe.Bool(false), InvoiceNow: stripe.Bool(false)})
+	if err == nil {
+		return nil
+	}
+	current, readErr := c.sc.V1Subscriptions.Retrieve(ctx, id, nil)
+	if readErr == nil && ended(string(current.Status)) {
+		return nil
+	}
+	return fmt.Errorf("billing: cancel subscription: %w", err)
+}
+
 // SetRenewal changes only the end-of-period cancellation flag. The paid
 // period and the current subscription item remain untouched.
 func (c *Client) SetRenewal(ctx context.Context, subscriptionID string, renew bool, key string) error {

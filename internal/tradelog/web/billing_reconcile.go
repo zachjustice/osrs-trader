@@ -9,7 +9,8 @@ import (
 )
 
 // StartBillingReconciler recovers open purchases and ended periods even when
-// no browser or Plugin is connected. Stripe reads remain outside journal
+// no browser or Plugin is connected, and retries deleted Accounts'
+// cancellations until Stripe confirms them. Stripe reads remain outside journal
 // transactions. A nil billing deployment starts no worker.
 func (s *Server) StartBillingReconciler(ctx context.Context) func() {
 	if s.billing == nil {
@@ -52,6 +53,7 @@ func (s *Server) settleRenewalGraceAt(w http.ResponseWriter, r *http.Request, j 
 }
 
 func (s *Server) reconcileAllBilling(ctx context.Context) {
+	s.cancelRetainedBilling(ctx)
 	raw, err := s.rawJournal()
 	if err != nil {
 		s.logger.Printf("flip web: billing sweep open journal: %v", err)

@@ -1,0 +1,173 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// A Cancellation obligation outlives the Account it came from. It
+// holds only the Stripe Customer and Subscription references, no user_id, so
+// erasing the Account cannot cascade it away and it identifies nobody once
+// the Account is gone. keep_until_ms is the latest expiry of a Checkout
+// Session that was open at deletion: until then Stripe could still create a
+// Subscription, so an earlier clean answer does not settle the obligation.
+const billingCancellationSchema = `
+CREATE TABLE billing_cancellations (
+ customer_id TEXT PRIMARY KEY,
+ subscription_id TEXT,
+ retained_at_ms INTEGER NOT NULL,
+ keep_until_ms INTEGER NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ next_attempt_at_ms INTEGER NOT NULL
+);
+`
+
+// BillingCancellation is one retained obligation to stop a deleted Account's
+// recurring charges.
+type BillingCancellation struct {
+	CustomerID, SubscriptionID string
+	Attempts                   int
+}
+
+// BillingCancellationRetryMs is the wait after the attempts-th failed
+// cancellation: doubling from a minute, capped at an hour so an outage that
+// ends is noticed within the hour.
+func BillingCancellationRetryMs(attempts int) int64 {
+	const minute, hour = int64(60_000), int64(3_600_000)
+	wait := minute
+	for i := 1; i < attempts && wait < hour; i++ {
+		wait *= 2
+	}
+	return min(wait, hour)
+}
+
+// EndAccessForDeletion is the billing deletion boundary. In one transaction
+// it disables the Account, ends every credential, ends paid access and
+// replaces the live billing association with a cancellation obligation.
+// Cancelling in Stripe happens afterwards, outside the transaction; repeating
+// the boundary changes nothing.
+//
+// Account deletion (#12) erases the Account in its own transaction and must
+// call retainBillingCancellation in it before erasing any billing row; it
+// then needs neither the disabled status nor this method.
+func (b *BillingRepository) EndAccessForDeletion(ctx context.Context, nowMs int64) error {
+	return withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `UPDATE users SET status='disabled',updated_at_ms=? WHERE user_id=? AND status!='disabled'`, nowMs, b.userID); err != nil {
+			return err
+		}
+		if _, err := revokeAccountAccess(ctx, conn, b.userID, nowMs); err != nil {
+			return err
+		}
+		return retainBillingCancellation(ctx, conn, b.userID, nowMs)
+	})
+}
+
+// retainBillingCancellation runs on the caller's deletion transaction. The
+// obligation is written before the billing rows it is read from are removed,
+// so no commit can lose the only record of a chargeable Subscription.
+// Removing billing_accounts also removes the Customer mapping, so late
+// reconciliations and signed events find no Account to grant access to.
+func retainBillingCancellation(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	var customerID, subscriptionID sql.NullString
+	err := conn.QueryRowContext(ctx, `SELECT customer_id,subscription_id FROM billing_accounts WHERE user_id=?`, userID).Scan(&customerID, &subscriptionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if customerID.Valid {
+		var keepUntil int64
+		if err := conn.QueryRowContext(ctx, `SELECT max(?,coalesce(max(checkout_expires_at_ms),0)) FROM billing_purchases WHERE user_id=? AND status='pending'`, nowMs, userID).Scan(&keepUntil); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO billing_cancellations(customer_id,subscription_id,retained_at_ms,keep_until_ms,next_attempt_at_ms) VALUES(?,?,?,?,?) ON CONFLICT(customer_id) DO NOTHING`, customerID, subscriptionID, nowMs, keepUntil, nowMs); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND ended_at_ms IS NULL AND slot_id IN (SELECT slot_id FROM character_slots WHERE user_id=? AND kind='purchased')`, nowMs, userID, userID); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=? WHERE user_id=? AND kind='purchased' AND retired_at_ms IS NULL`, nowMs, userID); err != nil {
+		return err
+	}
+	for _, table := range []string{"billing_grace_assignments", "billing_futures", "billing_reduction_mutations", "billing_future_mutations", "billing_interval_mutations", "billing_increases", "billing_purchases", "billing_accounts"} {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=?`, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BillingCancellationsDue lists obligations whose next attempt has come.
+func (j *Journal) BillingCancellationsDue(ctx context.Context, nowMs int64) ([]BillingCancellation, error) {
+	rows, err := j.db.QueryContext(ctx, `SELECT customer_id,coalesce(subscription_id,''),attempts FROM billing_cancellations WHERE next_attempt_at_ms<=? ORDER BY next_attempt_at_ms,customer_id`, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var due []BillingCancellation
+	for rows.Next() {
+		var c BillingCancellation
+		if err := rows.Scan(&c.CustomerID, &c.SubscriptionID, &c.Attempts); err != nil {
+			return nil, err
+		}
+		due = append(due, c)
+	}
+	return due, rows.Err()
+}
+
+// BillingCancellationFor is the unsettled obligation for customerID, if a
+// deleted Account left one.
+func (j *Journal) BillingCancellationFor(ctx context.Context, customerID string) (BillingCancellation, bool, error) {
+	c := BillingCancellation{CustomerID: customerID}
+	err := j.db.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),attempts FROM billing_cancellations WHERE customer_id=?`, customerID).Scan(&c.SubscriptionID, &c.Attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, false, nil
+	}
+	return c, err == nil, err
+}
+
+// DeferBillingCancellation records a failed attempt and schedules the next.
+func (j *Journal) DeferBillingCancellation(ctx context.Context, customerID string, nowMs int64) error {
+	return withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+		var attempts int
+		err := conn.QueryRowContext(ctx, `SELECT attempts FROM billing_cancellations WHERE customer_id=?`, customerID).Scan(&attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		attempts++
+		_, err = conn.ExecContext(ctx, `UPDATE billing_cancellations SET attempts=?,next_attempt_at_ms=? WHERE customer_id=?`, attempts, nowMs+BillingCancellationRetryMs(attempts), customerID)
+		return err
+	})
+}
+
+// ConfirmBillingCancellation settles an obligation once Stripe has shown
+// nothing left to charge. Before its open Checkouts expire it is only
+// rescheduled for their expiry and reports false.
+func (j *Journal) ConfirmBillingCancellation(ctx context.Context, customerID string, nowMs int64) (bool, error) {
+	confirmed := false
+	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `DELETE FROM billing_cancellations WHERE customer_id=? AND keep_until_ms<=?`, customerID, nowMs)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			confirmed = true
+			return nil
+		}
+		_, err = conn.ExecContext(ctx, `UPDATE billing_cancellations SET next_attempt_at_ms=keep_until_ms WHERE customer_id=?`, customerID)
+		return err
+	})
+	return confirmed, err
+}

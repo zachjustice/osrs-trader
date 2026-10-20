@@ -1,0 +1,235 @@
+package web
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+)
+
+const cancelSubscription = "DELETE /v1/subscriptions/{id}"
+
+// paidUnrelatedAccount buys one slot for a second Account through the same
+// Checkout path, so its Customer and Subscription live in the same fake.
+func paidUnrelatedAccount(t *testing.T, s *Server, fake *stripefake.Fake) string {
+	t.Helper()
+	const other auth.UserID = "unrelated-owner"
+	seedAccount(t, s.journalPath, other)
+	j, err := openJournal(t, s.journalPath).ForUser(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := j.Billing().StartPurchase(t.Context(), "unrelated-purchase", plan, "", "https://example.com", nowMS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, err := s.ensureBillingCheckout(t.Context(), j, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Pay(checkout.ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileBilling(t.Context(), j, ""); err != nil {
+		t.Fatal(err)
+	}
+	a, err := j.Billing().Snapshot(t.Context())
+	if err != nil || a.Capacity != 1 || a.SubscriptionID == "" {
+		t.Fatalf("unrelated purchase: %+v %v", a, err)
+	}
+	return a.SubscriptionID
+}
+
+func subscriptionStatus(t *testing.T, fake *stripefake.Fake, id string) string {
+	t.Helper()
+	for _, sub := range fake.Snapshot().Subscriptions {
+		if sub.ID == id {
+			return sub.Status
+		}
+	}
+	t.Fatalf("no subscription %s", id)
+	return ""
+}
+
+func cancelRequests(fake *stripefake.Fake) int {
+	n := 0
+	for _, r := range fake.Requests() {
+		if r.Method == http.MethodDelete {
+			n++
+		}
+	}
+	return n
+}
+
+func retainedCancellation(t *testing.T, s *Server) []journal.BillingCancellation {
+	t.Helper()
+	raw, err := s.rawJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := raw.BillingCancellationsDue(t.Context(), 1<<62)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return due
+}
+
+func deliverEvent(t *testing.T, s *Server, event stripefake.Event) {
+	t.Helper()
+	req := secureRequest(http.MethodPost, "/api/billing/stripe-webhook")
+	req.Body = io.NopCloser(bytes.NewReader(event.Payload))
+	req.Header.Set("Stripe-Signature", stripefake.Sign("whsec_test_flip", event.Payload, time.Now()))
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("webhook %s = %d: %s", event.Type, rr.Code, rr.Body.String())
+	}
+}
+
+func TestDeletionCancelsSubscriptionThroughFailureAndRestart(t *testing.T) {
+	f := newGraceFixture(t)
+	unrelated := paidUnrelatedAccount(t, f.s, f.fake)
+	owner := ownerOf(t, f.s.journalPath)
+	start := nowMS()
+	f.at(t, start)
+
+	f.fake.FailNext(cancelSubscription, 1)
+	if err := f.s.endAccessForDeletion(t.Context(), owner); err != nil {
+		t.Fatalf("deletion must not wait on Stripe: %v", err)
+	}
+	if rr := f.client.do(http.MethodGet, "/api/me", nil, nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("Browser kept access after deletion: %d", rr.Code)
+	}
+	if got := subscriptionStatus(t, f.fake, f.subscription); got != "active" {
+		t.Fatalf("failed cancel left %s", got)
+	}
+	if retained := retainedCancellation(t, f.s); len(retained) != 1 || retained[0].SubscriptionID != f.subscription || retained[0].Attempts != 1 {
+		t.Fatalf("obligation after failed cancel: %+v", retained)
+	}
+
+	// A new process over the same journal finds the obligation and retries
+	// once its backoff has passed; it never touched the unrelated Account.
+	restarted := NewServer(Config{JournalPath: f.s.journalPath, Billing: f.s.billing, Security: SecurityConfig{CSRFKey: testCSRFKey}})
+	t.Cleanup(func() { _ = restarted.Close() })
+	restarted.security = f.s.security
+	f.at(t, start+journal.BillingCancellationRetryMs(1)-1)
+	restarted.reconcileAllBilling(t.Context())
+	if got := subscriptionStatus(t, f.fake, f.subscription); got != "active" {
+		t.Fatalf("retried before backoff: %s", got)
+	}
+	f.at(t, start+journal.BillingCancellationRetryMs(1))
+	restarted.reconcileAllBilling(t.Context())
+	if got := subscriptionStatus(t, f.fake, f.subscription); got != "canceled" {
+		t.Fatalf("retry left %s", got)
+	}
+	if retained := retainedCancellation(t, restarted); len(retained) != 0 {
+		t.Fatalf("confirmed obligation retained: %+v", retained)
+	}
+
+	// A late signed event for the once-paid Subscription restores nothing.
+	for _, event := range f.fake.Events() {
+		if event.Type == "invoice.paid" {
+			deliverEvent(t, restarted, event)
+			break
+		}
+	}
+	if n := openPaidAssignments(t, f.s.journalPath, testOwnerID); n != 0 {
+		t.Fatalf("late event restored %d paid assignments", n)
+	}
+
+	// Repeating the boundary and the attempt changes nothing in Stripe.
+	cancels := cancelRequests(f.fake)
+	if err := restarted.endAccessForDeletion(t.Context(), ownerOf(t, f.s.journalPath)); err != nil {
+		t.Fatal(err)
+	}
+	restarted.reconcileAllBilling(t.Context())
+	if got := cancelRequests(f.fake); got != cancels {
+		t.Fatalf("duplicate deletion sent %d more cancellations", got-cancels)
+	}
+	if got := subscriptionStatus(t, f.fake, unrelated); got != "active" {
+		t.Fatalf("unrelated Subscription is %s", got)
+	}
+}
+
+func TestDelayedPaymentAfterDeletionIsCanceledNotGranted(t *testing.T) {
+	f := newGraceFixture(t)
+	owner := ownerOf(t, f.s.journalPath)
+	if err := f.s.endAccessForDeletion(t.Context(), owner); err != nil {
+		t.Fatal(err)
+	}
+	if got := subscriptionStatus(t, f.fake, f.subscription); got != "canceled" {
+		t.Fatalf("paid Subscription is %s after deletion", got)
+	}
+
+	// A second Account starts a Checkout whose payment is still processing
+	// when it is deleted, and Stripe is down for the first attempt.
+	const delayed auth.UserID = "delayed-owner"
+	seedAccount(t, f.s.journalPath, delayed)
+	j, err := openJournal(t, f.s.journalPath).ForUser(delayed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := j.Billing().StartPurchase(t.Context(), "delayed-purchase", plan, "", "https://example.com", nowMS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, err := f.s.ensureBillingCheckout(t.Context(), j, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.Pay(checkout.ID, stripefake.Processing); err != nil {
+		t.Fatal(err)
+	}
+	var sub string
+	for _, s := range f.fake.Snapshot().Subscriptions {
+		if s.Status == "incomplete" {
+			sub = s.ID
+		}
+	}
+	f.fake.FailNext(cancelSubscription, 1)
+	if err := f.s.endAccessForDeletion(t.Context(), j); err != nil {
+		t.Fatal(err)
+	}
+
+	// The payment settles after deletion. Its signed event brings the
+	// cancellation forward instead of waiting for the backoff.
+	if err := f.fake.Settle(sub, true); err != nil {
+		t.Fatal(err)
+	}
+	events := f.fake.Events()
+	deliverEvent(t, f.s, events[len(events)-1])
+	if got := subscriptionStatus(t, f.fake, sub); got != "canceled" {
+		t.Fatalf("delayed payment left the Subscription %s", got)
+	}
+	if n := openPaidAssignments(t, f.s.journalPath, delayed); n != 0 {
+		t.Fatalf("delayed payment granted %d paid assignments", n)
+	}
+	// Until the deleted Account's Checkout would have expired, the
+	// obligation stays in case another payment lands.
+	if retained := retainedCancellation(t, f.s); len(retained) != 1 {
+		t.Fatalf("obligation settled before the checkout expired: %+v", retained)
+	}
+	f.at(t, p.CheckoutExpiresAtMs)
+	f.s.reconcileAllBilling(t.Context())
+	if retained := retainedCancellation(t, f.s); len(retained) != 0 {
+		t.Fatalf("obligation outlived the checkout: %+v", retained)
+	}
+}
+
+func openPaidAssignments(t *testing.T, journalPath string, userID auth.UserID) int {
+	t.Helper()
+	var n int
+	if err := openJournalFile(t, journalPath).QueryRow(`SELECT count(*) FROM character_assignments a JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id WHERE a.user_id=? AND s.kind='purchased' AND a.ended_at_ms IS NULL`, userID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
