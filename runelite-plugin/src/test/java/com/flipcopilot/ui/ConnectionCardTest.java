@@ -350,13 +350,13 @@ public class ConnectionCardTest
 		assertEquals("Unnamed character", inactive.character);
 		assertTrue(inactive.body, inactive.body.contains("Your one character slot is in use."));
 		assertEquals("the remedy comes first and the session control stays",
-			List.of(Action.UPGRADE, Action.LOG_OUT), inactive.actions);
+			List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), inactive.actions);
 
 		Content cooldown = ConnectionCard.describe(connected, detection("character-detection-response-cooldown.json"));
 		assertEquals("Alt Operator", cooldown.character);
 		assertTrue("the note names the deadline: " + cooldown.body,
 			cooldown.body.contains("This slot can be reassigned on " + AccessGuide.DATE.format(Instant.ofEpochMilli(1_789_865_000_000L))));
-		assertEquals(List.of(Action.UPGRADE, Action.LOG_OUT), cooldown.actions);
+		assertEquals(List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), cooldown.actions);
 
 		CharacterDetection assigned = detection("character-detection-response.json");
 		Content usable = ConnectionCard.describe(connected, assigned);
@@ -381,8 +381,10 @@ public class ConnectionCardTest
 			{access("inactive", "no_capacity", null, null, 1), "Your one character slot is in use.", Action.UPGRADE},
 			{access("inactive", "cooldown", deadline, null, 3), "This slot can be reassigned on " + date, Action.UPGRADE},
 			{access("inactive", "unassigned", null, null, 3), "A character slot is open.", Action.MANAGE_CHARACTERS},
-			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "Stripe is confirming your payment.", null},
-			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "did not go through", Action.FIX_PAYMENT},
+			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "All 3 character slots are in use. Stripe is confirming an Account payment.", Action.MANAGE_CHARACTERS},
+			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "All 3 character slots are in use. Your last Account payment did not go through", Action.FIX_PAYMENT},
+			{access("inactive", "no_capacity", null, null, 7), "All 7 character slots are in use.", Action.MANAGE_CHARACTERS},
+			{access("inactive", "cooldown", deadline, null, 7), "This slot can be reassigned on " + date, Action.MANAGE_CHARACTERS},
 			{access("inactive", "no_capacity", null, notice("renewal_grace", deadline), 3), "by " + time, Action.FIX_PAYMENT},
 			{access("free_exhausted", null, null, null, 1), "You used all free ideas", Action.UPGRADE},
 			{access("free_exhausted", null, null, notice("payment_pending", null), 1), "Stripe is confirming your payment", null},
@@ -397,7 +399,19 @@ public class ConnectionCardTest
 			Content content = ConnectionCard.describe(connected, detected, access, ConnectionCard.Context.RESOLVED);
 			String label = access.state() + "/" + access.reason() + "/" + access.notice();
 			assertTrue(label + ": " + content.body, content.body != null && content.body.contains((String) c[1]));
-			List<Action> want = c[2] == null ? List.of(Action.LOG_OUT) : List.of((Action) c[2], Action.LOG_OUT);
+			List<Action> want;
+			if (access.inactive())
+			{
+				want = c[2] == Action.FIX_PAYMENT
+					? List.of(Action.FIX_PAYMENT, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
+					: c[2] == Action.UPGRADE
+						? List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
+						: List.of(Action.MANAGE_CHARACTERS, Action.LOG_OUT);
+			}
+			else
+			{
+				want = c[2] == null ? List.of(Action.LOG_OUT) : List.of((Action) c[2], Action.LOG_OUT);
+			}
 			assertEquals(label, want, content.actions);
 		}
 

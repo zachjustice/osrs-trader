@@ -41,12 +41,16 @@ public class SidebarAccessTest
 				"This slot can be reassigned on " + date, List.of("Upgrade", "Manage characters")},
 			{access("inactive", "unassigned", null, null, 3), "Assign this character",
 				"A character slot is open.", List.of("Manage characters")},
-			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "Payment pending",
-				"There is nothing more to pay.", List.of()},
-			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "Payment failed",
-				"Fix the payment on the website", List.of("Fix payment")},
-			{access("inactive", "cooldown", DEADLINE, notice("renewal_grace", DEADLINE), 3), "Renewal payment failed",
-				"Fix your payment by " + time, List.of("Fix payment", "Manage characters")},
+			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "Character slot unavailable",
+				"All 3 character slots are in use. Stripe is confirming an Account payment.", List.of("Manage characters")},
+			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "Upgrade to use this character",
+				"All 3 character slots are in use. Your last Account payment did not go through.", List.of("Fix payment", "Manage characters")},
+			{access("inactive", "cooldown", DEADLINE, notice("renewal_grace", DEADLINE), 3), "Slot in cooldown",
+				"This slot can be reassigned on " + date + ". Fix your payment by " + time, List.of("Fix payment", "Manage characters")},
+			{access("inactive", "no_capacity", null, null, 7), "Manage this character",
+				"All 7 character slots are in use.", List.of("Manage characters")},
+			{access("inactive", "cooldown", DEADLINE, null, 7), "Slot in cooldown",
+				"This slot can be reassigned on " + date, List.of("Manage characters")},
 		};
 		for (Object[] c : cases)
 		{

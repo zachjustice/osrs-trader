@@ -366,6 +366,8 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	@Nullable
 	private volatile CharacterAccess currentAccess;
+	private final AtomicLong accessRevision = new AtomicLong();
+	private long appliedAccessRevision;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -1044,13 +1046,19 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onRecommendations(RecommendationSet set)
 				{
-					if (panel == null)
+					onRecommendations(set, accessRevision.incrementAndGet());
+				}
+
+				@Override
+				public void onRecommendations(RecommendationSet set, long revision)
+				{
+					if (revision <= appliedAccessRevision || panel == null)
 					{
 						return;
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
-					applyAccess(set.currentAccess());
+					applyAccess(set.currentAccess(), revision);
 					if (set.isExhausted())
 					{
 						applyExhaustion(set.sellGuidance(), set.allowance() == null ? null : set.allowance().windowEndMs());
@@ -1095,7 +1103,7 @@ public class FlipCopilotPlugin extends Plugin
 							: "The server refused this choice.");
 					}
 				}
-			}, this::personalAllowed);
+			}, this::personalAllowed, accessRevision::incrementAndGet);
 	}
 
 	/**
@@ -1126,6 +1134,15 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
+				public void onAccess(CharacterAccess access, long revision)
+				{
+					if (panel != null)
+					{
+						applyAccess(access, revision);
+					}
+				}
+
+				@Override
 				public void onAvailable()
 				{
 					if (panel != null)
@@ -1137,7 +1154,13 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onExhausted(@Nullable Long resetAtMs)
 				{
-					if (panel != null && session.exhaustion() == null)
+					onExhausted(resetAtMs, appliedAccessRevision);
+				}
+
+				@Override
+				public void onExhausted(@Nullable Long resetAtMs, long revision)
+				{
+					if (revision == appliedAccessRevision && panel != null && session.exhaustion() == null)
 					{
 						// The sell guidance comes with the next Recommendation.
 						applyExhaustion(Collections.emptyList(), resetAtMs);
@@ -1153,7 +1176,7 @@ public class FlipCopilotPlugin extends Plugin
 						applyAccess(character.currentAccess());
 					}
 				}
-			});
+			}, accessRevision::incrementAndGet);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
@@ -2186,6 +2209,16 @@ public class FlipCopilotPlugin extends Plugin
 	 * answer that serves advice again lifts it. Recording and evidence
 	 * delivery are untouched. EDT-only.
 	 */
+	private void applyAccess(@Nullable CharacterAccess next, long revision)
+	{
+		if (revision <= appliedAccessRevision)
+		{
+			return;
+		}
+		appliedAccessRevision = revision;
+		applyAccess(next);
+	}
+
 	private void applyAccess(@Nullable CharacterAccess next)
 	{
 		DetectedCharacter detected = apiClient.detectedCharacter();

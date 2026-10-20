@@ -42,13 +42,13 @@ type personalOperation struct {
 var personalOperations = []personalOperation{
 	{
 		method: "post", path: "/api/characters/{character_id}/recommendations", scope: journal.PluginScopeRecommendationsRead,
-		csrf: true, idempotencyKey: true, success: "web.recommendationResponse", forbidden: "web.characterInactiveBody",
+		csrf: true, idempotencyKey: true, success: "web.recommendationResponse", forbidden: "web.adviceForbiddenBody",
 		statuses:  []string{"200", "400", "401", "403", "404", "409", "413", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
 	{
 		method: "get", path: "/api/characters/{character_id}/quote/{item_id}", scope: journal.PluginScopeRecommendationsRead,
-		success: "web.quoteResponse", forbidden: "web.characterInactiveBody",
+		success: "web.quoteResponse", forbidden: "web.adviceForbiddenBody",
 		statuses:  []string{"200", "400", "401", "403", "404", "409", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
@@ -175,6 +175,25 @@ func TestPersonalOperationsDocumentExactlyTheirStatusesAndSchemas(t *testing.T) 
 		slices.Sort(got)
 		if !slices.Equal(got, want.statuses) {
 			t.Errorf("%s documents statuses %v, want exactly %v", pattern, got, want.statuses)
+		}
+	}
+}
+
+func TestAdviceForbiddenSchemaCoversBothErrorShapes(t *testing.T) {
+	spec := loadSwaggerSpec(t)
+	definition := spec["definitions"].(map[string]any)["web.adviceForbiddenBody"].(map[string]any)
+	properties := definition["properties"].(map[string]any)
+	required := definition["required"].([]any)
+	if !slices.Contains(required, any("detail")) || !slices.Contains(required, any("code")) || slices.Contains(required, any("character")) {
+		t.Fatalf("403 fields required = %v; character must be optional", required)
+	}
+	if _, ok := properties["character"].(map[string]any)["$ref"].(string); !ok {
+		t.Fatalf("inactive 403 character is not a Character reference: %v", properties["character"])
+	}
+	codes := properties["code"].(map[string]any)["enum"].([]any)
+	for _, code := range []string{"character_inactive", "insufficient_scope"} {
+		if !slices.Contains(codes, any(code)) {
+			t.Errorf("403 schema does not allow %s: %v", code, codes)
 		}
 	}
 }

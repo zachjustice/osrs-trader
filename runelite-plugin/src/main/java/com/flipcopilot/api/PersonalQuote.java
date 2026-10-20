@@ -37,6 +37,13 @@ public class PersonalQuote
 	@Nullable public AccessDecision.BillingNotice billingNotice() { return billingNotice; }
 	@Nullable public AccessDecision.Allowance allowance() { return allowance; }
 
+	@Nullable
+	public CharacterAccess currentAccess()
+	{
+		return accessDecision == null ? null
+			: new CharacterAccess(characterId, accessDecision, billingNotice, allowance, 0);
+	}
+
 	@SerializedName("sell_guidance")
 	@Nullable
 	private SellGuidance sellGuidance;

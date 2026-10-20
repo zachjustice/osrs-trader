@@ -133,6 +133,32 @@ public class AccessStatesTest
 	}
 
 	@Test
+	public void quoteAloneUpdatesBillingAndOlderRecommendationCannotUndoIt() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+		assertFalse(w.billingNoticeVisible());
+
+		CountDownLatch release = new CountDownLatch(1);
+		Reply old = new Reply(200, served("free", "null"));
+		old.hold = release;
+		h.server.script(recommendations(MAIN), old);
+		w.poll();
+		await(() -> h.server.requests(recommendations(MAIN)).size() >= 2);
+		h.server.script(quote(MAIN, 777), new Reply(200, servedQuote(777, "payment_failed")));
+		w.personalQuote(777);
+		await(w::billingNoticeVisible);
+		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
+		assertTrue(w.cardButtons().toString(), w.cardButtons().contains("Fix payment"));
+		release.countDown();
+		settleFor(Duration.ofMillis(300));
+		assertTrue("older Recommendation cannot clear the Quote notice", w.billingNoticeVisible());
+	}
+
+	@Test
 	public void accessChangesShowOnTheNextRequestAndALateAnswerCannotRestoreAdvice() throws Exception
 	{
 		h.server.script(recommendations(MAIN), new Reply(200, served("free", "null")));
@@ -156,8 +182,9 @@ public class AccessStatesTest
 		h.server.script(recommendations(MAIN), new Reply(403, inactiveBody(MAIN, "no_capacity", 3,
 			"{\"kind\":\"payment_pending\",\"deadline_ms\":null}")));
 		w.poll();
-		await(() -> "Payment pending".equals(w.sidebarTitle()));
-		assertEquals(List.of(), w.sidebarRemedies());
+		await(() -> w.sidebarBody().contains("Stripe is confirming an Account payment."));
+		assertTrue(w.sidebarBody(), w.sidebarBody().contains("All 3 character slots are in use."));
+		assertEquals(List.of("Manage characters"), w.sidebarRemedies());
 		assertFalse(w.cardButtons().toString(), w.cardButtons().contains("Upgrade"));
 
 		// Payment confirmed, then a failed renewal in grace: advice returns beside its deadline.
@@ -256,6 +283,14 @@ public class AccessStatesTest
 		body.getAsJsonObject("access_decision").addProperty("state", state);
 		body.add("billing_notice", new JsonParser().parse(notice));
 		body.add("allowance", com.google.gson.JsonNull.INSTANCE);
+		return body.toString();
+	}
+
+	private static String servedQuote(int itemId, String notice) throws IOException
+	{
+		JsonObject body = new JsonParser().parse(fixture("quote-response.json")).getAsJsonObject();
+		body.addProperty("item_id", itemId);
+		body.add("billing_notice", new JsonParser().parse("{\"kind\":\"" + notice + "\",\"deadline_ms\":null}"));
 		return body.toString();
 	}
 

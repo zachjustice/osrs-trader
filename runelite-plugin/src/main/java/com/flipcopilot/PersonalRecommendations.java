@@ -97,6 +97,8 @@ public final class PersonalRecommendations
 		/** A reply for the current question; apply it. */
 		void onRecommendations(RecommendationSet set);
 
+		default void onRecommendations(RecommendationSet set, long revision) { onRecommendations(set); }
+
 		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
 		void onUnavailable();
 
@@ -115,6 +117,7 @@ public final class PersonalRecommendations
 	private final Scheduler scheduler;
 	private final Context context;
 	private final Listener listener;
+	private final java.util.function.LongSupplier accessRevision;
 	private final BooleanSupplier personalAllowed;
 
 	/** Identifies the newest logical poll; ui-confined. */
@@ -157,12 +160,20 @@ public final class PersonalRecommendations
 	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Context context, Listener listener, BooleanSupplier personalAllowed)
 	{
+		this(api, session, ui, scheduler, context, listener, personalAllowed,
+			new java.util.concurrent.atomic.AtomicLong()::incrementAndGet);
+	}
+
+	public PersonalRecommendations(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
+		Context context, Listener listener, BooleanSupplier personalAllowed, java.util.function.LongSupplier accessRevision)
+	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.scheduler = scheduler;
 		this.context = context;
 		this.listener = listener;
+		this.accessRevision = accessRevision;
 		this.personalAllowed = personalAllowed;
 	}
 
@@ -292,12 +303,13 @@ public final class PersonalRecommendations
 			};
 			return;
 		}
+		long revision = accessRevision.getAsLong();
 		api.fetchRecommendations(poll.auth.credential(), poll.poll, new FlipApiClient.RecommendationSetCallback()
 		{
 			@Override
 			public void onSuccess(RecommendationSet recommendations)
 			{
-				ui.execute(() -> received(poll, recommendations));
+				ui.execute(() -> received(poll, recommendations, revision));
 			}
 
 			@Override
@@ -314,13 +326,13 @@ public final class PersonalRecommendations
 			&& poll.horizonMinutes == context.horizonMinutes() && poll.liveRevision == context.liveRevision();
 	}
 
-	private void received(Poll poll, RecommendationSet set)
+	private void received(Poll poll, RecommendationSet set, long revision)
 	{
 		if (!current(poll))
 		{
 			return;
 		}
-		listener.onRecommendations(set);
+		listener.onRecommendations(set, revision);
 	}
 
 	private void pollFailed(Poll poll, int attempt, IOException failure)

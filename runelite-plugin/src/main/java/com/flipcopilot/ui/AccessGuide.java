@@ -51,7 +51,7 @@ public final class AccessGuide
 	public final String title;
 	/** Plain text; the widgets escape it. */
 	public final String body;
-	/** In the order offered; the first is the one the Connection card shows. */
+	/** In the order offered by the Sidebar and Connection card. */
 	public final List<Remedy> remedies;
 
 	AccessGuide(String title, String body, List<Remedy> remedies)
@@ -65,37 +65,42 @@ public final class AccessGuide
 	public static AccessGuide inactive(CharacterAccess access)
 	{
 		String notice = access.notice();
-		if (CharacterAccess.PAYMENT_PENDING.equals(notice))
-		{
-			return new AccessGuide("Payment pending",
-				"Stripe is confirming your payment. This character gets advice once it does. There is nothing more to pay.",
-				List.of());
-		}
-		if (CharacterAccess.PAYMENT_FAILED.equals(notice))
-		{
-			return new AccessGuide("Payment failed",
-				"Your last payment did not go through. Fix the payment on the website to use this character.",
-				List.of(Remedy.FIX_PAYMENT));
-		}
-		if (CharacterAccess.RENEWAL_GRACE.equals(notice))
-		{
-			return new AccessGuide("Renewal payment failed", reasonSentence(access) + " Fix your payment" + by(access)
-				+ " to keep paid access, or switch characters on the website.", List.of(Remedy.FIX_PAYMENT, Remedy.MANAGE));
-		}
+		boolean canUpgrade = access.slotCapacity() < 7;
+		String title;
+		String body;
+		List<Remedy> remedies;
 		if (CharacterAccess.COOLDOWN.equals(access.reason()))
 		{
-			return new AccessGuide("Slot in cooldown", cooldownSentence(access)
-				+ " Upgrade for another slot now, or switch characters on the website then.",
-				List.of(Remedy.UPGRADE, Remedy.MANAGE));
+			title = "Slot in cooldown";
+			body = cooldownSentence(access);
+			remedies = canUpgrade ? List.of(Remedy.UPGRADE, Remedy.MANAGE) : List.of(Remedy.MANAGE);
 		}
-		if (CharacterAccess.NO_CAPACITY.equals(access.reason()))
+		else if (CharacterAccess.NO_CAPACITY.equals(access.reason()))
 		{
-			return new AccessGuide("Upgrade to use this character", slotSentence(access)
-				+ " Upgrade for more character slots, or switch characters on the website.",
-				List.of(Remedy.UPGRADE, Remedy.MANAGE));
+			title = canUpgrade ? "Upgrade to use this character" : "Manage this character";
+			body = slotSentence(access);
+			remedies = canUpgrade ? List.of(Remedy.UPGRADE, Remedy.MANAGE) : List.of(Remedy.MANAGE);
 		}
-		return new AccessGuide("Assign this character",
-			"A character slot is open. Assign this character to it on the website.", List.of(Remedy.MANAGE));
+		else
+		{
+			title = "Assign this character";
+			body = "A character slot is open. Assign this character to it on the website.";
+			remedies = List.of(Remedy.MANAGE);
+		}
+		if (CharacterAccess.PAYMENT_PENDING.equals(notice))
+		{
+			if (CharacterAccess.NO_CAPACITY.equals(access.reason())) title = "Character slot unavailable";
+			body += " Stripe is confirming an Account payment.";
+			remedies = List.of(Remedy.MANAGE);
+		}
+		else if (CharacterAccess.PAYMENT_FAILED.equals(notice) || CharacterAccess.RENEWAL_GRACE.equals(notice))
+		{
+			body += CharacterAccess.RENEWAL_GRACE.equals(notice)
+				? " Fix your payment" + by(access) + " to keep paid access."
+				: " Your last Account payment did not go through. Fix it on the website.";
+			remedies = List.of(Remedy.FIX_PAYMENT, Remedy.MANAGE);
+		}
+		return new AccessGuide(title, body, remedies);
 	}
 
 	/**

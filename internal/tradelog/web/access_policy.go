@@ -67,6 +67,14 @@ type characterInactiveBody struct {
 	Character *characterJSON `json:"character" binding:"required"`
 }
 
+// adviceForbiddenBody covers both an inactive Character and an insufficient
+// Plugin scope. Only character_inactive carries the current Character.
+type adviceForbiddenBody struct {
+	Detail    string         `json:"detail" binding:"required"`
+	Code      string         `json:"code" binding:"required" enums:"character_inactive,insufficient_scope"`
+	Character *characterJSON `json:"character,omitempty"`
+}
+
 func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {
 	if !s.settleRenewalGrace(w, r, j, "could not check Character access") {
 		return access.Contract{}, false

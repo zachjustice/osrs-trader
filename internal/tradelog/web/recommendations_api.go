@@ -149,7 +149,7 @@ type recommendationItem struct {
 // @Success      200  {object}  recommendationResponse
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
-// @Failure      403  {object}  characterInactiveBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
+// @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key"
 // @Failure      413  {object}  errorBody

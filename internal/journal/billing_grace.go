@@ -43,11 +43,8 @@ type RenewalGrace struct {
 	ExpiredAtMs *int64
 }
 
-// PaymentStatus is the outcome of an Account's latest Subscription purchase
-// or capacity increase that still needs the Account holder: PaymentPending
-// while Stripe has not confirmed it, PaymentFailed once it failed, and ""
-// otherwise. A later completed payment of the same kind clears it, and a
-// purchase abandoned before payment says nothing.
+// PaymentStatus is the outcome of the latest non-abandoned purchase or capacity
+// increase. A completed event clears an earlier pending or failed notice.
 type PaymentStatus string
 
 const (
@@ -55,21 +52,22 @@ const (
 	PaymentFailed  PaymentStatus = "failed"
 )
 
-// readPaymentStatus is PaymentStatus for userID. An increase is newer than
-// any purchase it grows, so its outcome outranks the purchase's.
 func readPaymentStatus(ctx context.Context, q rowQuerier, userID auth.UserID) (PaymentStatus, error) {
-	var purchase, increase sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT
-		(SELECT status FROM billing_purchases WHERE user_id=?1 AND status!='abandoned' ORDER BY created_at_ms DESC,purchase_id DESC LIMIT 1),
-		(SELECT status FROM billing_increases WHERE user_id=?1 ORDER BY created_at_ms DESC,increase_id DESC LIMIT 1)`, string(userID)).Scan(&purchase, &increase)
+	var status sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT status FROM (
+		SELECT status,created_at_ms,purchase_id AS event_id FROM billing_purchases WHERE user_id=?1 AND status!='abandoned'
+		UNION ALL
+		SELECT status,created_at_ms,increase_id AS event_id FROM billing_increases WHERE user_id=?1
+	) ORDER BY created_at_ms DESC,event_id DESC LIMIT 1`, string(userID)).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	for _, status := range []string{increase.String, purchase.String} {
-		switch PaymentStatus(status) {
-		case PaymentPending, PaymentFailed:
-			return PaymentStatus(status), nil
-		}
+	switch PaymentStatus(status.String) {
+	case PaymentPending, PaymentFailed:
+		return PaymentStatus(status.String), nil
 	}
 	return "", nil
 }

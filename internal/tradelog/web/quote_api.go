@@ -110,7 +110,7 @@ type quoteResponse struct {
 // @Success      200  {object}  quoteResponse
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
-// @Failure      403  {object}  characterInactiveBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
+// @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
 // @Failure      409  {object}  errorBody  "the Character's access state changed while serving the Quote (access_changed); request fresh advice"
 // @Failure      422  {object}  errorBody

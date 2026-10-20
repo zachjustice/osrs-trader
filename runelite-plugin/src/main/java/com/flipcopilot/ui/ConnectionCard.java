@@ -29,7 +29,7 @@ import javax.swing.JTextField;
  * Character's access and billing need ({@link AccessGuide}), and the one
  * control that moves it on (Connect, Cancel, Reconnect, a device choice,
  * Check again, or opening the website to confirm the character or for the
- * access guide's first remedy). With no server-origin setting it says so and
+ * access guide's remedies). With no server-origin setting it says so and
  * offers nothing to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
@@ -196,11 +196,11 @@ public final class ConnectionCard extends JPanel
 		}
 		CharacterDetection.Character character = detection.character();
 		String note = null;
-		Action remedy = null;
+		List<Action> remedies = new ArrayList<>();
 		if (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome()))
 		{
 			note = "Your Account has a Character already. Confirm this character on the website to link it.";
-			remedy = detection.websitePath() != null ? Action.CONFIRM_CHARACTER : null;
+			if (detection.websitePath() != null) remedies.add(Action.CONFIRM_CHARACTER);
 		}
 		else if (access != null && character != null && character.characterId().equals(access.characterId()))
 		{
@@ -208,14 +208,17 @@ public final class ConnectionCard extends JPanel
 			if (guide != null)
 			{
 				note = guide.body;
-				remedy = guide.remedies.isEmpty() ? null : Action.of(guide.remedies.get(0));
+				for (AccessGuide.Remedy remedy : guide.remedies)
+				{
+					remedies.add(Action.of(remedy));
+				}
 			}
 		}
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
 		List<Action> actions = content.actions;
-		if (remedy != null)
+		if (!remedies.isEmpty())
 		{
-			actions = new ArrayList<>(List.of(remedy));
+			actions = new ArrayList<>(remedies);
 			actions.addAll(content.actions);
 		}
 		return new Content(content.visible, content.title, body, content.account, content.device,

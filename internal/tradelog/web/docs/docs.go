@@ -3124,7 +3124,7 @@ const docTemplate = `{
                     "403": {
                         "description": "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)",
                         "schema": {
-                            "$ref": "#/definitions/web.characterInactiveBody"
+                            "$ref": "#/definitions/web.adviceForbiddenBody"
                         }
                     },
                     "404": {
@@ -3240,7 +3240,7 @@ const docTemplate = `{
                     "403": {
                         "description": "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)",
                         "schema": {
-                            "$ref": "#/definitions/web.characterInactiveBody"
+                            "$ref": "#/definitions/web.adviceForbiddenBody"
                         }
                     },
                     "404": {
@@ -6009,6 +6009,28 @@ const docTemplate = `{
                 }
             }
         },
+        "web.adviceForbiddenBody": {
+            "type": "object",
+            "required": [
+                "code",
+                "detail"
+            ],
+            "properties": {
+                "character": {
+                    "$ref": "#/definitions/web.characterJSON"
+                },
+                "code": {
+                    "type": "string",
+                    "enum": [
+                        "character_inactive",
+                        "insufficient_scope"
+                    ]
+                },
+                "detail": {
+                    "type": "string"
+                }
+            }
+        },
         "web.authorizationDecisionRequestDoc": {
             "type": "object",
             "properties": {
@@ -6408,28 +6430,6 @@ const docTemplate = `{
                     ]
                 },
                 "website_path": {
-                    "type": "string"
-                }
-            }
-        },
-        "web.characterInactiveBody": {
-            "type": "object",
-            "required": [
-                "character",
-                "code",
-                "detail"
-            ],
-            "properties": {
-                "character": {
-                    "$ref": "#/definitions/web.characterJSON"
-                },
-                "code": {
-                    "type": "string",
-                    "enum": [
-                        "character_inactive"
-                    ]
-                },
-                "detail": {
                     "type": "string"
                 }
             }

@@ -15,6 +15,9 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+import com.flipcopilot.api.CharacterAccess;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
@@ -129,6 +132,8 @@ public final class PersonalQuotes
 		/** A reply was applied, or a call ended without one: draw again from {@link #get}. */
 		void onChanged();
 
+		default void onAccess(CharacterAccess access, long revision) { }
+
 		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
 		void onUnavailable();
 
@@ -142,6 +147,11 @@ public final class PersonalQuotes
 		 */
 		default void onExhausted(@Nullable Long resetAtMs)
 		{
+		}
+
+		default void onExhausted(@Nullable Long resetAtMs, long revision)
+		{
+			onExhausted(resetAtMs);
 		}
 
 		/**
@@ -159,6 +169,7 @@ public final class PersonalQuotes
 	private final Clock clock;
 	private final Scheduler scheduler;
 	private final Listener listener;
+	private final LongSupplier accessRevision;
 
 	private final Object lock = new Object();
 	private String binding;
@@ -181,12 +192,19 @@ public final class PersonalQuotes
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
 		Listener listener)
 	{
+		this(api, session, ui, clock, scheduler, listener, new AtomicLong()::incrementAndGet);
+	}
+
+	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
+		Listener listener, LongSupplier accessRevision)
+	{
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
 		this.clock = clock;
 		this.scheduler = scheduler;
 		this.listener = listener;
+		this.accessRevision = accessRevision;
 	}
 
 	/**
@@ -310,6 +328,7 @@ public final class PersonalQuotes
 
 	private void send(SessionAuthorization auth, Key key)
 	{
+		long revision = accessRevision.getAsLong();
 		Flight flight = new Flight(epoch);
 		inFlight.put(key, flight);
 		LiveContext live = key.context;
@@ -320,7 +339,7 @@ public final class PersonalQuotes
 				@Override
 				public void onSuccess(PersonalQuote quote)
 				{
-					received(auth, key, flight, quote);
+					received(auth, key, flight, quote, revision);
 				}
 
 				@Override
@@ -331,7 +350,7 @@ public final class PersonalQuotes
 			});
 	}
 
-	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote)
+	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote, long revision)
 	{
 		boolean becameExhausted = false;
 		synchronized (lock)
@@ -357,10 +376,15 @@ public final class PersonalQuotes
 			failures.remove(key.slot());
 			notBefore.remove(key);
 		}
+		CharacterAccess access = quote.currentAccess();
+		if (access != null)
+		{
+			ui.execute(() -> listener.onAccess(access, revision));
+		}
 		if (becameExhausted)
 		{
 			Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
-			ui.execute(() -> listener.onExhausted(resetAtMs));
+			ui.execute(() -> listener.onExhausted(resetAtMs, revision));
 		}
 		ui.execute(listener::onChanged);
 		ui.execute(listener::onAvailable);

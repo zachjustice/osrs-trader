@@ -1134,6 +1134,21 @@ definitions:
     - item_id
     - slot
     type: object
+  web.adviceForbiddenBody:
+    properties:
+      character:
+        $ref: '#/definitions/web.characterJSON'
+      code:
+        enum:
+        - character_inactive
+        - insufficient_scope
+        type: string
+      detail:
+        type: string
+    required:
+    - code
+    - detail
+    type: object
   web.authorizationDecisionRequestDoc:
     properties:
       request_id:
@@ -1423,21 +1438,6 @@ definitions:
     - connection_handle
     - outcome
     - website_path
-    type: object
-  web.characterInactiveBody:
-    properties:
-      character:
-        $ref: '#/definitions/web.characterJSON'
-      code:
-        enum:
-        - character_inactive
-        type: string
-      detail:
-        type: string
-    required:
-    - character
-    - code
-    - detail
     type: object
   web.characterJSON:
     properties:
@@ -4794,7 +4794,7 @@ paths:
             with its current access_decision, billing_notice, allowance and slot_capacity),
             or insufficient scope (insufficient_scope, the plain error body)
           schema:
-            $ref: '#/definitions/web.characterInactiveBody'
+            $ref: '#/definitions/web.adviceForbiddenBody'
         "404":
           description: unknown or foreign Character, or unknown item id
           schema:
@@ -4933,7 +4933,7 @@ paths:
             with its current access_decision, billing_notice, allowance and slot_capacity),
             or insufficient scope (insufficient_scope, the plain error body)
           schema:
-            $ref: '#/definitions/web.characterInactiveBody'
+            $ref: '#/definitions/web.adviceForbiddenBody'
         "404":
           description: unknown or foreign Character (indistinguishable)
           schema:
