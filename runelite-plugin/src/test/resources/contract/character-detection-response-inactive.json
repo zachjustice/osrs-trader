@@ -16,7 +16,8 @@
       "reason": "no_capacity"
     },
     "billing_notice": null,
-    "allowance": null
+    "allowance": null,
+    "slot_capacity": 1
   },
   "connection_handle": null,
   "website_path": "/account"

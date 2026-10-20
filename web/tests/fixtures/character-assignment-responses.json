@@ -22,6 +22,7 @@
         "membership": "member",
         "membership_observed_at_ms": 1800000600000,
         "reassignment_deadline_ms": null,
+        "slot_capacity": 1,
         "slot_kind": "free"
       },
       "replaced_character_id": null
@@ -50,6 +51,7 @@
         "membership": "member",
         "membership_observed_at_ms": 1800000600000,
         "reassignment_deadline_ms": null,
+        "slot_capacity": 1,
         "slot_kind": "free"
       },
       "replaced_character_id": "character-main"
@@ -101,6 +103,7 @@
         "membership": "member",
         "membership_observed_at_ms": 1800000600000,
         "reassignment_deadline_ms": null,
+        "slot_capacity": 1,
         "slot_kind": null
       },
       "replaced_character_id": null

@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.PersonalQuote;
@@ -78,7 +79,9 @@ import org.slf4j.LoggerFactory;
  * next {@link #get} asks again under it (the in-flight marker settles whatever
  * the bearer, and a renewal keeps the cache's binding). 403 goes to
  * {@link PluginSession#reportForbidden} (the session pauses, and no Quote goes
- * out until it resumes). 503, any
+ * out until it resumes), except one saying the Character is inactive: that
+ * drops every Quote held or in flight, like exhaustion, and goes to
+ * {@link Listener#onInactive} while the session keeps running. 503, any
  * other 5xx and a network failure keep the last good Quote in the same context, ask again after
  * {@link #FAILURE_COOLDOWN_MS}, and call {@link Listener#onUnavailable} so the
  * Sidebar shows the Offline notice. Any other refusal (an unknown item) is not
@@ -138,6 +141,14 @@ public final class PersonalQuotes
 		 * when the Usage window ends, null when unknown.
 		 */
 		default void onExhausted(@Nullable Long resetAtMs)
+		{
+		}
+
+		/**
+		 * A Quote was refused because the Character holds no Character slot,
+		 * and every Quote held or in flight was dropped with it.
+		 */
+		default void onInactive(CharacterDetection.Character character)
 		{
 		}
 	}
@@ -371,6 +382,17 @@ public final class PersonalQuotes
 		{
 			if (!settle(key, flight, auth))
 			{
+				return;
+			}
+			if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
+			{
+				// No Quote asked before this answer may reach a highlighter.
+				LiveContext context = liveContext;
+				dropCache();
+				liveContext = context;
+				CharacterDetection.Character character = transport.character();
+				ui.execute(() -> listener.onInactive(character));
+				ui.execute(listener::onChanged);
 				return;
 			}
 			long now = clock.millis();

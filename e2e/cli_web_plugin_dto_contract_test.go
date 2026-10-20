@@ -306,6 +306,49 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	}
 }
 
+// TestWebPluginInactiveRefusalCarriesTheCharacterTheDTOReads: an advice
+// request for a linked Character without a slot is the 403 the Plugin reads
+// as an access change rather than a lost scope, carrying the Character in the
+// shape of character-inactive-response.json, with the Account's capacity.
+func TestWebPluginInactiveRefusalCarriesTheCharacterTheDTOReads(t *testing.T) {
+	t.Parallel()
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	proc := startRecommendationsWeb(t, w, fw.BaseURL())
+	token := issuePluginBearer(t, proc, recEmailA, "")
+	if status, raw := detectAsPlugin(t, proc, token, e2eDetectionBody("1", "Seeded", "unknown")); status != http.StatusOK {
+		t.Fatalf("detecting the seeded Character = %d: %s", status, raw)
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		VALUES (?, ?, 1002, 'unknown', 2)`, e2eAltCharacterID, recUserA); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	status, raw := detectAsPlugin(t, proc, token, e2eDetectionBody("1002", "Alt", "member"))
+	if status != http.StatusOK || !strings.Contains(raw, `"outcome":"inactive"`) {
+		t.Fatalf("detecting the unassigned Character = %d: %s", status, raw)
+	}
+
+	request := pluginContractBody(t, "recommendation-request.json")
+	status, raw, _ = recommendationsCall{baseURL: proc.BaseURL, path: "/api/characters/" + e2eAltCharacterID + "/recommendations",
+		body: string(request), bearer: token, key: newIdempotencyKey(t)}.send(t)
+	if status != http.StatusForbidden {
+		t.Fatalf("Recommendation for the inactive Character = %d: %s, want 403", status, raw)
+	}
+	live := decodeContractObject(t, "403 body", []byte(raw))
+	fixture := decodeContractObject(t, "character-inactive-response.json", pluginContractBody(t, "character-inactive-response.json"))
+	requireShapeOfFixtures(t, "403 body", live, fixture)
+	character, _ := live["character"].(map[string]any)
+	detection := decodeContractObject(t, "character-detection-response-inactive.json", pluginContractBody(t, "character-detection-response-inactive.json"))
+	requireShapeOfFixtures(t, "403 character", character, fixture["character"].(map[string]any), detection["character"].(map[string]any))
+	decision, _ := character["access_decision"].(map[string]any)
+	if live["code"] != "character_inactive" || character["character_id"] != e2eAltCharacterID ||
+		decision["state"] != "inactive" || decision["reason"] != "no_capacity" || fmt.Sprint(character["slot_capacity"]) != "1" {
+		t.Errorf("403 = %s, want this Character inactive for want of its one slot", raw)
+	}
+}
+
 // TestWebPluginScopeFailuresCarryTheErrorBodyTheDTOReads: a credential whose
 // scope does not cover a route is a 403 with the {detail, code} body, and the
 // Plugin's Decision route needs decisions:write, which recommendations:read

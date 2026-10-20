@@ -104,13 +104,28 @@ that opens the website's billing page. The first exhausted answer drops every
 held buy advice (pin, shortlist, Quotes, highlighter prices) and moves the
 session generation on, so a buy answer asked earlier cannot return.
 
+**Access and billing.** `ui/AccessGuide.java` is the one place each access
+and billing state gets its message and remedies; the Message card shows its
+remedies as buttons and the Connection card its note and first remedy. The
+plugin keeps the Character's latest access (`FlipCopilotPlugin.currentAccess`)
+from detection and from every advice answer, including the `character_inactive`
+403, so a payment, grace expiry or website reassignment shows on the next
+request. An inactive Character loses all advice, sell guidance included, the
+same way exhaustion drops buy advice. A billing notice beside usable advice
+(payment pending or failed, renewal grace with its deadline) sits above the
+trade card without replacing it. Upgrade and Fix payment ask
+`POST /api/characters/{character_id}/billing-contexts` for this window's own
+Character and open only the returned billing path on the connected origin: the
+Browser never holds the bearer and the plugin handles no payment. A pending
+payment offers no upgrade.
+
 **Offline notice.** See `CONTEXT.md`. A healthy connection shows no badge.
 A failed poll only shows this notice; it never blanks the trade card,
 because the operator may still be reading those numbers.
 
 Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
-client (also `offline-session`, `not-connected`, `decision-refused`, `unresolved`, `exhausted-sell`, `exhausted-upgrade`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
+client (also `offline-session`, `not-connected`, `decision-refused`, `unresolved`, `exhausted-sell`, `exhausted-upgrade`, `access-inactive`, `billing-grace`). `-Pmode=session-connect|session-approve|session-connected|session-device|session-paused|session-reconnect`
 paints the connection card in each state.
 
 ## Behavior terms
@@ -195,7 +210,9 @@ host/port setting: the one server setting is the origin. The calls
   and the `recommendation_id` from the `RecommendationSet` that showed the
   numbers. Retry by sending the same `DecisionSubmission`.
 - Failures are `TransportException`s: `SCOPE` (403, the credential lacks
-  `recommendations:read` or `decisions:write`), `CONFLICT` (409, start a new
+  `recommendations:read` or `decisions:write`), `CHARACTER_INACTIVE` (403
+  `character_inactive` from an advice route, carrying the Character and its
+  access; the session keeps running), `CONFLICT` (409, start a new
   poll or decision), `RATE_LIMITED` (429, wait `retryAfterSeconds()`),
   `UNAVAILABLE` (503, no usable Market Snapshot yet), `NOT_FOUND` (404), plus
   the earlier kinds. `code()` carries the server's machine-readable code.
@@ -387,7 +404,8 @@ it through `SessionHarness`. Rules a change must keep:
   401 (current or already-replaced bearer), or made while the bearer renews, is
   held with its origin, Account and device and sent by `resumePending` under
   the verified successor, same `decision_id`, within `MAX_ATTEMPTS`, only while
-  that binding, the session generation and the tier still match. 403 goes to
+  that binding, the session generation and the tier still match. A
+  `character_inactive` 403 goes to `Listener.onInactive`; any other 403 goes to
   `reportForbidden` (the session pauses; nothing personal goes out until it
   resumes), 429 waits `Retry-After`, and 503 or a network failure shows the
   Offline notice over the last good card (`showPersonalUnreachable`).
@@ -474,8 +492,9 @@ Rules a change must keep:
   Confirm on website. That opens the answer's `website_path`, which carries
   the pending connection's handle, on the connected origin only: a path that
   resolves elsewhere opens nothing.
-- An answer naming a Character points this window's `FlipApiClient` at it
-  (`DetectedCharacter`, in memory only); a new observation, the login screen
+- An answer naming a Character, assigned or inactive, points this window's
+  `FlipApiClient` at it (`DetectedCharacter`, in memory only), so an inactive
+  Character still records and delivers its Offers; a new observation, the login screen
   or a new binding clears it before anything else. Every Portfolio request
   goes under `/api/characters/{character_id}`, none goes before detection
   names a Character, and a 200 whose `character_id` is not the requested one

@@ -22,6 +22,7 @@
         "membership": "unknown",
         "membership_observed_at_ms": null,
         "reassignment_deadline_ms": null,
+        "slot_capacity": 1,
         "slot_kind": "free"
       },
       "display_label": "Unnamed character",
@@ -64,6 +65,7 @@
         "membership": "f2p",
         "membership_observed_at_ms": 1800000600000,
         "reassignment_deadline_ms": null,
+        "slot_capacity": 1,
         "slot_kind": null
       },
       "display_label": "Alt",
@@ -106,6 +108,7 @@
         "membership": "member",
         "membership_observed_at_ms": 1800000600000,
         "reassignment_deadline_ms": 1802592000000,
+        "slot_capacity": 2,
         "slot_kind": "purchased"
       },
       "display_label": "Charlie",

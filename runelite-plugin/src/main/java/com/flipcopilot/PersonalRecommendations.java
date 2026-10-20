@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.DecisionAck;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
@@ -52,7 +53,11 @@ import org.slf4j.LoggerFactory;
  * verified successor only while that binding, the session generation and the
  * tier still match; otherwise it is dropped.
  *
- * <b>Failures.</b> 403 goes to {@link PluginSession#reportForbidden}
+ * <b>Failures.</b> A 403 that says the Character is inactive goes to
+ * {@link Listener#onInactive} with the Character's current access: the
+ * session keeps running, since reads and evidence are still open to it, and
+ * the poll is not retried. Any other 403 goes to
+ * {@link PluginSession#reportForbidden}
  * (the session pauses, so nothing personal goes out until it resumes), 429
  * waits for {@code Retry-After}, and 503 or a network failure calls
  * {@link Listener#onUnavailable} so the Sidebar keeps its last good display
@@ -97,6 +102,11 @@ public final class PersonalRecommendations
 
 		/** The server refused a Decision for good (409, 404, or a refused body); it was not and will not be retried. */
 		void onDecisionRefused(DecisionSubmission decision, TransportException why);
+
+		/** The current poll was refused because its Character holds no Character slot; {@code character} says why. */
+		default void onInactive(CharacterDetection.Character character)
+		{
+		}
 	}
 
 	private final FlipApiClient api;
@@ -318,6 +328,11 @@ public final class PersonalRecommendations
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (!current(poll) || reportRefusal(poll.auth, transport))
 		{
+			return;
+		}
+		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
+		{
+			listener.onInactive(transport.character());
 			return;
 		}
 		if (transport != null && !retryable(transport))

@@ -243,8 +243,12 @@ export function createAppRouter(
         authorizationHandle(search.purchase_context) ?? undefined,
       purchase: authorizationHandle(search.purchase) ?? undefined,
     }),
-    beforeLoad: ({ search }) => {
-      if (search.purchase_context) rememberPurchase(search.purchase_context)
+    // A saved purchase context names an Account's own Character, so the
+    // visitor signs in to that Account before the page restores it.
+    beforeLoad: (args) => {
+      if (!args.search.purchase_context) return
+      rememberPurchase(args.search.purchase_context)
+      return guard(args)
     },
     component: function BillingRoute() {
       const { purchase_context: context, purchase } = billing.useSearch()

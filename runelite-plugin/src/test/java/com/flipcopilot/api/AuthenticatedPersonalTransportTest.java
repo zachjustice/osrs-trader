@@ -382,6 +382,56 @@ public class AuthenticatedPersonalTransportTest
 	}
 
 	@Test
+	public void anInactiveRefusalCarriesTheCharactersAccessAndOnlyAWholeOneCounts() throws Exception
+	{
+		reply(403, fixture("character-inactive-response.json"));
+		TransportException inactive = (TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure;
+		assertEquals(TransportException.Kind.CHARACTER_INACTIVE, inactive.kind());
+		CharacterAccess access = inactive.character().currentAccess();
+		assertEquals("5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", access.characterId());
+		assertTrue(access.inactive());
+		assertEquals(CharacterAccess.NO_CAPACITY, access.reason());
+		assertEquals(CharacterAccess.PAYMENT_PENDING, access.notice());
+		assertEquals(3, access.slotCapacity());
+
+		reply(403, fixture("character-inactive-response.json"));
+		assertEquals("a Quote refusal reads the same", TransportException.Kind.CHARACTER_INACTIVE,
+			((TransportException) quote(555, 240, 1_000_000, 3).failure).kind());
+
+		// Without a whole inactive Character the refusal says nothing about access.
+		reply(403, "{\"detail\":\"x\",\"code\":\"character_inactive\"}");
+		assertEquals(TransportException.Kind.SCOPE,
+			((TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure).kind());
+		reply(403, fixture("character-inactive-response.json").replace("\"state\": \"inactive\"", "\"state\": \"paid\""));
+		assertEquals(TransportException.Kind.SCOPE,
+			((TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure).kind());
+	}
+
+	@Test
+	public void aBillingContextIsAnEmptyPostForTheCharacterAndOnlyABillingPathIsAccepted() throws Exception
+	{
+		String character = "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35";
+		reply(200, fixture("billing-context-response.json"));
+		Outcome<String> opened = billingContext(character);
+		assertEquals("/billing?purchase_context=6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44", opened.success);
+		Seen sent = seen.get(seen.size() - 1);
+		assertEquals("POST", sent.method);
+		assertEquals("/api/characters/" + character + "/billing-contexts", sent.uri);
+		assertEquals("", sent.body);
+		assertTrue(sent.authorization.startsWith("Bearer "));
+
+		for (String path : new String[] {"https://elsewhere.example/billing?x=1", "//elsewhere.example/billing", "/account"})
+		{
+			reply(200, "{\"character_id\":\"" + character + "\",\"website_path\":\"" + path + "\"}");
+			assertEquals(path, TransportException.Kind.MALFORMED_RESPONSE,
+				((TransportException) billingContext(character).failure).kind());
+		}
+		reply(200, fixture("billing-context-response.json"));
+		assertEquals("an answer for another Character is malformed", TransportException.Kind.MALFORMED_RESPONSE,
+			((TransportException) billingContext(CHARACTER.characterId()).failure).kind());
+	}
+
+	@Test
 	public void recommendationResponsesOffTheContractAreMalformedNotZero() throws Exception
 	{
 		JsonElement good = new JsonParser().parse(fixture("recommendation-response.json"));
@@ -751,6 +801,30 @@ public class AuthenticatedPersonalTransportTest
 			public void onSuccess(RecommendationSet recommendations)
 			{
 				outcome.success = recommendations;
+				done.countDown();
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				outcome.failure = e;
+				done.countDown();
+			}
+		});
+		assertTrue("timed out waiting for HTTP callback", done.await(5, TimeUnit.SECONDS));
+		return outcome;
+	}
+
+	private Outcome<String> billingContext(String characterId) throws InterruptedException
+	{
+		CountDownLatch done = new CountDownLatch(1);
+		Outcome<String> outcome = new Outcome<>();
+		apiClient.openBillingContext(credential, characterId, new FlipApiClient.BillingContextCallback()
+		{
+			@Override
+			public void onSuccess(String websitePath)
+			{
+				outcome.success = websitePath;
 				done.countDown();
 			}
 

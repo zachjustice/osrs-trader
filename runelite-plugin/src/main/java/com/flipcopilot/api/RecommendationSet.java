@@ -53,6 +53,17 @@ public class RecommendationSet
 	@Nullable
 	private String characterId;
 
+	/**
+	 * The Character's access this answer was served under. It never names the
+	 * Account's capacity, which only matters once the Character is inactive.
+	 */
+	@Nullable
+	public CharacterAccess currentAccess()
+	{
+		return accessDecision == null ? null
+			: new CharacterAccess(characterId, accessDecision, billingNotice, allowance, 0);
+	}
+
 	@SerializedName("user_id")
 	@Nullable
 	private String userId;

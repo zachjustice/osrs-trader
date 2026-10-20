@@ -33,6 +33,7 @@
           "membership": "member",
           "membership_observed_at_ms": 1800000600000,
           "reassignment_deadline_ms": null,
+          "slot_capacity": 1,
           "slot_kind": "free"
         },
         {
@@ -51,6 +52,7 @@
           "membership": "unknown",
           "membership_observed_at_ms": null,
           "reassignment_deadline_ms": null,
+          "slot_capacity": 1,
           "slot_kind": null
         }
       ],

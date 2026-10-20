@@ -38,6 +38,30 @@ it('routes anonymous Accounts to sign-in and refuses unsafe return destinations'
   expect(router.state.location.search.return_to).toBeUndefined()
 })
 
+it('sends a signed-out Plugin billing link through sign-in and keeps it as the return', async () => {
+  const session = createSession({
+    fetcher: () =>
+      Promise.resolve(response(getFixture(sessionFixtures, 'me_anonymous'))),
+  })
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({
+      initialEntries: ['/billing?purchase_context=plugin-context-344'],
+    }),
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(router.state.location.pathname).toBe('/login')
+  expect(router.state.location.search.return_to).toBe(
+    '/billing?purchase_context=plugin-context-344',
+  )
+})
+
 it('retires the back/forward cached document and removes lifecycle listeners when unmounted', async () => {
   const session = createSession({
     fetcher: () => Promise.resolve(response(getFixture(sessionFixtures, 'me'))),

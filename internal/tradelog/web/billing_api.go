@@ -130,14 +130,9 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 			p := account.Purchases[i]
 			if p.Status == "pending" {
 				response.PendingPurchaseID = p.ID
-				response.BillingNotice = &access.BillingNotice{Kind: "payment_pending"}
 				break
 			}
-			if p.Status == "failed" {
-				response.BillingNotice = &access.BillingNotice{Kind: "payment_failed"}
-				break
-			}
-			if p.Status == "completed" {
+			if p.Status == "failed" || p.Status == "completed" {
 				break
 			}
 		}
@@ -151,21 +146,14 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 			if increases[i].Status == "pending" {
 				response.PendingIncreaseID = increases[i].ID
 				response.PendingCapacity = increases[i].Characters
-				response.BillingNotice = &access.BillingNotice{Kind: "payment_pending"}
 				break
 			}
-			if increases[i].Status == "failed" {
-				response.BillingNotice = &access.BillingNotice{Kind: "payment_failed"}
-				break
-			}
-			if increases[i].Status == "completed" {
+			if increases[i].Status == "failed" || increases[i].Status == "completed" {
 				break
 			}
 		}
-		// An unpaid renewal outranks earlier purchase outcomes: it is the
-		// one that changes access next.
+		response.BillingNotice = billingNotice(listed.Payment, listed.RenewalGrace)
 		if grace := listed.RenewalGrace; grace != nil {
-			response.BillingNotice = graceNotice(grace)
 			response.RenewalGrace = &billingGraceResponse{DeadlineMs: grace.DeadlineMs, Expired: grace.ExpiredAtMs != nil}
 		}
 		restored, err := j.Billing().Restored(r.Context())

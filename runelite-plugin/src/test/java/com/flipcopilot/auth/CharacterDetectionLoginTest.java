@@ -562,16 +562,16 @@ public class CharacterDetectionLoginTest
 		logIn();
 		tick();
 		awaitCard(() -> card().contains("Unnamed character"));
-		assertEquals("Character access inactive", sidebarTitle());
-		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("no free Character slot")));
+		assertEquals("Upgrade to use this character", sidebarTitle());
+		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("Your one character slot is in use.")));
 
 		fire(GameState.LOGIN_SCREEN);
 		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-cooldown.json")));
 		logIn();
 		tick();
 		awaitCard(() -> card().contains("Alt Operator"));
-		assertEquals("Character access inactive", sidebarTitle());
-		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("reassignment cooldown")));
+		assertEquals("Slot in cooldown", sidebarTitle());
+		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("This slot can be reassigned on")));
 	}
 
 	@Test

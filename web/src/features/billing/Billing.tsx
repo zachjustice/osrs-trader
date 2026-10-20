@@ -412,6 +412,9 @@ function BillingChoices({
           key={account.data.capacity ?? 0}
           session={session}
           capacity={account.data.capacity ?? 0}
+          {...(context
+            ? { initialCharacters, initialTargetCharacterId: targetCharacterId }
+            : {})}
           interval={account.data.interval ?? 'monthly'}
           pendingIncrease={account.data.pending_increase_id ?? ''}
           billingNotice={account.data.billing_notice?.kind ?? ''}
@@ -980,6 +983,8 @@ function RenewalControl({
 function IncreasePacks({
   session,
   capacity,
+  initialCharacters,
+  initialTargetCharacterId,
   interval,
   pendingIncrease,
   billingNotice,
@@ -988,6 +993,9 @@ function IncreasePacks({
 }: {
   session: AccountSession
   capacity: number
+  // A Plugin's billing link starts the increase for its own Character.
+  initialCharacters?: Capacity | undefined
+  initialTargetCharacterId?: string | undefined
   interval: BillingInterval
   pendingIncrease: string
   billingNotice: string
@@ -995,11 +1003,22 @@ function IncreasePacks({
   onChanged: () => void
 }) {
   const options = capacities.filter((value) => value > capacity)
-  const [characters, setCharacters] = useState<Capacity>(options[0] ?? 7)
+  const [characters, setCharacters] = useState<Capacity>(
+    initialCharacters && options.includes(initialCharacters)
+      ? initialCharacters
+      : (options[0] ?? 7),
+  )
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
   const [result, setResult] = useState('')
-  const [targetCharacterId, setTargetCharacterId] = useState('')
+  // The Characters arrive after the plan, so the link's Character is chosen
+  // once it is listed, until the Account holder picks another.
+  const [chosenTarget, setTargetCharacterId] = useState<string | null>(null)
+  const targetCharacterId =
+    chosenTarget ??
+    (targets.some((target) => target.id === initialTargetCharacterId)
+      ? (initialTargetCharacterId ?? '')
+      : '')
   const submitting = useRef(false)
   const key = useRef(crypto.randomUUID())
   const submittedDate = useRef<number | null>(null)

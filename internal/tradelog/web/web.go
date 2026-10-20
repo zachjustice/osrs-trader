@@ -598,6 +598,12 @@ func (s *Server) routes() {
 	s.registerPluginScope("POST "+prefix+"/offers", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeParents))
 	s.registerPluginScope("POST "+prefix+"/offer-observations", journal.PluginScopeOffersWrite, withPluginPrincipal(s.handleMergeObservations))
 	s.registerPluginScope("GET "+prefix+"/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
+	// The Plugin's upgrade and fix-payment actions (billing_plugin_context.go)
+	// store an opaque purchase context for the Character first, so the
+	// Browser reaches billing with that Character in context without ever
+	// holding the bearer. A Plugin that may ask for advice may ask for it.
+	s.registerPluginScope("POST "+prefix+"/billing-contexts", journal.PluginScopeRecommendationsRead,
+		withPluginPrincipal(s.handlePluginBillingContext))
 
 	// The old unscoped Portfolio paths answer only "client update required".
 	// A client that still calls them predates Characters, and serving it any

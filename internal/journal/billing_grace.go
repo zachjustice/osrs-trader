@@ -43,6 +43,37 @@ type RenewalGrace struct {
 	ExpiredAtMs *int64
 }
 
+// PaymentStatus is the outcome of an Account's latest Subscription purchase
+// or capacity increase that still needs the Account holder: PaymentPending
+// while Stripe has not confirmed it, PaymentFailed once it failed, and ""
+// otherwise. A later completed payment of the same kind clears it, and a
+// purchase abandoned before payment says nothing.
+type PaymentStatus string
+
+const (
+	PaymentPending PaymentStatus = "pending"
+	PaymentFailed  PaymentStatus = "failed"
+)
+
+// readPaymentStatus is PaymentStatus for userID. An increase is newer than
+// any purchase it grows, so its outcome outranks the purchase's.
+func readPaymentStatus(ctx context.Context, q rowQuerier, userID auth.UserID) (PaymentStatus, error) {
+	var purchase, increase sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT
+		(SELECT status FROM billing_purchases WHERE user_id=?1 AND status!='abandoned' ORDER BY created_at_ms DESC,purchase_id DESC LIMIT 1),
+		(SELECT status FROM billing_increases WHERE user_id=?1 ORDER BY created_at_ms DESC,increase_id DESC LIMIT 1)`, string(userID)).Scan(&purchase, &increase)
+	if err != nil {
+		return "", err
+	}
+	for _, status := range []string{increase.String, purchase.String} {
+		switch PaymentStatus(status) {
+		case PaymentPending, PaymentFailed:
+			return PaymentStatus(status), nil
+		}
+	}
+	return "", nil
+}
+
 // RestoredPlan is what the last recovery from an expired grace restored: the
 // Characters its purchased slots cover, in slot order.
 type RestoredPlan struct {

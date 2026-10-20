@@ -32,6 +32,8 @@ type personalOperation struct {
 	statuses []string
 	// success is the definition the 200 body is.
 	success string
+	// forbidden is the definition the 403 body is, when not the plain error.
+	forbidden string
 	// scopeNote is the one sentence of the description that names what a
 	// missing scope does.
 	scopeNote string
@@ -40,13 +42,13 @@ type personalOperation struct {
 var personalOperations = []personalOperation{
 	{
 		method: "post", path: "/api/characters/{character_id}/recommendations", scope: journal.PluginScopeRecommendationsRead,
-		csrf: true, idempotencyKey: true, success: "web.recommendationResponse",
+		csrf: true, idempotencyKey: true, success: "web.recommendationResponse", forbidden: "web.characterInactiveBody",
 		statuses:  []string{"200", "400", "401", "403", "404", "409", "413", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
 	{
 		method: "get", path: "/api/characters/{character_id}/quote/{item_id}", scope: journal.PluginScopeRecommendationsRead,
-		success:   "web.quoteResponse",
+		success: "web.quoteResponse", forbidden: "web.characterInactiveBody",
 		statuses:  []string{"200", "400", "401", "403", "404", "409", "422", "429", "500", "503"},
 		scopeNote: "insufficient_scope",
 	},
@@ -162,6 +164,9 @@ func TestPersonalOperationsDocumentExactlyTheirStatusesAndSchemas(t *testing.T) 
 			wantRef := "#/definitions/web.errorBody"
 			if status == "200" {
 				wantRef = "#/definitions/" + want.success
+			}
+			if status == "403" && want.forbidden != "" {
+				wantRef = "#/definitions/" + want.forbidden
 			}
 			if ref != wantRef {
 				t.Errorf("%s %s schema = %q, want %q", pattern, status, ref, wantRef)

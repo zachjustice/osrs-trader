@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 	"golang.org/x/time/rate"
@@ -50,6 +51,13 @@ func TestInactiveCharacterCannotGetOrReplayAdviceButKeepsEvidenceAndHistory(t *t
 		} {
 			if rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "character_inactive" {
 				t.Errorf("%s %s = %d %s, want 403 character_inactive", name, when, rr.Code, rr.Body.String())
+				continue
+			}
+			// The refusal says why, so a client holding advice can explain it.
+			c := decode[characterInactiveBody](t, rr.Body.Bytes()).Character
+			if c == nil || c.CharacterID != characterOf(recOwnerA) || c.AccessDecision.State != access.StateInactive ||
+				c.AccessDecision.Reason == nil || *c.AccessDecision.Reason != access.ReasonUnassigned || c.SlotCapacity != 1 {
+				t.Errorf("%s %s Character = %+v, want this unassigned Character and its capacity", name, when, c)
 			}
 		}
 	}
