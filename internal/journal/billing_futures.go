@@ -114,6 +114,14 @@ func (b *BillingRepository) SetRenewal(ctx context.Context, key string, expected
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		var used int
+		err = conn.QueryRowContext(ctx, `SELECT 1 FROM billing_interval_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&used)
+		if err == nil {
+			return ErrBillingMutationConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		var sub, interval string
 		var capacity int
 		var end, revision int64
@@ -170,6 +178,14 @@ func (b *BillingRepository) SetFutureInterval(ctx context.Context, key string, e
 			}
 			result = priorResult
 			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var used int
+		err = conn.QueryRowContext(ctx, `SELECT 1 FROM billing_future_mutations WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&used)
+		if err == nil {
+			return ErrBillingMutationConflict
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err

@@ -32,6 +32,51 @@ func TestSetFutureIntervalKeepsQuantityAndRenewal(t *testing.T) {
 	}
 }
 
+func TestRenewalAndIntervalShareMutationKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		first  func(context.Context, *BillingRepository) (int64, error)
+		second func(context.Context, *BillingRepository) (int64, error)
+	}{
+		{
+			name: "renewal then interval",
+			first: func(ctx context.Context, b *BillingRepository) (int64, error) {
+				return b.SetRenewal(ctx, "shared-key", 1, false, 1000)
+			},
+			second: func(ctx context.Context, b *BillingRepository) (int64, error) {
+				return b.SetFutureInterval(ctx, "shared-key", 2, billing.Annual, 1000)
+			},
+		},
+		{
+			name: "interval then renewal",
+			first: func(ctx context.Context, b *BillingRepository) (int64, error) {
+				return b.SetFutureInterval(ctx, "shared-key", 1, billing.Annual, 1000)
+			},
+			second: func(ctx context.Context, b *BillingRepository) (int64, error) {
+				return b.SetRenewal(ctx, "shared-key", 2, false, 1000)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			account := newTestAccount(t, j, "buyer")
+			if _, err := j.db.Exec(`INSERT INTO billing_accounts(user_id,subscription_id,interval,capacity,period_end_ms,future_revision) VALUES(?,?,?,?,?,?)`, account.UserID(), "sub_paid", "monthly", 3, 9000, 1); err != nil {
+				t.Fatal(err)
+			}
+			b := account.Billing()
+			if revision, err := tc.first(t.Context(), b); err != nil || revision != 2 {
+				t.Fatalf("first edit: revision %d, err %v", revision, err)
+			}
+			if _, err := tc.second(t.Context(), b); err != ErrBillingMutationConflict {
+				t.Fatalf("reused key: %v", err)
+			}
+			if revision, err := b.FutureRevision(t.Context()); err != nil || revision != 2 {
+				t.Fatalf("future revision after rejected edit: %d, %v", revision, err)
+			}
+		})
+	}
+}
+
 func TestRenewalStateKeepsIncreaseAndRevisionInOneSnapshot(t *testing.T) {
 	j := newTestJournal(t)
 	account := newTestAccount(t, j, "buyer")
