@@ -281,11 +281,22 @@ review_case() {
 }
 
 FINDINGS='{"ciAssessment":"PR CI is green.","findings":[{"summary":"The handler has no usage limit on token exchange.","file":"internal/tradelog/web/auth.go","line":42,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"high"}]}'
-CLAUDE_STATUS=0 CLAUDE_SAYS="{\"result\": $(printf '%s' "$FINDINGS" | sed 's/"/\\"/g; s/^/"/; s/$/"/')}" \
+CLAUDE_STATUS=0 CLAUDE_SAYS="$(jq -cn --argjson f "$FINDINGS" \
+  '{result: ($f | tostring), structured_output: $f}')" \
   review_case "a finding about usage limits does not look like a usage limit"
 check "exit status" "$STATUS" 0
 check "no swap happened" "$CALLS_SEEN" "claude"
 check "no limit file was written" "$LIMIT_TEXT" ""
+
+# A review that searched the web ends its prose with a Sources list after the
+# JSON. The findings are the structured output, whatever the prose says.
+CLAUDE_STATUS=0 CLAUDE_SAYS="$(jq -cn --argjson f "$FINDINGS" \
+  '{result: (($f | tostring) + "\n\nSources:\n- [Update a schedule](https://docs.stripe.com/api)"),
+    structured_output: $f}')" \
+  review_case "prose after the JSON does not fail the review"
+check "exit status" "$STATUS" 0
+check "findings are the structured output" \
+  "$(jq -c . "$RUNNER_TEMP/findings.json")" "$(jq -c . <<< "$FINDINGS")"
 
 printf '\n'
 if [[ $FAILURES -eq 0 ]]; then
