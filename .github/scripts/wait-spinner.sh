@@ -3,12 +3,11 @@
 #
 # usage: wait-spinner.sh <seconds> <label>
 #
-# ticket-afk.sh waits out usage limits for up to six hours, unattended but often
-# watched. On a terminal this redraws ONE line in place -- spinner, label, time
-# left, clock time it ends -- instead of printing a line per interval. Anywhere
-# else (a pipe, a file, TERM=dumb) it is a silent sleep: an animation written to
-# a log is a pile of carriage returns, and the driver's banner already records
-# the wait there.
+# ticket-afk.sh waits out usage limits for hours, unattended but often watched.
+# On a terminal this redraws ONE line in place: spinner, label, time left, and
+# the clock time the wait ends. Anywhere else (a pipe, a file, TERM=dumb) it is
+# a silent sleep: an animation written to a log is a pile of carriage returns,
+# and the driver's banner already records the wait there.
 #
 # Two things keep it from leaving a mess behind. The cursor is hidden while it
 # draws, so it is restored from an EXIT trap, which bash also runs when ^C or a
@@ -25,6 +24,8 @@ if [[ ! "$total" =~ ^[0-9]+$ ]]; then
   echo "usage: wait-spinner.sh <seconds> <label>" >&2
   exit 2
 fi
+# "08" is a valid duration and an invalid octal literal.
+total=$((10#$total))
 
 if [[ ! -t 1 || "${TERM:-dumb}" == dumb ]]; then
   exec sleep "$total"

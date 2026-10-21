@@ -99,6 +99,15 @@ mergeability() {
 arg_after() { local prev="" a; for a in "${@:2}"; do [[ "$prev" == "$1" ]] && { printf '%s' "$a"; return; }; prev="$a"; done; }
 arg_prefixed() { local a; for a in "${@:2}"; do [[ "$a" == "$1"* ]] && { printf '%s' "${a#"$1"}"; return; }; done; }
 case "$joined" in
+  *"api repos/"*"/pulls/1/comments"*)
+    # An inline review comment: GitHub answers with the whole comment object,
+    # and the flow reads findings back out of the stored comments.
+    body="$(arg_prefixed body= "$@")"
+    if [[ -f "$STATE/flow" ]]; then
+      n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
+      jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
+    fi
+    jq -n --arg body "$body" '{id: 1, body: $body, diff_hunk: "@@ -1 +1 @@"}' ;;
   *"pr view 1"*"--json state"*)
     # Outside a flow scenario: what GitHub says after `pr merge` ran is still
     # open, i.e. the merge did not take. The driver must not clean up on this.
@@ -276,8 +285,10 @@ done
 if [[ $review -eq 1 ]]; then
   n=$(( $(cat "$STATE/reviews" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$STATE/reviews"
   findings='[]'
+  anchor='"file":null,"line":null'
+  [[ -n "${FLOW_ANCHORED_FINDING:-}" ]] && anchor='"file":"shared.txt","line":1'
   if [[ $n -eq 1 ]]; then
-    findings='[{"summary":"Rename the helper.","file":null,"line":null,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
+    findings='[{"summary":"Rename the helper.",'"$anchor"',"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
   fi
   printf '{"ciAssessment":"No CI runs on a draft.","findings":%s}' "$findings" > "$out"
   exit 0
@@ -730,7 +741,7 @@ def copy(fd):
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], copy)))
 PY
 TICKET_LOG="$REPO_DIR/.scratch/afk-logs/ticket-87.log"
-LANG=en_US.UTF-8 TERM=xterm AGENT_REPLY_MODE=flow FLOW_LIMIT_ON="review fix" \
+LANG=en_US.UTF-8 TERM=xterm AGENT_REPLY_MODE=flow FLOW_LIMIT_ON="review fix" FLOW_ANCHORED_FINDING=1 \
   LIMIT_RETRY_INTERVAL=2 CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=14 \
   python3 "$WORK/pty_driver.py" "$WORK/limited-out.txt" \
   "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main --worktree-dir "$WORK/wt14" < /dev/null
@@ -750,9 +761,10 @@ check "...nor the limit message the wait reads" not_in_out "hit your usage limit
 check "...nor the runner's swap notices" not_in_out "retrying the same prompt"
 check "each wait is announced once, by phase" \
   test "$(grep -c 'limit-wait' "$OUT")" -eq 2
+# The reviewer's finding is posted inline, and GitHub echoes the comment back.
+check "the posted finding was kept in the ticket log" grep -q "Rename the helper." "$TICKET_LOG"
+check "...and its echo stays off the terminal" not_in_out "Rename the helper."
 check "the wait draws a spinner on a terminal" in_out "waiting out the usage limit"
-check "...redrawn in place" grep -q $'\r\033\[K' "$OUT"
-check "...and leaves the cursor visible" grep -q $'\033\[?25h' "$OUT"
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'

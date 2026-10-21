@@ -673,9 +673,9 @@ wait_for_limit() {
     tail -5 "$limit_file" >> "$LOG"
   fi
 
-  # Not piped through tee: the spinner only draws when its stdout is a terminal,
-  # and it is silent anywhere else, so the log carries the banner and the line
-  # below rather than a record of every redraw.
+  # Not piped through tee: the spinner only draws when its stdout is a terminal.
+  # Elsewhere it is silent, and the banner above and the line below are the
+  # log's record of the wait.
   "$SCRIPTS_DIR/wait-spinner.sh" "$delay" "waiting out the usage limit"
   log_say "  usage limit wait is over; retrying the $phase phase"
 }
@@ -1004,9 +1004,11 @@ EOF
   # phase derivation reads back. Durable by construction: kill the driver after
   # this and the next run knows this head was reviewed. A failure here leaves no
   # marker, so the next pass re-reviews rather than treating the head as clean.
-  AGENT_PROVIDER="$provider" node "$SCRIPTS_DIR/post-review-findings.mjs" \
-    "$pr" "$head_sha" "$findings" 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+  #
+  # Log only: gh echoes back each stored comment, which is the reviewer's finding
+  # text and diff hunk -- the review's own output, just not the engine's.
+  if ! AGENT_PROVIDER="$provider" node "$SCRIPTS_DIR/post-review-findings.mjs" \
+      "$pr" "$head_sha" "$findings" >> "$LOG" 2>&1; then
     PHASE_FAILURE="could not post review findings to PR #$pr"
     return 1
   fi

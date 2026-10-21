@@ -149,6 +149,12 @@ env LANG=en_US.UTF-8 TERM=xterm NO_COLOR=1 \
   python3 "$WORK/pty_run.py" bash "$SPINNER" 1 "waiting" > "$WORK/plain.json"
 check "NO_COLOR draws no color codes" jq_ok "$WORK/plain.json" '(.out | contains("\u001b[3") | not) and (.out | contains("waiting"))'
 
+printf -- '--- a duration with a leading zero ---\n'
+env LANG=en_US.UTF-8 TERM=xterm \
+  python3 "$WORK/pty_run.py" --interrupt-after 0.5 bash "$SPINNER" 08 "waiting" > "$WORK/octal.json"
+check "08 seconds is eight, not an invalid octal number" \
+  jq_ok "$WORK/octal.json" '.out | contains("8s left")'
+
 printf -- '--- not on a terminal ---\n'
 start=$SECONDS
 plain="$(TERM=xterm bash "$SPINNER" 1 "waiting" 2>&1)"
