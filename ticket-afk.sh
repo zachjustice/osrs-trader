@@ -91,7 +91,7 @@ ticket instead), on a non-limit agent failure, on --no-merge once a ticket is
 mergeable, and loudly on a GitHub error that outlives the retry wrapper. A
 usage limit is never a hand-back: when both engines report one -- or when the
 second engine is not installed at all -- the driver waits in process and
-retries.
+retries, showing a spinner and the time left when it is on a terminal.
 EOF
 }
 
@@ -664,21 +664,20 @@ wait_for_limit() {
     banner "$num" "limit-wait" \
       "both engines limited; earliest reset in $((delay / 3600))h$(printf '%02d' $((delay % 3600 / 60)))m (${source})${note}"
   fi
-  {
-    say "  phase was: $phase"
-    if [[ -s "$limit_file" ]]; then
-      tail -5 "$limit_file"
-    fi
-  } | tee -a "$LOG"
+  log_say "  phase was: $phase"
+  # The engines' own words are for the log alone. The implement phase already
+  # streamed its transcript, limit message included, past the terminal; the
+  # review, fix and ci-fix phases run quietly, and this is where their output
+  # would otherwise surface.
+  if [[ -s "$limit_file" ]]; then
+    tail -5 "$limit_file" >> "$LOG"
+  fi
 
-  # Slept in visible chunks so a `tail -f` shows waiting rather than hanging.
-  local slept=0 chunk=60
-  while [[ $slept -lt $delay ]]; do
-    [[ $((delay - slept)) -lt $chunk ]] && chunk=$((delay - slept))
-    sleep "$chunk"
-    slept=$((slept + chunk))
-    printf '  ... waiting out the usage limit: %ss / %ss\n' "$slept" "$delay" | tee -a "$LOG"
-  done
+  # Not piped through tee: the spinner only draws when its stdout is a terminal,
+  # and it is silent anywhere else, so the log carries the banner and the line
+  # below rather than a record of every redraw.
+  "$SCRIPTS_DIR/wait-spinner.sh" "$delay" "waiting out the usage limit"
+  log_say "  usage limit wait is over; retrying the $phase phase"
 }
 
 # ---------------------------------------------------------------------------
