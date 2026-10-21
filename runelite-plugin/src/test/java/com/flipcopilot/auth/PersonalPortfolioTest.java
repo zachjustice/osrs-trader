@@ -262,10 +262,17 @@ public class PersonalPortfolioTest
 	@Test
 	public void a403PausesTheViewsAndNothingMoreGoesOut() throws Exception
 	{
-		h.server.script(lastBuy(555), new Reply(403, String.format(ERROR_JSON, "insufficient_scope")));
+		// The refusal is held until the test is waiting on the Sidebar, so the pause always
+		// arrives mid-wait.
+		CountDownLatch refusal = new CountDownLatch(1);
+		Reply forbidden = new Reply(403, String.format(ERROR_JSON, "insufficient_scope"));
+		forbidden.hold = refusal;
+		h.server.script(lastBuy(555), forbidden);
 
 		portfolio.lastBuy(555);
 		h.untilRequested(lastBuy(555), 1);
+		assertEquals(Phase.CONNECTED, h.session.view().phase());
+		refusal.countDown();
 		h.until(Phase.PAUSED);
 
 		portfolio.refreshFlips();

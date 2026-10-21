@@ -61,6 +61,46 @@ final class SessionHarness implements AutoCloseable
 	private static final String CHARACTER_PREFIX = "/api/characters/";
 	private static final Duration WAIT = Duration.ofSeconds(20);
 
+	/**
+	 * Counts every task an executor accepts and every request the server reads.
+	 * A wait takes a {@link #mark} before it looks, then blocks until the count
+	 * has moved past it, so work that lands between the look and the block is
+	 * never missed and nothing polls. One count serves all harnesses in the JVM;
+	 * an unrelated ping only runs a wait's loop once more.
+	 */
+	private static final class Activity
+	{
+		private long count;
+
+		synchronized void ping()
+		{
+			count++;
+			notifyAll();
+		}
+
+		synchronized long mark()
+		{
+			return count;
+		}
+
+		/** False when {@code giveUp} passed with nothing new since {@code mark}. */
+		synchronized boolean awaitAfter(long mark, long giveUp) throws InterruptedException
+		{
+			while (count == mark)
+			{
+				long left = giveUp - System.nanoTime();
+				if (left <= 0)
+				{
+					return false;
+				}
+				TimeUnit.NANOSECONDS.timedWait(this, left);
+			}
+			return true;
+		}
+	}
+
+	private static final Activity ACTIVITY = new Activity();
+
 	/** One request as the scripted server saw it. */
 	static final class Seen
 	{
@@ -156,12 +196,15 @@ final class SessionHarness implements AutoCloseable
 							kv.length < 2 ? "" : URLDecoder.decode(kv[1], StandardCharsets.UTF_8));
 					}
 				}
+				// Seen only once the responder has run, so a test that waits on the request also
+				// finds what the server did with it; a held reply is still held after this.
+				Reply reply = next(request);
 				seen.add(request);
 				synchronized (seen)
 				{
 					seen.notifyAll();
 				}
-				Reply reply = next(request);
+				ACTIVITY.ping();
 				if (reply.hold != null)
 				{
 					try
@@ -395,6 +438,7 @@ final class SessionHarness implements AutoCloseable
 				throw new java.util.concurrent.RejectedExecutionException("shut down");
 			}
 			queue.add(command);
+			ACTIVITY.ping();
 		}
 
 		/** Runs what is queued now and anything it queues in turn. */
@@ -721,36 +765,43 @@ final class SessionHarness implements AutoCloseable
 
 	/**
 	 * Runs work as it arrives (HTTP and listener hops included) until the Sidebar shows a matching view.
-	 * Polls rather than blocking on {@code work} alone: an HTTP callback may hop straight to {@code ui}.
+	 * Waits on every executor at once: an HTTP callback may hop straight to {@code ui}, with nothing for
+	 * {@code work} to run.
 	 */
 	SessionView until(Predicate<SessionView> done) throws InterruptedException
 	{
 		long giveUp = System.nanoTime() + WAIT.toNanos();
-		settle();
-		while (views.isEmpty() || !done.test(last()))
+		while (true)
 		{
-			if (System.nanoTime() > giveUp)
+			long mark = ACTIVITY.mark();
+			settle();
+			if (!views.isEmpty() && done.test(last()))
+			{
+				return last();
+			}
+			if (!ACTIVITY.awaitAfter(mark, giveUp))
 			{
 				throw new AssertionError("Sidebar never matched; last view " + (views.isEmpty() ? null : last()));
 			}
-			work.runNext(Duration.ofMillis(50));
-			settle();
 		}
-		return last();
 	}
 
 	/** Runs work as it arrives until the scripted server has seen {@code count} requests to {@code path}. */
 	void untilRequested(String path, int count) throws InterruptedException
 	{
 		long giveUp = System.nanoTime() + WAIT.toNanos();
-		while (server.requests(path).size() < count)
+		while (true)
 		{
-			if (System.nanoTime() > giveUp)
+			long mark = ACTIVITY.mark();
+			if (server.requests(path).size() >= count)
+			{
+				return;
+			}
+			settle();
+			if (!ACTIVITY.awaitAfter(mark, giveUp))
 			{
 				throw new AssertionError("expected " + count + " requests to " + path);
 			}
-			work.runNext(Duration.ofMillis(50));
-			settle();
 		}
 	}
 

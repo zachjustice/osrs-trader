@@ -81,7 +81,9 @@ public class CrossProcessOfferEvidenceTest
 		Peer second = peer("record", "2000", "60", startRecording.toString());
 		Peer deliverer = peer("acknowledge", "100", removedLog.toString());
 		Files.createFile(barrier);
-		// A Character cannot have two game sessions; finish both synthetic logins before concurrent recording.
+		// A Character cannot have two game sessions. A login that lands while the other recorder holds an
+		// open Offer departs it, and that recorder's own collection then departs it again: a duplicate
+		// departure Observation. Finish both synthetic logins before either records.
 		first.awaitLine("READY"::equals);
 		second.awaitLine("READY"::equals);
 		Files.createFile(startRecording);
