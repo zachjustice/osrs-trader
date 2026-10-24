@@ -17,6 +17,8 @@ player interfaces; command-line tools support internal research and operations.
 - [Architecture](docs/architecture.md): packages, storage, configuration, and
   interfaces.
 - [Architecture decisions](docs/adr/): durable design decisions.
+- [Manual Account administration](docs/account-administration.md): exact host
+  commands for Account access, audit inspection and occasional cleanup.
 - [Web UI](web/README.md): frontend-specific development notes.
 
 ## Internal tools and development
