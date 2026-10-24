@@ -1,4 +1,7 @@
+import type { ReactNode } from 'react'
 import { OpportunityShowcase } from './OpportunityShowcase'
+
+const supportAddress = 'contact@zachjustice.dev'
 
 const steps = [
   {
@@ -15,7 +18,7 @@ const steps = [
   },
 ]
 
-const questions = [
+const questions: { id?: string; question: string; answer: ReactNode }[] = [
   {
     question: 'Does flip place offers for me?',
     answer:
@@ -37,9 +40,53 @@ const questions = [
       'No. RuneLite plugins run only in the RuneLite desktop client, not on mobile.',
   },
   {
+    id: 'support',
     question: 'Where do I get support?',
-    answer:
-      'No support contact has been published yet. It will be listed here once there is one.',
+    answer: (
+      <>
+        Email <a href={'mailto:' + supportAddress}>{supportAddress}</a>. A
+        person reads and answers each message, so replies are not instant. If
+        you forgot your password, <a href="/forgot-password">reset it</a>{' '}
+        yourself instead. Never send your password, a link from one of our
+        emails, a browser cookie or a file from the Plugin.
+      </>
+    ),
+  },
+  {
+    id: 'account-requests',
+    question: 'How do I delete my Account or get a copy of my data?',
+    answer: (
+      <>
+        <p>
+          Email <a href={'mailto:' + supportAddress}>{supportAddress}</a> from
+          the email address registered to your Account and say whether you want
+          the Account deleted or a copy of your personal data. Requests are
+          handled by hand and take time. We may ask you to confirm that you own
+          the Account before we change or send anything.
+        </p>
+        <p>
+          Deleting your Account ends any remaining Paid access, and any
+          recurring Subscription is canceled as part of the deletion.
+        </p>
+        <p>
+          Deletion removes your data from our server, not from your computer. A
+          copy of your data you already received stays wherever you saved it, so
+          delete it yourself. The RuneLite Plugin keeps its files in the{' '}
+          <code>.runelite/flipcopilot</code> folder in your home folder:{' '}
+          <code>connections</code> holds its saved sign-in and{' '}
+          <code>authenticated</code> holds locally recorded Offer data,
+          including saved snapshots and observations awaiting upload. To remove
+          them, close RuneLite and delete only the <code>flipcopilot</code>{' '}
+          folder. That also removes the Plugin files of any other flip Account
+          on that computer.
+        </p>
+        <p>
+          Copies of our database made before your deletion, such as the backup
+          taken before each database upgrade, are not erased immediately. They
+          have no automatic expiry yet, and are kept until we remove them.
+        </p>
+      </>
+    ),
   },
   {
     question: 'Is flip affiliated with Jagex or RuneLite?',
@@ -173,7 +220,7 @@ export function Home() {
         <h2 id="help-title">Help</h2>
         <dl className="help-list">
           {questions.map((item) => (
-            <div key={item.question}>
+            <div key={item.question} id={item.id}>
               <dt>{item.question}</dt>
               <dd>{item.answer}</dd>
             </div>
