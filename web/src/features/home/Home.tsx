@@ -76,9 +76,9 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
           <code>connections</code> holds its saved sign-in and{' '}
           <code>authenticated</code> holds locally recorded Offer data,
           including saved snapshots and observations awaiting upload. To remove
-          them, close RuneLite and delete only the{' '}
-          <code>flipcopilot</code> folder. That also removes the Plugin files of
-          any other flip Account on that computer.
+          them, close RuneLite and delete only the <code>flipcopilot</code>{' '}
+          folder. That also removes the Plugin files of any other flip Account
+          on that computer.
         </p>
         <p>
           Copies of our database made before your deletion, such as the backup
