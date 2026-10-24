@@ -536,6 +536,35 @@ public class PluginSessionTest
 
 		h.connect();
 		assertNull("the new request does not reauthorize the old device", h.authorizationParams().get("requested_device_id"));
+		h.approve("code-fresh");
+		h.until(Phase.CONNECTED);
+		assertNotNull("the fresh connection can make personal requests", h.session.authorization());
+	}
+
+	@Test
+	public void startOverAfterLogoutCanCompleteAFreshConnection() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		h.session.logout();
+		h.until(v -> v.outcome() == Outcome.LOGGED_OUT);
+
+		h.connect();
+		h.deny();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.session.startOver();
+		h.until(Phase.DISCONNECTED);
+		assertNull(h.hintFor(h.origin()));
+
+		h.connect();
+		assertNull(h.authorizationParams().get("requested_device_id"));
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_B)));
+		h.approve("code-fresh");
+		h.until(Phase.CONNECTED);
+		assertNotNull(h.session.authorization());
+		assertEquals(DEVICE_B, h.last().deviceId());
+		assertEquals(DEVICE_B, h.hintFor(h.origin()));
+		assertEquals(DEVICE_B, h.saved(h.origin()).deviceId());
 	}
 
 	@Test

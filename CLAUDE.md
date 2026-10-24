@@ -14,6 +14,7 @@ an operator choose manual passive offers; it does not automate play.
 - One route's request and response: Swagger under `internal/tradelog/web/docs/`, then the handler file
 - Frontend UI, routing, forms, data access, styling and verification: [`web/AGENTS.md`](web/AGENTS.md).
 - e2e harness and manual QA: [`e2e/README.md`](e2e/README.md)
+- Dev setup: one launchd service runs flip web on localhost:8443 via ~/.config/flip/flip-web-launch.sh, which always sources stripe-test.env
 
 ## Commands
 Personal CLI commands need --user; flip web is env-configured only.
