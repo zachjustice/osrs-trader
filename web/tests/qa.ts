@@ -254,8 +254,8 @@ export async function registerVerified(
   ).toBeVisible()
   await page.goto(await mailedLink(email, 'Verify your email address'))
   await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to History' }).click()
+  await page.getByRole('link', { name: 'Continue to Analytics' }).click()
   await expect(
-    page.getByRole('heading', { level: 1, name: 'History' }),
+    page.getByRole('heading', { level: 1, name: 'Analytics' }),
   ).toBeVisible()
 }

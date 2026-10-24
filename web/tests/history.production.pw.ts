@@ -89,7 +89,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     else await route.continue()
   })
   await page.reload()
-  await expect(page.getByText('Loading History…')).toBeVisible()
+  await expect(page.getByText('Loading Analytics…')).toBeVisible()
   await expect(
     page.getByRole('slider', { name: 'Cumulative profit' }),
   ).toBeVisible()
@@ -188,7 +188,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     .click()
   await page
     .getByRole('navigation', { name: 'Main navigation' })
-    .getByRole('link', { name: 'History' })
+    .getByRole('link', { name: 'Analytics' })
     .click()
   await expect(page.getByRole('tab', { name: 'Flips' })).toHaveAttribute(
     'aria-selected',

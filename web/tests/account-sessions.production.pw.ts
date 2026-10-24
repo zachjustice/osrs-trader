@@ -145,7 +145,7 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
     const other = await otherContext.newPage()
     await other.goto('/login')
     await signIn(other)
-    await expect(heading(other, 'History')).toBeVisible()
+    await expect(heading(other, 'Analytics')).toBeVisible()
     await page.reload()
     await expect(
       page.locator('#sessions').getByRole('heading', { name: 'Other browser' }),

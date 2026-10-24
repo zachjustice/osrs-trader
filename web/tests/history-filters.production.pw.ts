@@ -106,7 +106,7 @@ test('History filters dates in the Account calendar and searches only owned item
     summary: { profit: 44, flip_count: 3 },
   })
 
-  await nav(page).getByRole('link', { name: 'History' }).click()
+  await nav(page).getByRole('link', { name: 'Analytics' }).click()
   await expect(range(page, '7 days')).toHaveAttribute('aria-pressed', 'true')
   await expectProfit(page, '+44')
   const applied = page.getByText(/ · Asia\/Kolkata$/)
@@ -287,7 +287,7 @@ test('History filters dates in the Account calendar and searches only owned item
   await search.fill('ball')
   await search.press('Enter')
   await expect(
-    page.getByText(/Couldn’t load History for this selection/),
+    page.getByText(/Couldn’t load Analytics for this selection/),
   ).toBeVisible()
   await expect(profit(page)).toHaveCount(0)
   await expect(page.getByText(/Showing results received/)).toHaveCount(0)

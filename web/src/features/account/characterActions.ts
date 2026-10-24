@@ -125,9 +125,9 @@ export function characterActions(
       question: `Make ${name} your Primary character?`,
       effect:
         `${name} becomes your Primary character: the one that keeps free access if paid access ends, ` +
-        'and the one History opens on in a new visit.' +
+        'and the one Analytics opens on in a new visit.' +
         (primary ? ` ${primary.display_label} stops being Primary.` : '') +
-        ' No Character slot changes, and History you already have open keeps the Character it shows.',
+        ' No Character slot changes, and Analytics you already have open keeps the Character it shows.',
       submit: `Make ${name} Primary`,
       done: `${name} is your Primary character.`,
     })

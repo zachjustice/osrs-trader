@@ -178,7 +178,7 @@ it('retries the Character lookup when it fails', async () => {
   const user = userEvent.setup()
   show(session)
   const alert = await screen.findByRole('alert')
-  expect(alert.textContent).toMatch(/Couldn’t load History/)
+  expect(alert.textContent).toMatch(/Couldn’t load Analytics/)
   const lookups = () =>
     fetcher.mock.calls.filter(([path]) => path === '/api/characters').length
   const before = lookups()
@@ -205,7 +205,7 @@ it('does not show the previous Character’s totals while the next Character loa
   await screen.findByText(/completed Flip/)
 
   await user.selectOptions(selector, 'character-alt')
-  expect(await screen.findByText('Loading History…')).toBeTruthy()
+  expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
   expect(screen.queryByText(/completed Flip/)).toBeNull()
 })
 

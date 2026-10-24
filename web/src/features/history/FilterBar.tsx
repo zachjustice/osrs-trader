@@ -152,7 +152,7 @@ export function FilterBar({
           {!term
             ? 'Partial names work in any capitalization.'
             : !snapshot && !empty
-              ? 'Your items appear once History loads.'
+              ? 'Your items appear once Analytics loads.'
               : matches.length
                 ? `${matches.length} of your items ${matches.length === 1 ? 'matches' : 'match'}. Choose one, or search for every name containing “${term}”.`
                 : `None of your Flip items contain “${term}”.`}

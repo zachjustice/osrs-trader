@@ -128,7 +128,7 @@ test('password recovery announces errors where the keyboard is and ends the Brow
   ).toBeVisible()
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
-  await expect(nav.getByRole('link', { name: 'History' })).toHaveCount(0)
+  await expect(nav.getByRole('link', { name: 'Analytics' })).toHaveCount(0)
 })
 
 test('retired reactivation links and unknown addresses explain where to go', async ({
