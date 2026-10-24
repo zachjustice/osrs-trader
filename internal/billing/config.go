@@ -2,6 +2,8 @@ package billing
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 )
 
@@ -68,7 +70,13 @@ var requiredEnv = []string{envSecretKey, envWebhookSecret, envProductID, envPric
 // LoadOptionalConfig reads FLIP_STRIPE_*. None set is a deployment without
 // billing, whose billing routes answer 503; some set is a misconfiguration
 // and fails like a malformed value, before the server opens anything.
-func LoadOptionalConfig(get func(string) string) (Config, bool, error) {
+//
+// The key's mode must match origin, the deployment's validated canonical
+// origin: a loopback host takes only test-mode keys and any other host only
+// live-mode keys. A public deployment on a test key would grant capacity for
+// Stripe's test cards, and a developer's machine on a live key would charge
+// real ones.
+func LoadOptionalConfig(get func(string) string, origin string) (Config, bool, error) {
 	set := false
 	for _, name := range requiredEnv {
 		if strings.TrimSpace(get(name)) != "" {
@@ -93,8 +101,20 @@ func LoadOptionalConfig(get func(string) string) (Config, bool, error) {
 	if cfg.SecretKey, err = read(envSecretKey, ""); err != nil {
 		return Config{}, false, err
 	}
-	if !strings.HasPrefix(cfg.SecretKey, "sk_") && !strings.HasPrefix(cfg.SecretKey, "rk_") {
-		return Config{}, false, &ConfigError{envSecretKey, `must be a secret ("sk_") or restricted ("rk_") key`}
+	var live bool
+	switch key := cfg.SecretKey; {
+	case strings.HasPrefix(key, "sk_test_"), strings.HasPrefix(key, "rk_test_"):
+	case strings.HasPrefix(key, "sk_live_"), strings.HasPrefix(key, "rk_live_"):
+		live = true
+	default:
+		return Config{}, false, &ConfigError{envSecretKey, `must be a secret ("sk_test_", "sk_live_") or restricted ("rk_test_", "rk_live_") key`}
+	}
+	loopback := isLoopbackOrigin(origin)
+	if live && loopback {
+		return Config{}, false, &ConfigError{envSecretKey, "must be a test-mode key for a loopback FLIP_WEB_ORIGIN"}
+	}
+	if !live && !loopback {
+		return Config{}, false, &ConfigError{envSecretKey, "must be a live-mode key for a non-loopback FLIP_WEB_ORIGIN"}
 	}
 	if cfg.WebhookSecret, err = read(envWebhookSecret, "whsec_"); err != nil {
 		return Config{}, false, err
@@ -112,4 +132,17 @@ func LoadOptionalConfig(get func(string) string) (Config, bool, error) {
 		return Config{}, false, &ConfigError{envPriceAnnual, "must differ from " + envPriceMonthly}
 	}
 	return cfg, true, nil
+}
+
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
