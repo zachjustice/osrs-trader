@@ -352,6 +352,21 @@ public final class PluginSession
 		endSession();
 	}
 
+	/** Ends this installation's connection and forgets its Linked device before a new Connect. */
+	public void startOver()
+	{
+		parts.work.execute(() -> {
+			synchronized (lock)
+			{
+				if (origin != null)
+				{
+					parts.hints.forget(hintKey());
+				}
+			}
+			endSession();
+		});
+	}
+
 	/**
 	 * Plugin shutdown: ends any attempt, drops the credential from memory, and
 	 * ignores everything after. The saved connection stays, so the next start

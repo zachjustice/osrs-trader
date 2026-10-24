@@ -525,6 +525,20 @@ public class PluginSessionTest
 	}
 
 	@Test
+	public void startOverForgetsTheOldDeviceHintBeforeConnectingAgain() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+
+		h.session.startOver();
+		h.until(Phase.DISCONNECTED);
+		assertNull("Start over removes the old device hint", h.hintFor(h.origin()));
+
+		h.connect();
+		assertNull("the new request does not reauthorize the old device", h.authorizationParams().get("requested_device_id"));
+	}
+
+	@Test
 	public void logoutWithoutACredentialMakesNoRequest() throws Exception
 	{
 		h.start();

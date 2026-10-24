@@ -57,6 +57,8 @@ public final class ConnectionCard extends JPanel
 
 		void logout();
 
+		void startOver();
+
 		/** Opens {@code path}, a path the server named, on the connected origin in the Browser. */
 		void openWebsite(String path);
 
@@ -72,6 +74,7 @@ public final class ConnectionCard extends JPanel
 		USE_NEW_DEVICE("Use new device", "Use the new device. Work you saved under the old device stays on this computer."),
 		KEEP_DEVICE("Keep old device", "Do not use the new device. Connect again later to try the old device."),
 		LOG_OUT("Sign out on this device", "Sign out every RuneLite window on this installation. Your saved work stays on this computer."),
+		START_OVER("Start over", "Forget this Linked device and connect this RuneLite to an Account again."),
 		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin."),
 		CONFIRM_CHARACTER("Confirm on website",
 			"Open your Browser to confirm this character on the website. Then log in to the character again."),
@@ -296,7 +299,7 @@ public final class ConnectionCard extends JPanel
 			case RECONNECT_REQUIRED:
 			default:
 				return content("Reconnect required", outcomeOr(view, "Approve this RuneLite again to continue."),
-				view, List.of(Action.RECONNECT, Action.LOG_OUT));
+				view, List.of(Action.RECONNECT, Action.START_OVER));
 		}
 	}
 
@@ -548,6 +551,9 @@ public final class ConnectionCard extends JPanel
 				break;
 			case LOG_OUT:
 				actions.logout();
+				break;
+			case START_OVER:
+				actions.startOver();
 				break;
 			case CONFIRM_CHARACTER:
 				CharacterDetection shown = detection;

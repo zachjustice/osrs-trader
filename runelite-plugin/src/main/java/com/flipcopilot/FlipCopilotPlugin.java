@@ -846,6 +846,12 @@ public class FlipCopilotPlugin extends Plugin
 			}
 
 			@Override
+			public void startOver()
+			{
+				session.startOver();
+			}
+
+			@Override
 			public void openWebsite(String path)
 			{
 				openOnServer(session, path);
