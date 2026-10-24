@@ -74,8 +74,9 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
           delete it yourself. The RuneLite Plugin keeps its files in the{' '}
           <code>.runelite/flipcopilot</code> folder in your home folder:{' '}
           <code>connections</code> holds its saved sign-in and{' '}
-          <code>authenticated</code> holds Offers it recorded but has not
-          uploaded. To remove them, close RuneLite and delete only the{' '}
+          <code>authenticated</code> holds locally recorded Offer data,
+          including saved snapshots and observations awaiting upload. To remove
+          them, close RuneLite and delete only the{' '}
           <code>flipcopilot</code> folder. That also removes the Plugin files of
           any other flip Account on that computer.
         </p>
