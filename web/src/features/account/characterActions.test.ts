@@ -45,7 +45,7 @@ it('previews a free replacement naming the Character it makes Inactive, with no 
   expect(primary?.effect).toContain('Zezima stops being Primary.')
   expect(primary?.effect).toContain('No Character slot changes')
   expect(primary?.effect).toContain(
-    'History you already have open keeps the Character it shows',
+    'Analytics you already have open keeps the Character it shows',
   )
 })
 

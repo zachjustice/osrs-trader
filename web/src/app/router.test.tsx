@@ -157,7 +157,7 @@ it('keeps focus and scroll position for query-only and hash-only navigation', as
 it('shows signed-in Account holders Home with History and Account, never the retired workspace', async () => {
   await renderHome('me')
   const nav = screen.getByRole('navigation', { name: 'Main navigation' })
-  expect(within(nav).getByRole('link', { name: 'History' })).toBeTruthy()
+  expect(within(nav).getByRole('link', { name: 'Analytics' })).toBeTruthy()
   expect(within(nav).getByRole('link', { name: 'Account' })).toBeTruthy()
   expect(within(nav).queryByRole('link', { name: 'Sign in' })).toBeNull()
   for (const retired of [
@@ -214,7 +214,7 @@ async function renderAt(path: string, fixture: 'me' | 'me_anonymous') {
 
 it.each([
   ['me_anonymous', ['Home', 'Sign in']],
-  ['me', ['Home', 'History', 'Account']],
+  ['me', ['Home', 'Analytics', 'Account']],
 ] as const)(
   'gives an unknown address useful destinations (%s)',
   async (fixture, links) => {

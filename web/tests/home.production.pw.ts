@@ -202,5 +202,5 @@ test('signed-in navigation returns to compiled Home', async ({
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
     'good flip',
   )
-  await expect(nav.getByRole('link', { name: 'History' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Analytics' })).toBeVisible()
 })

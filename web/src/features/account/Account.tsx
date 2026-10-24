@@ -1351,7 +1351,7 @@ export function Account({
       {identity.status === 'pending' && (
         <>
           <Notice>
-            Verify your email to open History and set a display timezone. You
+            Verify your email to open Analytics and set a display timezone. You
             can still update your name, email address and password here.
           </Notice>
           <ResendVerification session={session} email={user.email} />

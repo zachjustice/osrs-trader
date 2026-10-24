@@ -132,12 +132,24 @@ test('History selects one Character per document through the compiled HTTPS depl
     page.getByRole('heading', { level: 1, name: 'Account' }),
   ).toBeVisible()
   await page.goBack()
+  await expect(page).toHaveURL(/\/history$/)
   await expect(
-    page.getByRole('heading', { level: 1, name: 'History' }),
+    page.getByRole('region', { name: 'Analytics', exact: true }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('tablist', { name: 'Analytics view' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Analytics' }),
   ).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Character' })).toHaveValue(
     inactiveID,
   )
+
+  await nav.getByRole('link', { name: 'Account' }).click()
+  await nav.getByRole('link', { name: 'Analytics', exact: true }).click()
+  await expect(page).toHaveURL(/\/history$/)
+  await expect(selector).toHaveValue(inactiveID)
 
   // A reload begins from the Account's Primary Character, while a second tab
   // makes its own selection.

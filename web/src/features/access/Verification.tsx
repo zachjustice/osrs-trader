@@ -133,8 +133,8 @@ function continuation(signedIn: boolean, authorization: string | null) {
   if (signedIn)
     return {
       href: '/history',
-      label: 'Continue to History',
-      detail: 'Your completed Flips appear in History.',
+      label: 'Continue to Analytics',
+      detail: 'Your completed Flips appear in Analytics.',
     }
   return {
     href: '/login' + returnSearch(authorization),
@@ -232,8 +232,8 @@ export function VerificationRequired({
   return (
     <Page title="Verify your email" eyebrow="VERIFICATION REQUIRED">
       <Notice>
-        Verify your email address before opening History or connecting RuneLite.
-        Account stays available while you wait.
+        Verify your email address before opening Analytics or connecting
+        RuneLite. Account stays available while you wait.
       </Notice>
       <p className="page-intro">
         Open the verification link sent to <strong>{email}</strong>, then return

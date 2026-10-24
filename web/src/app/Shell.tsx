@@ -103,7 +103,7 @@ export function Shell() {
                   '/history',
                 )}
               >
-                History
+                Analytics
               </Link>
               <Link
                 to="/account"

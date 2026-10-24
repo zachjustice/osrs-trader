@@ -161,7 +161,7 @@ for (const outage of ['refused', 'failing', 'hung'] as const) {
     await expect.poll(() => attempts.length).toBe(1)
     await signIn(page)
     await expect(
-      page.getByRole('heading', { name: 'History', exact: true }),
+      page.getByRole('heading', { name: 'Analytics', exact: true }),
     ).toBeVisible()
     await page.getByRole('link', { name: 'Account', exact: true }).click()
     await expect(

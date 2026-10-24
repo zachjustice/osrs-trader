@@ -130,7 +130,7 @@ export function History({ session }: { session: AccountSession }) {
       <div className="history-heading">
         <div>
           <p className="eyebrow">YOUR PORTFOLIO</p>
-          <h1 id="page-title">History</h1>
+          <h1 id="page-title">Analytics</h1>
         </div>
         <div className="history-refresh">
           {characters.data && characters.data.characters.length > 0 && (
@@ -169,7 +169,7 @@ export function History({ session }: { session: AccountSession }) {
       <div
         className="history-tabs"
         role="tablist"
-        aria-label="History view"
+        aria-label="Analytics view"
         onKeyDown={(event) => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key))
             return
@@ -234,7 +234,7 @@ export function History({ session }: { session: AccountSession }) {
               role="status"
               aria-busy="true"
             >
-              <div className="history-total">Loading History…</div>
+              <div className="history-total">Loading Analytics…</div>
               <div
                 className="history-card history-loading-chart"
                 aria-hidden="true"
@@ -243,7 +243,7 @@ export function History({ session }: { session: AccountSession }) {
           )}
         {characters.isError && !characters.data && (
           <Notice tone="error">
-            Couldn’t load History for this selection.{' '}
+            Couldn’t load Analytics for this selection.{' '}
             {safeMessage(characters.error)}{' '}
             <Button variant="secondary" onClick={refresh}>
               Retry
@@ -252,7 +252,8 @@ export function History({ session }: { session: AccountSession }) {
         )}
         {query.isError && !snapshot && !problem && !unlinked && (
           <Notice tone="error">
-            Couldn’t load History for this selection. {safeMessage(query.error)}{' '}
+            Couldn’t load Analytics for this selection.{' '}
+            {safeMessage(query.error)}{' '}
             <Button variant="secondary" onClick={refresh}>
               Retry
             </Button>

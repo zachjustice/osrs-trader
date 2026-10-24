@@ -47,7 +47,7 @@ test('retires a revoked identity on navigation and permits a different Account',
     page.getByRole('heading', { name: 'Account', exact: true }),
   ).toBeVisible()
   server.identity = 'anonymous'
-  await page.getByRole('link', { name: 'History', exact: true }).click()
+  await page.getByRole('link', { name: 'Analytics', exact: true }).click()
   await expect(
     page.getByRole('heading', { name: 'Sign in', exact: true }),
   ).toBeVisible()

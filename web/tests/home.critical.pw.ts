@@ -67,7 +67,7 @@ test('signed-in Home offers History and Account and returns from them', async ({
   await expect(
     page.getByRole('heading', { level: 1, name: /good flip/ }),
   ).toBeVisible()
-  await expect(nav.getByRole('link', { name: 'History' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Analytics' })).toBeVisible()
 })
 
 test('every opportunity plots latest prices that agree with its figures and inspects exact values', async ({

@@ -78,8 +78,8 @@ test('Account manages identity and timezone without inventing membership', async
   await page.goto(await mailedLink(firstEmail, 'Verify your email address'))
   await page.getByRole('button', { name: 'Verify email' }).click()
   await expect(heading(page, 'Email verified')).toBeVisible()
-  await page.getByRole('link', { name: 'Continue to History' }).click()
-  await expect(heading(page, 'History')).toBeVisible()
+  await page.getByRole('link', { name: 'Continue to Analytics' }).click()
+  await expect(heading(page, 'Analytics')).toBeVisible()
   await nav(page).getByRole('link', { name: 'Account' }).click()
   await expect(heading(page, 'Account')).toBeVisible()
 
@@ -152,7 +152,7 @@ test('Account manages identity and timezone without inventing membership', async
   await expect(heading(page, 'Email address changed')).toBeVisible()
   await page.getByRole('main').getByRole('link', { name: 'Sign in' }).click()
   await signIn(page, changedEmail, firstPassword)
-  await expect(heading(page, 'History')).toBeVisible()
+  await expect(heading(page, 'Analytics')).toBeVisible()
 
   await nav(page).getByRole('link', { name: 'Account' }).click()
   await open(page, 'password')

@@ -191,7 +191,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
 
     await test.step('a verified Account opens History', async () => {
       await page.goto('/history')
-      await expect(heading(page, 'History')).toBeVisible()
+      await expect(heading(page, 'Analytics')).toBeVisible()
       await signOut(page)
     })
 
@@ -229,7 +229,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       )
       await signIn(page, email, second)
       await expect(page).toHaveURL(/\/history$/)
-      await expect(heading(page, 'History')).toBeVisible()
+      await expect(heading(page, 'Analytics')).toBeVisible()
       await signOut(page)
     })
 

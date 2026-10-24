@@ -67,7 +67,7 @@ export function NotFound({ signedIn }: { signedIn: boolean }) {
             <>
               <li>
                 <a href="/history" referrerPolicy="no-referrer">
-                  History
+                  Analytics
                 </a>
                 <span>Review your completed Flips.</span>
               </li>
@@ -83,7 +83,7 @@ export function NotFound({ signedIn }: { signedIn: boolean }) {
               <a href="/login" referrerPolicy="no-referrer">
                 Sign in
               </a>
-              <span>Open History and Account.</span>
+              <span>Open Analytics and Account.</span>
             </li>
           )}
         </ul>

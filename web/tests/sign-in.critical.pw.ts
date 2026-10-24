@@ -9,7 +9,7 @@ test('sign-in resolves identity and supports navigation, Back and sign-out', asy
   await mockAccount(page)
   await page.goto('/login')
   await signIn(page)
-  await expect(page.getByRole('heading', { name: 'History' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible()
   await page
     .getByRole('navigation')
     .getByRole('link', { name: 'Account' })
@@ -18,7 +18,7 @@ test('sign-in resolves identity and supports navigation, Back and sign-out', asy
     page.getByRole('heading', { name: 'Account', exact: true }),
   ).toBeVisible()
   await page.goBack()
-  await expect(page.getByRole('heading', { name: 'History' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible()
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(
     page.getByRole('heading', { name: 'Sign in', exact: true }),
