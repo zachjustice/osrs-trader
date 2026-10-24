@@ -109,7 +109,7 @@ func runWeb(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv)
+	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv, secCfg.Origin)
 	if err != nil {
 		return err
 	}

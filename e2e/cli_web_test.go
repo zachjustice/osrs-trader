@@ -167,6 +167,39 @@ func TestWebFailsClosedOnAnUnsafeRecoveryKeyFile(t *testing.T) {
 	}
 }
 
+// TestWebRefusesAStripeKeyForTheWrongDeployment covers the Stripe key's mode
+// following the origin: a live key on a loopback deployment, or a test key
+// on a public one, stops startup before anything binds, and the error names
+// the setting without echoing the key.
+func TestWebRefusesAStripeKeyForTheWrongDeployment(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ key, origin string }{
+		"live key on loopback": {key: "sk_live_e2eflipkey"},
+		"test key on public":   {key: "sk_test_e2eflipkey", origin: "https://flip.example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			w.WriteConfig(t, harness.Config{})
+			env := selfContainedValidWebEnv(t, t.TempDir())
+			if tc.origin != "" {
+				env["FLIP_WEB_ORIGIN"] = tc.origin
+			}
+			env["FLIP_STRIPE_SECRET_KEY"] = tc.key
+			env["FLIP_STRIPE_WEBHOOK_SECRET"] = "whsec_e2e"
+			env["FLIP_STRIPE_PRODUCT_ID"] = "prod_e2e"
+			env["FLIP_STRIPE_PRICE_MONTHLY"] = "price_e2e_monthly"
+			env["FLIP_STRIPE_PRICE_ANNUAL"] = "price_e2e_annual"
+			res := assertWebFailsClosed(t, w, env)
+			if !contains(res.Stderr, "FLIP_STRIPE_SECRET_KEY") || contains(res.Stderr+res.Stdout, "e2eflipkey") {
+				t.Errorf("stderr does not name the key setting, or echoes the key:\n%s", res.Stderr)
+			}
+			if _, err := os.Stat(w.JournalPath()); !os.IsNotExist(err) {
+				t.Errorf("a refused `flip web` created %s (stat error: %v)", w.JournalPath(), err)
+			}
+		})
+	}
+}
+
 // selfContainedValidWebEnv builds a complete, valid FLIP_WEB_* environment
 // for the fail-closed tests above, which run through RunRawEnv (a one-shot
 // process that never binds, since each case breaks exactly one setting)
