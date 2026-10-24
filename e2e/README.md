@@ -1,7 +1,7 @@
 # e2e
 
-Black-box acceptance suite for the `flip` CLI. It execs a `flip` binary —
-never a Go import — so it exercises the real binary a user would run,
+Black-box acceptance suite for the `flip` server and internal tools. It execs
+a `flip` binary — never a Go import — so it exercises the production process,
 compiled fresh or prebuilt via `FLIP_BIN`.
 
 It drives `flip web` as a real HTTPS process (`harness.Workdir.StartWeb`,

@@ -5,7 +5,7 @@
 // # One fill walker, shared with grade and the live pipeline
 //
 // Each replay cycle picks candidates through Evaluate — the exact same
-// scoring/filtering pipeline `flip run` uses — and then scores every chosen
+// scoring/filtering pipeline the web server uses — and then scores every chosen
 // candidate with exactly one estimators.SimulateFlip call. The quantity
 // fill lives inside SimulateFlip, not in a backtest-local bucket walker:
 // there is exactly one fill walker in this codebase (see the estimators
@@ -19,7 +19,7 @@
 //
 //   - Source API: the OSRS Wiki's ~2 weeks of 1h buckets, plus its shallow
 //     (~30h) 5m history, fetched on demand. The item universe comes from
-//     Prefilter — the same coarse cut `flip run` applies — read against
+//     Prefilter — the same coarse cut the live pipeline applies — read against
 //     whatever local market.db happens to exist, which for a fresh install
 //     is thin or empty, so this path usually falls back to the
 //     single-snapshot gate rather than the persistence gate.
@@ -47,7 +47,7 @@
 // whose full cost exceeds the REMAINING budget, cap at n_slots. This is
 // deliberately NOT evaluate.Allocate, which prices every row against the
 // FULL gold independently with no cross-item deduction — the right model
-// for `flip run`'s browse leaderboard, and the wrong one for a joint P&L
+// for a browse leaderboard, and the wrong one for a joint P&L
 // replay. Because the selection loop's outcome depends on iteration order,
 // that order is a load-bearing part of each source's contract, not an
 // implementation detail — see runAPI and runDB for what each source's

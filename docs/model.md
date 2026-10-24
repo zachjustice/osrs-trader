@@ -93,8 +93,8 @@ Three consequences are easy to break:
 
 ## Allocation and live recommendations
 
-**Browse versus live.** The CLI shortlist is a browse leaderboard: each row is
-sized against the full available gold, and rows do not spend one another's
+**Browse versus live.** Browse allocation treats the shortlist as a leaderboard:
+each row is sized against the full available gold, and rows do not spend one another's
 capital or Slots, so the operator can compare alternatives. Personal Plugin
 Recommendations instead allocate real remaining gold and Slots jointly.
 Mixing the two would either hide alternatives or recommend orders that cannot

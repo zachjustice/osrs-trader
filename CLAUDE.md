@@ -1,7 +1,8 @@
 # Agent guide
 
-`flip` is an OSRS Grand Exchange research CLI and RuneLite companion. It helps
-an operator choose manual passive offers; it does not automate play.
+`flip` is an OSRS Grand Exchange Web App and RuneLite Plugin. It helps an
+operator choose manual passive offers; it does not automate play. Command-line
+tools support internal research and operations (ADR 0019).
 
 ## Where to look
 
