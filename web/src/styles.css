@@ -657,6 +657,11 @@
   .help-list dd {
     @apply m-0 mt-2 text-sm text-muted;
     line-height: 1.6;
+    /* The support address and Plugin paths would otherwise widen the page at 200% text. */
+    overflow-wrap: anywhere;
+  }
+  .help-list dd > p + p {
+    @apply mt-3;
   }
   .spotlight {
     @apply min-w-0 rounded-panel border border-line bg-panel p-4 sm:p-6 overflow-hidden;

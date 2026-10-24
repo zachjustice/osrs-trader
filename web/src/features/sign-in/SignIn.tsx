@@ -146,6 +146,9 @@ export function SignIn({
       <p className="form-followup">
         New to flip? <a href={'/register' + returnContext}>Create an Account</a>
       </p>
+      <p className="form-followup">
+        Can’t sign in? <a href="/#help">Get help</a>
+      </p>
     </Page>
   )
 }

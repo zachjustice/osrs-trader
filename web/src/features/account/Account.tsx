@@ -1455,6 +1455,23 @@ export function Account({
             Trading controls belong in the RuneLite Plugin.
           </p>
         </section>
+        <section
+          id="account-requests"
+          className="account-section"
+          aria-labelledby="account-requests-title"
+        >
+          <h2 id="account-requests-title">Deletion and data requests</h2>
+          <p className="field-help">
+            Email{' '}
+            <a href="mailto:contact@zachjustice.dev">contact@zachjustice.dev</a>{' '}
+            from {user.email}. Requests are handled by hand and may need you to
+            confirm that you own this Account. Never send your password or a
+            link from one of our emails.
+          </p>
+          <p className="field-help">
+            <a href="/#account-requests">How Account requests work</a>
+          </p>
+        </section>
       </div>
     </Page>
   )
