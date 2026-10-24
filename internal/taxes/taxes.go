@@ -2,7 +2,7 @@
 // sell-tax rule set, its arithmetic, and its exemptions.
 //
 // All tax data and arithmetic live in this one package so the suggestion
-// engine (`flip run`) and the web P/L (`flip web`) agree on all of it.
+// engine and the web P/L agree on all of it.
 //
 // GE tax rules (researched against the OSRS Wiki): as of 2025-05-29 the
 // Grand Exchange sell tax is 2%. The wiki states the tax "applies

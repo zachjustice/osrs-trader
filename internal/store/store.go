@@ -84,7 +84,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 	// _busy_timeout=5000 makes a writer wait up to 5s for a lock instead of
 	// failing immediately: `flip collect` can be writing a 5m window while
-	// `flip run` reads the prefilter's 168h history out of the same file.
+	// the web server reads the prefilter's 168h history out of the same file.
 	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", dbPath, err)

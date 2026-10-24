@@ -1,7 +1,8 @@
 # flip-research
 
-`flip` is an OSRS Grand Exchange research CLI and RuneLite companion. It
-produces recommendations for manual offers; it does not automate play.
+`flip` is an OSRS Grand Exchange Web App and RuneLite Plugin. It produces
+recommendations for manual offers; it does not automate play. These are the
+player interfaces; command-line tools support internal research and operations.
 
 ## Documentation
 
@@ -18,12 +19,14 @@ produces recommendations for manual offers; it does not automate play.
 - [Architecture decisions](docs/adr/): durable design decisions.
 - [Web UI](web/README.md): frontend-specific development notes.
 
-Use `flip --help` and `flip <command> --help` to discover the CLI.
+## Internal tools and development
 
-## Common commands
+Use `flip --help` and `flip <command> --help` to discover internal commands.
+Personal tools require `--user`; add `--character` when the Account has several
+Characters. The web server uses environment configuration.
 
 ```sh
-# Build the CLI.
+# Build the server and internal tools.
 go build -o bin/flip ./cmd/flip
 
 # List the accounts on this journal, to get the id every personal command

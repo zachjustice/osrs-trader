@@ -1,14 +1,14 @@
 // Package wiki is the client for the OSRS Wiki real-time prices API
 // (https://prices.runescape.wiki/api/v1/osrs). It fetches the item mapping,
 // latest prices, and per-item timeseries, and caches responses on disk so a
-// repeated `flip run` within a TTL window does not hammer the wiki's
+// repeated requests within a TTL window do not hammer the wiki's
 // rate-limited API.
 //
 // # Why a disk cache
 //
 // The wiki API is a shared, rate-limited resource. Most of what this client
 // fetches (the item mapping, "latest" prices, 1h/5m timeseries) changes
-// slowly relative to how often the CLI is re-run during iteration, so a
+// slowly relative to market refreshes and research requests, so a
 // simple TTL'd cache on disk avoids re-fetching data that is still fresh
 // without needing a running daemon or an in-memory cache that dies with the
 // process. Cache freshness is judged by the cache file's mtime against a

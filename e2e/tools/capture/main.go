@@ -257,7 +257,7 @@ type marketRow struct {
 }
 
 // deriveMarketJSONL reads back the captured 5m timeseries files and emits
-// one JSONL line per (item_id, ts) point -- feeds `flip run`'s multi-hour
+// one JSONL line per (item_id, ts) point -- feeds the multi-hour
 // persistence prefilter and `backtest --source db` when seeded via
 // harness.SeedMarket. Uses the FULL captured 5m history per item (not just
 // the synthesized recent windows) so there are enough hours of coverage for

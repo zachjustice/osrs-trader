@@ -11,11 +11,14 @@ item. Read-only.
 ## Quick start
 
 ```sh
-go run ./cmd/profile "Snakeskin bandana" --days 7
+go run ./cmd/profile --user "$USER_ID" --days 7 "Snakeskin bandana"
 ```
 
-Accepts an item name or id. Needs `data/market.db` and the cached mapping (run
-`bin/flip run` once if `.cache` is empty).
+Accepts an item name or id. Needs `data/market.db` from `bin/flip collect` and
+the cached mapping. Warm the mapping with
+`bin/flip explain "Snakeskin bandana" --user "$USER_ID"` or pass `--mapping PATH`.
+Add `--character "$CHARACTER_ID"` when the Account has several Characters.
+Put tool flags before the item name.
 
 ## What it reports
 
@@ -38,7 +41,7 @@ Accepts an item name or id. Needs `data/market.db` and the cached mapping (run
 ## Workflow
 
 1. Run the tool to get the card.
-2. Run `bin/flip explain "<item>" -c config.yaml` (the tool prints this line)
+2. Run `bin/flip explain "<item>" --user "$USER_ID" -c config.yaml`
    for the per-check audit and the chosen price and quantity.
 3. Use the `misses` skill for the market-wide view.
 

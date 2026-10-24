@@ -1,5 +1,5 @@
-// Command flip is the Go implementation of the OSRS Grand Exchange flip
-// research CLI. It is graded against e2e/ (see e2e/README.md).
+// Command flip runs the OSRS Grand Exchange web server and internal research
+// and maintenance tools. Process contracts are tested in e2e/ (see e2e/README.md).
 package main
 
 import (
@@ -29,7 +29,7 @@ import (
 func main() {
 	root := &cobra.Command{
 		Use:           "flip",
-		Short:         "OSRS Grand Exchange flip research CLI",
+		Short:         "OSRS Grand Exchange web server and internal tools",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

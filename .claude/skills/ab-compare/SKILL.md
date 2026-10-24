@@ -28,14 +28,19 @@ right tool" rule.
 ## Workflow
 
 1. **Baseline (current code).** Save to a scratch dir:
-   - `bin/flip run -c config.yaml` -> shortlist item ids + gp/slot-hr.
+   - Capture Recommendations through an authenticated Web App or Plugin for
+     shortlist item ids + gp/slot-hr. Hold market inputs, Character context and
+     preferences fixed across captures. If comparable captures are unavailable,
+     use relevant package tests and report the shortlist comparison as unmeasured;
+     `explain` audits one item and cannot measure shortlist ranking.
    - `bin/flip backtest --source db -c config.yaml` (add `--source api` for a
      prefilter change) -> fill-rate, expected/realized.
-   - `bin/flip explain "<item>" -c config.yaml` for each named earner and junk.
+   - `bin/flip explain "<item>" --user "$USER_ID" -c config.yaml` for each named
+     earner and junk; add `--character` when the Account has several Characters.
 2. **Apply the change.** Prefer a git worktree so baseline artifacts survive:
    isolate the edit; keep `data/` shared and read-only. Rebuild with
    `go build -o bin/flip ./cmd/flip` before re-capturing.
-3. **Re-capture** the same commands on the changed code.
+3. **Re-capture** the same measurements on the changed code.
 4. **Diff and report:**
    - Shortlist: items added / dropped / re-ranked.
    - Prefilter admit-set: count and membership change for the named items.

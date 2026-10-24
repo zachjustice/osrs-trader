@@ -11,11 +11,13 @@ journaled shortlist, and says which gate dropped each one. Read-only.
 ## Quick start
 
 ```sh
-go run ./cmd/misses --days 7 --top 30
+go run ./cmd/misses --user "$USER_ID" --days 7 --top 30
 ```
 
 Needs `data/market.db` (collected 5m data), `data/journal.db` (recommendations),
-and the cached item mapping (run `bin/flip run` once if `.cache` is empty).
+and the cached item mapping. Warm the mapping with
+`bin/flip explain "Nature rune" --user "$USER_ID"` or pass `--mapping PATH`.
+Add `--character "$CHARACTER_ID"` when the Account has several Characters.
 
 ## What it reports
 
@@ -43,7 +45,7 @@ and the cached item mapping (run `bin/flip run` once if `.cache` is empty).
 
 1. Run the tool for the window you care about (`--days`).
 2. For each interesting miss, confirm the gate with the `profile` skill and
-   `bin/flip explain "<item>" -c config.yaml`.
+   `bin/flip explain "<item>" --user "$USER_ID" -c config.yaml`.
 3. If one gate dominates the attribution, that gate is the tuning target — take it
    to `/tune`.
 
