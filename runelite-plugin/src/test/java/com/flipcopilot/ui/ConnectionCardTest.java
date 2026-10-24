@@ -132,7 +132,7 @@ public class ConnectionCardTest
 		assertTrue(refused.body, refused.body.contains("no longer possible"));
 		assertTrue(refused.body, refused.body.contains("up to 24 hours"));
 		assertFalse(refused.body, refused.body.contains("time has passed"));
-		assertEquals(List.of(Action.RECONNECT), refused.actions);
+		assertEquals(List.of(Action.RECONNECT, Action.LOG_OUT), refused.actions);
 
 		Content unreachable = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
 		assertFalse(unreachable.body.contains("24 hours"));
@@ -151,7 +151,7 @@ public class ConnectionCardTest
 		String problem = "The connections folder is not private to you. Delete it, then reconnect.";
 		Content reconnect = ConnectionCard.describe(SessionViews.storageFailed(Phase.RECONNECT_REQUIRED, problem));
 		assertTrue(reconnect.body, reconnect.body.endsWith(problem));
-		assertEquals(List.of(Action.RECONNECT), reconnect.actions);
+		assertEquals(List.of(Action.RECONNECT, Action.LOG_OUT), reconnect.actions);
 		Content connected = ConnectionCard.describe(SessionViews.storageFailed(Phase.CONNECTED, problem));
 		assertEquals("Connected", connected.title);
 		assertTrue(connected.body, connected.body.startsWith("Connected until RuneLite closes."));
@@ -205,7 +205,7 @@ public class ConnectionCardTest
 		{
 			Content content = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, outcome));
 			assertEquals("Reconnect required", content.title);
-			assertEquals(List.of(Action.RECONNECT), content.actions);
+			assertEquals(List.of(Action.RECONNECT, Action.LOG_OUT), content.actions);
 		}
 	}
 
@@ -213,7 +213,7 @@ public class ConnectionCardTest
 	public void loggedOutOffersReconnectAndAnUnconfirmedLogoutPointsToTheWebsite()
 	{
 		Content done = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.LOGGED_OUT));
-		assertEquals(List.of(Action.RECONNECT), done.actions);
+		assertEquals(List.of(Action.RECONNECT, Action.LOG_OUT), done.actions);
 		Content unconfirmed = ConnectionCard.describe(
 			SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.LOGOUT_UNCONFIRMED));
 		assertTrue(unconfirmed.body, unconfirmed.body.contains("on this computer"));

@@ -296,7 +296,7 @@ public final class ConnectionCard extends JPanel
 			case RECONNECT_REQUIRED:
 			default:
 				return content("Reconnect required", outcomeOr(view, "Approve this RuneLite again to continue."),
-					view, List.of(Action.RECONNECT));
+				view, List.of(Action.RECONNECT, Action.LOG_OUT));
 		}
 	}
 
