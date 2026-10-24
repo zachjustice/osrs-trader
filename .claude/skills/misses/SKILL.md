@@ -16,7 +16,9 @@ go run ./cmd/misses --user "$USER_ID" --days 7 --top 30
 
 Needs `data/market.db` (collected 5m data), `data/journal.db` (recommendations),
 and the cached item mapping. Warm the mapping with
-`bin/flip explain "Nature rune" --user "$USER_ID"` or pass `--mapping PATH`.
+`bin/flip explain "Nature rune" --user "$USER_ID" --gold 10000000 --slots 8 --members --f2p-world=false`
+or pass `--mapping PATH`. Adjust values to the current Character and world;
+use exactly one of `--members` or `--no-members`.
 Add `--character "$CHARACTER_ID"` when the Account has several Characters.
 
 ## What it reports

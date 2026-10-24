@@ -16,7 +16,9 @@ go run ./cmd/profile --user "$USER_ID" --days 7 "Snakeskin bandana"
 
 Accepts an item name or id. Needs `data/market.db` from `bin/flip collect` and
 the cached mapping. Warm the mapping with
-`bin/flip explain "Snakeskin bandana" --user "$USER_ID"` or pass `--mapping PATH`.
+`bin/flip explain "Snakeskin bandana" --user "$USER_ID" --gold 10000000 --slots 8 --members --f2p-world=false`
+or pass `--mapping PATH`. Adjust values to the current Character and world;
+use exactly one of `--members` or `--no-members`.
 Add `--character "$CHARACTER_ID"` when the Account has several Characters.
 Put tool flags before the item name.
 
