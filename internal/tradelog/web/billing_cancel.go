@@ -9,9 +9,8 @@ import (
 // endAccessForDeletion is the billing half of Account deletion: the journal
 // boundary ends access and retains the cancellation obligation, then one
 // cancellation is attempted at once. A failed attempt leaves the obligation
-// for the billing sweep, so the caller's deletion still succeeds. Account
-// deletion (#12) calls this after its confirmation warned that remaining
-// paid access is lost.
+// for the billing sweep, so the caller's deletion still succeeds. The caller
+// must already have warned that remaining paid access is lost.
 func (s *Server) endAccessForDeletion(ctx context.Context, j *journal.UserJournal) error {
 	if err := j.Billing().EndAccessForDeletion(ctx, nowMS()); err != nil {
 		return err

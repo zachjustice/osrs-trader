@@ -109,21 +109,9 @@ func runWeb(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv, secCfg.Origin)
+	billingClient, err := loadBillingClient(secCfg.Origin)
 	if err != nil {
 		return err
-	}
-	var billingClient *billing.Client
-	if billingConfigured {
-		apiBase := os.Getenv("FLIP_STRIPE_API_BASE")
-		if apiBase != "" {
-			u, err := url.Parse(apiBase)
-			if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
-				(u.Scheme != "http" && u.Scheme != "https") || len(billingCfg.SecretKey) < 7 || billingCfg.SecretKey[:7] != "sk_test" {
-				return fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
-			}
-		}
-		billingClient = billing.NewClient(billingCfg, apiBase)
 	}
 
 	// The resolved operator configuration supplies the trade-horizon tiers
@@ -213,4 +201,24 @@ func marketTickSeam() time.Duration {
 		return 0
 	}
 	return time.Duration(n) * time.Second
+}
+
+// loadBillingClient is the deployment's Stripe client from FLIP_STRIPE_*, or
+// nil when billing is not configured. origin decides which key mode is
+// allowed, so a command acting for the deployment must pass the same
+// FLIP_WEB_ORIGIN flip web runs with.
+func loadBillingClient(origin string) (*billing.Client, error) {
+	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv, origin)
+	if err != nil || !billingConfigured {
+		return nil, err
+	}
+	apiBase := os.Getenv("FLIP_STRIPE_API_BASE")
+	if apiBase != "" {
+		u, err := url.Parse(apiBase)
+		if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
+			(u.Scheme != "http" && u.Scheme != "https") || len(billingCfg.SecretKey) < 7 || billingCfg.SecretKey[:7] != "sk_test" {
+			return nil, fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
+		}
+	}
+	return billing.NewClient(billingCfg, apiBase), nil
 }

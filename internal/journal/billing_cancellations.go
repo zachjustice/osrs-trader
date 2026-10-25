@@ -50,9 +50,8 @@ func BillingCancellationRetryMs(attempts int) int64 {
 // Cancelling in Stripe happens afterwards, outside the transaction; repeating
 // the boundary changes nothing.
 //
-// Account deletion (#12) erases the Account in its own transaction and must
-// call retainBillingCancellation in it before erasing any billing row; it
-// then needs neither the disabled status nor this method.
+// Erasure (EraseAccount) calls retainBillingCancellation in its own
+// transaction instead, before removing any billing row.
 func (b *BillingRepository) EndAccessForDeletion(ctx context.Context, nowMs int64) error {
 	return withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, `UPDATE users SET status='disabled',updated_at_ms=? WHERE user_id=? AND status!='disabled'`, nowMs, b.userID); err != nil {
