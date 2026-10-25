@@ -107,6 +107,14 @@ deletion, runs `flip accounts restore-check` with throwaway `age` identities
 (the pinned `go tool age-keygen`, as the backup tests use), and serves the
 checked copy to prove every restored credential and the deleted Account fail.
 
+The multi-Account lifecycle journey (`cli_accounts_lifecycle_test.go`) composes
+those slices in one compiled-binary scenario with no seeded Accounts: two
+registrations verified through captured mail, Plugin Connect, detection,
+uploads, advice and Decisions against the fake Wiki, a device revocation, then
+deletion, backups and restore-check with the service stopped. The checked copy
+is served on the same origin at the same frozen clock, so a credential it
+refuses would otherwise still be live.
+
 The Plugin upgrade journey has an authorized Plugin find its second
 Character inactive, then asks for a billing context with the Plugin's bearer
 and opens only the returned path in a signed-out browser. Signing in restores
