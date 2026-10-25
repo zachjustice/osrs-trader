@@ -268,6 +268,36 @@ func meStatus(t *testing.T, client *http.Client, baseURL string) int {
 	return resp.StatusCode
 }
 
+func TestCompiledAccountDeletionPreviewRequiresCurrentExistingJournal(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	run := func() harness.Result {
+		t.Helper()
+		return w.RunRawEnv(t, nil, "", 0, "accounts", "delete", "--user", delUserA)
+	}
+	if got := run(); got.ExitCode == 0 {
+		t.Fatalf("preview created a missing journal: %s", got.Stdout)
+	}
+	if _, err := os.Stat(w.JournalPath()); !os.IsNotExist(err) {
+		t.Fatalf("preview changed a missing journal: %v", err)
+	}
+	seedDeletionAccount(t, w, delUserA, delEmailA, "user")
+	journalExec(t, w.JournalPath(), `PRAGMA user_version=34`)
+	mode := journalQuery(t, w.JournalPath(), `PRAGMA journal_mode`)
+	if got := run(); got.ExitCode == 0 || !strings.Contains(got.Stdout+got.Stderr, "has version 34") {
+		t.Fatalf("preview of older journal: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if got := journalQuery(t, w.JournalPath(), `PRAGMA user_version`); got != "34" {
+		t.Fatalf("preview upgraded journal to version %s", got)
+	}
+	if got := journalQuery(t, w.JournalPath(), `PRAGMA journal_mode`); got != mode {
+		t.Fatalf("preview changed journal mode from %s to %s", mode, got)
+	}
+	if backups, err := filepath.Glob(w.JournalPath() + ".v*-pre-v*"); err != nil || len(backups) != 0 {
+		t.Fatalf("preview wrote upgrade backups: %v %v", backups, err)
+	}
+}
+
 func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -300,6 +330,11 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 	now := start * 1000
 	resetA := seedResetAction(t, w, delUserA, now, now+3_600_000)
 	resetB := seedResetAction(t, w, delUserB, now, now+3_600_000)
+	preCheckout := harness.NewWorkdir(t)
+	if err := os.MkdirAll(filepath.Dir(preCheckout.JournalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journalExec(t, w.JournalPath(), `VACUUM INTO '`+preCheckout.JournalPath()+`'`)
 
 	proc := w.StartWebAt(t, addr, env)
 	type caller struct {
@@ -419,6 +454,28 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 	if got := stripe.subscriptionStatus(customerA); got != "active" {
 		t.Fatalf("failed cancellation left %s", got)
 	}
+	// The backup predates Customer creation. Stripe lookup must recreate the
+	// obligation before this copy can be promoted.
+	if n := journalInt(t, preCheckout.JournalPath(), `SELECT count(*) FROM billing_accounts WHERE user_id=?`, delUserA); n != 0 {
+		t.Fatalf("pre-Checkout backup has %d billing rows", n)
+	}
+	preCheckoutBefore := journalDump(t, preCheckout.JournalPath(), "")
+	stripe.post("/_fake/fail", `{"operation":"GET /v1/customers","count":1}`)
+	if got := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", preCheckout.JournalPath()); got.ExitCode == 0 || !strings.Contains(got.Stderr, "cannot verify Stripe Customers") {
+		t.Fatalf("apply with failed Stripe lookup: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if journalDump(t, preCheckout.JournalPath(), "") != preCheckoutBefore {
+		t.Fatal("failed Stripe lookup changed the restored copy")
+	}
+	if got := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", preCheckout.JournalPath()); got.ExitCode != 0 || !strings.Contains(got.Stdout, "may be promoted") || !strings.Contains(got.Stdout, "1 Stripe cancellation(s) pending") {
+		t.Fatalf("apply pre-Checkout backup: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if n := journalInt(t, preCheckout.JournalPath(), `SELECT count(*) FROM billing_cancellations WHERE customer_id=? AND keep_until_ms>?`, customerA, now); n != 1 {
+		t.Fatal("pre-Checkout restore lost the pending Stripe cancellation")
+	}
+	if got := stripe.subscriptionStatus(customerA); got != "active" {
+		t.Fatalf("restore unexpectedly canceled Stripe Subscription: %s", got)
+	}
 
 	path := w.JournalPath()
 	for _, table := range strings.Split(journalQuery(t, path, `SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type='table' AND c.name='user_id'`), "|") {
@@ -514,12 +571,39 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 	if shown := run("accounts", "deletion-ledger", "show", "--ledger", ledger); shown.ExitCode != 0 || !strings.Contains(shown.Stdout, delUserA) || !strings.Contains(shown.Stdout, "1 receipt(s)") {
 		t.Fatalf("show after prune: %s%s", shown.Stdout, shown.Stderr)
 	}
+	if pruned := run("accounts", "deletion-ledger", "prune", "--ledger", ledger, "--retain-days", "9223372036854775807"); pruned.ExitCode == 0 || !strings.Contains(pruned.Stderr, "too large") {
+		t.Fatalf("prune with overflowing retention: exit=%d\n%s%s", pruned.ExitCode, pruned.Stdout, pruned.Stderr)
+	}
+	if shown := run("accounts", "deletion-ledger", "show", "--ledger", ledger); shown.ExitCode != 0 || !strings.Contains(shown.Stdout, delUserA) || !strings.Contains(shown.Stdout, "1 receipt(s)") {
+		t.Fatalf("show after overflowing prune: %s%s", shown.Stdout, shown.Stderr)
+	}
 
 	// Restoring the pre-deletion backup: applying the ledger erases the
 	// Account again and ends every restored credential, including the other
 	// Account's; that Account signs in afresh.
 	if got := run("accounts", "deletion-ledger", "apply", "--ledger", filepath.Join(t.TempDir(), "missing.json"), "--journal", restored.JournalPath()); got.ExitCode == 0 {
 		t.Fatal("apply without a ledger succeeded")
+	}
+	liveBefore := journalDump(t, w.JournalPath(), "")
+	aliases := []string{w.JournalPath()}
+	aliasDir := t.TempDir()
+	symlink := filepath.Join(aliasDir, "symlink.db")
+	if err := os.Symlink(w.JournalPath(), symlink); err != nil {
+		t.Fatal(err)
+	}
+	aliases = append(aliases, symlink)
+	hardlink := filepath.Join(aliasDir, "hardlink.db")
+	if err := os.Link(w.JournalPath(), hardlink); err != nil {
+		t.Fatal(err)
+	}
+	aliases = append(aliases, hardlink)
+	for _, alias := range aliases {
+		if got := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", alias); got.ExitCode == 0 || !strings.Contains(got.Stderr, "serving journal") {
+			t.Fatalf("apply to serving journal via %s: exit=%d %s%s", alias, got.ExitCode, got.Stdout, got.Stderr)
+		}
+	}
+	if journalDump(t, w.JournalPath(), "") != liveBefore {
+		t.Fatal("refused apply changed the serving journal")
 	}
 	applied := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", restored.JournalPath())
 	if applied.ExitCode != 0 || !strings.Contains(applied.Stdout, "1 Account(s) erased again") || !strings.Contains(applied.Stdout, "may be promoted") {

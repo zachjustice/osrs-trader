@@ -138,3 +138,17 @@ func TestPruneKeepsReceiptsForTheBackupRetention(t *testing.T) {
 		t.Fatalf("after prune = %+v %v", got, err)
 	}
 }
+
+func TestPruneRejectsOverflowWithoutChangingLedger(t *testing.T) {
+	l, _ := openLedger(t)
+	if _, _, err := l.Record(accountA, dayMs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Prune(int(^uint(0)>>1), 100*dayMs); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("overflow retention = %v", err)
+	}
+	got, err := l.Receipts()
+	if err != nil || len(got) != 1 || got[0].AccountID != accountA {
+		t.Fatalf("ledger after refused prune = %+v %v", got, err)
+	}
+}

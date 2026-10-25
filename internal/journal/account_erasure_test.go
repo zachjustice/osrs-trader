@@ -320,7 +320,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := journalRows(t, restored)
-	if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, 800); !errors.Is(err, ErrRestoreCleanupIncomplete) {
+	if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, 800); !errors.Is(err, ErrRestoreCleanupIncomplete) {
 		t.Fatalf("incomplete cleanup = %v", err)
 	}
 	if journalRows(t, restored) != before {
@@ -330,7 +330,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted", "never-existed"}, 800)
+	got, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted", "never-existed"}, nil, 800)
 	if err != nil || got != (RestoreCleanup{Erased: 1, AlreadyAbsent: 1, BillingRetained: 1, Accounts: 1}) {
 		t.Fatalf("reapply = %+v %v", got, err)
 	}
@@ -354,7 +354,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Errorf("restore cleanup changed the kept Account's evidence")
 	}
 
-	if again, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, 900); err != nil || again.Erased != 0 || again.AlreadyAbsent != 1 {
+	if again, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, 900); err != nil || again.Erased != 0 || again.AlreadyAbsent != 1 {
 		t.Fatalf("second reapply = %+v %v", again, err)
 	}
 }

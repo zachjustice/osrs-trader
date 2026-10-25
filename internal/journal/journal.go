@@ -853,6 +853,33 @@ func Open(journalPath string, opts ...Option) (*Journal, error) {
 	return openWith(journalPath, productionSchema(), opts...)
 }
 
+// OpenExistingReadOnly opens a current journal without creating, upgrading,
+// or changing its journal mode. Maintenance previews use this boundary so an
+// inspection cannot change the file it describes.
+func OpenExistingReadOnly(journalPath string) (*Journal, error) {
+	info, err := os.Stat(journalPath)
+	if err != nil {
+		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("journal: %s is not a regular file", journalPath)
+	}
+	db, err := sql.Open("sqlite", "file:"+journalPath+"?mode=ro&_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("journal: read-only inspect %s: %w", journalPath, err)
+	}
+	if version != SchemaVersion {
+		db.Close()
+		return nil, fmt.Errorf("journal: read-only preview requires schema version %d; %s has version %d", SchemaVersion, journalPath, version)
+	}
+	return &Journal{JournalPath: journalPath, db: db}, nil
+}
+
 // A v14-to-v15 migration seeds durable Account preferences. Its template must
 // come from the operator or an explicitly chosen test template; a default
 // opener may read a current journal but must not decide existing rows' values.

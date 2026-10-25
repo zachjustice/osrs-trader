@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,6 +165,9 @@ func (l *Ledger) Record(accountID auth.UserID, nowMs int64) (receipt Receipt, cr
 func (l *Ledger) Prune(retentionDays int, nowMs int64) (int, error) {
 	if retentionDays < MinRetentionDays {
 		return 0, fmt.Errorf("deletion ledger: retention must be at least %d days", MinRetentionDays)
+	}
+	if int64(retentionDays) > math.MaxInt64/dayMs {
+		return 0, errors.New("deletion ledger: retention is too large")
 	}
 	doc, err := l.read()
 	if err != nil {

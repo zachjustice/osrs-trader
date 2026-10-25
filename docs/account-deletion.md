@@ -165,16 +165,20 @@ for this.
    the copy:
 
    ```sh
-   bin/flip accounts deletion-ledger apply --ledger "$FLIP_DELETION_LEDGER" \
-     --journal "$HOME/.local/state/flip-restore/journal.db"
+   (set -a; source ~/.config/flip/web.env; source ~/.config/flip/stripe-test.env; set +a
+    bin/flip accounts deletion-ledger apply --ledger "$FLIP_DELETION_LEDGER" \
+      --journal "$HOME/.local/state/flip-restore/journal.db")
    ```
 
-   In one transaction it erases every ledger Account again and ends every
-   Browser session, Plugin credential, Plugin authorization and pending Account
-   action in the copy, then verifies both. It prints `Verified. This copy may
-   be promoted.` only on success. On any failure the copy is unchanged and
-   **must not be promoted**: fix the reported problem and run it again, or
-   start over from the backup.
+   The command first checks Stripe for each receipt's Customer and refuses to
+   prepare the copy if Stripe cannot be checked. In one transaction it retains
+   cancellation obligations for discovered Customers, erases every ledger
+   Account again, and ends every Browser session, Plugin credential, Plugin
+   authorization and pending Account action in the copy, then verifies both.
+   It prints `Verified. This copy may be promoted.` only on success. A failed
+   Stripe lookup leaves the copy unchanged. On any failure, **do not promote**
+   the copy: fix the reported problem and run it again, or start over from the
+   backup.
 4. Promote the verified copy: move the current `data/journal.db` (and its
    `-wal` and `-shm` files) aside, then move the copy into `data/journal.db`.
 5. Restart as in section 5 above. Every Account signs in again; Plugins reconnect.

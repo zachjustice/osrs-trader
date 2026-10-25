@@ -263,7 +263,10 @@ var ErrRestoreCleanupIncomplete = errors.New("journal: restore cleanup left live
 // pending Account action, since any of them may have been revoked after the
 // backup was taken. It verifies both before committing, so a copy whose
 // cleanup failed is left exactly as restored.
-func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, nowMs int64) (RestoreCleanup, error) {
+// discoveredCustomers contains Stripe Customers found for receipt Accounts,
+// including Customers created after the backup. Their obligations must be
+// committed with the erasure so replay cannot discard a chargeable Customer.
+func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, discoveredCustomers map[auth.UserID]string, nowMs int64) (RestoreCleanup, error) {
 	var out RestoreCleanup
 	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
 		out = RestoreCleanup{}
@@ -279,6 +282,14 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, n
 			}
 			if erased.BillingRetained {
 				out.BillingRetained++
+			}
+			if customerID := discoveredCustomers[id]; customerID != "" {
+				// A Checkout created after the backup may still complete. The
+				// app grants its Checkouts at most 40 minutes from creation.
+				keepUntil := nowMs + 40*60*1000
+				if _, err := conn.ExecContext(ctx, `INSERT INTO billing_cancellations(customer_id,subscription_id,retained_at_ms,keep_until_ms,next_attempt_at_ms) VALUES(?,NULL,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET keep_until_ms=max(keep_until_ms,excluded.keep_until_ms),next_attempt_at_ms=min(next_attempt_at_ms,excluded.next_attempt_at_ms)`, customerID, nowMs, keepUntil, nowMs); err != nil {
+					return fmt.Errorf("journal: retain restored Stripe Customer %s: %w", customerID, err)
+				}
 			}
 		}
 		remaining, err := allUserIDs(ctx, conn)

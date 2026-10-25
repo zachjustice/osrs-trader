@@ -89,7 +89,7 @@ func newAccountsDeleteCmd() *cobra.Command {
 
 func previewAccountDeletion(ctx context.Context, out io.Writer, cfg *config.Config, userID auth.UserID) error {
 	journalPath := cfg.JournalPath
-	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.OpenExistingReadOnly(journalPath)
 	if err != nil {
 		return err
 	}
@@ -320,6 +320,19 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		liveInfo, err := os.Stat(cfg.JournalPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("serving journal: %w; nothing changed", err)
+		}
+		if liveInfo != nil {
+			restoredInfo, err := os.Stat(restoredPath)
+			if err != nil {
+				return fmt.Errorf("restored journal: %w; nothing changed", err)
+			}
+			if os.SameFile(liveInfo, restoredInfo) {
+				return errors.New("--journal is the serving journal, not an isolated restored copy; nothing changed")
+			}
+		}
 		// The live journal's directory is where backups are written; the
 		// ledger must be outside it and outside the restored copy's too.
 		l, err := deletionledger.Open(ledgerPath, cfg.JournalPath)
@@ -340,12 +353,16 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		for _, r := range receipts {
 			ids = append(ids, r.AccountID)
 		}
+		customers, err := resolveRestoreCustomers(cmd.Context(), ids)
+		if err != nil {
+			return fmt.Errorf("cannot verify Stripe Customers for restore: %w; do not promote this copy", err)
+		}
 		j, err := journal.Open(restoredPath, journal.WithOperatorConfig(cfg))
 		if err != nil {
 			return err
 		}
 		defer j.Close()
-		got, err := j.ReapplyDeletions(cmd.Context(), ids, nowMillis())
+		got, err := j.ReapplyDeletions(cmd.Context(), ids, customers, nowMillis())
 		if err != nil {
 			return fmt.Errorf("%w\nDo not serve this copy", err)
 		}
@@ -361,4 +378,26 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		return nil
 	}
 	return cmd
+}
+
+func resolveRestoreCustomers(ctx context.Context, ids []auth.UserID) (map[auth.UserID]string, error) {
+	customers := make(map[auth.UserID]string, len(ids))
+	if len(ids) == 0 {
+		return customers, nil
+	}
+	client, err := loadBillingClient(os.Getenv("FLIP_WEB_ORIGIN"))
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, errors.New("FLIP_STRIPE_* is required to check receipt Accounts")
+	}
+	for _, id := range ids {
+		customer, err := client.FindCustomer(ctx, string(id))
+		if err != nil {
+			return nil, fmt.Errorf("Account %s: %w", id, err)
+		}
+		customers[id] = customer
+	}
+	return customers, nil
 }
