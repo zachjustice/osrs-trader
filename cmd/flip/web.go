@@ -30,8 +30,9 @@ import (
 // There is no --user flag: a personal route reads and writes the
 // authenticated caller's Account, resolved per request, never a
 // process-wide owner this command could be pointed at. journal.db opens
-// lazily on the first request that needs it (see tlweb.NewServer), and
-// nothing imports a local file. The background scheduler is ownerless: each
+// at startup so GET /health can report it, and retries on the next request
+// that needs it if that fails (see tlweb.NewServer); nothing imports a local
+// file. The background scheduler is ownerless: each
 // tick fetches the market once and publishes a shared Market Snapshot per
 // tier (marketScorer), reading and writing no journal row, and
 // POST /api/recommendations derives each caller's Recommendations from it.
@@ -151,6 +152,12 @@ func runWeb(cmd *cobra.Command) error {
 		MarketInterval: marketTickSeam(),
 	})
 	defer srv.Close()
+	// Opening now gives GET /health a pool to read from the first probe; a
+	// failure is not fatal, because the routes that need no journal keep
+	// serving and the next request that needs it retries.
+	if err := srv.OpenJournal(); err != nil {
+		log.Printf("flip web: open journal: %v", err)
+	}
 
 	httpServer := &http.Server{
 		Addr:      secCfg.Addr,

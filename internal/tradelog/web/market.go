@@ -64,6 +64,7 @@ func (s *Server) RunMarketTick(ctx context.Context) error {
 	// against the generation it replaces are dropped with it.
 	defer s.quoteEvals.rotate(gen)
 	snaps, err := s.market.ScoreTiers(ctx, s.cfg.TradeHorizonMinutes)
+	s.recordTick(gen, snaps, err)
 	if err != nil {
 		s.snapshots.Fail(gen, err)
 		return err

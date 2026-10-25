@@ -55,12 +55,12 @@ the smallest mechanism that holds for one operator and one journal.
   (only the one that upgraded reports; one whose copy turns out to be at a different version than it
   inspected discards the copy and starts over), and a step that keeps failing leaves
   one more per attempt; an error from a failed upgrade names the backup it
-  left. `flip web` opens the journal lazily, so its first journal request would pay
-  for an upgrade; after rebuilding, run any `flip` command that opens the
-  journal (for example `flip accounts list`) before restarting it. It also
-  remembers a failed open (5 seconds, doubling to 5 minutes), so a failing
-  upgrade is not retried, and re-backed-up, by every request. Pruning backups
-  is the operator's job.
+  left. `flip web` opens the journal at startup, so startup pays for an upgrade;
+  after rebuilding, run any `flip` command that opens the journal (for example
+  `flip accounts list`) before restarting it. If startup opening fails, later
+  journal requests retry after a cooldown (5 seconds, doubling to 5 minutes),
+  so a failing upgrade is not retried, and re-backed-up, by every request.
+  Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
   made safe by a binary that does not know the newer schema.

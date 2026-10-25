@@ -354,6 +354,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	want := map[string]RoutePolicy{
 		"GET /api/tax-config":                                    PolicyPublic,
+		"GET /health":                                            PolicyPublic,
 		"GET /api/auth/csrf":                                     PolicyPublic,
 		"POST /api/auth/login":                                   PolicyPublic,
 		"GET /api/auth/authorize":                                PolicyPublic,

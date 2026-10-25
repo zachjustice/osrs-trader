@@ -438,3 +438,20 @@ type RecommendationRequestDoc struct {
 	Holding        []int64       `json:"holding,omitempty" binding:"max=1000"`
 	HorizonMinutes int           `json:"horizon_minutes,omitempty"`
 }
+
+// HealthDoc documents GET /health. admin is present only for a verified,
+// active administrator Browser; everyone else receives http and db alone.
+type HealthDoc struct {
+	HTTP  string          `json:"http" binding:"required" enums:"ok"`
+	DB    string          `json:"db" binding:"required" enums:"ok,unavailable"`
+	Admin *HealthAdminDoc `json:"admin,omitempty"`
+}
+
+// HealthAdminDoc is GET /health's administrator detail.
+type HealthAdminDoc struct {
+	Scheduler        string `json:"scheduler" binding:"required" enums:"ok,disabled,starting,failing,stalled"`
+	Market           string `json:"market" binding:"required" enums:"ok,disabled,not_ready,scheduler_error,partial_tick,stale"`
+	LastScoredAtMs   *int64 `json:"last_scored_at_ms" binding:"required" extensions:"x-nullable"`
+	LatestMarketAtMs *int64 `json:"latest_market_at_ms" binding:"required" extensions:"x-nullable"`
+	MailConfigured   bool   `json:"mail_configured" binding:"required"`
+}

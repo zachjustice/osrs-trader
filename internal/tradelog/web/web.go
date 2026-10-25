@@ -36,6 +36,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alexedwards/scs/v2"
@@ -124,6 +125,13 @@ type Server struct {
 	webDist     string
 	journalMu   sync.Mutex
 	journal     *journal.Journal
+	// openJournal mirrors journal for GET /health, which must not wait on
+	// journalMu while an Open or upgrade holds it.
+	openJournal atomic.Pointer[journal.Journal]
+	// Concurrent health callers wait on the same bounded journal read.
+	journalProbeMu   sync.Mutex
+	journalProbe     *healthJournalRead
+	journalReadiness func(context.Context, *journal.Journal) error
 	// openErr and openErrAt remember a failed lazy Open so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.
 	openErr      error
@@ -172,6 +180,8 @@ type Server struct {
 	mu sync.Mutex
 	// tickGen orders full market ticks; only the newest result is published.
 	tickGen uint64
+	// lastTick is the newest completed tick, for GET /health.
+	lastTick tickRecord
 
 	// snapshots holds the shared Market Snapshots RunMarketTick publishes,
 	// one generation per tick for every configured tier. POST
@@ -206,8 +216,10 @@ type Server struct {
 // StartScheduler over a Market, publishes shared Market Snapshots and
 // touches no journal row.) Login, identity and session routes reach the
 // unscoped identity/session tables (see rawJournal), so a `flip web`
-// process serving login opens journal.db on its first such request, never
-// at startup. The caller must Close the server on shutdown.
+// process serving login opens journal.db on its first such request.
+// `flip web` additionally calls OpenJournal at startup, because GET /health
+// reports only a pool that already exists and never opens one itself. The
+// caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -334,6 +346,7 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	}
 	s.openErr, s.openFailures = nil, 0
 	s.journal = opened
+	s.openJournal.Store(opened)
 	return opened, nil
 }
 
@@ -360,8 +373,18 @@ func (s *Server) Close() error {
 	if s.journal == nil {
 		return nil
 	}
+	s.openJournal.Store(nil)
 	err := s.journal.Close()
 	s.journal = nil
+	return err
+}
+
+// OpenJournal opens the journal pool now rather than on the first request
+// that needs it, so GET /health has a pool to read from the moment the
+// server starts serving. A failure is remembered like any lazy Open's, and
+// the next request that needs the journal retries it after the cooldown.
+func (s *Server) OpenJournal() error {
+	_, err := s.rawJournal()
 	return err
 }
 
@@ -389,6 +412,9 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // registered route is denied (see each policy's doc comment in policy.go).
 func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
+	// Public so an uptime monitor needs no credential; the handler itself
+	// decides whether the caller also gets administrator detail (health.go).
+	s.register("GET "+healthPath, PolicyPublic, s.handleHealth)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
 	// The loopback PKCE authorization entry point

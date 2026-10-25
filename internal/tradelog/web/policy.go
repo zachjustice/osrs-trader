@@ -231,6 +231,12 @@ func (s *Server) SecureHandler() http.Handler {
 // boundary, exactly as it does for canonical-origin failures.
 func (s *Server) credentialConflictMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// GET /health authenticates nothing with a bearer: any Authorization
+		// header makes it ignore the cookie, so the two never compete there.
+		if r.URL.Path == healthPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if status, code, detail := checkCredentialConflict(r); status != 0 {
 			applySecurityResponseHeaders(w, true)
 			if s.writeTokenMiddlewareError(w, r,
@@ -256,7 +262,7 @@ func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handl
 		if !known {
 			policy = policyUnset
 		}
-		applySecurityResponseHeaders(w, policy != PolicyPublic || isAuthPath(r.URL.Path))
+		applySecurityResponseHeaders(w, policy != PolicyPublic || variesByCredential(r.URL.Path))
 		next.ServeHTTP(w, r)
 	})
 }
@@ -280,7 +286,7 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		}
 
 		personal := policy != PolicyPublic
-		applySecurityResponseHeaders(w, personal || isAuthPath(r.URL.Path))
+		applySecurityResponseHeaders(w, personal || variesByCredential(r.URL.Path))
 
 		switch policy {
 		case PolicyPublic:
@@ -601,6 +607,13 @@ func isVerifiedActive(u *journal.User) bool {
 // though they are Public: personal and auth responses are never cached.
 func isAuthPath(path string) bool {
 	return len(path) >= len("/api/auth/") && path[:len("/api/auth/")] == "/api/auth/"
+}
+
+// variesByCredential reports whether a public path still answers
+// differently depending on who asks: the auth entry points, and GET /health,
+// whose body gains administrator detail for an administrator's cookie.
+func variesByCredential(path string) bool {
+	return isAuthPath(path) || path == healthPath
 }
 
 // checkCredentialConflict implements the one credential rule this build can

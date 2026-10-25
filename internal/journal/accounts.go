@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -98,13 +99,18 @@ func (a *Accounts) AllUsers() ([]User, error) {
 // constraint failed" for a mistyped id would be telling the operator
 // nothing.
 func (a *Accounts) LookupUser(userID auth.UserID) (*User, error) {
+	return a.LookupUserContext(context.Background(), userID)
+}
+
+// LookupUserContext permits a caller with a response deadline to bound this read.
+func (a *Accounts) LookupUserContext(ctx context.Context, userID auth.UserID) (*User, error) {
 	if userID == "" {
 		return nil, nil
 	}
 	var u User
 	var id, status, role string
 	var verifiedAtMs sql.NullInt64
-	err := a.db.QueryRow(
+	err := a.db.QueryRowContext(ctx,
 		"SELECT user_id, email, display_name, status, role, email_verified_at_ms FROM users WHERE user_id = ?",
 		string(userID),
 	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs)
