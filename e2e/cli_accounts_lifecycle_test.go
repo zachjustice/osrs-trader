@@ -137,18 +137,11 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 			bearer: acct.plugin.AccessToken, key: newIdempotencyKey(t)}.send(t)
 		return status, raw
 	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		status, raw := recommend(a)
-		if status != http.StatusServiceUnavailable {
-			a.rec = decodeRecommendation(t, status, raw)
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no Market Snapshot was published: %s", raw)
-		}
-	}
+	waitForHealth(t, independentWebClient(t), proc.BaseURL, http.StatusOK)
 	fetched := fw.Requests()
-	status, raw := recommend(b)
+	status, raw := recommend(a)
+	a.rec = decodeRecommendation(t, status, raw)
+	status, raw = recommend(b)
 	b.rec = decodeRecommendation(t, status, raw)
 	for _, acct := range []*lifecycleAccount{a, b} {
 		if acct.rec.UserID != acct.userID || acct.rec.CharacterID != acct.character || len(acct.rec.Items) == 0 {
@@ -166,7 +159,9 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 	}
 
 	// B revokes its Linked device from the Browser: its token stops at
-	// once, its Browser session and A carry on.
+	// once, its Browser session and A carry on. Reconnecting B makes the
+	// pre-shutdown backup hold an active credential for the retained Account.
+	revokedB := b.plugin
 	_, devices := e2eListDevices(t, b.browser, proc.BaseURL)
 	if len(devices.Devices) != 1 {
 		t.Fatalf("B's devices = %+v, want its one Linked device", devices.Devices)
@@ -175,7 +170,7 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 	if body := readAndClose(t, resp); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("revoke B's device = %d: %s", resp.StatusCode, body)
 	}
-	if status, body := pluginCall(t, proc.BaseURL, b.plugin.AccessToken, http.MethodGet, b.path("/flips"), ""); status != http.StatusUnauthorized {
+	if status, body := pluginCall(t, proc.BaseURL, revokedB.AccessToken, http.MethodGet, b.path("/flips"), ""); status != http.StatusUnauthorized {
 		t.Errorf("B's revoked token = %d %s, want 401", status, body)
 	}
 	if got := meStatus(t, b.browser, proc.BaseURL); got != http.StatusOK {
@@ -186,6 +181,10 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 	}
 	if status, raw := recommend(a); status != http.StatusOK {
 		t.Errorf("A's advice after B's revocation = %d %s", status, raw)
+	}
+	b.plugin = connectPluginFrom(t, proc, b.browser, pluginBearerRequest{email: b.email, deviceName: "RuneLite " + b.email})
+	if status, body := pluginCall(t, proc.BaseURL, b.plugin.AccessToken, http.MethodGet, b.path("/flips"), ""); status != http.StatusOK {
+		t.Fatalf("B's reconnected token = %d %s, want 200", status, body)
 	}
 
 	// The operator's procedure with every writer stopped: the hourly backup
