@@ -505,10 +505,9 @@ partition (`PartitionedOfferEvidence`): one per canonical origin, Account
 and app Character ID, under
 `~/.runelite/flipcopilot/authenticated`, so several Characters record side by
 side on one installation and every event keeps the Character it was recorded
-for. The Linked device is not part of the key. Re-linking issues a new
-device, and a partition keyed by it would start empty: the Sidebar's held buy
-(`offers/Holdings`) and its break-even would then forget what the operator
-still holds. Recording starts only from the Character detection named for this login
+for. A Character's partition carries across re-links, so the Sidebar's held
+buy (`offers/Holdings`) and its break-even survive a new Linked device.
+Recording starts only from the Character detection named for this login
 (`OfferTracker.connectedInGame`); with no connected session, before detection
 or for a Character the website has not linked, it keeps nothing and writes no
 file. It reads, writes and uploads no
@@ -617,9 +616,6 @@ must keep:
   departed. Creating a partition's marker holds the Account's
   `account-character-binding.lock`; another process holding it is
   `bindingBusy`, retried from the client thread without waiting on it.
-  Partitions written by a build that keyed them by Linked device sit under
-  another directory name and are not read; move their files into the
-  Character's directory by hand to keep that history.
 - `FlipCopilotPlugin.personalAllowed()` is the one gate: `currentLiveContext()`
   (so every Recommendation poll and Quote, including the in-game highlighters'
   through `QuoteCache`), `reportDecision`, `fetchFlipStats` and the

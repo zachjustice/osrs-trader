@@ -556,9 +556,8 @@ public class OfferObservationOutbox
 	 * its observation (event ID, {@code offer_seq}). Delivery never rewrites
 	 * any of these: a transport sends the event unchanged or leaves it queued,
 	 * and the queue file is only ever appended to or filtered, never edited in
-	 * place. No Linked device is recorded: the server takes the uploading
-	 * device from the credential, so whichever device drains the queue owns
-	 * the upload.
+	 * place. The server takes the uploading device from the credential, so
+	 * whichever Linked device drains the queue owns the upload.
 	 */
 	public static class PendingEvent
 	{

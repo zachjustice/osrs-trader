@@ -3,8 +3,6 @@ package com.flipcopilot.offers;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.ServerOrigin;
 import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -46,12 +44,11 @@ import net.runelite.api.GrandExchangeOfferState;
  *
  * <p>A partition is one app Character ID within its canonical origin and
  * Account, so several Characters record side by side on one installation and
- * every event carries the Character it was recorded for. The Linked device is
- * not part of the key: a Character's history is the Character's, and
- * re-linking issues a new device, which would otherwise start every
- * partition empty and lose what the operator still holds. The server takes
- * the uploading device from the credential, and a partition holds only
- * what this installation recorded or was told by the server. Recording opens
+ * every event carries the Character it was recorded for. A Character's
+ * history carries across re-links, so what the operator still holds survives
+ * a new Linked device; the server takes the uploading device from the
+ * credential. A partition holds only what this installation recorded or was
+ * told by the server. Recording opens
  * a partition only from the Character detection resolved for this login
  * ({@link #login}); its marker also keeps a digest of the local recording
  * key ({@code account:<hash>}), and a detection that pairs that directory

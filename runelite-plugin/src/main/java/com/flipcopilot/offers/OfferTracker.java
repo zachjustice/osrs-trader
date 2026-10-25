@@ -82,7 +82,7 @@ public class OfferTracker
 	// Recording opened the detected Character's partition for the connected
 	// identity; only then does personal traffic go out for it.
 	private volatile boolean characterVerified;
-	// Another process held the legacy-move lock; the Plugin retries while this login is current.
+	// Another process was creating this Account's partition marker; the Plugin retries while this login is current.
 	private volatile boolean bindingBusy;
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
@@ -407,7 +407,7 @@ public class OfferTracker
 		return characterVerified;
 	}
 
-	/** True when another process held the legacy-move lock during this login's start. */
+	/** True when another process held the Account's marker lock during this login's start. */
 	public boolean bindingBusy()
 	{
 		return bindingBusy;
