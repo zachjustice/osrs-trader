@@ -375,13 +375,10 @@ func TestHealthOverlappingProbesShareSuccessfulJournalRead(t *testing.T) {
 		return nil
 	}
 	results := make(chan healthProbe, 2)
-	for i := 0; i < 2; i++ {
-		go func() { results <- probeHealth(t, newAuthClient(t, s), nil) }()
-		if i == 0 {
-			<-started
-		}
-	}
-	time.Sleep(50 * time.Millisecond)
+	go func() { results <- probeHealth(t, newAuthClient(t, s), nil) }()
+	<-started
+	go func() { results <- probeHealth(t, newAuthClient(t, s), nil) }()
+	awaitHealthJournalProbeWaiters(t, s, 2)
 	close(release)
 	for range 2 {
 		p := <-results
@@ -391,6 +388,28 @@ func TestHealthOverlappingProbesShareSuccessfulJournalRead(t *testing.T) {
 	}
 	if got := reads.Load(); got != 1 {
 		t.Errorf("overlapping probes ran %d journal reads, want one", got)
+	}
+}
+
+// awaitHealthJournalProbeWaiters waits until n callers have selected the
+// current shared journal read and are waiting for its result.
+func awaitHealthJournalProbeWaiters(t *testing.T, s *Server, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.journalProbeMu.Lock()
+		got := 0
+		if read := s.journalProbe; read != nil {
+			got = read.waiters
+		}
+		s.journalProbeMu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("shared journal read has %d waiters, want %d", got, n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

@@ -126,8 +126,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // holds. It never opens one: a server that has not opened its journal reports
 // it unavailable. Overlapping callers share one bounded read.
 type healthJournalRead struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	waiters int // guarded by Server.journalProbeMu
 }
 
 func (s *Server) journalHealth(ctx context.Context) string {
@@ -156,6 +157,7 @@ func (s *Server) journalHealth(ctx context.Context) string {
 			s.journalProbeMu.Unlock()
 		}()
 	}
+	read.waiters++
 	s.journalProbeMu.Unlock()
 	select {
 	case <-read.done:
