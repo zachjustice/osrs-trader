@@ -49,6 +49,11 @@ Opening an older journal upgrades it after a checked backup
 holding trades refuses instead, and its error names the `flip journal upgrade`
 command that attributes them to one Character.
 
+`flip journal backup` takes the same checked `VACUUM INTO` copy of a live
+journal (`journal.TakeSnapshot`), and `internal/journalbackup` encrypts it to
+public `age` recipients only, so the host writes backups it cannot read
+([runbook](journal-backup.md)).
+
 ### One invariant, one transaction
 
 A repository method is a transaction, and a write spanning tables is one method
