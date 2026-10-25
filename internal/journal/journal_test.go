@@ -1254,3 +1254,30 @@ func TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone(t *testing.T) {
 		}
 	})
 }
+
+func TestReadOnlySnapshotRejectsWALChangeDuringCopy(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	path := j.JournalPath
+	dbBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walBefore, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyFile := func(src, dst string) error {
+		if err := copyReadOnlyFile(src, dst); err != nil {
+			return err
+		}
+		if src == path {
+			_, err := j.db.Exec(`UPDATE users SET display_name='changed during copy' WHERE user_id='alice'`)
+			return err
+		}
+		return nil
+	}
+	if _, _, err := stageReadOnlyJournal(path, dbBefore, walBefore, copyFile); err == nil || !strings.Contains(err.Error(), "changed during preview copy") {
+		t.Fatalf("stage after source WAL changed = %v, want retry error", err)
+	}
+}

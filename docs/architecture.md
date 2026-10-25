@@ -20,7 +20,7 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │
    └─ primitives, no database handle:
       auth, accounts, access, preferences, mail, errorreport, taxes, config,
-      ratelimit, tradelog/flipcopilot
+      ratelimit, deletionledger, tradelog/flipcopilot
 ```
 
 - `snapshot` never imports `journal` or `preferences`, so a Market Snapshot
@@ -90,11 +90,14 @@ so no caller can leave half an invariant behind.
   the Stripe Customer and Subscription references, then removes the billing
   rows in the same transaction. Removing them removes the Customer mapping, so
   late reconciliations and signed events grant nothing. Stripe is called after
-  the commit, and the billing sweep retries until Stripe confirms. Account
-  deletion (#12) must call `retainBillingCancellation` inside its erasure
-  transaction before erasing billing rows, then attempt cancellation as
-  `endAccessForDeletion` does. Its confirmation must say that any remaining paid
-  access is lost.
+  the commit, and the billing sweep retries until Stripe confirms.
+- **Erasing an Account** (`flip accounts delete`, `EraseAccount`) retains that
+  obligation, deletes every owned row children-first, anonymizes Security
+  events and refuses to commit if any new foreign-key violation appears. The
+  Deletion receipt is written to its ledger (`internal/deletionledger`) before
+  the transaction, so a committed erasure always has one; restoring a backup
+  reapplies the ledger with the same erasure in one transaction that also ends
+  every restored credential ([runbook](account-deletion.md)).
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

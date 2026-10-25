@@ -37,7 +37,7 @@ func newAccountsCmd() *cobra.Command {
 		Use:   "accounts",
 		Short: "Operator-only account administration",
 	}
-	cmd.AddCommand(newAccountsListCmd())
+	cmd.AddCommand(newAccountsListCmd(), newAccountsDeleteCmd(), newDeletionLedgerCmd())
 	return cmd
 }
 

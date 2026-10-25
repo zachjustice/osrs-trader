@@ -233,3 +233,67 @@ func openPaidAssignments(t *testing.T, journalPath string, userID auth.UserID) i
 	}
 	return n
 }
+
+// Operator erasure (flip accounts delete) goes through the same obligation:
+// a Checkout still processing when its Account is erased is canceled when
+// its payment lands, and the signed event recreates neither the Account nor
+// its access.
+func TestDelayedPaymentAfterErasureIsCanceledNotGranted(t *testing.T) {
+	f := newGraceFixture(t)
+	const erased auth.UserID = "erased-owner"
+	seedAccount(t, f.s.journalPath, erased)
+	j, err := openJournal(t, f.s.journalPath).ForUser(erased)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := j.Billing().StartPurchase(t.Context(), "erased-purchase", plan, "", "https://example.com", nowMS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, err := f.s.ensureBillingCheckout(t.Context(), j, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.Pay(checkout.ID, stripefake.Processing); err != nil {
+		t.Fatal(err)
+	}
+	var sub string
+	for _, s := range f.fake.Snapshot().Subscriptions {
+		if s.Status == "incomplete" {
+			sub = s.ID
+		}
+	}
+	raw, err := f.s.rawJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := raw.EraseAccount(t.Context(), erased, nowMS()); err != nil || !got.Erased || !got.BillingRetained {
+		t.Fatalf("erase = %+v %v", got, err)
+	}
+	f.fake.FailNext(cancelSubscription, 1)
+	f.s.cancelRetainedBilling(t.Context())
+
+	if err := f.fake.Settle(sub, true); err != nil {
+		t.Fatal(err)
+	}
+	events := f.fake.Events()
+	deliverEvent(t, f.s, events[len(events)-1])
+	if got := subscriptionStatus(t, f.fake, sub); got != "canceled" {
+		t.Fatalf("delayed payment left the Subscription %s", got)
+	}
+	if u, err := raw.Accounts().LookupUser(erased); err != nil || u != nil {
+		t.Fatalf("signed event recreated the Account: %+v %v", u, err)
+	}
+	if n := openPaidAssignments(t, f.s.journalPath, erased); n != 0 {
+		t.Fatalf("delayed payment granted %d paid assignments", n)
+	}
+	if retained := retainedCancellation(t, f.s); len(retained) != 1 {
+		t.Fatalf("obligation settled before the checkout expired: %+v", retained)
+	}
+	f.at(t, p.CheckoutExpiresAtMs)
+	f.s.reconcileAllBilling(t.Context())
+	if retained := retainedCancellation(t, f.s); len(retained) != 0 {
+		t.Fatalf("obligation outlived the checkout: %+v", retained)
+	}
+}

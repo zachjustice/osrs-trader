@@ -3,8 +3,8 @@
 Use this runbook for occasional host-side administration on the current macOS
 deployment. It uses direct SQL through Python's standard SQLite library; no
 administrator HTTP API is needed. Commands target journal schema **35** and
-refuse other versions. Account deletion and restore are separate procedures
-tracked in [#375](https://github.com/zachjustice/osrs-trader/issues/375).
+refuse other versions. Account deletion and restoring a journal backup have
+their own runbook, [`account-deletion.md`](account-deletion.md).
 
 ## 1. Find the Account and choose the action
 

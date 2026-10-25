@@ -91,6 +91,12 @@ billing interval journey uses the same clock to schedule annual billing on a
 monthly plan, then moves fake Stripe across the boundary and pays the renewal,
 checking that capacity is kept and the annual price is applied.
 
+The Account deletion journey (`cli_accounts_delete_test.go`) is not a browser
+journey: it builds `cmd/fakestripe` itself, buys a Subscription for two
+Accounts through the compiled server, then runs `flip accounts delete` and
+`flip accounts deletion-ledger apply` against the stopped server's journal and
+a pre-deletion copy, restarting the server between steps.
+
 The Plugin upgrade journey has an authorized Plugin find its second
 Character inactive, then asks for a billing context with the Plugin's bearer
 and opens only the returned path in a signed-out browser. Signing in restores
