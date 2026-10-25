@@ -11,20 +11,39 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-function gh(args) {
-  execFileSync("gh", args, { stdio: "inherit" });
+const GH_ATTEMPTS = 4;
+const GH_RETRY_DELAY_MS = 5000;
+
+// Transport failures and GitHub 5xx answers, which a retry can outlast. Without
+// this, one network blip fails the review phase and hands the ticket back.
+export function isTransientGhError(stdout, stderr) {
+  return /TLS handshake timeout|i\/o timeout|connection (reset|refused)|no such host|unexpected EOF|\(HTTP 5\d\d\)/i.test(
+    `${stdout}\n${stderr}`,
+  );
 }
 
-// Same as gh(), but captures rather than inheriting stdio, so a caller can
-// inspect a failure before deciding whether to surface it or recover from
-// it. Only used for the one call site (the line-comment attempt below) that
-// needs to tell an unresolvable-anchor 422 apart from every other failure.
+function gh(args) {
+  const result = ghCapture(args);
+  process.stdout.write(result.stdout);
+  if (!result.ok) {
+    process.stderr.write(result.stderr);
+    throw new Error(`gh ${args.slice(0, 2).join(" ")} failed`);
+  }
+}
+
+// Captures rather than inheriting stdio, so postFinding can tell an
+// unresolvable-anchor 422 apart from every other failure.
 function ghCapture(args) {
-  try {
-    const stdout = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    return { ok: true, stdout };
-  } catch (err) {
-    return { ok: false, stdout: err.stdout ?? "", stderr: err.stderr ?? String(err.message) };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const stdout = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      return { ok: true, stdout };
+    } catch (err) {
+      const result = { ok: false, stdout: err.stdout ?? "", stderr: err.stderr ?? String(err.message) };
+      if (attempt >= GH_ATTEMPTS || !isTransientGhError(result.stdout, result.stderr)) return result;
+      console.warn(`gh ${args.slice(0, 2).join(" ")} failed (attempt ${attempt}/${GH_ATTEMPTS}), retrying...`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, GH_RETRY_DELAY_MS);
+    }
   }
 }
 

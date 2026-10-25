@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildReviewedComment, isUnresolvableAnchorError } from "./post-review-findings.mjs";
+import { buildReviewedComment, isTransientGhError, isUnresolvableAnchorError } from "./post-review-findings.mjs";
 
 // Shape observed from a real `gh api` 422: the short diagnostic goes to
 // stderr, the JSON body carrying the actual field name goes to stdout.
@@ -100,4 +100,19 @@ test("buildReviewedComment: exactly one marker, and never a disposition marker",
 test("buildReviewedComment: an unknown provider still produces a usable record", () => {
   const body = buildReviewedComment({ sha: "abc", count: 0 });
   assert.match(body, /<!-- pr-automation: reviewed sha=abc -->$/);
+});
+
+// From the PR #389 run that handed #381 back over one network blip.
+test("isTransientGhError: a TLS handshake timeout is retried", () => {
+  const stderr =
+    'Post "https://api.github.com/repos/zachjustice/osrs-trader/pulls/389/comments": net/http: TLS handshake timeout\n';
+  assert.equal(isTransientGhError("", stderr), true);
+});
+
+test("isTransientGhError: a GitHub 5xx is retried", () => {
+  assert.equal(isTransientGhError("", "gh: Server Error (HTTP 502)\n"), true);
+});
+
+test("isTransientGhError: a 422 answers the same every time, so it is not retried", () => {
+  assert.equal(isTransientGhError(LINE_STDOUT, REAL_STDERR), false);
 });
