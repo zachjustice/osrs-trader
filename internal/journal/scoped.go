@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
@@ -270,10 +271,13 @@ func withImmediateTx(ctx context.Context, db *sql.DB, fn func(context.Context, *
 		return fmt.Errorf("journal: connection: %w", err)
 	}
 	defer conn.Close()
+	requested := time.Now()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("journal: begin transaction: %w", err)
 	}
+	hold := holdWriteLock(requested)
 	committed := false
+	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
 			// context.Background(), not ctx: a cancelled ctx must still be
@@ -284,6 +288,7 @@ func withImmediateTx(ctx context.Context, db *sql.DB, fn func(context.Context, *
 	if err := fn(ctx, conn); err != nil {
 		return err
 	}
+	hold.commit()
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return fmt.Errorf("journal: commit transaction: %w", err)
 	}
