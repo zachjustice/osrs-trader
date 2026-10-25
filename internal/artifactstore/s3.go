@@ -81,6 +81,10 @@ func (s *S3) Publish(ctx context.Context, key string, body io.ReaderAt, size int
 		return nil
 	case resp.StatusCode == http.StatusPreconditionFailed:
 		return ErrExists
+	case resp.StatusCode == http.StatusConflict && errorCode(raw) == "ObjectLockedByBucketPolicy":
+		// R2 checks a bucket lock rule before If-None-Match, and a lock
+		// covers only an object that already exists, so the name is taken.
+		return ErrExists
 	}
 	return &RefusedError{Status: resp.StatusCode, Code: errorCode(raw)}
 }
