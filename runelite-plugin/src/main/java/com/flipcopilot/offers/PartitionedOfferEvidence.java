@@ -3,8 +3,6 @@ package com.flipcopilot.offers;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.ServerOrigin;
 import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -38,28 +36,27 @@ import net.runelite.api.GrandExchangeOfferState;
  *
  * <p>A login records nothing until {@link SlotReconciliation} reconciles
  * each slot ({@link #reconcile}): the game shows what is there, the server
- * lists what it believes is there, and this device knows the Offers it
+ * lists what it believes is there, and this installation knows the Offers it
  * recorded there. A slot records live evidence only once reconciled. EMPTY is
  * slot evidence only when a live offer callback delivers it while logged in:
  * the client clears its slots while logging in or hopping and resends them
  * over the next ticks, so an EMPTY login or polled slot says nothing.
  *
- * <p>A partition is one app Character ID within its canonical origin,
- * Account and Linked device, so several Characters record side by side on one
- * installation and every event carries the Character it was recorded for.
- * Recording opens a partition only from the Character detection resolved for
- * this login ({@link #login}); its marker also keeps a digest of the local
- * recording key ({@code account:<hash>}), and a detection that pairs that
- * directory with another key is refused rather than merged. A partition from
- * before app Character IDs (one Character per Account and device, named by
- * the digest of its key) moves into the new one only when detection resolves
- * the same {@code account:<hash>}; a username-bound, unreadable or other
- * binding stays where it is for repair and is never delivered or attached to
- * another Character.
+ * <p>A partition is one app Character ID within its canonical origin and
+ * Account, so several Characters record side by side on one installation and
+ * every event carries the Character it was recorded for. A Character's
+ * history carries across re-links, so what the operator still holds survives
+ * a new Linked device; the server takes the uploading device from the
+ * credential. A partition holds only what this installation recorded or was
+ * told by the server. Recording opens
+ * a partition only from the Character detection resolved for this login
+ * ({@link #login}); its marker also keeps a digest of the local recording
+ * key ({@code account:<hash>}), and a detection that pairs that directory
+ * with another key is refused rather than merged.
  *
  * <p>{@link #selectAll} and {@link Partition} are the exception to the client
  * thread: {@link EvidenceDelivery} uses them on its own thread to find and
- * drain every partition of the connected Account and device. Every queue,
+ * drain every partition of the connected Account. Every queue,
  * checkpoint and snapshot operation holds the partition's file lock
  * ({@link OfferObservationOutbox#lock}), which also serializes RuneLite
  * processes sharing the directory.
@@ -72,7 +69,7 @@ final class PartitionedOfferEvidence
 {
 	private static final int FORMAT_VERSION = 1;
 	private static final String MARKER_FILE = "character-binding.json";
-	private static final String MIGRATION_LOCK_FILE = "account-character-binding.lock";
+	private static final String MARKER_LOCK_FILE = "account-character-binding.lock";
 	private static final String SNAPSHOT_FILE = "offers.json";
 	private static final String OUTBOX_FILE = "offer-observations.outbox.jsonl";
 	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
@@ -98,7 +95,7 @@ final class PartitionedOfferEvidence
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
 
-	/** Another RuneLite process is moving this Account's legacy partition; retry later. */
+	/** Another RuneLite process is creating a partition marker for this Account; retry later. */
 	static final class BindingBusyException extends IOException
 	{
 	}
@@ -109,9 +106,9 @@ final class PartitionedOfferEvidence
 		this.itemName = itemName;
 	}
 
-	void connected(String origin, String userId, String deviceId)
+	void connected(String origin, String userId)
 	{
-		Binding next = new Binding(ServerOrigin.parse(origin).toString(), userId, deviceId);
+		Binding next = new Binding(ServerOrigin.parse(origin).toString(), userId);
 		if (!next.equals(binding))
 		{
 			binding = next;
@@ -137,7 +134,7 @@ final class PartitionedOfferEvidence
 		String key = digest(character.recordingKey().trim().toLowerCase(Locale.ROOT));
 		String id = character.characterId();
 		Path directory = accountDirectory(root, binding).resolve(id);
-		bind(directory, character.recordingKey(), key, id);
+		bind(directory, key, id);
 		Path selectedOutbox = directory.resolve(OUTBOX_FILE);
 		Path selectedSequences = directory.resolve(SEQUENCES_FILE);
 		Path selectedSnapshot = directory.resolve(SNAPSHOT_FILE);
@@ -216,20 +213,19 @@ final class PartitionedOfferEvidence
 	}
 
 	/**
-	 * Makes sure {@code directory}'s marker names this Character and key. A
-	 * new partition first takes over this Account and device's legacy
-	 * partition when that one was bound to the same account hash. Only that
-	 * first publication takes the migration lock; another process holding it
-	 * is a {@link BindingBusyException}, never a wait on the client thread.
+	 * Makes sure {@code directory}'s marker names this Character and key. The
+	 * first publication of a marker takes the Account's lock, so two RuneLite
+	 * processes cannot both create it; another process holding it is a
+	 * {@link BindingBusyException}, never a wait on the client thread.
 	 */
-	private void bind(Path directory, String recordingKey, String key, String id) throws IOException
+	private void bind(Path directory, String key, String id) throws IOException
 	{
 		Path marker = directory.resolve(MARKER_FILE);
 		if (!Files.exists(marker))
 		{
 			Path account = accountDirectory(root, binding);
 			createDirectoryDurably(account);
-			try (FileChannel channel = FileChannel.open(account.resolve(MIGRATION_LOCK_FILE),
+			try (FileChannel channel = FileChannel.open(account.resolve(MARKER_LOCK_FILE),
 				StandardOpenOption.CREATE, StandardOpenOption.WRITE))
 			{
 				FileLock lock;
@@ -249,16 +245,8 @@ final class PartitionedOfferEvidence
 				{
 					if (!Files.exists(marker))
 					{
-						boolean moved = moveLegacy(account, directory, recordingKey, key, id);
 						createDirectoryDurably(directory);
 						writeMarker(marker, new Marker(binding, key, id));
-						if (moved)
-						{
-							// The new marker is the move's commit point; the old one would
-							// otherwise point at a partition that is no longer there.
-							Files.deleteIfExists(account.resolve(MARKER_FILE));
-							OfferObservationOutbox.forceDirectory(account);
-						}
 					}
 				}
 			}
@@ -268,130 +256,6 @@ final class PartitionedOfferEvidence
 			|| !key.equals(saved.characterBinding) || !id.equals(saved.characterId))
 		{
 			throw new IOException("character-binding metadata has a different partition stamp");
-		}
-	}
-
-	/**
-	 * Moves the legacy partition of this Account and device into {@code
-	 * destination} when its marker binds the same {@code account:<hash>},
-	 * keeping every event ID, sequence and time and stamping each record with
-	 * the Character. Anything else (a username binding, another hash, an
-	 * unreadable marker) is left untouched. True when {@code destination} now
-	 * holds the moved partition. Each file is replaced atomically, so a crash
-	 * before the caller's marker repeats the move at the next detection.
-	 */
-	private boolean moveLegacy(Path account, Path destination, String recordingKey, String key, String id)
-		throws IOException
-	{
-		Path legacyMarker = account.resolve(MARKER_FILE);
-		if (!recordingKey.startsWith("account:") || !Files.isRegularFile(legacyMarker))
-		{
-			return false;
-		}
-		Marker old;
-		try
-		{
-			old = readMarker(legacyMarker);
-		}
-		catch (IOException e)
-		{
-			return false;
-		}
-		if (old == null || old.formatVersion != FORMAT_VERSION || !binding.matches(old) || old.characterId != null
-			|| !key.equals(old.characterBinding))
-		{
-			return false;
-		}
-		Path source = account.resolve(key);
-		if (Files.isDirectory(source))
-		{
-			if (Files.exists(destination))
-			{
-				throw new IOException("a legacy Offer partition cannot move onto an existing Character partition");
-			}
-			Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE);
-			OfferObservationOutbox.forceDirectory(account);
-		}
-		else if (!Files.isDirectory(destination))
-		{
-			return false;
-		}
-		stampCharacter(destination.resolve(OUTBOX_FILE), id, true);
-		stampCharacter(destination.resolve(DEAD_LETTER_FILE), id, true);
-		stampCharacter(destination.resolve(UNRESOLVED_FILE), id, true);
-		stampCharacter(destination.resolve(SEQUENCES_FILE), id, false);
-		stampCharacter(destination.resolve(SNAPSHOT_FILE), id, false);
-		return true;
-	}
-
-	/**
-	 * Adds {@code character_id} to every record of one moved file, at the top
-	 * level or inside an outcome record's {@code event}. An incomplete final
-	 * line of a list file is an append that never finished, and is dropped as
-	 * the queue reader would.
-	 */
-	private static void stampCharacter(Path path, String id, boolean lines) throws IOException
-	{
-		if (!Files.exists(path))
-		{
-			return;
-		}
-		String text = Files.readString(path, StandardCharsets.UTF_8);
-		List<String> records = new ArrayList<>();
-		if (lines)
-		{
-			String[] split = text.split("\n", -1);
-			for (int i = 0; i < split.length; i++)
-			{
-				boolean complete = i < split.length - 1;
-				if (split[i].isBlank())
-				{
-					continue;
-				}
-				if (!complete && !parses(split[i]))
-				{
-					break;
-				}
-				records.add(split[i]);
-			}
-		}
-		else
-		{
-			records.add(text);
-		}
-		StringBuilder stamped = new StringBuilder();
-		for (String record : records)
-		{
-			JsonObject object;
-			try
-			{
-				object = new JsonParser().parse(record).getAsJsonObject();
-			}
-			catch (RuntimeException e)
-			{
-				throw new IOException("invalid legacy Offer evidence", e);
-			}
-			JsonObject target = object.has("event") && object.get("event").isJsonObject()
-				? object.getAsJsonObject("event") : object;
-			target.addProperty("character_id", id);
-			stamped.append(GSON.toJson(object));
-			if (lines)
-			{
-				stamped.append('\n');
-			}
-		}
-		writeAtomic(path, stamped.toString());
-	}
-
-	private static boolean parses(String record)
-	{
-		try
-		{
-			return new JsonParser().parse(record).isJsonObject();
-		}
-		catch (RuntimeException e)
-		{
-			return false;
 		}
 	}
 
@@ -642,11 +506,10 @@ final class PartitionedOfferEvidence
 		event.qtyFilled = cumulative ? parent.qtyFilled : null;
 		event.spent = cumulative ? parent.spent : null;
 		event.state = parent.state;
-		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event, binding.deviceId);
+		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
 		pending.formatVersion = FORMAT_VERSION;
 		pending.origin = binding.origin;
 		pending.userId = binding.userId;
-		pending.deviceId = binding.deviceId;
 		pending.characterBinding = characterBinding;
 		pending.characterId = characterId;
 		// A delivery reads the queue under the same lock, so it never sees an
@@ -720,7 +583,7 @@ final class PartitionedOfferEvidence
 
 	private static Path accountDirectory(Path root, Binding binding)
 	{
-		return root.resolve(digest(binding.origin + "\n" + binding.userId + "\n" + binding.deviceId));
+		return root.resolve(digest(binding.origin + "\n" + binding.userId));
 	}
 
 	private static Marker readMarker(Path marker) throws IOException
@@ -736,14 +599,13 @@ final class PartitionedOfferEvidence
 	}
 
 	/**
-	 * Every Character partition of one verified Account and device, in
-	 * Character ID order. A directory without a readable marker for exactly
-	 * this identity is skipped, never read or delivered; legacy partitions
-	 * have no Character ID and are among them until detection moves them.
+	 * Every Character partition of one verified Account, in Character ID
+	 * order. A directory without a readable marker for exactly this identity
+	 * is skipped, never read or delivered.
 	 */
-	static List<Partition> selectAll(Path root, String origin, String userId, String deviceId) throws IOException
+	static List<Partition> selectAll(Path root, String origin, String userId) throws IOException
 	{
-		Binding binding = new Binding(ServerOrigin.parse(origin).toString(), userId, deviceId);
+		Binding binding = new Binding(ServerOrigin.parse(origin).toString(), userId);
 		Path account = accountDirectory(root, binding);
 		List<Partition> result = new ArrayList<>();
 		if (!Files.isDirectory(account))
@@ -975,40 +837,35 @@ final class PartitionedOfferEvidence
 	{
 		final String origin;
 		final String userId;
-		final String deviceId;
 
-		Binding(String origin, String userId, String deviceId)
+		Binding(String origin, String userId)
 		{
-			if (origin == null || userId == null || userId.isBlank()
-				|| deviceId == null || deviceId.isBlank())
+			if (origin == null || userId == null || userId.isBlank())
 			{
 				throw new IllegalArgumentException("incomplete connected Offer identity");
 			}
 			this.origin = origin;
 			this.userId = userId;
-			this.deviceId = deviceId;
 		}
 
 		boolean matches(Marker marker)
 		{
-			return origin.equals(marker.origin) && userId.equals(marker.userId) && deviceId.equals(marker.deviceId);
+			return origin.equals(marker.origin) && userId.equals(marker.userId);
 		}
 
 		boolean matches(OfferObservationOutbox.PendingEvent event)
 		{
-			return origin.equals(event.origin) && userId.equals(event.userId) && deviceId.equals(event.deviceId);
+			return origin.equals(event.origin) && userId.equals(event.userId);
 		}
 
 		boolean matches(OfferSnapshot snapshot)
 		{
-			return origin.equals(snapshot.origin) && userId.equals(snapshot.userId)
-				&& deviceId.equals(snapshot.deviceId);
+			return origin.equals(snapshot.origin) && userId.equals(snapshot.userId);
 		}
 
 		boolean matches(SequenceCheckpoint checkpoint)
 		{
-			return origin.equals(checkpoint.origin) && userId.equals(checkpoint.userId)
-				&& deviceId.equals(checkpoint.deviceId);
+			return origin.equals(checkpoint.origin) && userId.equals(checkpoint.userId);
 		}
 
 		@Override
@@ -1019,13 +876,13 @@ final class PartitionedOfferEvidence
 				return false;
 			}
 			Binding that = (Binding) other;
-			return origin.equals(that.origin) && userId.equals(that.userId) && deviceId.equals(that.deviceId);
+			return origin.equals(that.origin) && userId.equals(that.userId);
 		}
 
 		@Override
 		public int hashCode()
 		{
-			return origin.hashCode() ^ userId.hashCode() ^ deviceId.hashCode();
+			return origin.hashCode() ^ userId.hashCode();
 		}
 	}
 
@@ -1036,8 +893,6 @@ final class PartitionedOfferEvidence
 		String origin;
 		@SerializedName("user_id")
 		String userId;
-		@SerializedName("device_id")
-		String deviceId;
 		@SerializedName("character_binding")
 		String characterBinding;
 		@SerializedName("character_id")
@@ -1048,7 +903,6 @@ final class PartitionedOfferEvidence
 			formatVersion = FORMAT_VERSION;
 			origin = binding.origin;
 			userId = binding.userId;
-			deviceId = binding.deviceId;
 			this.characterBinding = characterBinding;
 			this.characterId = characterId;
 		}
@@ -1061,8 +915,6 @@ final class PartitionedOfferEvidence
 		String origin;
 		@SerializedName("user_id")
 		String userId;
-		@SerializedName("device_id")
-		String deviceId;
 		@SerializedName("character_binding")
 		String characterBinding;
 		@SerializedName("character_id")
@@ -1077,7 +929,6 @@ final class PartitionedOfferEvidence
 			formatVersion = FORMAT_VERSION;
 			origin = binding.origin;
 			userId = binding.userId;
-			deviceId = binding.deviceId;
 			this.characterBinding = characterBinding;
 			this.characterId = characterId;
 			this.offers = offers;
@@ -1092,8 +943,6 @@ final class PartitionedOfferEvidence
 		String origin;
 		@SerializedName("user_id")
 		String userId;
-		@SerializedName("device_id")
-		String deviceId;
 		@SerializedName("character_binding")
 		String characterBinding;
 		@SerializedName("character_id")
@@ -1105,7 +954,6 @@ final class PartitionedOfferEvidence
 			formatVersion = FORMAT_VERSION;
 			origin = binding.origin;
 			userId = binding.userId;
-			deviceId = binding.deviceId;
 			this.characterBinding = characterBinding;
 			this.characterId = characterId;
 			this.sequences = new HashMap<>(sequences);

@@ -57,7 +57,7 @@ public class CrossProcessOfferEvidenceTest
 		root = temp.getRoot().toPath().resolve("authenticated");
 		barrier = temp.getRoot().toPath().resolve("start");
 		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(root, id -> "");
-		evidence.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT, OfferEvidencePeer.DEVICE);
+		evidence.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(evidence.login(OfferEvidencePeer.CHARACTER));
 		evidence.logout();
 		partition = OfferEvidencePeer.partition(root);
@@ -303,7 +303,7 @@ public class CrossProcessOfferEvidenceTest
 	private void assertRestartRecovers() throws Exception
 	{
 		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(root, id -> "");
-		restarted.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT, OfferEvidencePeer.DEVICE);
+		restarted.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(restarted.login(OfferEvidencePeer.CHARACTER));
 		restarted.logout();
 	}

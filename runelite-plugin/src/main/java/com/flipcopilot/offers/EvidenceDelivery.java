@@ -25,14 +25,14 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Drains every Character partition recorded under the live credential's
- * Account and Linked device to {@code POST
+ * Account to {@code POST
  * /api/characters/{character_id}/offer-observations}, each to the Character
  * it was recorded for ({@link PartitionedOfferEvidence}): whichever Character
  * is being played, if any, never chooses the target, so queues drain while
  * another Character is in the game or the game is logged out, and a
  * Character whose assignment ended still receives its history. A partition
- * recorded under another Account or device is never read, sent, removed or
- * dead-lettered: it stays paused and intact until its own device is
+ * recorded under another Account is never read, sent, removed or
+ * dead-lettered: it stays paused and intact until its own Account is
  * connected again, and with no connected session nothing is read at all.
  *
  * <b>Passes.</b> {@link #deliver()} starts one pass, or one more after the
@@ -393,7 +393,7 @@ public final class EvidenceDelivery
 		try
 		{
 			partitions = PartitionedOfferEvidence.selectAll(root, authorization.origin().toString(),
-				authorization.identity().userId(), authorization.identity().deviceId());
+				authorization.identity().userId());
 		}
 		catch (IOException | IllegalArgumentException e)
 		{

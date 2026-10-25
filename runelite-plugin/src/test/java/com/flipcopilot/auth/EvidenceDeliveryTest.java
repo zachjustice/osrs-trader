@@ -1035,13 +1035,15 @@ public class EvidenceDeliveryTest
 		assertFalse(Files.exists(partition().resolve("offer-observations.unresolved.jsonl")));
 	}
 
-	// --- partitions belong to their own Linked device -------------------------
+	// --- partitions belong to their own Account -------------------------------
 
+	// A re-link replaces the Linked device but not the Character's history, so
+	// what the revoked device left queued is the next device's to upload.
 	@Test
-	public void aRevokedDevicesQueueStaysPausedAndIntactUnderTheNextDevice() throws Exception
+	public void aRevokedDevicesQueueIsDeliveredByTheNextDeviceOfTheSameAccount() throws Exception
 	{
 		recordOffers(1);
-		byte[] before = Files.readAllBytes(outbox());
+		Set<String> queuedBefore = queuedIds();
 		h.server.script(PATH, new Reply(401, "{\"detail\":\"revoked\",\"code\":\"unauthorized\"}"));
 		h.server.script(OkHttpTokenExchange.TOKEN_PATH, new Reply(400, "{\"error\":\"invalid_grant\"}"));
 		assertEquals(Outcome.UNAUTHORIZED, pass().outcome());
@@ -1055,9 +1057,9 @@ public class EvidenceDeliveryTest
 		bindTracker();
 
 		EvidenceDelivery.Status status = nextStatus();
-		assertEquals(Outcome.IDLE, status.outcome());
-		assertEquals(1, h.server.requests(PATH).size());
-		assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(outbox())));
+		assertEquals(Outcome.DELIVERED, status.outcome());
+		assertEquals(2, h.server.requests(PATH).size());
+		assertEquals(queuedBefore, new java.util.HashSet<>(eventIds(h.server.requests(PATH).get(1))));
 		assertFalse(Files.exists(partition().resolve("offer-observations.dead-letter.jsonl")));
 	}
 
@@ -1292,7 +1294,7 @@ public class EvidenceDeliveryTest
 		finally { tracker.setEvidenceDelivery(quiet ? null : delivery); }
 	}
 
-	/** Account A's queue for {@link SessionHarness#CHARACTER}: u-1 on the first Linked device. */
+	/** Account A's queue for {@link SessionHarness#CHARACTER}: u-1. */
 	private Path outbox() throws Exception
 	{
 		return outbox(SessionHarness.CHARACTER);
@@ -1301,12 +1303,12 @@ public class EvidenceDeliveryTest
 	private Path outbox(DetectedCharacter character) throws Exception
 	{
 		// The queue file goes when it empties; the marker stays.
-		return partitionDirectory("u-1", SessionHarness.DEVICE_A, character.characterId())
+		return partitionDirectory("u-1", character.characterId())
 			.resolve("offer-observations.outbox.jsonl");
 	}
 
 	/** One Character's partition, found by the marker its recorder wrote. */
-	private Path partitionDirectory(String userId, String deviceId, String characterId) throws Exception
+	private Path partitionDirectory(String userId, String characterId) throws Exception
 	{
 		try (Stream<Path> markers = Files.walk(root))
 		{
@@ -1315,14 +1317,13 @@ public class EvidenceDeliveryTest
 			{
 				JsonObject saved = gson.fromJson(Files.readString(marker), JsonObject.class);
 				if (saved.get("user_id").getAsString().equals(userId)
-					&& saved.get("device_id").getAsString().equals(deviceId)
 					&& saved.get("character_id").getAsString().equals(characterId))
 				{
 					return marker.getParent();
 				}
 			}
 		}
-		throw new AssertionError("nothing recorded for " + characterId + " of " + userId + " on " + deviceId);
+		throw new AssertionError("nothing recorded for " + characterId + " of " + userId);
 	}
 
 	/** Records {@code count} Offers' evidence for {@code character} without starting any pass. */

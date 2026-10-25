@@ -278,12 +278,11 @@ public class OfferObservationOutbox
 				throw new IOException("observation outbox contains an incomplete event");
 			}
 			if (event.formatVersion != null || event.origin != null || event.userId != null
-				|| event.deviceId != null || event.characterBinding != null)
+				|| event.characterBinding != null)
 			{
 				if (event.formatVersion == null || event.formatVersion != 1
 					|| event.origin == null || event.origin.isEmpty()
 					|| event.userId == null || event.userId.isEmpty()
-					|| event.deviceId == null || event.deviceId.isEmpty()
 					|| event.characterBinding == null || event.characterBinding.isEmpty())
 				{
 					throw new IOException("observation outbox contains an incomplete partition stamp");
@@ -553,15 +552,12 @@ public class OfferObservationOutbox
 	}
 
 	/**
-	 * One queued event exactly as it was recorded: its Parent (with origin),
-	 * its observation (event ID, device-local {@code offer_seq}) and the Linked
-	 * device that recorded it. Delivery never rewrites any of these: a
-	 * transport sends the event unchanged or leaves it queued, and the queue
-	 * file is only ever appended to or filtered, never edited in place.
-	 *
-	 * {@code linkedDeviceId} may be null on a line written by an older build.
-	 * Such a line still loads and keeps its null; it is not relabelled with
-	 * whichever device logs in next.
+	 * One queued event exactly as it was recorded: its Parent (with origin) and
+	 * its observation (event ID, {@code offer_seq}). Delivery never rewrites
+	 * any of these: a transport sends the event unchanged or leaves it queued,
+	 * and the queue file is only ever appended to or filtered, never edited in
+	 * place. The server takes the uploading device from the credential, so
+	 * whichever Linked device drains the queue owns the upload.
 	 */
 	public static class PendingEvent
 	{
@@ -570,27 +566,21 @@ public class OfferObservationOutbox
 		public String origin;
 		@SerializedName("user_id")
 		public String userId;
-		@SerializedName("device_id")
-		public String deviceId;
 		@SerializedName("character_binding")
 		public String characterBinding;
 		@SerializedName("character_id")
 		public String characterId;
 		public OfferObservation.ParentOffer parent;
 		public OfferObservation.Event observation;
-		@SerializedName("linked_device_id")
-		public String linkedDeviceId;
 
 		public PendingEvent()
 		{
 		}
 
-		public PendingEvent(OfferObservation.ParentOffer parent, OfferObservation.Event observation,
-			String linkedDeviceId)
+		public PendingEvent(OfferObservation.ParentOffer parent, OfferObservation.Event observation)
 		{
 			this.parent = parent;
 			this.observation = observation;
-			this.linkedDeviceId = linkedDeviceId;
 		}
 	}
 

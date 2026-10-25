@@ -70,7 +70,7 @@ public final class OfferEvidencePeer
 
 	static PartitionedOfferEvidence.Partition partition(Path root) throws IOException
 	{
-		return PartitionedOfferEvidence.selectAll(root, ORIGIN, ACCOUNT, DEVICE).get(0);
+		return PartitionedOfferEvidence.selectAll(root, ORIGIN, ACCOUNT).get(0);
 	}
 
 	/**
@@ -253,12 +253,10 @@ public final class OfferEvidencePeer
 		observation.offerSeq = seq;
 		observation.observedAtMs = 1_700_000_000_000L + seq;
 		observation.kind = "snapshot";
-		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, observation,
-			DEVICE);
+		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, observation);
 		pending.formatVersion = 1;
 		pending.origin = marker.get("origin").getAsString();
 		pending.userId = marker.get("user_id").getAsString();
-		pending.deviceId = marker.get("device_id").getAsString();
 		pending.characterBinding = marker.get("character_binding").getAsString();
 		pending.characterId = marker.get("character_id").getAsString();
 		return pending;
