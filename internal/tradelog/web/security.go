@@ -71,9 +71,10 @@ type SecurityConfig struct {
 	CSRFKey []byte
 
 	// TrustedProxies are the immediate peers (by exact address or CIDR)
-	// whose X-Forwarded-* headers this process trusts. Empty is valid and
-	// explicit: it means "trust nobody", i.e. every request is treated as
-	// direct regardless of what it claims. See resolveOrigin/resolveClientAddr.
+	// whose X-Forwarded-* headers this process trusts. Empty means "trust
+	// nobody", i.e. every request is treated as direct regardless of what it
+	// claims; it comes only from the explicit value trustNoProxies, never
+	// from an unset variable. See resolveOrigin/resolveClientAddr.
 	TrustedProxies []netip.Prefix
 
 	// RecoveryKeys is the versioned keyring that encrypts each Plugin refresh
@@ -117,6 +118,13 @@ const (
 	// mode is gone instead of assuming it is on.
 	envRemovedLocalUser = "FLIP_WEB_LOCAL_USER_ID"
 )
+
+// trustNoProxies is FLIP_WEB_TRUSTED_PROXIES' explicit "trust no peer"
+// value. The setting has no default: whether a proxy sits in front is a
+// fact about the deployment, and either guess is wrong somewhere -- trusting
+// by default lets any client forge its address and origin, and ignoring by
+// default rejects or misattributes every proxied request.
+const trustNoProxies = "none"
 
 // securityKeyLen is the required decoded length, in bytes, of
 // FLIP_WEB_COOKIE_HASH_KEY and FLIP_WEB_CSRF_KEY (64 hex characters each).
@@ -232,13 +240,16 @@ func decodeSecurityKey(raw string) ([]byte, error) {
 	return key, nil
 }
 
-// parseTrustedProxies parses a comma-separated list of IPs/CIDRs. An empty
-// string is valid (no trusted proxies, i.e. every peer is untrusted); any
-// entry that fails to parse fails the whole list rather than silently
-// dropping it, per "malformed trusted forwarding data is rejected safely".
+// parseTrustedProxies parses a comma-separated list of IPs/CIDRs, or
+// trustNoProxies alone. Any entry that fails to parse fails the whole list
+// rather than silently dropping it, per "malformed trusted forwarding data
+// is rejected safely".
 func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
+		return nil, fmt.Errorf("required: %q when clients connect directly, or the comma-separated addresses/CIDRs of the reverse proxies in front, e.g. \"127.0.0.1\"", trustNoProxies)
+	}
+	if strings.EqualFold(raw, trustNoProxies) {
 		return nil, nil
 	}
 	var out []netip.Prefix
@@ -252,6 +263,9 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 			return nil, fmt.Errorf("invalid entry %q: not an IP address or CIDR", entry)
 		}
 		out = append(out, prefix)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("lists no address or CIDR")
 	}
 	return out, nil
 }

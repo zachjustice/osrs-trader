@@ -1,0 +1,11 @@
+# Hourly, which is what bounds the recovery point at one hour.
+[Unit]
+Description=Hourly flip journal backup
+
+[Timer]
+OnCalendar=hourly
+# A run missed while the host was off happens at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

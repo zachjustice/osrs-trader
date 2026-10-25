@@ -1,0 +1,104 @@
+# Caddy in front of one `flip web` on a single Linux host (docs/deployment.md).
+# Pinned to the Caddy release in deploy/validate-caddy.sh; validate any edit
+# with that script before reloading.
+#
+# Caddy alone listens on 80 and 443. `flip web` binds loopback with its own
+# TLS, so the hop between them is encrypted too and the server has no
+# plain-HTTP mode. FLIP_HOST (the canonical host, e.g. flip.example.com),
+# FLIP_UPSTREAM_CA and ACME_EMAIL come from /etc/caddy/caddy.env through
+# caddy.service; FLIP_ACCESS_LOG is overridden only by validation and tests.
+{
+	# Automatic HTTPS: certificates for FLIP_HOST and the HTTP-to-HTTPS
+	# redirect on port 80. ACME_EMAIL lets the CA warn before expiry.
+	email {$ACME_EMAIL}
+
+	servers {
+		# A TLS connection opened for FLIP_HOST cannot then ask for another
+		# Host, so the site block below is the only one ever served.
+		strict_sni_host on
+
+		# Explicit, so a slow client holds a connection for a known time.
+		# read_body bounds the largest upload at a slow but working pace.
+		timeouts {
+			read_header 10s
+			read_body 30s
+			write 60s
+			idle 2m
+		}
+		max_header_size 64KiB
+	}
+}
+
+{$FLIP_HOST} {
+	# Above flip's largest accepted request, Offer upload's 1 MiB body, and
+	# below anything flip would read: flip still enforces each route's own
+	# smaller cap.
+	request_body {
+		max_size 2MiB
+	}
+
+	reverse_proxy https://127.0.0.1:8443 {
+		# Replace, never append: whatever a client sent in these headers is
+		# discarded and only what Caddy saw is forwarded. flip trusts them
+		# only from 127.0.0.1 (FLIP_WEB_TRUSTED_PROXIES).
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up -Forwarded
+		header_up -X-Real-IP
+
+		transport http {
+			# flip's loopback certificate is signed by a private CA Caddy
+			# trusts; verification stays on.
+			tls_trust_pool file {$FLIP_UPSTREAM_CA}
+			tls_server_name localhost
+			dial_timeout 5s
+			response_header_timeout 30s
+		}
+	}
+
+	# No cache handler: the standard Caddy build has none, and none is added,
+	# so every response comes from flip with flip's own Cache-Control.
+	# No `encode` either: compressing responses that mix secrets with
+	# attacker-influenced input invites BREACH-style length attacks.
+
+	log {
+		output file {$FLIP_ACCESS_LOG:/var/log/caddy/flip-access.log} {
+			mode 0640
+			roll_size 50MiB
+			roll_keep 14
+			roll_keep_for 336h
+		}
+		format filter {
+			wrap json
+			# Plugin authorization handles, PKCE values and anything
+			# token-shaped never reach the log, in the request line or in a
+			# redirect.
+			request>uri query {
+				replace request_id REDACTED
+				replace return_to REDACTED
+				replace state REDACTED
+				replace code REDACTED
+				replace code_challenge REDACTED
+				replace code_verifier REDACTED
+				replace token REDACTED
+				replace access_token REDACTED
+				replace refresh_token REDACTED
+				replace refresh_request_id REDACTED
+			}
+			resp_headers>Location delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			request>headers>X-Csrf-Token delete
+			request>headers>Stripe-Signature delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+
+# Any other name gets no answer: plain HTTP for an unknown Host is dropped
+# rather than redirected, and HTTPS has no certificate to offer it.
+http:// {
+	abort
+}

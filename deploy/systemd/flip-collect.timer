@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect each closed 5-minute market window
+
+[Timer]
+# A minute after each window closes, so the upstream has published it.
+OnCalendar=*:01/5
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

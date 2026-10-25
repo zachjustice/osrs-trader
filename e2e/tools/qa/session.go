@@ -400,7 +400,7 @@ func (s *session) serverEnv(addr string) []string {
 		"FLIP_WEB_TLS_KEY_FILE":    s.KeyFile,
 		"FLIP_WEB_COOKIE_HASH_KEY": s.cookieHashKey,
 		"FLIP_WEB_CSRF_KEY":        s.csrfKey,
-		"FLIP_WEB_TRUSTED_PROXIES": "",
+		"FLIP_WEB_TRUSTED_PROXIES": "none",
 		"FLIP_WEB_LOCAL_USER_ID":   "",
 		"FLIP_NOW":                 "",
 		"FLIP_STRIPE_SECRET_KEY":   "", "FLIP_STRIPE_WEBHOOK_SECRET": "", "FLIP_STRIPE_PRODUCT_ID": "",

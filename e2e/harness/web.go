@@ -74,7 +74,7 @@ func ValidWebEnv(t *testing.T, dir, addr string) map[string]string {
 		"FLIP_WEB_TLS_KEY_FILE":              keyFile,
 		"FLIP_WEB_COOKIE_HASH_KEY":           hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
 		"FLIP_WEB_CSRF_KEY":                  hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
-		"FLIP_WEB_TRUSTED_PROXIES":           "",
+		"FLIP_WEB_TRUSTED_PROXIES":           "none",
 		"FLIP_WEB_LOCAL_USER_ID":             "",
 		// A developer's own reporting destination must never receive a
 		// test's failures; a test that wants reporting names a fake provider.

@@ -132,6 +132,16 @@ disposable journal, since a QA deployment has no market to advise from. The
 authorized Plugin's buy, repeated and filled, goes through the compiled upload,
 and Account and Characters show one use and the window's reset time.
 
+The Caddy deployment check (`deploy_caddy_test.go`) runs the shipped
+`deploy/Caddyfile` under the pinned Caddy release in front of the compiled
+server, on loopback ports with Caddy's internal CA. The suite downloads
+nothing, so the test skips unless `FLIP_CADDY_BIN` names the binary;
+`e2e/setup.sh` fetches and verifies it, and CI exports it:
+
+```sh
+export FLIP_CADDY_BIN="$(deploy/validate-caddy.sh --bin)"   # from the repository root
+```
+
 To test a specific prebuilt binary, build it at the repository root with
 `go build -o bin/flip ./cmd/flip`, then run
 `FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute
