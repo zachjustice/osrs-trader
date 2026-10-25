@@ -63,8 +63,9 @@ journal backup /Users/zach/flip-backups/flip-journal-20261024T150405Z-3f9c2a1b7d
 ```
 
 - `--ledger` is required and names the Deletion receipt ledger
-  ([`account-deletion.md`](account-deletion.md) section 3). A ledger no
-  deletion has created yet is an empty one, but its directory must exist. The
+  ([`account-deletion.md`](account-deletion.md) section 3). Initialize the
+  empty ledger before the first backup with `flip accounts deletion-ledger init
+  --ledger <file>`. A missing file refuses the backup. The
   ledger is read just after the snapshot, so the artifact carries a receipt
   for every deletion the snapshot reflects, and the newest artifact carries
   every receipt still kept; restoring relies on that.

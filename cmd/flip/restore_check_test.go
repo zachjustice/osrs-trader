@@ -142,7 +142,8 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 
 func (f restoreFixture) options() restoreCheckOptions {
 	cfg := config.Default()
-	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination, cfg: &cfg}
+	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination, cfg: &cfg,
+		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
 }
 
 // requireNothingWritten checks a refused run left no destination and no
@@ -252,6 +253,61 @@ func TestRestoreCheckReappliesNewerReceiptsAndRetiresEveryCredential(t *testing.
 	}
 }
 
+func TestRestoreCheckReplaysAFormerLastAdministrator(t *testing.T) {
+	f := newBackupFixture(t)
+	seedRestoreAccount(t, f.journalPath, restoreKept, "admin")
+	before := f.takeBackup(t, restoreOldMs)
+	seedRestoreAccount(t, f.journalPath, restoreDeleted, "admin")
+	ledger, err := deletionledger.Open(f.ledger, f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ledger.Record(restoreKept, restoreOldMs+1); err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Open(f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.EraseAccount(t.Context(), restoreKept, restoreOldMs+2); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	after := f.takeBackup(t, restoreNewMs)
+	identityPath := filepath.Join(t.TempDir(), "identity.txt")
+	if err := os.WriteFile(identityPath, []byte(f.identity.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "journal.db")
+	cfg := config.Default()
+	opts := restoreCheckOptions{backupPath: before, receiptsPath: after, identityPath: identityPath, destination: destination, cfg: &cfg,
+		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
+	var out bytes.Buffer
+	if err := runRestoreCheck(t.Context(), &out, opts, restoreNowMs); err != nil {
+		t.Fatalf("replay former administrator: %v\n%s", err, out.String())
+	}
+	if n := restoredCount(t, destination, `SELECT count(*) FROM users WHERE user_id=?`, string(restoreKept)); n != 0 {
+		t.Fatalf("former administrator remains: %d", n)
+	}
+	if n := restoredCount(t, destination, `SELECT count(*) FROM users WHERE user_id=?`, string(restoreDeleted)); n != 0 {
+		t.Fatalf("post-snapshot administrator was revived: %d", n)
+	}
+}
+
+type failingJournalWriter struct{}
+
+func (failingJournalWriter) Write([]byte) (int, error) {
+	return 0, &os.PathError{Op: "write", Path: "/private/decrypted-journal.db", Err: os.ErrPermission}
+}
+
+func TestReadArtifactReportsTheUnderlyingJournalWriteFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	_, err := readArtifact(t.Context(), "--backup", f.oldArtifact, []age.Identity{f.identity}, failingJournalWriter{})
+	if err == nil || !strings.Contains(err.Error(), "permission denied") || strings.Contains(err.Error(), "/private/decrypted-journal.db") || strings.Contains(err.Error(), "%!w(<nil>)") {
+		t.Fatalf("journal write error = %v", err)
+	}
+}
+
 // journalArtifact encrypts an arbitrary journal file as a backup, for
 // journals `flip journal backup` refuses to take.
 func journalArtifact(t *testing.T, f restoreFixture, path string, version int, receipts []deletionledger.Receipt) string {
@@ -315,7 +371,6 @@ func TestRestoreCheckRefusalsLeaveNothingAtTheDestination(t *testing.T) {
 	newer := journalArtifact(t, f, alteredJournal(t, f, fmt.Sprintf(`PRAGMA user_version=%d`, journal.SchemaVersion+1)), journal.SchemaVersion+1, nil)
 	orphan := journalArtifact(t, f, alteredJournal(t, f, `PRAGMA foreign_keys=OFF`,
 		`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES('nobody','x',1)`), journal.SchemaVersion, nil)
-	lastAdmin := journalArtifact(t, f, alteredJournal(t, f), journal.SchemaVersion, []deletionledger.Receipt{{AccountID: restoreKept, RecordedAtMs: 1}})
 
 	for _, tc := range []struct {
 		name string
@@ -335,7 +390,6 @@ func TestRestoreCheckRefusalsLeaveNothingAtTheDestination(t *testing.T) {
 		{"destination directory missing", func(o *restoreCheckOptions) { o.destination = filepath.Join(dir, "missing", "journal.db") }, "--destination: its directory"},
 		{"newer schema", func(o *restoreCheckOptions) { o.backupPath = newer }, "newer than this binary"},
 		{"foreign key violation", func(o *restoreCheckOptions) { o.backupPath = orphan }, "foreign key"},
-		{"receipt names the last administrator", func(o *restoreCheckOptions) { o.backupPath, o.receiptsPath = lastAdmin, "" }, "last active administrator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := f.options()

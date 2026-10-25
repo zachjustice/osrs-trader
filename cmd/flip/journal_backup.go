@@ -157,7 +157,7 @@ func backupOnce(ctx context.Context, journalPath string, ledger *deletionledger.
 	if err != nil {
 		return journalbackup.Artifact{}, 0, 0, transientBackupError(err), safeBackupError("journal_path", err)
 	}
-	receipts, err := ledger.Receipts()
+	receipts, err := ledger.ExistingReceipts()
 	if err != nil {
 		return journalbackup.Artifact{}, 0, 0, false, errors.Join(ledgerSettingError(err), removeBackupSnapshot(snapshot))
 	}
@@ -311,9 +311,7 @@ func loadRecipients(path string) ([]age.Recipient, error) {
 	return recipients, nil
 }
 
-// loadBackupLedger checks the ledger is readable before anything is
-// snapshotted. A ledger not created yet is an empty one: no deletion has
-// happened.
+// loadBackupLedger checks the ledger is readable before anything is snapshotted.
 func loadBackupLedger(path, journalPath string) (*deletionledger.Ledger, error) {
 	if path == "" {
 		return nil, errors.New("--ledger is required: the Deletion receipt ledger every backup carries")
@@ -322,7 +320,7 @@ func loadBackupLedger(path, journalPath string) (*deletionledger.Ledger, error) 
 	if err != nil {
 		return nil, ledgerSettingError(err)
 	}
-	if _, err := ledger.Receipts(); err != nil {
+	if _, err := ledger.ExistingReceipts(); err != nil {
 		return nil, ledgerSettingError(err)
 	}
 	return ledger, nil
@@ -330,8 +328,10 @@ func loadBackupLedger(path, journalPath string) (*deletionledger.Ledger, error) 
 
 func ledgerSettingError(err error) error {
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case strings.Contains(err.Error(), "its directory must exist"):
 		return errors.New("--ledger: its directory must exist")
+	case errors.Is(err, fs.ErrNotExist):
+		return errors.New("--ledger: file does not exist; initialize it with `flip accounts deletion-ledger init --ledger <file>` before the first backup")
 	case errors.Is(err, fs.ErrPermission):
 		return errors.New("--ledger: permission denied")
 	case strings.Contains(err.Error(), "outside the journal directory"):

@@ -112,9 +112,21 @@ func (l *Ledger) Receipts() ([]Receipt, error) {
 	return doc.Receipts, err
 }
 
-func (l *Ledger) read() (document, error) {
+// ExistingReceipts refuses a missing file, as a backup must never mistake a
+// wrong ledger path for a ledger with no deletions.
+func (l *Ledger) ExistingReceipts() ([]Receipt, error) {
+	doc, err := l.readFile(true)
+	return doc.Receipts, err
+}
+
+func (l *Ledger) read() (document, error) { return l.readFile(false) }
+
+func (l *Ledger) readFile(required bool) (document, error) {
 	info, err := os.Lstat(l.path)
 	if errors.Is(err, os.ErrNotExist) {
+		if required {
+			return document{}, fmt.Errorf("deletion ledger: %w", err)
+		}
 		return document{Version: 1}, nil
 	}
 	if err != nil {
@@ -135,6 +147,49 @@ func (l *Ledger) read() (document, error) {
 		return document{}, fmt.Errorf("deletion ledger: %s %w", l.path, err)
 	}
 	return doc, nil
+}
+
+// Initialize creates an empty ledger exactly once, before the first backup.
+func (l *Ledger) Initialize() error {
+	if _, err := l.ExistingReceipts(); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := Marshal(nil)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(l.path)
+	tmp, err := os.CreateTemp(dir, ".ledger-*")
+	if err != nil {
+		return fmt.Errorf("deletion ledger: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), l.path); err != nil {
+		return fmt.Errorf("deletion ledger: %w", err)
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // Parse reads receipts from a ledger document, such as the copy a journal

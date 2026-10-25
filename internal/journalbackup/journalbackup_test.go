@@ -290,6 +290,9 @@ func TestReadReturnsTheJournalAndReceiptsWrittenAndRefusesDamage(t *testing.T) {
 		if _, err := Read(t.Context(), bytes.NewReader(damaged), []age.Identity{id}, io.Discard); !errors.Is(err, ErrUnreadable) {
 			t.Errorf("%s = %v, want ErrUnreadable", name, err)
 		}
+		if _, err := Read(t.Context(), bytes.NewReader(damaged), []age.Identity{id}, nil); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("receipts only, %s = %v, want ErrUnreadable", name, err)
+		}
 	}
 
 	manifest := func(format string) [2]string {
@@ -305,6 +308,9 @@ func TestReadReturnsTheJournalAndReceiptsWrittenAndRefusesDamage(t *testing.T) {
 		raw := encryptMembers(t, id.Recipient(), members...)
 		if _, err := Read(t.Context(), bytes.NewReader(raw), []age.Identity{id}, io.Discard); !errors.Is(err, ErrUnreadable) {
 			t.Errorf("%s = %v, want ErrUnreadable", name, err)
+		}
+		if _, err := Read(t.Context(), bytes.NewReader(raw), []age.Identity{id}, nil); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("receipts only, %s = %v, want ErrUnreadable", name, err)
 		}
 	}
 

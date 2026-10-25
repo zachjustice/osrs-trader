@@ -329,8 +329,8 @@ func ParseIdentities(r io.Reader) ([]age.Identity, error) {
 }
 
 // Read decrypts an artifact and checks its layout. With a non-nil journal it
-// copies the snapshot there and reads the payload to its end, so a truncated
-// or altered artifact fails; with nil it stops after the receipts. Its errors
+// copies the snapshot there and reads the payload to its end; with nil it
+// validates the whole artifact while discarding the journal. Its errors
 // are ErrNoMatchingIdentity, ErrUnreadable, or the context's.
 func Read(ctx context.Context, artifact io.Reader, identities []age.Identity, journal io.Writer) (Contents, error) {
 	c, err := read(ctx, artifact, identities, journal)
@@ -341,7 +341,7 @@ func Read(ctx context.Context, artifact io.Reader, identities []age.Identity, jo
 		if _, ok := errors.AsType[*age.NoIdentityMatchError](err); ok {
 			return Contents{}, ErrNoMatchingIdentity
 		}
-		if errors.Is(err, errJournalWrite) {
+		if _, ok := errors.AsType[*JournalWriteError](err); ok {
 			return Contents{}, err
 		}
 		return Contents{}, ErrUnreadable
@@ -349,7 +349,14 @@ func Read(ctx context.Context, artifact io.Reader, identities []age.Identity, jo
 	return c, nil
 }
 
-var errJournalWrite = errors.New("journalbackup: write the restored journal")
+// JournalWriteError distinguishes a caller's output failure from damage to
+// the encrypted artifact. Cause is kept separate for path-safe CLI reporting.
+type JournalWriteError struct{ Cause error }
+
+func (e *JournalWriteError) Error() string {
+	return "journalbackup: write the restored journal: " + e.Cause.Error()
+}
+func (e *JournalWriteError) Unwrap() error { return e.Cause }
 
 func read(ctx context.Context, artifact io.Reader, identities []age.Identity, journal io.Writer) (Contents, error) {
 	plain, err := age.Decrypt(contextReader{ctx, artifact}, identities...)
@@ -386,7 +393,7 @@ func read(ctx context.Context, artifact io.Reader, identities []age.Identity, jo
 		c.HasReceipts = true
 	}
 	if journal == nil {
-		return c, nil
+		journal = io.Discard
 	}
 	h, err := tr.Next()
 	if err != nil {
@@ -430,7 +437,7 @@ type journalWriter struct{ w io.Writer }
 func (j journalWriter) Write(p []byte) (int, error) {
 	n, err := j.w.Write(p)
 	if err != nil {
-		err = fmt.Errorf("%w: %w", errJournalWrite, err)
+		err = &JournalWriteError{Cause: err}
 	}
 	return n, err
 }

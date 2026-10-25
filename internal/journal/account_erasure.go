@@ -162,7 +162,7 @@ func (j *Journal) EraseAccount(ctx context.Context, userID auth.UserID, nowMs in
 	var out AccountErasure
 	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
 		var err error
-		out, err = eraseAccount(ctx, conn, userID, nowMs)
+		out, err = eraseAccount(ctx, conn, userID, nowMs, true)
 		return err
 	})
 	if err != nil {
@@ -171,7 +171,7 @@ func (j *Journal) EraseAccount(ctx context.Context, userID auth.UserID, nowMs in
 	return out, nil
 }
 
-func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) (AccountErasure, error) {
+func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64, guardLastAdmin bool) (AccountErasure, error) {
 	if userID == "" {
 		return AccountErasure{}, ErrNoOwner
 	}
@@ -182,10 +182,12 @@ func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs
 	if exists == 0 {
 		return AccountErasure{}, nil
 	}
-	if last, err := lastActiveAdministrator(ctx, conn, userID); err != nil {
-		return AccountErasure{}, err
-	} else if last {
-		return AccountErasure{}, ErrLastActiveAdministrator
+	if guardLastAdmin {
+		if last, err := lastActiveAdministrator(ctx, conn, userID); err != nil {
+			return AccountErasure{}, err
+		} else if last {
+			return AccountErasure{}, ErrLastActiveAdministrator
+		}
 	}
 	before, err := foreignKeyViolations(ctx, conn)
 	if err != nil {
@@ -311,7 +313,7 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 		out = RestoreCleanup{}
 		var err error
 		for _, id := range deleted {
-			erased, err := eraseAccount(ctx, conn, id, nowMs)
+			erased, err := eraseAccount(ctx, conn, id, nowMs, false)
 			if err != nil {
 				return fmt.Errorf("%s: %w", id, err)
 			}

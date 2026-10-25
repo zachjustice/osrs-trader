@@ -65,6 +65,7 @@ directory once:
 ```sh
 export FLIP_DELETION_LEDGER="$HOME/.local/state/flip-deletions/ledger.json"
 mkdir -p -m 700 "$(dirname "$FLIP_DELETION_LEDGER")"
+bin/flip accounts deletion-ledger init --ledger "$FLIP_DELETION_LEDGER"
 ```
 
 Run the deletion with the same configuration flip web uses, so it can call
@@ -194,9 +195,15 @@ the host, from a checkout of this repository built with
 
 3. **Run the check** into a path that does not exist yet:
 
+   Load the deployment's `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*` settings before
+   this step. restore-check asks Stripe for every receipt Account's Customer,
+   including Customers created after the backup. If Stripe is unavailable or
+   those settings are missing, the check refuses to write the destination.
+
    ```sh
-   bin/flip accounts restore-check --backup restore.age --receipts-from newest.age \
-     --identity ~/flip-restore/identity.txt --destination ~/flip-restore/journal.db
+   (set -a; source ~/.config/flip/web.env; source ~/.config/flip/stripe-test.env; set +a
+    bin/flip accounts restore-check --backup restore.age --receipts-from newest.age \
+      --identity ~/flip-restore/identity.txt --destination ~/flip-restore/journal.db)
    rm ~/flip-restore/identity.txt
    ```
 
@@ -204,11 +211,12 @@ the host, from a checkout of this repository built with
    private directory beside the destination it decrypts the backup, opens it
    through the normal journal open path (an older schema upgrades, a newer one
    is refused), and in one transaction erases every receipt Account again,
-   keeping any Cancellation obligation that erasure retains, and retires every
+   retaining Cancellation obligations for Customers found in Stripe, and retires every
    Browser session, Plugin session and refresh token, refresh recovery result,
    approved authorization code, pending Plugin request and pending Account
    action. It then checks integrity, foreign keys and schema version, and only
-   then moves the copy to `--destination`. It makes no Stripe call.
+   then moves the copy to `--destination`. It only reads Stripe Customers;
+   flip web attempts pending cancellations after promotion.
 
    The report has one line per stage, with counts only:
 

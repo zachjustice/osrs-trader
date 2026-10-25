@@ -9,6 +9,7 @@ package e2e
 import (
 	"bytes"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,14 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	resetB := seedResetAction(t, w, restoreUserB, now, now+3_600_000)
 
 	addr := harness.FreeLoopbackAddr(t)
+	certFile, _ := harness.WriteSelfSignedCert(t, t.TempDir(), "127.0.0.1")
+	stripe := startFakeStripe(t, "https://"+addr+"/api/billing/stripe-webhook", certFile)
+	env := map[string]string{
+		"FLIP_WEB_ORIGIN": "https://" + addr, "FLIP_STRIPE_SECRET_KEY": "sk_test_flip",
+		"FLIP_STRIPE_WEBHOOK_SECRET": "whsec_test_flip", "FLIP_STRIPE_PRODUCT_ID": "prod_test_flip",
+		"FLIP_STRIPE_PRICE_MONTHLY": "price_test_monthly", "FLIP_STRIPE_PRICE_ANNUAL": "price_test_annual",
+		"FLIP_STRIPE_API_BASE": stripe.url,
+	}
 	proc := w.StartWebAt(t, addr, nil)
 	browserA, browserB := signedInBrowser(t, proc, restoreEmailA), signedInBrowser(t, proc, restoreEmailB)
 	pluginA := connectPluginFrom(t, proc, browserA, pluginBearerRequest{email: restoreEmailA})
@@ -48,7 +57,7 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	// deletion and the check are ordered as an operator would run them.
 	run := func(args ...string) harness.Result {
 		t.Helper()
-		return w.RunRawEnv(t, nil, "", float64(time.Now().UnixMilli())/1000, args...)
+		return w.RunRawEnv(t, env, "", float64(time.Now().UnixMilli())/1000, args...)
 	}
 	keys := t.TempDir()
 	identity, recipient := ageKeygen(t, keys, "identity.txt")
@@ -65,6 +74,9 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		t.Fatal(err)
 	}
 	ledger := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	if got := run("accounts", "deletion-ledger", "init", "--ledger", ledger); got.ExitCode != 0 {
+		t.Fatalf("init ledger: %s%s", got.Stdout, got.Stderr)
+	}
 	backups := t.TempDir()
 	backup := func(receipts string) string {
 		t.Helper()
@@ -79,6 +91,21 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	// The hourly backup before the deletion, then the deletion checklist's
 	// backup after it.
 	before := backup("0")
+	form := url.Values{"metadata[flip_account]": {restoreUserA}}
+	req, err := http.NewRequest(http.MethodPost, stripe.url+"/v1/customers", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer sk_test_flip")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create post-snapshot Customer: %d", resp.StatusCode)
+	}
 	if got := run("accounts", "delete", "--user", restoreUserA, "--confirm", restoreUserA, "--ledger", ledger); got.ExitCode != 0 || !strings.Contains(got.Stdout, "Erased Account") {
 		t.Fatalf("delete: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
 	}
@@ -98,6 +125,10 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	}
 	unreadable := filepath.Join(scratch, "unreadable.age")
 	if err := os.WriteFile(unreadable, append(bytes.Clone(afterBytes[:200]), make([]byte, 64)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	truncatedReceipts := filepath.Join(scratch, "truncated-receipts.age")
+	if err := os.WriteFile(truncatedReceipts, afterBytes[:len(afterBytes)-100], 0o600); err != nil {
 		t.Fatal(err)
 	}
 	existing := filepath.Join(scratch, "existing.db")
@@ -120,6 +151,7 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		"wrong identity":             {restoreCheck(before, after, wrongIdentity, destination), "--identity does not decrypt it"},
 		"corrupt backup":             {restoreCheck(truncated, after, identity, destination), "--backup: not a complete, readable backup artifact"},
 		"unreadable receipts source": {restoreCheck(before, unreadable, identity, destination), "--receipts-from: not a complete, readable backup artifact"},
+		"truncated after receipts":   {restoreCheck(before, truncatedReceipts, identity, destination), "--receipts-from: not a complete, readable backup artifact"},
 		"older receipts source":      {restoreCheck(after, before, identity, destination), "--receipts-from was taken at"},
 	} {
 		got := run(tc.args...)
@@ -147,6 +179,13 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	if journalDump(t, w.JournalPath(), "") != live {
 		t.Fatal("restore-check touched the serving journal")
 	}
+	stripe.post("/_fake/fail", `{"operation":"GET /v1/customers","count":1}`)
+	if got := run(restoreCheck(before, after, identity, destination)...); got.ExitCode == 0 || !strings.Contains(got.Stderr, "cannot verify Stripe Customers") {
+		t.Fatalf("failed Stripe lookup: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("failed Stripe lookup wrote destination: %v", err)
+	}
 
 	checked := run(restoreCheck(before, after, identity, destination)...)
 	if checked.ExitCode != 0 {
@@ -171,6 +210,9 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	}
 	if !bytes.Equal(artifactBytes(t, before), beforeBytes) || !bytes.Equal(artifactBytes(t, after), afterBytes) {
 		t.Fatal("restore-check changed a backup artifact")
+	}
+	if n := journalInt(t, destination, `SELECT count(*) FROM billing_cancellations`); n != 1 {
+		t.Fatalf("post-snapshot Customer has %d Cancellation obligations, want 1", n)
 	}
 
 	// The checked copy, served: the deleted Account and every credential the

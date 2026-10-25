@@ -81,6 +81,13 @@ func newBackupFixture(t *testing.T) backupFixture {
 	if err := os.WriteFile(f.recipients, []byte(f.identity.Recipient().String()+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	ledger, err := deletionledger.Open(f.ledger, f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Initialize(); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -455,4 +462,29 @@ func TestJournalBackupRequiresALedger(t *testing.T) {
 		t.Errorf("refused backup wrote %v", got)
 	}
 	f.requireNoPlaintextLeft(t)
+	if err := os.Remove(f.ledger); err != nil {
+		t.Fatal(err)
+	}
+	err = runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, nowMillis())
+	if err == nil || !strings.Contains(err.Error(), "--ledger: file does not exist") {
+		t.Fatalf("backup with missing ledger = %v", err)
+	}
+	if got := f.artifacts(t); len(got) != 0 {
+		t.Errorf("missing ledger wrote artifacts %v", got)
+	}
+	configPath := filepath.Join(f.dir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("journal_path: "+f.journalPath+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newDeletionLedgerInitCmd()
+	cmd.SetArgs([]string{"--config", configPath, "--ledger", f.ledger})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("initialize empty ledger: %v", err)
+	}
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("reinitialize ledger = %v", err)
+	}
+	if _, _, err := f.run(t, "--recipients", f.recipients, "--out", f.out); err != nil {
+		t.Fatalf("backup after initialization: %v", err)
+	}
 }

@@ -70,6 +70,7 @@ func newAccountsRestoreCheckCmd() *cobra.Command {
 type restoreCheckOptions struct {
 	backupPath, receiptsPath, identityPath, destination string
 	cfg                                                 *config.Config
+	lookupCustomers                                     func(context.Context, []auth.UserID) (map[auth.UserID]string, error)
 }
 
 const restoreNotWritten = "nothing was written to --destination"
@@ -133,7 +134,11 @@ func runRestoreCheck(ctx context.Context, out io.Writer, opts restoreCheckOption
 		deleted = append(deleted, r.AccountID)
 	}
 
-	cleanup, pending, err := prepareRestoredCopy(ctx, out, staged, backup.Manifest.SchemaVersion, deleted, opts.cfg, nowMs)
+	lookup := opts.lookupCustomers
+	if lookup == nil {
+		lookup = resolveRestoreCustomers
+	}
+	cleanup, pending, err := prepareRestoredCopy(ctx, out, staged, backup.Manifest.SchemaVersion, deleted, opts.cfg, lookup, nowMs)
 	if err != nil {
 		return fmt.Errorf("%s; %s", redactAccounts(err, deleted), restoreNotWritten)
 	}
@@ -206,7 +211,10 @@ func readArtifact(ctx context.Context, flag, path string, identities []age.Ident
 	case ctx.Err() != nil:
 		return journalbackup.Contents{}, fmt.Errorf("%s: %w; %s", flag, ctxError(err), restoreNotWritten)
 	default:
-		return journalbackup.Contents{}, fmt.Errorf("%s: cannot write the decrypted journal: %w; %s", flag, withoutPath(errors.Unwrap(err)), restoreNotWritten)
+		if writeErr, ok := errors.AsType[*journalbackup.JournalWriteError](err); ok {
+			return journalbackup.Contents{}, fmt.Errorf("%s: cannot write the decrypted journal: %w; %s", flag, withoutPath(writeErr.Cause), restoreNotWritten)
+		}
+		return journalbackup.Contents{}, fmt.Errorf("%s: cannot read the backup: %w; %s", flag, withoutPath(err), restoreNotWritten)
 	}
 }
 
@@ -229,7 +237,7 @@ func extractBackup(ctx context.Context, artifact string, identities []age.Identi
 // normal open path (which upgrades an older schema and refuses a newer one),
 // the receipts and credential retirement in one transaction, and the final
 // checks. The journal is closed before it returns, leaving one file.
-func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, cfg *config.Config, nowMs int64) (journal.RestoreCleanup, int, error) {
+func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, cfg *config.Config, lookup func(context.Context, []auth.UserID) (map[auth.UserID]string, error), nowMs int64) (journal.RestoreCleanup, int, error) {
 	j, err := journal.Open(staged, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("open the restored copy: %w", err)
@@ -240,7 +248,11 @@ func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snap
 	} else {
 		fmt.Fprintf(out, "Opened: schema version %d.\n", journal.SchemaVersion)
 	}
-	cleanup, err := j.ReapplyDeletions(ctx, deleted, nil, nowMs)
+	customers, err := lookup(ctx, deleted)
+	if err != nil {
+		return journal.RestoreCleanup{}, 0, fmt.Errorf("cannot verify Stripe Customers for restore: %w", err)
+	}
+	cleanup, err := j.ReapplyDeletions(ctx, deleted, customers, nowMs)
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("reapply Deletion receipts and retire credentials: %w", err)
 	}

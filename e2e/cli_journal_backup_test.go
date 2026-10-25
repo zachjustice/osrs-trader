@@ -39,7 +39,11 @@ var backupLine = regexp.MustCompile(`^journal backup (\S+): (\d+) bytes, schema 
 // journal directory. No deletion has written it, so it is an empty ledger.
 func backupLedger(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), "deletion-ledger.json")
+	path := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	if err := os.WriteFile(path, []byte("{\"version\":1,\"receipts\":[]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // ageKeygen writes a throwaway identity file and returns it with its public
@@ -112,7 +116,18 @@ func TestJournalBackupBesideServingWebDecryptsWithTheAgeCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--out", out)
+	ledger := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	missing := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", out)
+	if missing.ExitCode == 0 || !strings.Contains(missing.Stderr, "--ledger: file does not exist") {
+		t.Fatalf("backup with missing ledger: exit=%d %s%s", missing.ExitCode, missing.Stdout, missing.Stderr)
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatalf("backup with missing ledger left artifacts: %v %v", entries, err)
+	}
+	if init := w.RunRaw(t, "", backupNow, "accounts", "deletion-ledger", "init", "--ledger", ledger); init.ExitCode != 0 {
+		t.Fatalf("initialize ledger: exit=%d %s%s", init.ExitCode, init.Stdout, init.Stderr)
+	}
+	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", out)
 	if res.ExitCode != 0 {
 		t.Fatalf("journal backup exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
