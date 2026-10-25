@@ -298,6 +298,63 @@ func TestCompiledAccountDeletionPreviewRequiresCurrentExistingJournal(t *testing
 	}
 }
 
+func TestCompiledAccountDeletionPreviewLeavesCheckpointedJournalAlone(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	seedDeletionAccount(t, w, delUserA, delEmailA, "user")
+	path := w.JournalPath()
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Fatalf("fixture has %s sidecar: %v", suffix, err)
+		}
+	}
+	got := w.RunRawEnv(t, nil, "", 0, "accounts", "delete", "--user", delUserA)
+	if got.ExitCode != 0 || !strings.Contains(got.Stdout, delEmailA) {
+		t.Fatalf("preview: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Errorf("preview created %s sidecar: %v", suffix, err)
+		}
+	}
+}
+
+func TestCompiledAccountDeletionPreviewReadsPendingWAL(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	seedDeletionAccount(t, w, delUserA, delEmailA, "user")
+	path := w.JournalPath()
+	db := harness.OpenJournalDBAsIs(t, path)
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE users SET display_name='Pending WAL name' WHERE user_id=?`, delUserA); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("fixture has no pending WAL: %v", err)
+	}
+	got := w.RunRawEnv(t, nil, "", 0, "accounts", "delete", "--user", delUserA)
+	if got.ExitCode != 0 || !strings.Contains(got.Stdout, "Pending WAL name") {
+		t.Fatalf("preview missed pending WAL: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+}
+
+func TestCompiledAccountDeletionPreviewEscapesHashInJournalPath(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	seedDeletionAccount(t, w, delUserA, delEmailA, "user")
+	path := filepath.Join(filepath.Dir(w.JournalPath()), "journal#archive.db")
+	if err := os.Rename(w.JournalPath(), path); err != nil {
+		t.Fatal(err)
+	}
+	w.WriteConfig(t, harness.Config{JournalPath: &path})
+	got := w.RunRawEnv(t, nil, "", 0, "accounts", "delete", "--user", delUserA)
+	if got.ExitCode != 0 || !strings.Contains(got.Stdout, delEmailA) {
+		t.Fatalf("preview of hash path: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if _, err := os.Stat(w.JournalPath()); !os.IsNotExist(err) {
+		t.Fatalf("preview created another journal: %v", err)
+	}
+}
+
 func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})

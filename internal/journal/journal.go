@@ -155,7 +155,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -821,8 +823,9 @@ func (e *SchemaVersionError) Error() string {
 // pragma is now what separates two Accounts, not merely what catches a
 // typo.
 type Journal struct {
-	JournalPath string
-	db          *sql.DB
+	JournalPath         string
+	db                  *sql.DB
+	readOnlySnapshotDir string
 	// prefTemplate is the Personal preferences template new Accounts copy
 	// (see WithPreferencesTemplate). Nothing changes it after Open.
 	prefTemplate     preferences.Preferences
@@ -864,20 +867,113 @@ func OpenExistingReadOnly(journalPath string) (*Journal, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("journal: %s is not a regular file", journalPath)
 	}
-	db, err := sql.Open("sqlite", "file:"+journalPath+"?mode=ro&_busy_timeout=5000")
+	walPath := journalPath + "-wal"
+	walInfo, err := os.Stat(walPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("journal: inspect WAL %s: %w", walPath, err)
+	}
+	openPath, snapshotDir, immutable := journalPath, "", true
+	if err == nil {
+		if !walInfo.Mode().IsRegular() {
+			return nil, fmt.Errorf("journal: %s is not a regular file", walPath)
+		}
+		openPath, snapshotDir, err = stageReadOnlyJournal(journalPath, info, walInfo, copyReadOnlyFile)
+		if err != nil {
+			return nil, err
+		}
+		immutable = false
+	}
+	cleanup := func() {
+		if snapshotDir != "" {
+			_ = os.RemoveAll(snapshotDir)
+		}
+	}
+	absPath, err := filepath.Abs(openPath)
 	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
+	}
+	u := url.URL{Scheme: "file", Path: absPath}
+	query := u.Query()
+	query.Set("mode", "ro")
+	query.Set("_busy_timeout", "5000")
+	if immutable {
+		query.Set("immutable", "1")
+	}
+	u.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		cleanup()
 		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
 	}
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		db.Close()
+		cleanup()
 		return nil, fmt.Errorf("journal: read-only inspect %s: %w", journalPath, err)
 	}
 	if version != SchemaVersion {
 		db.Close()
+		cleanup()
 		return nil, fmt.Errorf("journal: read-only preview requires schema version %d; %s has version %d", SchemaVersion, journalPath, version)
 	}
-	return &Journal{JournalPath: journalPath, db: db}, nil
+	if immutable {
+		if _, err := os.Stat(walPath); err == nil {
+			db.Close()
+			return nil, fmt.Errorf("journal: WAL appeared during read-only preview of %s; retry", journalPath)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			db.Close()
+			return nil, fmt.Errorf("journal: inspect WAL %s: %w", walPath, err)
+		}
+	}
+	return &Journal{JournalPath: journalPath, db: db, readOnlySnapshotDir: snapshotDir}, nil
+}
+
+// stageReadOnlyJournal keeps SQLite's WAL and its database together while
+// allowing SQLite to create any shared-memory sidecar only beside the copy.
+func stageReadOnlyJournal(path string, dbBefore, walBefore os.FileInfo, copyFile func(string, string) error) (stagedPath, dir string, err error) {
+	dir, err = os.MkdirTemp("", "flip-journal-preview-")
+	if err != nil {
+		return "", "", fmt.Errorf("journal: stage read-only preview: %w", err)
+	}
+	privateDir := dir
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(privateDir)
+		}
+	}()
+	stagedPath = filepath.Join(dir, "journal.db")
+	for _, pair := range [][2]string{{path, stagedPath}, {path + "-wal", stagedPath + "-wal"}} {
+		if err = copyFile(pair[0], pair[1]); err != nil {
+			return "", "", fmt.Errorf("journal: stage %s: %w", pair[0], err)
+		}
+	}
+	dbAfter, dbErr := os.Stat(path)
+	walAfter, walErr := os.Stat(path + "-wal")
+	if dbErr != nil || walErr != nil || !sameJournalFile(dbBefore, dbAfter) || !sameJournalFile(walBefore, walAfter) {
+		err = fmt.Errorf("journal: %s or its WAL changed during preview copy; retry", path)
+		return "", "", err
+	}
+	return stagedPath, dir, nil
+}
+
+func sameJournalFile(before, after os.FileInfo) bool {
+	return before != nil && after != nil && os.SameFile(before, after) &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
+func copyReadOnlyFile(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, journalFileMode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	return errors.Join(copyErr, dst.Close())
 }
 
 // A v14-to-v15 migration seeds durable Account preferences. Its template must
@@ -1255,4 +1351,10 @@ func schemaIsEmpty(ctx context.Context, conn *sql.Conn) (bool, error) {
 }
 
 // Close closes the underlying connection pool.
-func (j *Journal) Close() error { return j.db.Close() }
+func (j *Journal) Close() error {
+	err := j.db.Close()
+	if j.readOnlySnapshotDir != "" {
+		err = errors.Join(err, os.RemoveAll(j.readOnlySnapshotDir))
+	}
+	return err
+}
