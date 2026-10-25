@@ -160,7 +160,7 @@ func TestWebStartsServesPublicRoutesAndShutsDownCleanly(t *testing.T) {
 	t.Setenv("FLIP_WEB_TLS_KEY_FILE", keyFile)
 	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
 	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
-	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "none")
 	t.Setenv("FLIP_WEB_REFRESH_RECOVERY_KEY_FILE", writeRecoveryKeyFile(t, t.TempDir()))
 	// The scheduler's first market tick starts with the server; a closed
 	// local port keeps it offline, and shutdown must not wait for it.
@@ -298,7 +298,7 @@ func TestWebRefusesARecoveryKeyBesideTheJournal(t *testing.T) {
 	t.Setenv("FLIP_WEB_TLS_KEY_FILE", keyFile)
 	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
 	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
-	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "none")
 	t.Setenv("FLIP_WEB_REFRESH_RECOVERY_KEY_FILE", writeRecoveryKeyFile(t, journalDir))
 	err := runWebIn(t, context.Background(), dir)
 	if err == nil || !strings.Contains(err.Error(), "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE") {

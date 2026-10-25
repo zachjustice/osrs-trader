@@ -1,0 +1,31 @@
+# One encrypted, published journal backup (docs/journal-backup.md). The
+# off-host alert is a dead-man's switch: the heartbeat is pinged only after
+# the backup succeeds, so a failed run, a run that never starts and a host
+# that is down all look the same to the monitor -- a missed ping.
+[Unit]
+Description=flip journal backup, published off-host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=flip
+Group=flip
+WorkingDirectory=/var/lib/flip
+# FLIP_BACKUP_S3_* and FLIP_BACKUP_HEARTBEAT_URL. Root-owned and private.
+EnvironmentFile=/etc/flip/backup.env
+ExecStart=/opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipients.txt \
+  --ledger /var/lib/flip/deletions/ledger.json --publish
+# ExecStartPost runs only when ExecStart exited 0.
+ExecStartPost=/usr/bin/curl --fail --silent --show-error --max-time 10 --retry 3 --output /dev/null ${FLIP_BACKUP_HEARTBEAT_URL}
+TimeoutStartSec=30min
+UMask=0077
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/flip
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

@@ -1,0 +1,254 @@
+package e2e
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
+)
+
+// caddyHost is the canonical host the proxied deployment answers for.
+const caddyHost = "flip.test"
+
+// TestCaddyFrontsFlipWebAsShipped runs the repository's own deploy/Caddyfile,
+// under the pinned Caddy release, in front of the compiled server configured
+// as docs/deployment.md says. Only the listening ports, the ACME issuer and
+// the upstream port differ from production, and those are rewritten below.
+//
+// FLIP_CADDY_BIN names the binary; `deploy/validate-caddy.sh --bin` fetches
+// and verifies it. Without it the test skips, because the suite never
+// downloads anything itself.
+func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
+	t.Parallel()
+	caddyBin := os.Getenv("FLIP_CADDY_BIN")
+	if caddyBin == "" {
+		t.Skip("FLIP_CADDY_BIN is unset; run `deploy/validate-caddy.sh --bin` and export its path")
+	}
+
+	w := harness.NewWorkdir(t)
+	// Caddy verifies flip web's certificate as the name `localhost`.
+	certFile, keyFile := harness.WriteSelfSignedCert(t, t.TempDir(), "localhost")
+	web := w.StartWeb(t, map[string]string{
+		"FLIP_WEB_ORIGIN":          "https://" + caddyHost,
+		"FLIP_WEB_TLS_CERT_FILE":   certFile,
+		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
+		"FLIP_WEB_TRUSTED_PROXIES": "127.0.0.1",
+	})
+	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), certFile)
+
+	t.Run("serves the canonical host over HTTPS", func(t *testing.T) {
+		resp := px.get(t, "https", caddyHost, "/api/tax-config", nil)
+		body := readAndClose(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /api/tax-config through Caddy = %d, want 200: %s", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("redirects HTTP to HTTPS", func(t *testing.T) {
+		resp := px.get(t, "http", caddyHost, "/login?x=1", nil)
+		readAndClose(t, resp)
+		if resp.StatusCode != http.StatusPermanentRedirect || resp.Header.Get("Location") != "https://"+caddyHost+"/login?x=1" {
+			t.Errorf("HTTP GET = %d Location %q, want 308 to the https URL", resp.StatusCode, resp.Header.Get("Location"))
+		}
+	})
+
+	t.Run("answers no other host", func(t *testing.T) {
+		if resp, err := px.do("http", "other.test", "/", nil); err == nil {
+			readAndClose(t, resp)
+			t.Errorf("HTTP for another host = %d, want the connection dropped", resp.StatusCode)
+		}
+		if resp, err := px.do("https", "other.test", "/", nil); err == nil {
+			readAndClose(t, resp)
+			t.Errorf("HTTPS for another host = %d, want no certificate offered", resp.StatusCode)
+		}
+		resp := px.get(t, "https", caddyHost, "/api/tax-config", map[string]string{"Host": "other.test"})
+		readAndClose(t, resp)
+		if resp.StatusCode != http.StatusMisdirectedRequest {
+			t.Errorf("Host other than the TLS server name = %d, want 421", resp.StatusCode)
+		}
+	})
+
+	t.Run("replaces client forwarded headers", func(t *testing.T) {
+		spoof := map[string]string{
+			"X-Forwarded-Host":  "attacker.example.com",
+			"X-Forwarded-Proto": "http",
+		}
+		resp := px.get(t, "https", caddyHost, "/api/tax-config", spoof)
+		body := readAndClose(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("spoofed host and scheme through Caddy = %d, want 200 judged on what Caddy saw: %s", resp.StatusCode, body)
+		}
+		// Each request claims another client; replaced, they all share the
+		// real client's per-address budget.
+		limited := false
+		for i := 1; i <= 20 && !limited; i++ {
+			resp := px.post(t, "/api/client-errors", `{}`, map[string]string{
+				"Content-Type":    "application/json",
+				"Origin":          "https://" + caddyHost,
+				"X-Forwarded-For": fmt.Sprintf("203.0.113.%d", i),
+			})
+			readAndClose(t, resp)
+			limited = resp.StatusCode == http.StatusTooManyRequests
+		}
+		if !limited {
+			t.Error("spoofed X-Forwarded-For values reached flip web as distinct clients")
+		}
+	})
+
+	t.Run("redacts credentials from the access log", func(t *testing.T) {
+		resp := px.get(t, "https", caddyHost, "/authorize?request_id=SECRETREQUEST&return_to=SECRETRETURN", map[string]string{
+			"Authorization": "Bearer SECRETBEARER",
+			"Cookie":        "session=SECRETCOOKIE",
+			"X-CSRF-Token":  "SECRETCSRF",
+		})
+		readAndClose(t, resp)
+		var log string
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			raw, _ := os.ReadFile(px.accessLog)
+			if log = string(raw); strings.Contains(log, "/authorize?") {
+				break
+			}
+		}
+		if !strings.Contains(log, "/authorize?") {
+			t.Fatalf("access log never recorded the request:\n%s", log)
+		}
+		if strings.Contains(log, "SECRET") {
+			t.Errorf("access log carries a credential:\n%s", log)
+		}
+	})
+}
+
+type caddyProxy struct {
+	httpAddr, httpsAddr string
+	accessLog           string
+	client              *http.Client
+}
+
+// startCaddy runs deploy/Caddyfile on free loopback ports, issuing from
+// Caddy's internal CA instead of ACME, with upstream as flip web's address.
+func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
+	t.Helper()
+	shipped, err := os.ReadFile(filepath.Join("..", "deploy", "Caddyfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpAddr, httpsAddr := harness.FreeLoopbackAddr(t), harness.FreeLoopbackAddr(t)
+	_, httpPort, _ := net.SplitHostPort(httpAddr)
+	_, httpsPort, _ := net.SplitHostPort(httpsAddr)
+	dir := t.TempDir()
+
+	config := string(shipped)
+	if !strings.Contains(config, "https://127.0.0.1:8443") || !strings.Contains(config, "\n{\n") {
+		t.Fatal("deploy/Caddyfile no longer has the upstream or global block this test rewrites")
+	}
+	config = strings.Replace(config, "https://127.0.0.1:8443", "https://"+upstream, 1)
+	config = strings.Replace(config, "\n{\n", fmt.Sprintf("\n{\n\thttp_port %s\n\thttps_port %s\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\tstorage file_system %s\n",
+		httpPort, httpsPort, filepath.Join(dir, "data")), 1)
+	configFile := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(configFile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	px := &caddyProxy{httpAddr: httpAddr, httpsAddr: httpsAddr, accessLog: filepath.Join(dir, "access.log")}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, bin, "run", "--config", configFile, "--adapter", "caddyfile")
+	cmd.Env = []string{
+		"HOME=" + dir, "XDG_DATA_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "PATH=" + os.Getenv("PATH"),
+		"FLIP_HOST=" + caddyHost, "ACME_EMAIL=ops@example.com",
+		"FLIP_UPSTREAM_CA=" + upstreamCA, "FLIP_ACCESS_LOG=" + px.accessLog,
+	}
+	var output strings.Builder
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Logf("caddy output:\n%s", output.String())
+		}
+	})
+
+	px.client = &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			// Caddy's internal CA is not trusted here; what is under test is
+			// the proxy's behavior, and the server name is still sent.
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				target := httpsAddr
+				if _, port, _ := net.SplitHostPort(addr); port == "80" {
+					target = httpAddr
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, target)
+			},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		resp, err := px.do("https", caddyHost, "/api/tax-config", nil)
+		if err == nil {
+			readAndClose(t, resp)
+			if resp.StatusCode == http.StatusOK {
+				return px
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("caddy never proxied to flip web (last error %v):\n%s", err, output.String())
+		}
+	}
+}
+
+// do sends a GET for host, which the client dials on Caddy's HTTP or HTTPS
+// listener by scheme; a "Host" entry in headers overrides only the Host
+// header, keeping host as the TLS server name.
+func (px *caddyProxy) do(scheme, host, path string, headers map[string]string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, scheme+"://"+host+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		if k == "Host" {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	return px.client.Do(req)
+}
+
+func (px *caddyProxy) get(t *testing.T, scheme, host, path string, headers map[string]string) *http.Response {
+	t.Helper()
+	resp, err := px.do(scheme, host, path, headers)
+	if err != nil {
+		t.Fatalf("GET %s://%s%s: %v", scheme, host, path, err)
+	}
+	return resp
+}
+
+func (px *caddyProxy) post(t *testing.T, path, body string, headers map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, "https://"+caddyHost+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := px.client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	return resp
+}

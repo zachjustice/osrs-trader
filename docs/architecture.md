@@ -199,11 +199,16 @@ enters only through the run-once `cmd/import-offer-history`.
 
 ## Deployment configuration
 
+Production is one host with Caddy in front of one `flip web` per journal, as
+systemd services ([`deployment.md`](deployment.md)): one failure domain,
+recovered from the hourly encrypted off-host backup.
+
 - **`FLIP_WEB_*` fails closed before any side effect**: no journal opens and no
   listener binds on a missing or malformed setting. `flip web` serves only
   `SecureHandler()` and loopback relaxes nothing, so there is no development
   mode to leave on by accident. Forwarded headers are
-  read only from a trusted immediate peer.
+  read only from a trusted immediate peer, and `FLIP_WEB_TRUSTED_PROXIES` has
+  no default: `none` or the proxy's address is always written down.
 - **`FLIP_MAIL_*` is optional at startup, mandatory per route.** With none set,
   the server runs and mail-dependent routes answer 503; a partial setting
   fails startup like a malformed one. Nothing skips certificate

@@ -42,6 +42,8 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
+              # e2e runs the shipped Caddyfile in front of the compiled server.
+              - 'deploy/**'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
@@ -149,6 +151,13 @@ jobs:
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
         run: go test ./internal/... ./cmd/...
+
+      # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
+      # same file in front of the compiled server.
+      - name: Validate Caddy configuration
+        run: |
+          deploy/validate-caddy.sh
+          echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
 
       - name: e2e tests
         working-directory: e2e

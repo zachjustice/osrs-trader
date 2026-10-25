@@ -259,7 +259,9 @@ chmod 700 ~/.config/flip/flip-backup-launch.sh
 ```
 
 Schedule the script hourly (a launchd job with `StartInterval` 3600, or a cron
-entry) and alert on a non-zero exit. A successful run prints:
+entry) and alert on a non-zero exit. On the production host,
+`deploy/systemd/flip-backup.timer` does both, alerting through a
+dead-man's-switch ping ([`deployment.md`](deployment.md#host-setup)). A successful run prints:
 
 ```
 journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)

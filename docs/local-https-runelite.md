@@ -65,7 +65,7 @@ malformed one.
 | `FLIP_WEB_ORIGIN` | `https://localhost:8443`: scheme, host and port only, and it must match what the Plugin and browser use |
 | `FLIP_WEB_TLS_CERT_FILE` / `FLIP_WEB_TLS_KEY_FILE` | `~/.flip-tls/server.pem` / `server.key` (PEM; must be a matching pair) |
 | `FLIP_WEB_COOKIE_HASH_KEY`, `FLIP_WEB_CSRF_KEY` | 64 hex characters each, e.g. `openssl rand -hex 32` |
-| `FLIP_WEB_TRUSTED_PROXIES` | optional; leave unset when RuneLite connects directly |
+| `FLIP_WEB_TRUSTED_PROXIES` | `none`: RuneLite and the browser connect directly, so no peer may set forwarded headers |
 | `FLIP_WEB_REFRESH_RECOVERY_KEY_FILE` | absolute path of a private (`chmod 600`) key file **outside** the journal's `data/` directory, e.g. `~/.flip-tls/recovery.keys`; see below |
 
 Mail is optional at startup, but with none set the mail-dependent Account
@@ -82,6 +82,7 @@ export FLIP_WEB_ADDR=127.0.0.1:8443 FLIP_WEB_ORIGIN=https://localhost:8443 \
   FLIP_WEB_TLS_KEY_FILE=$HOME/.flip-tls/server.key \
   FLIP_WEB_COOKIE_HASH_KEY=$(openssl rand -hex 32) \
   FLIP_WEB_CSRF_KEY=$(openssl rand -hex 32) \
+  FLIP_WEB_TRUSTED_PROXIES=none \
   FLIP_WEB_REFRESH_RECOVERY_KEY_FILE=$HOME/.flip-tls/recovery.keys   # generate the keys once and store; new keys invalidate sessions
 bin/flip web
 # Serving on 127.0.0.1:8443

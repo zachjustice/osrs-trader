@@ -34,7 +34,7 @@ func validSecurityEnv(t *testing.T, dir string) map[string]string {
 		"FLIP_WEB_TLS_KEY_FILE":              keyFile,
 		"FLIP_WEB_COOKIE_HASH_KEY":           hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
 		"FLIP_WEB_CSRF_KEY":                  hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
-		"FLIP_WEB_TRUSTED_PROXIES":           "",
+		"FLIP_WEB_TRUSTED_PROXIES":           "none",
 		"FLIP_WEB_REFRESH_RECOVERY_KEY_FILE": writeRecoveryKeyFile(t, dir, "1 "+hex.EncodeToString(bytes.Repeat([]byte{0x33}, 32))+"\n"),
 	}
 }
@@ -77,7 +77,7 @@ func TestLoadSecurityConfigAcceptsACompleteValidEnvironment(t *testing.T) {
 func TestLoadSecurityConfigFailsClosedOnEachMissingSetting(t *testing.T) {
 	for _, name := range []string{
 		"FLIP_WEB_ADDR", "FLIP_WEB_ORIGIN", "FLIP_WEB_TLS_CERT_FILE", "FLIP_WEB_TLS_KEY_FILE",
-		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE",
+		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_TRUSTED_PROXIES", "FLIP_WEB_REFRESH_RECOVERY_KEY_FILE",
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := validSecurityEnv(t, t.TempDir())
@@ -203,10 +203,40 @@ func TestLoadSecurityConfigRejectsMalformedOrigin(t *testing.T) {
 }
 
 func TestLoadSecurityConfigRejectsMalformedTrustedProxies(t *testing.T) {
-	env := validSecurityEnv(t, t.TempDir())
-	env["FLIP_WEB_TRUSTED_PROXIES"] = "127.0.0.1,not-an-address"
-	if _, err := LoadSecurityConfig(getenvFromMap(env)); err == nil {
-		t.Error("malformed trusted-proxy entry accepted, want rejected")
+	for _, bad := range []string{
+		"127.0.0.1,not-an-address",
+		"none,127.0.0.1", // "none" is the whole value or nothing
+		",",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			env := validSecurityEnv(t, t.TempDir())
+			env["FLIP_WEB_TRUSTED_PROXIES"] = bad
+			_, err := LoadSecurityConfig(getenvFromMap(env))
+			if err == nil {
+				t.Fatalf("trusted proxies %q accepted, want rejected", bad)
+			}
+			if !strings.Contains(err.Error(), "FLIP_WEB_TRUSTED_PROXIES") {
+				t.Errorf("error = %v, want it to name FLIP_WEB_TRUSTED_PROXIES", err)
+			}
+		})
+	}
+}
+
+// "none" is the explicit way to trust no peer, so a deployment's proxy-trust
+// choice is always written down rather than inherited from an unset variable.
+func TestLoadSecurityConfigTrustsNoPeerForNone(t *testing.T) {
+	for _, none := range []string{"none", " NONE "} {
+		env := validSecurityEnv(t, t.TempDir())
+		env["FLIP_WEB_TRUSTED_PROXIES"] = none
+		cfg, err := LoadSecurityConfig(getenvFromMap(env))
+		if err != nil {
+			t.Fatalf("LoadSecurityConfig(%q): %v", none, err)
+		}
+		for _, peer := range []string{"127.0.0.1", "::1", "10.0.0.1"} {
+			if cfg.isTrustedPeer(netip.MustParseAddr(peer)) {
+				t.Errorf("%q trusts %s, want no trusted peer", none, peer)
+			}
+		}
 	}
 }
 
