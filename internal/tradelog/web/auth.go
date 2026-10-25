@@ -32,6 +32,10 @@ type sessionLoadedContextKey struct{}
 // Account-ineligible session cookies all return 401.
 func (s *Server) sessionLoadMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == healthPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 		token := ""
 		if c, err := r.Cookie(browserSessionCookieName); err == nil {
 			token = c.Value

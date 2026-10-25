@@ -73,6 +73,9 @@ func (s *Server) recordTick(gen uint64, snaps []*snapshot.Snapshot, err error) {
 	}
 	rec := s.lastTick
 	rec.gen, rec.doneAtMs, rec.failed = gen, snapshotClockMs(), err != nil
+	if err == nil {
+		rec.observedAtMs = 0
+	}
 	for _, snap := range snaps {
 		if snap == nil {
 			continue
@@ -95,10 +98,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if rejectQueryAndBody(w, r, "GET /health") {
 		return
 	}
-	resp := healthResponse{HTTP: healthOK, DB: s.journalHealth(r.Context())}
+	ctx, cancel := context.WithTimeout(r.Context(), healthJournalTimeout)
+	defer cancel()
+	resp := healthResponse{HTTP: healthOK, DB: s.journalHealth(ctx)}
 	scheduler, market := s.schedulerHealth(), s.marketHealth()
 	ready := resp.DB == healthOK && scheduler == schedulerOK && market == healthOK
-	if s.healthAdministrator(r) {
+	if s.healthAdministrator(ctx, r) {
 		s.mu.Lock()
 		rec := s.lastTick
 		s.mu.Unlock()
@@ -119,27 +124,42 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // journalHealth reads the schema stamp through the pool the server already
 // holds. It never opens one: a server that has not opened its journal reports
-// it unavailable. At most one read is in flight, so probes against a hung
-// journal answer at once rather than piling up goroutines behind it.
+// it unavailable. Overlapping callers share one bounded read.
+type healthJournalRead struct {
+	done chan struct{}
+	err  error
+}
+
 func (s *Server) journalHealth(ctx context.Context) string {
 	j := s.openJournal.Load()
-	if j == nil || !s.journalProbe.CompareAndSwap(false, true) {
+	if j == nil {
 		return healthUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, healthJournalTimeout)
-	defer cancel()
-	check := s.journalReadiness
-	if check == nil {
-		check = func(ctx context.Context, j *journal.Journal) error { return j.CheckReady(ctx) }
+	s.journalProbeMu.Lock()
+	read := s.journalProbe
+	if read == nil {
+		read = &healthJournalRead{done: make(chan struct{})}
+		s.journalProbe = read
+		go func() {
+			probeCtx, cancel := context.WithTimeout(context.Background(), healthJournalTimeout)
+			defer cancel()
+			check := s.journalReadiness
+			if check == nil {
+				check = func(ctx context.Context, j *journal.Journal) error { return j.CheckReady(ctx) }
+			}
+			read.err = check(probeCtx, j)
+			close(read.done)
+			s.journalProbeMu.Lock()
+			if s.journalProbe == read {
+				s.journalProbe = nil
+			}
+			s.journalProbeMu.Unlock()
+		}()
 	}
-	done := make(chan error, 1)
-	go func() {
-		defer s.journalProbe.Store(false)
-		done <- check(ctx, j)
-	}()
+	s.journalProbeMu.Unlock()
 	select {
-	case err := <-done:
-		if err != nil {
+	case <-read.done:
+		if read.err != nil {
 			return healthUnavailable
 		}
 		return healthOK
@@ -191,11 +211,30 @@ func (s *Server) marketHealth() string {
 // conflicting with it (credentialConflictMiddleware exempts this path), so a
 // Plugin request never sees administrator detail. A failed lookup is simply
 // not an administrator: the public body is always safe to answer.
-func (s *Server) healthAdministrator(r *http.Request) bool {
-	if _, present, _ := authorizationHeader(r); present || !sessionLoaded(r.Context()) {
+func (s *Server) healthAdministrator(ctx context.Context, r *http.Request) bool {
+	if _, present, _ := authorizationHeader(r); present {
 		return false
 	}
-	u, err := s.authenticateBrowser(r.Context())
+	cookie, err := r.Cookie(browserSessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	j := s.openJournal.Load()
+	if j == nil {
+		return false
+	}
+	// SCS still validates the presented session; this store is pinned to the
+	// already-open pool so a health request cannot open or upgrade the file.
+	sessions := newSessionManager(&sessionStore{journal: func() (*journal.Journal, error) { return j, nil }})
+	loaded, err := sessions.Load(ctx, cookie.Value)
+	if err != nil {
+		return false
+	}
+	id := sessions.GetString(loaded, sessionValueUserID)
+	if id == "" {
+		return false
+	}
+	u, err := j.Accounts().LookupUserContext(ctx, auth.UserID(id))
 	return err == nil && u != nil && isVerifiedActive(u) && u.Role == auth.RoleAdmin
 }
 

@@ -128,9 +128,9 @@ type Server struct {
 	// openJournal mirrors journal for GET /health, which must not wait on
 	// journalMu while an Open or upgrade holds it.
 	openJournal atomic.Pointer[journal.Journal]
-	// journalProbe is set while a health read of the journal is in flight;
-	// journalReadiness replaces that read in tests.
-	journalProbe     atomic.Bool
+	// Concurrent health callers wait on the same bounded journal read.
+	journalProbeMu   sync.Mutex
+	journalProbe     *healthJournalRead
 	journalReadiness func(context.Context, *journal.Journal) error
 	// openErr and openErrAt remember a failed lazy Open so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.

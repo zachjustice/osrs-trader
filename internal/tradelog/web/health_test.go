@@ -10,14 +10,17 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	webdocs "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
@@ -295,6 +298,133 @@ func TestHealthBoundsASlowJournal(t *testing.T) {
 		if p.status != http.StatusServiceUnavailable || p.body["db"] != "unavailable" {
 			t.Errorf("probe %d: GET /health = %d %v, want 503 with db unavailable", i, p.status, p.body)
 		}
+	}
+}
+
+func TestHealthCookieNeverOpensJournal(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	admin := healthLogin(t, s, "45454545-4545-4545-8545-454545454545", "active", true, auth.RoleAdmin)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, headers := range map[string]map[string]string{
+		"cookie":            nil,
+		"cookie and bearer": {"Authorization": "Bearer anything"},
+	} {
+		p := probeHealth(t, admin, headers)
+		if p.status != http.StatusServiceUnavailable || !reflect.DeepEqual(keysOf(p.body), []string{"db", "http"}) || p.body["db"] != healthUnavailable {
+			t.Errorf("%s: GET /health = %d %v, want public 503", name, p.status, p.body)
+		}
+	}
+	if s.openJournal.Load() != nil {
+		t.Error("cookie health probe reopened the journal")
+	}
+}
+
+func TestHealthCookieReturnsPublicBodyWhileJournalBlocked(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	admin := healthLogin(t, s, "46464646-4646-4646-8646-464646464646", "active", true, auth.RoleAdmin)
+	release := make(chan struct{})
+	defer close(release)
+	s.journalReadiness = func(context.Context, *journal.Journal) error {
+		<-release
+		return nil
+	}
+	// rawJournal waits on this lock, while the health path must use the
+	// already-open pool and return within its deadline.
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	for name, headers := range map[string]map[string]string{
+		"cookie":            nil,
+		"cookie and bearer": {"Authorization": "Bearer anything"},
+	} {
+		result := make(chan healthProbe, 1)
+		go func() { result <- probeHealth(t, admin, headers) }()
+		select {
+		case p := <-result:
+			if p.status != http.StatusServiceUnavailable || !reflect.DeepEqual(keysOf(p.body), []string{"db", "http"}) || p.body["db"] != healthUnavailable {
+				t.Errorf("%s: GET /health = %d %v, want public 503", name, p.status, p.body)
+			}
+		case <-time.After(healthJournalTimeout + time.Second):
+			t.Fatalf("%s: health probe blocked behind journal open mutex", name)
+		}
+	}
+}
+
+func TestHealthOverlappingProbesShareSuccessfulJournalRead(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OpenJournal(); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var reads atomic.Int64
+	s.journalReadiness = func(context.Context, *journal.Journal) error {
+		reads.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		return nil
+	}
+	results := make(chan healthProbe, 2)
+	for i := 0; i < 2; i++ {
+		go func() { results <- probeHealth(t, newAuthClient(t, s), nil) }()
+		if i == 0 {
+			<-started
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	for range 2 {
+		p := <-results
+		if p.status != http.StatusOK || p.body["db"] != healthOK {
+			t.Errorf("overlapping GET /health = %d %v, want 200", p.status, p.body)
+		}
+	}
+	if got := reads.Load(); got != 1 {
+		t.Errorf("overlapping probes ran %d journal reads, want one", got)
+	}
+}
+
+func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
+	s, _ := healthServer(t)
+	cfg := config.Default()
+	snap := func(at int64) *snapshot.Snapshot {
+		latest := map[int64]evaluate.Latest{}
+		if at != 0 {
+			latest[1] = evaluate.Latest{HighTS: &at}
+		}
+		got, err := snapshot.Score(snapshot.Inputs{
+			Now: float64(healthEpoch), Measurements: []evaluate.PrefilterMeasurement{{ID: 1}},
+			Series: map[int64]snapshot.Series{1: {}}, Latest: latest,
+		}, &cfg, cfg.TradeHorizonMinutes[0], func(evaluate.ItemMeta, series.MarketSeries, series.MarketSeries, *evaluate.Latest, *config.Config, float64) evaluate.Evaluation {
+			return evaluate.Evaluation{}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	s.recordTick(1, []*snapshot.Snapshot{snap(300)}, nil)
+	s.recordTick(2, []*snapshot.Snapshot{snap(100)}, nil)
+	if got := s.lastTick.observedAtMs; got != 100_000 {
+		t.Errorf("older successful tick observation = %d, want 100000", got)
+	}
+	s.recordTick(3, nil, errors.New("market unavailable"))
+	if got := s.lastTick.observedAtMs; got != 100_000 {
+		t.Errorf("failed tick observation = %d, want retained 100000", got)
+	}
+	s.recordTick(4, []*snapshot.Snapshot{snap(0)}, nil)
+	if got := s.lastTick.observedAtMs; got != 0 {
+		t.Errorf("unobserved successful tick observation = %d, want 0", got)
 	}
 }
 
