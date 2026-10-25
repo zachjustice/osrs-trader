@@ -70,23 +70,18 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 	vacuumSnapshot = func(ctx context.Context, source, target string) error {
 		if !copyObserved {
 			copyObserved = true
-			type copyResult struct {
-				err       error
-				committed int64
-			}
-			done := make(chan copyResult, 1)
+			done := make(chan error, 1)
 			go func() {
-				err := vacuumInto(ctx, source, target)
-				done <- copyResult{err, totalCommitted.Load()}
+				done <- vacuumInto(ctx, source, target)
 			}()
 			ticker := time.NewTicker(time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
-				case result := <-done:
+				case err := <-done:
 					close(startWrites)
 					t.Error("VACUUM INTO returned before its target began growing")
-					return result.err
+					return err
 				case <-ticker.C:
 					if info, err := os.Stat(target); err == nil && info.Size() > 0 {
 						goto growing
@@ -96,11 +91,33 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 		growing:
 			before := totalCommitted.Load()
 			close(startWrites)
-			result := <-done
-			if after := result.committed; after <= before {
-				t.Errorf("no writer committed during VACUUM INTO: before %d, after %d", before, after)
+			var sizeAtCommit int64 = -1
+			for {
+				select {
+				case err := <-done:
+					// A commit alone can follow VACUUM's return; growth after
+					// that commit shows the copy was still in progress.
+					info, statErr := os.Stat(target)
+					if sizeAtCommit < 0 || statErr != nil || info.Size() <= sizeAtCommit {
+						t.Errorf("no writer commit followed by target growth during VACUUM INTO: commits before %d, after %d, size at commit %d, stat error %v", before, totalCommitted.Load(), sizeAtCommit, statErr)
+					}
+					return err
+				case <-ticker.C:
+					committedSinceStart := totalCommitted.Load() > before
+					info, err := os.Stat(target)
+					if err != nil {
+						t.Errorf("stat VACUUM INTO target: %v", err)
+						return <-done
+					}
+					if sizeAtCommit < 0 {
+						if committedSinceStart {
+							sizeAtCommit = info.Size()
+						}
+					} else if info.Size() > sizeAtCommit {
+						return <-done
+					}
+				}
 			}
-			return result.err
 		}
 		return vacuumInto(ctx, source, target)
 	}
