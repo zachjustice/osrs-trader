@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -42,6 +43,9 @@ func newBackupFixture(t *testing.T) backupFixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := backupFixture{dir: dir, journalPath: filepath.Join(dir, "data", "journal.db"), out: filepath.Join(dir, "backups")}
+	delays := backupRetryDelays
+	backupRetryDelays = []time.Duration{0, 0}
+	t.Cleanup(func() { backupRetryDelays = delays })
 	if err := os.Mkdir(f.out, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +247,7 @@ func TestJournalBackupSettingsFailClosedWithoutTheirValues(t *testing.T) {
 		{"no recipients", []string{"--out", f.out}, "--recipients is required", ""},
 		{"missing recipients", []string{"--recipients", missing, "--out", f.out}, "--recipients: no such file", missing},
 		{"identity as recipients", []string{"--recipients", identityFile, "--out", f.out}, "--recipients: line 2 holds a private identity", secret},
-		{"no out", []string{"--recipients", f.recipients}, "--out is required", ""},
+		{"no destination", []string{"--recipients", f.recipients}, "--out or --publish is required", ""},
 		{"missing out", []string{"--recipients", f.recipients, "--out", missing}, "--out: no such file", missing},
 		{"out is a file", []string{"--recipients", f.recipients, "--out", notDir}, "--out: not a directory", notDir},
 	} {
@@ -300,7 +304,7 @@ func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
 		t.Errorf("config failure = %v", err)
 	}
 
-	if err := runJournalBackup(context.Background(), io.Discard, secretJournal, f.recipients, f.out, nowMillis()); err == nil || !strings.Contains(err.Error(), "journal_path:") || strings.Contains(err.Error(), secretJournal) {
+	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: secretJournal, recipientsPath: f.recipients, outDir: f.out}, nowMillis()); err == nil || !strings.Contains(err.Error(), "journal_path:") || strings.Contains(err.Error(), secretJournal) {
 		t.Errorf("snapshot failure = %v", err)
 	}
 
@@ -316,7 +320,7 @@ func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
 				return journalbackup.Artifact{}, tc.err
 			}
 			t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
-			err := runJournalBackup(context.Background(), io.Discard, f.journalPath, f.recipients, f.out, nowMillis())
+			err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, nowMillis())
 			if err == nil || !strings.Contains(err.Error(), "--out:") || strings.Contains(err.Error(), secretOut) {
 				t.Errorf("artifact failure = %v", err)
 			}
@@ -409,7 +413,7 @@ func TestJournalBackupCancellationDuringEncryptionRemovesBothFiles(t *testing.T)
 		return journalbackup.Write(interrupted, dir, m, input, recipients)
 	}
 	t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
-	err = runJournalBackup(context.Background(), io.Discard, f.journalPath, f.recipients, f.out, nowMillis())
+	err = runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, nowMillis())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted backup = %v, want context cancellation", err)
 	}

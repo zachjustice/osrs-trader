@@ -149,6 +149,9 @@ var isolatedEnvVars = []string{
 	// test. The test that exercises the refusal supplies it explicitly through
 	// RunRawEnv.
 	"FLIP_WEB_LOCAL_USER_ID",
+	// A developer's real backup bucket must never receive a test artifact.
+	"FLIP_BACKUP_S3_ENDPOINT", "FLIP_BACKUP_S3_REGION", "FLIP_BACKUP_S3_BUCKET",
+	"FLIP_BACKUP_S3_ACCESS_KEY_ID", "FLIP_BACKUP_S3_SECRET_ACCESS_KEY",
 }
 
 // filterEnv returns env with every KEY=VALUE entry whose key is in drop removed.
@@ -247,7 +250,8 @@ func (w *Workdir) RunRaw(t *testing.T, apiBase string, now float64, args ...stri
 
 // RunRawEnv is RunRaw with explicit environment overrides. It is reserved for
 // black-box cases that need to trap an operating-system integration seam such
-// as SQLite's temporary-file directory.
+// as SQLite's temporary-file directory, or supply a command's deployment
+// environment such as FLIP_BACKUP_S3_*.
 func (w *Workdir) RunRawEnv(t *testing.T, overrides map[string]string, apiBase string, now float64, args ...string) Result {
 	t.Helper()
 	cmd, stdout, stderr := w.commandRaw(t, apiBase, now, args...)

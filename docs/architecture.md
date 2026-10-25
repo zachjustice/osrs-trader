@@ -52,7 +52,11 @@ command that attributes them to one Character.
 `flip journal backup` takes the same checked `VACUUM INTO` copy of a live
 journal (`journal.TakeSnapshot`), and `internal/journalbackup` encrypts it to
 public `age` recipients only, so the host writes backups it cannot read
-([runbook](journal-backup.md)).
+([runbook](journal-backup.md)). `--publish` hands the artifact to
+`internal/artifactstore`, the off-host store seam, whose host-side half can
+only create new objects in an S3-compatible bucket configured by
+`FLIP_BACKUP_S3_*`; retention is the bucket's lifecycle and restore uses the
+provider's tooling.
 
 ### One invariant, one transaction
 
