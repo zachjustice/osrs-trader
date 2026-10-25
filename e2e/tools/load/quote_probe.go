@@ -3,6 +3,10 @@ package main
 // The probe runs after the measured traffic, using one Account's on-demand
 // Quote allowance while another Account sends an intended Plugin Quote. Its
 // own requests stay out of the latency and status samples for both profiles.
+//
+// It sends sequentially and records what was admitted before each refusal
+// and when, so evaluate judges admissions against the elapsed time rather
+// than against fixed statuses that depend on how fast the harness sends.
 
 import (
 	"fmt"
@@ -10,6 +14,10 @@ import (
 	"strconv"
 	"time"
 )
+
+// quoteRefillWindow is long enough for the refill rate to be told apart from
+// a slower one within a tolerance of one admission.
+const quoteRefillWindow = 10 * time.Second
 
 func runQuoteProbe(accounts []*account, onDemandPool bool) *quoteProbe {
 	p := &quoteProbe{}
@@ -30,7 +38,7 @@ func runQuoteProbe(accounts []*account, onDemandPool bool) *quoteProbe {
 		p.Err = fmt.Sprintf("warm on-demand Quote: status %d, error %v", warmed.status, err)
 		return p
 	}
-	// A full bucket makes the 31st request an unambiguous burst boundary.
+	// The burst starts from a full bucket.
 	time.Sleep(time.Duration(quoteBurst)*quoteRefill + time.Second)
 
 	intendedDone := make(chan response, 1)
@@ -39,50 +47,41 @@ func runQuoteProbe(accounts []*account, onDemandPool bool) *quoteProbe {
 		intendedDone <- r
 	}()
 	start := time.Now()
-	for i := range quoteBurst + 1 {
-		r, err := quote(probe)
-		if err != nil {
-			p.Err = fmt.Sprintf("burst Quote: %v", err)
-			break
-		}
-		switch r.status {
-		case http.StatusOK:
-			p.BurstAccepted++
-			if i == quoteBurst {
-				p.Err = "the Quote after the burst was admitted"
+	// untilRefused counts admissions up to the next refusal and returns that
+	// refusal, bounded so an unenforced limit still ends.
+	untilRefused := func(stage string) (admitted int, refusedAt time.Duration, refusal response, ok bool) {
+		for range 3 * quoteBurst {
+			r, err := quote(probe)
+			if err != nil {
+				p.Err = fmt.Sprintf("%s Quote: %v", stage, err)
+				return admitted, 0, r, false
 			}
-		case http.StatusTooManyRequests:
-			p.BurstRefused++
-			p.BurstRetryAfter = r.header.Get("Retry-After")
-			if i < quoteBurst {
-				p.Err = fmt.Sprintf("Quote %d within the burst was refused", i+1)
+			switch r.status {
+			case http.StatusOK:
+				admitted++
+			case http.StatusTooManyRequests:
+				return admitted, time.Since(start), r, true
+			default:
+				p.Err = fmt.Sprintf("%s Quote answered %d", stage, r.status)
+				return admitted, 0, r, false
 			}
-		default:
-			p.Err = fmt.Sprintf("burst Quote answered %d", r.status)
 		}
+		p.Err = fmt.Sprintf("%s: no refusal after %d Quotes", stage, admitted)
+		return admitted, 0, response{}, false
 	}
-	p.BurstElapsed = time.Since(start)
+	var refusal response
+	var ok bool
+	p.BurstAdmitted, p.BurstRefusedAt, refusal, ok = untilRefused("burst")
 	p.IntendedStatus = (<-intendedDone).status
-	if p.Err != "" || p.BurstRefused != 1 {
+	if !ok {
 		return p
 	}
-	after, err := strconv.Atoi(p.BurstRetryAfter)
-	if err != nil || after < 1 {
-		p.Err = fmt.Sprintf("burst refusal has Retry-After %q", p.BurstRetryAfter)
+	p.RetryAfter = refusal.header.Get("Retry-After")
+	if after, err := strconv.Atoi(p.RetryAfter); err != nil || after < 1 {
+		p.Err = fmt.Sprintf("burst refusal has Retry-After %q", p.RetryAfter)
 		return p
 	}
-	time.Sleep(time.Duration(after) * time.Second)
-	r, err := quote(probe)
-	if err != nil {
-		p.Err = fmt.Sprintf("refilled Quote: %v", err)
-		return p
-	}
-	p.RefillStatus = r.status
-	r, err = quote(probe)
-	if err != nil {
-		p.Err = fmt.Sprintf("Quote after one refill: %v", err)
-		return p
-	}
-	p.AfterRefillStatus = r.status
+	time.Sleep(quoteRefillWindow)
+	p.RefillAdmitted, p.RefillRefusedAt, _, _ = untilRefused("refill")
 	return p
 }

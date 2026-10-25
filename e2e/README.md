@@ -313,10 +313,13 @@ verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
 needs operator review. `-keep` retains the disposable workdir for inspection.
 
 The resilience run then probes the production on-demand Quote allowance of
-90 per minute with burst 30. After that Account's bucket refills, it checks
-the first 30 Quotes, the 31st refusal with Retry-After, and admission after
-one refill while a second Account sends an intended Plugin Quote. Probe
-requests stay out of the latency profile.
+90 per minute with burst 30 while a second Account sends an intended Plugin
+Quote. From a full bucket it sends Quotes until the first refusal, which must
+carry Retry-After, waits 10 seconds, and sends until the next refusal. The
+gate expects 30 admissions plus one per elapsed refill by each refusal, within
+one, and reports `NOT MEASURED` when the harness took more than three refill
+intervals to reach the first refusal. Probe requests stay out of the latency
+profile.
 
 Registration mail allows three attempts per client address per hour. Linux
 normally routes distinct 127/8 source addresses, which the harness uses for

@@ -40,6 +40,7 @@ const (
 	missedBoundaryAt = 1.5 // completion gap, in intervals, that means a dropped tick
 	quoteBurst       = 30
 	quoteRefill      = time.Minute / 90
+	quoteSlowBurst   = 3 * quoteRefill // a burst slower than this was not isolated
 )
 
 const (
@@ -91,14 +92,16 @@ type completion struct {
 	Scheduler   string
 }
 
+// quoteProbe times are from the first burst request; each count is what was
+// admitted before the refusal that ended its stage.
 type quoteProbe struct {
-	BurstAccepted, BurstRefused int
-	BurstElapsed                time.Duration
-	BurstRetryAfter             string
-	RefillStatus                int
-	AfterRefillStatus           int
-	IntendedStatus              int
-	Err                         string
+	BurstAdmitted   int
+	BurstRefusedAt  time.Duration
+	RetryAfter      string
+	RefillAdmitted  int
+	RefillRefusedAt time.Duration
+	IntendedStatus  int
+	Err             string
 }
 
 // pipeline is one full market fetch seen at the fake Wiki.
@@ -428,15 +431,28 @@ func evaluate(r results) report {
 		total, unexpected := intended(phaseWarmup, phaseResilience, phaseRecovery)
 		add(profileResilience, gateIntendedSuccess, "all 200; Recommendation 429 allowed during resilience", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
 		probe := r.QuoteProbe
+		const quoteThreshold = "90/min, burst 30; intended Quote 200"
 		if probe == nil {
-			add(profileResilience, gateQuoteProbe, "30 admitted, 31st refused, one refill admitted", "probe not run", verdictNotMeasured)
+			add(profileResilience, gateQuoteProbe, quoteThreshold, "probe not run", verdictNotMeasured)
 		} else {
-			retry, retryErr := strconv.Atoi(probe.BurstRetryAfter)
-			ok := probe.Err == "" && probe.BurstAccepted == quoteBurst && probe.BurstRefused == 1 && retryErr == nil && retry >= 1 &&
-				probe.RefillStatus == 200 && probe.AfterRefillStatus == 429 && probe.IntendedStatus == 200
-			add(profileResilience, gateQuoteProbe, "90/min, burst 30; intended Quote 200",
-				fmt.Sprintf("burst %d admitted/%d refused in %s; refill %d then %d; intended %d%s", probe.BurstAccepted, probe.BurstRefused, probe.BurstElapsed.Round(time.Millisecond), probe.RefillStatus, probe.AfterRefillStatus, probe.IntendedStatus, probeError(probe.Err)),
-				check(probe.BurstElapsed < quoteRefill && ok))
+			// The bucket starts full and refills continuously, so by any refusal
+			// the limiter has admitted the burst plus one per elapsed refill; a
+			// tolerance of one covers the request latency inside each time.
+			allowed := func(at time.Duration) int { return quoteBurst + int(at/quoteRefill) }
+			within := func(admitted int, at time.Duration) bool {
+				d := admitted - allowed(at)
+				return d >= -1 && d <= 1
+			}
+			retry, retryErr := strconv.Atoi(probe.RetryAfter)
+			ok := probe.Err == "" && retryErr == nil && retry >= 1 && probe.IntendedStatus == 200 &&
+				within(probe.BurstAdmitted, probe.BurstRefusedAt) &&
+				within(probe.BurstAdmitted+probe.RefillAdmitted, probe.RefillRefusedAt)
+			add(profileResilience, gateQuoteProbe, quoteThreshold,
+				fmt.Sprintf("%d admitted before refusal at %s (want %d, Retry-After %q); %d admitted before refusal at %s (want %d); intended %d%s",
+					probe.BurstAdmitted, probe.BurstRefusedAt.Round(time.Millisecond), allowed(probe.BurstRefusedAt), probe.RetryAfter,
+					probe.BurstAdmitted+probe.RefillAdmitted, probe.RefillRefusedAt.Round(time.Millisecond), allowed(probe.RefillRefusedAt),
+					probe.IntendedStatus, probeError(probe.Err)),
+				measured(probe.Err != "" || probe.BurstRefusedAt <= quoteSlowBurst, ok))
 		}
 		bad, unexpected, unenforced := rateLimitBehavior(r.Samples)
 		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",

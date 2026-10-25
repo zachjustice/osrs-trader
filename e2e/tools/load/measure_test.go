@@ -56,7 +56,8 @@ func baseline() results {
 		Integrity:    "ok",
 		RSS:          []rssSample{{At: 90 * s, KiB: 100_000}, {At: 101 * s, KiB: 200_000}, {At: 690 * s, KiB: 210_000}, {At: 750 * s, KiB: 220_000}},
 		RSSAvailable: true,
-		QuoteProbe:   &quoteProbe{BurstAccepted: 30, BurstRefused: 1, BurstElapsed: 100 * time.Millisecond, BurstRetryAfter: "1", RefillStatus: 200, AfterRefillStatus: 429, IntendedStatus: 200},
+		// 15 refills by 10.2 s at 90 per minute.
+		QuoteProbe: &quoteProbe{BurstAdmitted: 30, BurstRefusedAt: ms(100), RetryAfter: "1", RefillAdmitted: 15, RefillRefusedAt: ms(10_200), IntendedStatus: 200},
 	}
 	add := func(at time.Duration, p phase, k kind, src source, status int, latency time.Duration) {
 		r.Samples = append(r.Samples, sample{At: at, Phase: p, Kind: k, Source: src, Status: status, Latency: latency, Account: 0})
@@ -382,21 +383,29 @@ func TestQuoteProbeChecksBurstAndRefillBesideIntendedTraffic(t *testing.T) {
 	for _, change := range []struct {
 		name string
 		edit func(*quoteProbe)
+		want verdict
 	}{
-		{"burst admitted too many", func(p *quoteProbe) { p.BurstAccepted++ }},
-		{"burst refused too early", func(p *quoteProbe) { p.BurstAccepted-- }},
-		{"burst crossed refill window", func(p *quoteProbe) { p.BurstElapsed = time.Second }},
-		{"burst order wrong", func(p *quoteProbe) { p.Err = "Quote 2 within the burst was refused" }},
-		{"missing retry guidance", func(p *quoteProbe) { p.BurstRetryAfter = "" }},
-		{"refill still refused", func(p *quoteProbe) { p.RefillStatus = 429 }},
-		{"second refill request admitted", func(p *quoteProbe) { p.AfterRefillStatus = 200 }},
-		{"intended Plugin Quote refused", func(p *quoteProbe) { p.IntendedStatus = 429 }},
+		{"burst and refill match the allowance", func(p *quoteProbe) {}, verdictPass},
+		{"in-flight refill counted at either edge", func(p *quoteProbe) { p.BurstAdmitted++; p.RefillAdmitted-- }, verdictPass},
+		// 1.5 s holds two refills, and 11.6 s seventeen.
+		{"slow burst consistent with the allowance", func(p *quoteProbe) {
+			p.BurstAdmitted, p.BurstRefusedAt, p.RefillRefusedAt = 32, ms(1_500), ms(11_600)
+		}, verdictPass},
+		{"burst too slow to isolate", func(p *quoteProbe) {
+			p.BurstAdmitted, p.BurstRefusedAt, p.RefillRefusedAt = 37, 5*time.Second, 15*time.Second
+		}, verdictNotMeasured},
+		{"burst over-admitted", func(p *quoteProbe) { p.BurstAdmitted, p.RefillAdmitted = 33, 12 }, verdictFail},
+		{"burst refused too early", func(p *quoteProbe) { p.BurstAdmitted, p.RefillAdmitted = 28, 17 }, verdictFail},
+		{"refill at 60 per minute", func(p *quoteProbe) { p.RefillAdmitted = 10 }, verdictFail},
+		{"refill never refused", func(p *quoteProbe) { p.Err = "refill: no refusal after 90 Quotes" }, verdictFail},
+		{"missing retry guidance", func(p *quoteProbe) { p.RetryAfter = "" }, verdictFail},
+		{"intended Plugin Quote refused", func(p *quoteProbe) { p.IntendedStatus = 429 }, verdictFail},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			r := baseline()
 			change.edit(r.QuoteProbe)
-			if g := gateNamed(t, evaluate(r).Gates, gateQuoteProbe); g.Verdict != verdictFail {
-				t.Errorf("probe = %s (%s)", g.Verdict, g.Observed)
+			if g := gateNamed(t, evaluate(r).Gates, gateQuoteProbe); g.Verdict != change.want {
+				t.Errorf("probe = %s, want %s (%s)", g.Verdict, change.want, g.Observed)
 			}
 		})
 	}
