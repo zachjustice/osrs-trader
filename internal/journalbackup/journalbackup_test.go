@@ -26,7 +26,7 @@ func newIdentity(t *testing.T) *age.X25519Identity {
 
 func TestParseRecipientsAcceptsPublicRecipientsAndComments(t *testing.T) {
 	a, b := newIdentity(t), newIdentity(t)
-	file := "# current key\n" + a.Recipient().String() + "\n\n  # next key, during rotation\n  " + b.Recipient().String() + "  \n"
+	file := "# keep the private key offline\n" + a.Recipient().String() + "\n\n  # next key, during rotation\n  " + b.Recipient().String() + "  \n"
 	got, err := ParseRecipients(strings.NewReader(file))
 	if err != nil {
 		t.Fatal(err)

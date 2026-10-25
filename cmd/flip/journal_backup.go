@@ -69,11 +69,15 @@ func runJournalBackup(ctx context.Context, out io.Writer, journalPath, recipient
 		return safeBackupError("journal_path", err)
 	}
 	artifact, err := encryptSnapshot(ctx, snapshot, outDir, nowMs, recipients)
-	if removeErr := snapshot.Remove(); removeErr != nil {
-		err = errors.Join(err, fmt.Errorf("remove plaintext snapshot: %w", removeErr))
+	removeErr := removeBackupSnapshot(snapshot)
+	if err != nil {
+		err = safeBackupError("--out", err)
+	}
+	if removeErr != nil {
+		err = errors.Join(err, errors.New("plaintext snapshot cleanup failed"))
 	}
 	if err != nil {
-		return safeBackupError("--out", err)
+		return err
 	}
 	fmt.Fprintf(out, "journal backup %s: %d bytes, schema version %d\n", artifact.Path, artifact.Size, snapshot.SchemaVersion)
 	return nil
@@ -92,6 +96,7 @@ func encryptSnapshot(ctx context.Context, snapshot *journal.Snapshot, outDir str
 }
 
 var writeBackupArtifact = journalbackup.Write
+var removeBackupSnapshot = (*journal.Snapshot).Remove
 
 func safeBackupError(setting string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

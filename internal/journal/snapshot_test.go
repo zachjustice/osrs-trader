@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -69,13 +70,37 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 	vacuumSnapshot = func(ctx context.Context, source, target string) error {
 		if !copyObserved {
 			copyObserved = true
+			type copyResult struct {
+				err       error
+				committed int64
+			}
+			done := make(chan copyResult, 1)
+			go func() {
+				err := vacuumInto(ctx, source, target)
+				done <- copyResult{err, totalCommitted.Load()}
+			}()
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case result := <-done:
+					close(startWrites)
+					t.Error("VACUUM INTO returned before its target began growing")
+					return result.err
+				case <-ticker.C:
+					if info, err := os.Stat(target); err == nil && info.Size() > 0 {
+						goto growing
+					}
+				}
+			}
+		growing:
 			before := totalCommitted.Load()
 			close(startWrites)
-			err := vacuumInto(ctx, source, target)
-			if after := totalCommitted.Load(); after <= before {
+			result := <-done
+			if after := result.committed; after <= before {
 				t.Errorf("no writer committed during VACUUM INTO: before %d, after %d", before, after)
 			}
-			return err
+			return result.err
 		}
 		return vacuumInto(ctx, source, target)
 	}

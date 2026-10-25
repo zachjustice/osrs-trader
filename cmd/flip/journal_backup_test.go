@@ -325,6 +325,56 @@ func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
 	}
 }
 
+func TestJournalBackupReportsPlaintextCleanupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		artifactErr bool
+	}{
+		{"after artifact write", false},
+		{"with artifact failure", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBackupFixture(t)
+			secretPath := filepath.Join(f.dir, "secret-path-in-remove-error")
+			var snapshotPath string
+			removeBackupSnapshot = func(s *journal.Snapshot) error {
+				snapshotPath = s.Path
+				return &fs.PathError{Op: "remove", Path: secretPath, Err: fs.ErrPermission}
+			}
+			defer func() {
+				removeBackupSnapshot = (*journal.Snapshot).Remove
+				if snapshotPath != "" {
+					_ = os.RemoveAll(filepath.Dir(snapshotPath))
+				}
+			}()
+			if tc.artifactErr {
+				writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
+					return journalbackup.Artifact{}, &fs.PathError{Op: "open", Path: secretPath, Err: fs.ErrPermission}
+				}
+				defer func() { writeBackupArtifact = journalbackup.Write }()
+			}
+			_, _, err := f.run(t, "--recipients", f.recipients, "--out", f.out)
+			if err == nil || !strings.Contains(err.Error(), "plaintext snapshot cleanup failed") {
+				t.Fatalf("backup error = %v, want plaintext cleanup warning", err)
+			}
+			if tc.artifactErr && !strings.Contains(err.Error(), "--out: permission denied") {
+				t.Errorf("backup error = %v, want sanitized artifact error too", err)
+			}
+			if snapshotPath == "" {
+				t.Fatal("snapshot removal was not attempted")
+			}
+			if _, statErr := os.Stat(snapshotPath); statErr != nil {
+				t.Errorf("snapshot after forced removal failure: %v", statErr)
+			}
+			for _, value := range []string{secretPath, snapshotPath, f.journalPath, f.out} {
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("backup error exposes a path: %v", err)
+				}
+			}
+		})
+	}
+}
+
 type cancelAfterChecks struct {
 	context.Context
 	cancel context.CancelFunc

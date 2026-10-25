@@ -115,7 +115,7 @@ func isPrivate(line string) bool {
 	upper := strings.ToUpper(line)
 	return strings.Contains(upper, "AGE-SECRET-KEY-") ||
 		strings.Contains(upper, "AGE-PLUGIN-") ||
-		strings.Contains(upper, "PRIVATE KEY")
+		strings.Contains(upper, "-----BEGIN ") && strings.Contains(upper, " PRIVATE KEY-----")
 }
 
 // Artifact is a written backup.

@@ -233,3 +233,50 @@ func TestJournalBackupRefusesAnIdentityWithoutPrintingIt(t *testing.T) {
 		t.Errorf("refused backup took a snapshot: %v", left)
 	}
 }
+
+func TestJournalBackupFailureNamesSettingWithoutValue(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	_, recipient := ageKeygen(t, t.TempDir(), "identity.txt")
+	recipients := w.Path("recipients.txt")
+	if err := os.WriteFile(recipients, []byte(recipient+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := w.Path("backups")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name, setting, value string, args ...string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			res := w.RunRaw(t, "", backupNow, args...)
+			if res.ExitCode == 0 || !strings.Contains(res.Stderr, setting+":") {
+				t.Errorf("exit %d, stderr %q; want %s failure", res.ExitCode, res.Stderr, setting)
+			}
+			if strings.Contains(res.Stdout+res.Stderr, value) {
+				t.Errorf("%s failure exposed its value in output", setting)
+			}
+		})
+	}
+
+	missingConfig := w.Path("config-secret-value")
+	check("config", "--config", missingConfig, "journal", "backup", "--config", missingConfig, "--recipients", recipients, "--out", out)
+
+	missingJournal := w.Path("journal-secret-value")
+	w.WriteConfig(t, harness.Config{JournalPath: &missingJournal})
+	check("journal", "journal_path", missingJournal, "journal", "backup", "--recipients", recipients, "--out", out)
+
+	if err := os.MkdirAll(filepath.Dir(w.JournalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	db.Close()
+	w.WriteConfig(t, harness.Config{})
+	noWrite := w.Path("out-secret-value")
+	if err := os.Mkdir(noWrite, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noWrite, 0o700) })
+	check("artifact", "--out", noWrite, "journal", "backup", "--recipients", recipients, "--out", noWrite)
+}
