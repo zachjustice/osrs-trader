@@ -2,8 +2,10 @@
 
 `journal.db` holds the only copy of every Account, credential, Flip, Decision
 and Offer Observation. `flip journal backup` writes one encrypted artifact of
-it while `flip web` keeps serving. `market.db` is a cache the collector
-rebuilds and is never included.
+it while `flip web` keeps serving, and with `--publish` sends it to versioned,
+S3-compatible storage off the host (section 5), so losing the host does not
+lose the data. `market.db` is a cache the collector rebuilds and is never
+included.
 
 The host holds **public recipients only**. It can write backups but can never
 read them: decrypting needs a private identity that lives with the operator,
@@ -73,6 +75,10 @@ journal backup /Users/zach/flip-backups/flip-journal-20261024T150405Z-3f9c2a1b7d
   replaces an earlier one. The snapshot time and schema version live inside the
   encrypted payload; trust those, not the file name.
 
+Without `--out`, `--publish` (section 5) stages the encrypted artifact in a
+private `.journal-artifact-*` directory beside the journal and removes it
+once published. With both, the local copy is kept.
+
 ## 3. Check a backup can be read
 
 On the trusted machine, with the identity pasted from the password manager
@@ -104,3 +110,158 @@ recipient listed.
    (section 3), remove the old key from the recipients file.
 4. Keep the old identity until the last backup written before step 2 has
    expired: those open with the old identity only.
+
+## 5. Publish off-host
+
+The host's credential can only **create** objects, and `flip` matches it: the
+publishing code sends one kind of request, a conditional `PUT` with
+`If-None-Match: *` that fails rather than replace an object. It has no read,
+list, overwrite or delete to call. Retention is the bucket's job, through the
+lifecycle rules below; restore uses the provider's own tooling and a separate
+read credential kept off the host.
+
+Each run publishes its artifact under `hourly/` with the artifact's unique
+name, then asks for the UTC day's daily name,
+`daily/flip-journal-YYYYMMDD.tar.gz.age`. Only the first run of the day gets
+it; later runs report that it was already published, without listing or
+reading the bucket. A failed snapshot, encryption or upload is retried within
+the run (three attempts) and then exits non-zero with what to check; it keeps
+no retry state, so the next scheduled run starts fresh.
+
+### Bucket setup
+
+Do this once in the provider's console or CLI, with an administrator
+credential that never reaches the host. The commands are AWS's; other
+S3-compatible providers (Cloudflare R2, Backblaze B2, MinIO) offer the same
+controls under their own names.
+
+1. **Create the bucket** in the region you want, with public access blocked.
+2. **Turn versioning on.** A provider that ignores `If-None-Match` overwrites
+   instead of refusing; versioning is what keeps the earlier object then, and
+   a deleted object stays recoverable as a noncurrent version until the
+   lifecycle removes it.
+
+   ```sh
+   aws s3api put-bucket-versioning --bucket BUCKET --versioning-configuration Status=Enabled
+   ```
+
+3. **Add lifecycle rules** for the two prefixes `flip` writes. Hourly artifacts
+   expire after 48 hours and daily ones after 30 days. An expired artifact
+   becomes a noncurrent version, so each rule also deletes noncurrent versions
+   a day later; without that, versioning would keep every artifact for ever.
+   S3 counts lifecycle days to the next midnight UTC, so an object can outlive
+   its rule by up to a day.
+
+   ```json
+   {
+     "Rules": [
+       {
+         "ID": "flip-hourly", "Status": "Enabled",
+         "Filter": { "Prefix": "hourly/" },
+         "Expiration": { "Days": 2 },
+         "NoncurrentVersionExpiration": { "NoncurrentDays": 1 }
+       },
+       {
+         "ID": "flip-daily", "Status": "Enabled",
+         "Filter": { "Prefix": "daily/" },
+         "Expiration": { "Days": 30 },
+         "NoncurrentVersionExpiration": { "NoncurrentDays": 1 }
+       }
+     ]
+   }
+   ```
+
+   ```sh
+   aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://lifecycle.json
+   ```
+
+4. **Create the host credential**, allowed to create objects under those two
+   prefixes and nothing else: no `s3:GetObject`, `s3:ListBucket`,
+   `s3:DeleteObject` or any other action.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": "s3:PutObject",
+       "Resource": ["arn:aws:s3:::BUCKET/hourly/*", "arn:aws:s3:::BUCKET/daily/*"]
+     }]
+   }
+   ```
+
+   Attach it to a dedicated IAM user and create that user's access key. If a
+   provider cannot scope a key this narrowly, give the host the narrowest key
+   it can issue and rely on versioning and the lifecycle for history.
+5. **Create a separate read credential** (`s3:GetObject`,
+   `s3:GetObjectVersion` and `s3:ListBucket` on the bucket) and keep it with
+   the operator, in the password manager beside the backup identity. It never
+   goes on the host.
+6. **Object Lock** is optional. It makes even an administrator unable to
+   delete an object before its retention ends, which protects against a
+   compromised provider account as well as the host. It must be enabled when
+   the bucket is created, and its default retention applies to both prefixes,
+   so keep it no longer than the hourly expiry (2 days) or hourly artifacts
+   outlive their rule. `flip` sends `Content-MD5`, which locked buckets require.
+
+### Configure the host
+
+The settings come from the deployment environment only, never `config.yaml`.
+All five are required with `--publish`; a missing or malformed one fails the
+run naming the variable, never its value, and no output or log carries the
+credential.
+
+| Variable | Value |
+| --- | --- |
+| `FLIP_BACKUP_S3_ENDPOINT` | The provider's https origin, e.g. `https://s3.us-east-1.amazonaws.com` or `https://ACCOUNT.r2.cloudflarestorage.com`. Requests are path-style (`/BUCKET/KEY`). |
+| `FLIP_BACKUP_S3_REGION` | The bucket's region, e.g. `us-east-1`; `auto` for R2. |
+| `FLIP_BACKUP_S3_BUCKET` | The bucket name. |
+| `FLIP_BACKUP_S3_ACCESS_KEY_ID` | The host credential's access key id. |
+| `FLIP_BACKUP_S3_SECRET_ACCESS_KEY` | The host credential's secret. |
+
+Keep them in a file only the service account can read, and run the backup
+hourly from a script that sources it:
+
+```sh
+umask 077
+cat > ~/.config/flip/backup-s3.env <<'ENV'
+export FLIP_BACKUP_S3_ENDPOINT=https://s3.us-east-1.amazonaws.com
+export FLIP_BACKUP_S3_REGION=us-east-1
+export FLIP_BACKUP_S3_BUCKET=BUCKET
+export FLIP_BACKUP_S3_ACCESS_KEY_ID=AKIA...
+export FLIP_BACKUP_S3_SECRET_ACCESS_KEY=...
+ENV
+cat > ~/.config/flip/flip-backup-launch.sh <<'SH'
+#!/bin/sh
+set -eu
+. "$HOME/.config/flip/backup-s3.env"
+cd /Users/zach/Code/osrs-trader
+exec bin/flip journal backup --recipients "$HOME/.config/flip/backup-recipients.txt" --publish
+SH
+chmod 700 ~/.config/flip/flip-backup-launch.sh
+```
+
+Schedule the script hourly (a launchd job with `StartInterval` 3600, or a cron
+entry) and alert on a non-zero exit. A successful run prints:
+
+```
+journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35
+published hourly/flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age
+published daily/flip-journal-20261025.tar.gz.age
+```
+
+### Restore from the bucket
+
+On the trusted machine, with the read credential configured as its own
+profile:
+
+```sh
+aws s3 ls s3://BUCKET/daily/ --profile flip-backup-read
+aws s3 cp s3://BUCKET/daily/flip-journal-20261025.tar.gz.age . --profile flip-backup-read
+```
+
+For an hourly artifact, list `hourly/` instead. To recover an object that was
+overwritten or deleted, `aws s3api list-object-versions --prefix daily/` finds
+its earlier version and `aws s3api get-object --version-id` downloads it. Then
+decrypt and check it as in section 3. `rclone` or the provider's console work
+equally well; `flip` itself has no way to read the bucket.

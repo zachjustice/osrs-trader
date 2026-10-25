@@ -19,7 +19,7 @@ player interfaces; command-line tools support internal research and operations.
 - [Architecture decisions](docs/adr/): durable design decisions.
 - [Manual Account administration](docs/account-administration.md): exact host
   commands for Account access, audit inspection and occasional cleanup.
-- [Journal backup](docs/journal-backup.md): taking encrypted journal backups
+- [Journal backup](docs/journal-backup.md): taking encrypted journal backups and publishing them off-host
   and keeping the identity that reads them.
 - [Web UI](web/README.md): frontend-specific development notes.
 

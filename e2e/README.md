@@ -15,7 +15,9 @@ against real SQLite, since the registry denies them before they run.
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
 `modernc.org/sqlite` (pure Go, no cgo). Backup tests decrypt with the standard `age` CLI,
 which `harness.AgeTool` builds once from the version the root `go.mod` pins as
-a tool, so they need the Go toolchain but nothing from `setup.sh`. The full suite needs the built frontend.
+a tool, so they need the Go toolchain but nothing from `setup.sh`. Publishing
+backups runs against `harness.StartFakeS3`, an in-process loopback bucket
+that accepts only new objects, so no test reaches real storage. The full suite needs the built frontend.
 The harness builds a temporary `flip` binary when `FLIP_BIN` is unset, with a
 deployment layout that points its page-shell asset lookup at `web/dist`.
 

@@ -15,6 +15,10 @@
 //     holding manifest.json and then journal.db. The manifest carries the
 //     snapshot time and schema version, so renaming the file cannot change
 //     what it claims to hold.
+//   - Off-host, an artifact lives under HourlyPrefix, and the first one of
+//     each UTC day also under DailyKey. Bucket lifecycle rules retain each
+//     prefix for its own period, so these names are part of the operator's
+//     bucket setup (docs/journal-backup.md).
 //
 // The package holds no database handle: journal.TakeSnapshot produces the
 // plaintext it encrypts.
@@ -49,6 +53,21 @@ const (
 	ManifestName = "manifest.json"
 	JournalName  = "journal.db"
 )
+
+// Off-host prefixes. Lifecycle rules expire hourly artifacts after 48 hours
+// and daily ones after 30 days.
+const (
+	HourlyPrefix = "hourly/"
+	DailyPrefix  = "daily/"
+)
+
+// DailyKey names the one daily artifact of the UTC day holding at. Every run
+// that day asks for the same name, and the store's conditional create lets
+// only the first have it, so choosing the daily run needs no listing,
+// reading or state on the host.
+func DailyKey(at time.Time) string {
+	return DailyPrefix + "flip-journal-" + at.UTC().Format("20060102") + ".tar.gz.age"
+}
 
 // maxRecipientsFile bounds what ParseRecipients reads; a real file lists a
 // handful of keys.
