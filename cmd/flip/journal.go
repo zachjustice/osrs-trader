@@ -15,7 +15,7 @@ func newJournalCmd() *cobra.Command {
 		Use:   "journal",
 		Short: "Operator-only journal maintenance",
 	}
-	cmd.AddCommand(newJournalUpgradeCmd())
+	cmd.AddCommand(newJournalUpgradeCmd(), newJournalBackupCmd())
 	return cmd
 }
 

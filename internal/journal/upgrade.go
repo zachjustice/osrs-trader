@@ -165,17 +165,7 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		return "", fmt.Errorf("journal: create backup of %s: %w", journalPath, err)
 	}
 
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
-	if err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("journal: back up %s: %w", journalPath, err)
-	}
-	_, err = db.Exec("VACUUM INTO ?", path)
-	closeErr := db.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err := vacuumInto(context.Background(), journalPath, path); err != nil {
 		// Nothing was written that a retry needs; do not leave an empty file
 		// that looks like a backup.
 		_ = os.Remove(path)
@@ -193,6 +183,18 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	return path, nil
+}
+
+// vacuumInto writes SQLite's consistent copy of journalPath, committed WAL
+// frames included, into the empty file at path. It holds only a read
+// transaction, so concurrent writers proceed while it runs.
+func vacuumInto(ctx context.Context, journalPath, path string) error {
+	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, "VACUUM INTO ?", path)
+	return errors.Join(err, db.Close())
 }
 
 // claimBackupFile creates an empty private file at base, or at base with a
