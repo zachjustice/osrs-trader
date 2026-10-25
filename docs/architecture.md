@@ -50,8 +50,9 @@ holding trades refuses instead, and its error names the `flip journal upgrade`
 command that attributes them to one Character.
 
 `flip journal backup` takes the same checked `VACUUM INTO` copy of a live
-journal (`journal.TakeSnapshot`), and `internal/journalbackup` encrypts it to
-public `age` recipients only, so the host writes backups it cannot read
+journal (`journal.TakeSnapshot`), and `internal/journalbackup` encrypts it,
+with the Deletion receipt ledger read after the snapshot, to public `age`
+recipients only, so the host writes backups it cannot read
 ([runbook](journal-backup.md)). `--publish` hands the artifact to
 `internal/artifactstore`, the off-host store seam, whose host-side half can
 only create new objects in an S3-compatible bucket configured by
@@ -104,9 +105,12 @@ so no caller can leave half an invariant behind.
   obligation, deletes every owned row children-first, anonymizes Security
   events and refuses to commit if any new foreign-key violation appears. The
   Deletion receipt is written to its ledger (`internal/deletionledger`) before
-  the transaction, so a committed erasure always has one; restoring a backup
-  reapplies the ledger with the same erasure in one transaction that also ends
-  every restored credential ([runbook](account-deletion.md)).
+  the transaction, so a committed erasure always has one, and every backup
+  after it carries the receipt. `flip accounts restore-check` decrypts a
+  backup in a private directory, reapplies the newest backup's receipts with
+  the same erasure in one transaction that also ends every restored
+  credential, checks the copy, and only then links it to a path that did not
+  exist ([runbook](account-deletion.md)).
 
 Slow work runs before the transaction: Argon2id would hold SQLite's write lock
 for tens of milliseconds. The write is then conditional on what was proven (for

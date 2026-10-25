@@ -101,6 +101,12 @@ Accounts through the compiled server, then runs `flip accounts delete` and
 `flip accounts deletion-ledger apply` against the stopped server's journal and
 a pre-deletion copy, restarting the server between steps.
 
+The restore-check journey (`cli_accounts_restore_check_test.go`) is not a
+browser journey either: it takes a `flip journal backup` before and after a
+deletion, runs `flip accounts restore-check` with throwaway `age` identities
+(the pinned `go tool age-keygen`, as the backup tests use), and serves the
+checked copy to prove every restored credential and the deleted Account fail.
+
 The Plugin upgrade journey has an authorized Plugin find its second
 Character inactive, then asks for a billing context with the Plugin's bearer
 and opens only the returned path in a signed-out browser. Signing in restores

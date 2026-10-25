@@ -330,8 +330,15 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An undecided Plugin request belongs to nobody yet.
+	if _, err := restored.db.Exec(`INSERT INTO plugin_authorizations(request_id,client_id,redirect_uri,code_challenge,scope,state,device_name,status,created_at_ms,request_expires_at_ms)
+		VALUES('pending','flip-runelite','http://127.0.0.1/cb','challenge','all','state','laptop','pending',1,9999999999999)`); err != nil {
+		t.Fatal(err)
+	}
+
 	got, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted", "never-existed"}, nil, 800)
-	if err != nil || got != (RestoreCleanup{Erased: 1, AlreadyAbsent: 1, BillingRetained: 1, Accounts: 1}) {
+	retired := RestoredCredentials{BrowserSessions: 1, PluginSessions: 1, RefreshRecoveries: 1, PluginAuthorizationCodes: 1, PluginRequests: 1, AccountActions: 1}
+	if err != nil || got != (RestoreCleanup{Erased: 1, AlreadyAbsent: 1, BillingRetained: 1, Accounts: 1, Retired: retired}) {
 		t.Fatalf("reapply = %+v %v", got, err)
 	}
 	if n := countWhere(t, restored, `SELECT count(*) FROM users WHERE user_id='deleted'`); n != 0 {
@@ -341,7 +348,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		`SELECT count(*) FROM browser_sessions WHERE revoked_at_ms IS NULL`:                         0,
 		`SELECT count(*) FROM plugin_sessions WHERE user_id='kept' AND revoked_at_ms IS NULL`:       0,
 		`SELECT count(*) FROM plugin_refresh_recoveries`:                                            0,
-		`SELECT count(*) FROM plugin_authorizations WHERE status='approved'`:                        0,
+		`SELECT count(*) FROM plugin_authorizations WHERE status IN ('pending','approved')`:         0,
 		`SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND expires_at_ms > 800`: 0,
 		`SELECT count(*) FROM billing_cancellations WHERE customer_id='cus_deleted'`:                1,
 		`SELECT count(*) FROM users WHERE user_id='kept'`:                                           1,
@@ -356,5 +363,37 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 
 	if again, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, 900); err != nil || again.Erased != 0 || again.AlreadyAbsent != 1 {
 		t.Fatalf("second reapply = %+v %v", again, err)
+	}
+}
+
+func TestCheckRestoredCopyRequiresIntegrityForeignKeysAndCurrentSchema(t *testing.T) {
+	j := newTestJournal(t)
+	populatedAccount(t, j, "kept")
+	if err := j.CheckRestoredCopy(t.Context()); err != nil {
+		t.Fatalf("a sound copy failed its check: %v", err)
+	}
+
+	orphan := newTestJournal(t)
+	conn, err := orphan.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`PRAGMA foreign_keys=OFF`, `INSERT INTO user_preferences(user_id,version,default_horizon_minutes,members,blacklist_ids_json,min_profit_per_slot,min_net_margin,display_json,notifications_json,updated_at_ms)
+		VALUES('nobody',1,480,1,'[]',0,0,'{}','{}',1)`, `PRAGMA foreign_keys=ON`} {
+		if _, err := conn.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+	if err := orphan.CheckRestoredCopy(t.Context()); err == nil || !strings.Contains(err.Error(), "foreign key") {
+		t.Fatalf("orphaned row = %v, want a foreign key failure", err)
+	}
+
+	older := newTestJournal(t)
+	if _, err := older.db.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, SchemaVersion-1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := older.CheckRestoredCopy(t.Context()); err == nil || !strings.Contains(err.Error(), "schema version") {
+		t.Fatalf("stale version = %v, want a schema version failure", err)
 	}
 }

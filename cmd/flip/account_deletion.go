@@ -228,9 +228,32 @@ func reportBilling(ctx context.Context, out io.Writer, j *journal.Journal, c bil
 func newDeletionLedgerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deletion-ledger",
-		Short: "Show, prune, or reapply the Deletion receipt ledger",
+		Short: "Initialize, show, prune, or reapply the Deletion receipt ledger",
 	}
-	cmd.AddCommand(newDeletionLedgerShowCmd(), newDeletionLedgerPruneCmd(), newDeletionLedgerApplyCmd())
+	cmd.AddCommand(newDeletionLedgerInitCmd(), newDeletionLedgerShowCmd(), newDeletionLedgerPruneCmd(), newDeletionLedgerApplyCmd())
+	return cmd
+}
+
+func newDeletionLedgerInitCmd() *cobra.Command {
+	var configPath, ledgerPath string
+	cmd := &cobra.Command{Use: "init", Short: "Create an empty private Deletion receipt ledger before the first backup", Args: cobra.NoArgs}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().StringVar(&ledgerPath, "ledger", "", "new Deletion receipt ledger file, outside the journal directory")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		cmd.SilenceUsage = true
+		l, _, err := openLedgerFor(configPath, ledgerPath)
+		if err != nil {
+			return err
+		}
+		if err := l.Initialize(); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return errors.New("--ledger: file already exists; nothing changed")
+			}
+			return ledgerSettingError(err)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Initialized empty Deletion receipt ledger.")
+		return nil
+	}
 	return cmd
 }
 

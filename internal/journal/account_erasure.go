@@ -162,7 +162,7 @@ func (j *Journal) EraseAccount(ctx context.Context, userID auth.UserID, nowMs in
 	var out AccountErasure
 	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
 		var err error
-		out, err = eraseAccount(ctx, conn, userID, nowMs)
+		out, err = eraseAccount(ctx, conn, userID, nowMs, true)
 		return err
 	})
 	if err != nil {
@@ -171,7 +171,7 @@ func (j *Journal) EraseAccount(ctx context.Context, userID auth.UserID, nowMs in
 	return out, nil
 }
 
-func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) (AccountErasure, error) {
+func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64, guardLastAdmin bool) (AccountErasure, error) {
 	if userID == "" {
 		return AccountErasure{}, ErrNoOwner
 	}
@@ -182,10 +182,12 @@ func eraseAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs
 	if exists == 0 {
 		return AccountErasure{}, nil
 	}
-	if last, err := lastActiveAdministrator(ctx, conn, userID); err != nil {
-		return AccountErasure{}, err
-	} else if last {
-		return AccountErasure{}, ErrLastActiveAdministrator
+	if guardLastAdmin {
+		if last, err := lastActiveAdministrator(ctx, conn, userID); err != nil {
+			return AccountErasure{}, err
+		} else if last {
+			return AccountErasure{}, ErrLastActiveAdministrator
+		}
 	}
 	before, err := foreignKeyViolations(ctx, conn)
 	if err != nil {
@@ -251,6 +253,45 @@ type RestoreCleanup struct {
 	Erased, AlreadyAbsent, BillingRetained int
 	// Accounts is how many remaining Accounts had every credential ended.
 	Accounts int
+	// Retired is what was still live after the erasures and is now ended.
+	Retired RestoredCredentials
+}
+
+// RestoredCredentials counts live credentials in a restored copy, one field
+// per kind the restore must end: together they are the whole credential
+// revocation registry, plus the single-use and ownerless credentials beside
+// it.
+type RestoredCredentials struct {
+	BrowserSessions int
+	// PluginSessions end their access tokens and refresh credential family
+	// with them.
+	PluginSessions    int
+	RefreshRecoveries int
+	// PluginAuthorizationCodes are approved but unredeemed.
+	PluginAuthorizationCodes int
+	// PluginRequests are undecided and belong to nobody yet.
+	PluginRequests int
+	AccountActions int
+}
+
+// Total is every live credential counted.
+func (c RestoredCredentials) Total() int {
+	return c.BrowserSessions + c.PluginSessions + c.RefreshRecoveries + c.PluginAuthorizationCodes + c.PluginRequests + c.AccountActions
+}
+
+func liveRestoredCredentials(ctx context.Context, conn *sql.Conn, nowMs int64) (RestoredCredentials, error) {
+	var c RestoredCredentials
+	if err := conn.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM browser_sessions WHERE revoked_at_ms IS NULL),
+		(SELECT count(*) FROM plugin_sessions WHERE revoked_at_ms IS NULL),
+		(SELECT count(*) FROM plugin_refresh_recoveries),
+		(SELECT count(*) FROM plugin_authorizations WHERE status='approved'),
+		(SELECT count(*) FROM plugin_authorizations WHERE status='pending'),
+		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND expires_at_ms > ?)`, nowMs).
+		Scan(&c.BrowserSessions, &c.PluginSessions, &c.RefreshRecoveries, &c.PluginAuthorizationCodes, &c.PluginRequests, &c.AccountActions); err != nil {
+		return RestoredCredentials{}, fmt.Errorf("journal: count restored credentials: %w", err)
+	}
+	return c, nil
 }
 
 // ErrRestoreCleanupIncomplete means the verification after cleanup found a
@@ -270,8 +311,9 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 	var out RestoreCleanup
 	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
 		out = RestoreCleanup{}
+		var err error
 		for _, id := range deleted {
-			erased, err := eraseAccount(ctx, conn, id, nowMs)
+			erased, err := eraseAccount(ctx, conn, id, nowMs, false)
 			if err != nil {
 				return fmt.Errorf("%s: %w", id, err)
 			}
@@ -291,6 +333,9 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 					return fmt.Errorf("journal: retain restored Stripe Customer %s: %w", customerID, err)
 				}
 			}
+		}
+		if out.Retired, err = liveRestoredCredentials(ctx, conn, nowMs); err != nil {
+			return err
 		}
 		remaining, err := allUserIDs(ctx, conn)
 		if err != nil {
@@ -319,16 +364,11 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 }
 
 func verifyRestoreCleanup(ctx context.Context, conn *sql.Conn, deleted []auth.UserID, nowMs int64) error {
-	var live int
-	if err := conn.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM browser_sessions WHERE revoked_at_ms IS NULL) +
-		(SELECT count(*) FROM plugin_sessions WHERE revoked_at_ms IS NULL) +
-		(SELECT count(*) FROM plugin_refresh_recoveries) +
-		(SELECT count(*) FROM plugin_authorizations WHERE status IN ('pending','approved')) +
-		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND expires_at_ms > ?)`, nowMs).Scan(&live); err != nil {
-		return fmt.Errorf("journal: verify restore cleanup: %w", err)
+	live, err := liveRestoredCredentials(ctx, conn, nowMs)
+	if err != nil {
+		return err
 	}
-	if live != 0 {
+	if live.Total() != 0 {
 		return ErrRestoreCleanupIncomplete
 	}
 	for _, id := range deleted {
@@ -367,4 +407,40 @@ func (j *Journal) BillingCancellationsPending(ctx context.Context) (int, error) 
 	var n int
 	err := j.db.QueryRowContext(ctx, `SELECT count(*) FROM billing_cancellations`).Scan(&n)
 	return n, err
+}
+
+// CheckRestoredCopy is the last gate before a restored copy may be promoted:
+// a full integrity_check, no foreign key violation and this binary's schema
+// version. It also checkpoints the WAL into the database file, so the file
+// alone is the whole copy once the journal is closed.
+func (j *Journal) CheckRestoredCopy(ctx context.Context) error {
+	var check string
+	if err := j.db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&check); err != nil {
+		return fmt.Errorf("journal: integrity check: %w", err)
+	}
+	if check != "ok" {
+		return errors.New("journal: integrity check failed")
+	}
+	var violations int
+	if err := j.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
+		return fmt.Errorf("journal: foreign key check: %w", err)
+	}
+	if violations != 0 {
+		return fmt.Errorf("journal: foreign key check found %d violation(s)", violations)
+	}
+	var version int
+	if err := j.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("journal: read schema version: %w", err)
+	}
+	if version != SchemaVersion {
+		return fmt.Errorf("journal: schema version is %d, want %d", version, SchemaVersion)
+	}
+	var busy, logFrames, checkpointed int
+	if err := j.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("journal: checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("journal: checkpoint was blocked by another connection")
+	}
+	return nil
 }

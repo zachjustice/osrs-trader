@@ -160,7 +160,7 @@ func TestPublishedArtifactRoundTripsWithAThrowawayIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer in.Close()
-	artifact, err := journalbackup.Write(context.Background(), dir, journalbackup.Manifest{SchemaVersion: 7, SnapshotAtMs: 1_790_000_000_000}, in, []age.Recipient{identity.Recipient()})
+	artifact, err := journalbackup.Write(context.Background(), dir, journalbackup.Manifest{SchemaVersion: 7, SnapshotAtMs: 1_790_000_000_000}, nil, in, []age.Recipient{identity.Recipient()})
 	if err != nil {
 		t.Fatal(err)
 	}

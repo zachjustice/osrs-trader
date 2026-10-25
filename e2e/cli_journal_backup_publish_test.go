@@ -59,7 +59,7 @@ func TestJournalBackupPublishesOnlyNewObjectsToTheBucket(t *testing.T) {
 	t.Parallel()
 	w, bucket, identity, recipients := publishFixture(t)
 
-	res := w.RunRawEnv(t, bucket.Env(), "", backupNow, "journal", "backup", "--recipients", recipients, "--publish")
+	res := w.RunRawEnv(t, bucket.Env(), "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 	if res.ExitCode != 0 {
 		t.Fatalf("publish exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -85,7 +85,7 @@ func TestJournalBackupPublishesOnlyNewObjectsToTheBucket(t *testing.T) {
 			t.Fatal(err)
 		}
 		names, members := ageDecryptMembers(t, artifact, identity)
-		if strings.Join(names, ",") != "manifest.json,journal.db" {
+		if strings.Join(names, ",") != "manifest.json,deletion-ledger.json,journal.db" {
 			t.Fatalf("%s payload members = %v", key, names)
 		}
 		restored := filepath.Join(t.TempDir(), "journal.db")
@@ -97,7 +97,7 @@ func TestJournalBackupPublishesOnlyNewObjectsToTheBucket(t *testing.T) {
 
 	// A later run the same UTC day adds an hourly artifact and leaves the
 	// day's daily as the first run published it.
-	again := w.RunRawEnv(t, bucket.Env(), "", backupNow+3600, "journal", "backup", "--recipients", recipients, "--publish")
+	again := w.RunRawEnv(t, bucket.Env(), "", backupNow+3600, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 	if again.ExitCode != 0 {
 		t.Fatalf("second publish exit %d: %s", again.ExitCode, again.Stderr)
 	}
@@ -123,7 +123,7 @@ func TestJournalBackupPublishFailsClosedAndRetriesWithinTheRun(t *testing.T) {
 	t.Run("partial settings", func(t *testing.T) {
 		env := bucket.Env()
 		env["FLIP_BACKUP_S3_ACCESS_KEY_ID"] = ""
-		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--recipients", recipients, "--publish")
+		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "invalid deployment configuration for FLIP_BACKUP_S3_ACCESS_KEY_ID") {
 			t.Errorf("exit %d, stderr %q; want the missing setting named", res.ExitCode, res.Stderr)
 		}
@@ -136,7 +136,7 @@ func TestJournalBackupPublishFailsClosedAndRetriesWithinTheRun(t *testing.T) {
 	t.Run("plain http off loopback", func(t *testing.T) {
 		env := bucket.Env()
 		env["FLIP_BACKUP_S3_ENDPOINT"] = "http://storage.invalid"
-		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--recipients", recipients, "--publish")
+		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "FLIP_BACKUP_S3_ENDPOINT: must use https") || strings.Contains(res.Stderr, "storage.invalid") {
 			t.Errorf("exit %d, stderr %q", res.ExitCode, res.Stderr)
 		}
@@ -145,7 +145,7 @@ func TestJournalBackupPublishFailsClosedAndRetriesWithinTheRun(t *testing.T) {
 	t.Run("refused credential", func(t *testing.T) {
 		env := bucket.Env()
 		env["FLIP_BACKUP_S3_ACCESS_KEY_ID"] = "AKIDNOTTHEHOSTKEY01"
-		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--recipients", recipients, "--publish")
+		res := w.RunRawEnv(t, env, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "HTTP 403 AccessDenied; check FLIP_BACKUP_S3_ACCESS_KEY_ID") {
 			t.Errorf("exit %d, stderr %q", res.ExitCode, res.Stderr)
 		}
@@ -158,7 +158,7 @@ func TestJournalBackupPublishFailsClosedAndRetriesWithinTheRun(t *testing.T) {
 	t.Run("outage", func(t *testing.T) {
 		bucket.FailWith(http.StatusServiceUnavailable)
 		before := len(bucket.Requests())
-		res := w.RunRawEnv(t, bucket.Env(), "", backupNow, "journal", "backup", "--recipients", recipients, "--publish")
+		res := w.RunRawEnv(t, bucket.Env(), "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "HTTP 503") || !strings.Contains(res.Stderr, "after 3 attempts") {
 			t.Errorf("exit %d, stderr %q; want an outage reported after bounded retries", res.ExitCode, res.Stderr)
 		}

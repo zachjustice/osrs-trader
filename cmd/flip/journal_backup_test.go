@@ -21,6 +21,8 @@ import (
 	"filippo.io/age"
 
 	"github.com/zachjustice/osrs-trader/internal/accounts"
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
 )
@@ -33,8 +35,8 @@ const (
 // backupFixture is a journal holding one registered Account, a recipients
 // file for one fresh identity, and an empty output directory.
 type backupFixture struct {
-	dir, journalPath, recipients, out string
-	identity                          *age.X25519Identity
+	dir, journalPath, recipients, out, ledger string
+	identity                                  *age.X25519Identity
 	// secrets are values from the journal no output may contain.
 	secrets []string
 }
@@ -42,7 +44,7 @@ type backupFixture struct {
 func newBackupFixture(t *testing.T) backupFixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := backupFixture{dir: dir, journalPath: filepath.Join(dir, "data", "journal.db"), out: filepath.Join(dir, "backups")}
+	f := backupFixture{dir: dir, journalPath: filepath.Join(dir, "data", "journal.db"), out: filepath.Join(dir, "backups"), ledger: filepath.Join(t.TempDir(), "deletion-ledger.json")}
 	delays := backupRetryDelays
 	backupRetryDelays = []time.Duration{0, 0}
 	t.Cleanup(func() { backupRetryDelays = delays })
@@ -79,6 +81,13 @@ func newBackupFixture(t *testing.T) backupFixture {
 	if err := os.WriteFile(f.recipients, []byte(f.identity.Recipient().String()+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	ledger, err := deletionledger.Open(f.ledger, f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Initialize(); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -93,7 +102,7 @@ func (f backupFixture) run(t *testing.T, args ...string) (stdout, stderr string,
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	cmd.SetArgs(append([]string{"backup", "--config", config}, args...))
+	cmd.SetArgs(append([]string{"backup", "--config", config, "--ledger", f.ledger}, args...))
 	cmd.SetContext(context.Background())
 	err = cmd.Execute()
 	return out.String(), errOut.String(), err
@@ -180,6 +189,15 @@ func restoreArtifact(t *testing.T, path string, id age.Identity) (journalbackup.
 
 func TestJournalBackupRestoresAndPrintsNothingPersonal(t *testing.T) {
 	f := newBackupFixture(t)
+	ledger, err := deletionledger.Open(f.ledger, f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := auth.UserID("d0000000-0000-4000-8000-00000000000d")
+	if _, _, err := ledger.Record(deleted, 1234); err != nil {
+		t.Fatal(err)
+	}
+	f.secrets = append(f.secrets, string(deleted))
 	stdout, stderr, err := f.run(t, "--recipients", f.recipients, "--out", f.out)
 	if err != nil {
 		t.Fatalf("backup: %v\nstderr: %s", err, stderr)
@@ -197,7 +215,7 @@ func TestJournalBackupRestoresAndPrintsNothingPersonal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("journal backup %s: %d bytes, schema version %d\n", artifact, info.Size(), journal.SchemaVersion); stdout != want {
+	if want := fmt.Sprintf("journal backup %s: %d bytes, schema version %d, 1 deletion receipt(s)\n", artifact, info.Size(), journal.SchemaVersion); stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
 	raw, err := os.ReadFile(artifact)
@@ -209,6 +227,10 @@ func TestJournalBackupRestoresAndPrintsNothingPersonal(t *testing.T) {
 	m, restored := restoreArtifact(t, artifact, f.identity)
 	if m.Format != journalbackup.Format || m.SchemaVersion != journal.SchemaVersion || m.SnapshotAtMs <= 0 {
 		t.Errorf("manifest = %+v", m)
+	}
+	contents, err := journalbackup.Read(t.Context(), bytes.NewReader(raw), []age.Identity{f.identity}, nil)
+	if err != nil || !contents.HasReceipts || len(contents.Receipts) != 1 || contents.Receipts[0] != (deletionledger.Receipt{AccountID: deleted, RecordedAtMs: 1234}) {
+		t.Errorf("artifact receipts = %+v %v", contents, err)
 	}
 	db, err := sql.Open("sqlite", restored)
 	if err != nil {
@@ -237,6 +259,10 @@ func TestJournalBackupSettingsFailClosedWithoutTheirValues(t *testing.T) {
 	}
 	missing := filepath.Join(f.dir, "missing-sentinel-path")
 	notDir := f.recipients
+	publicLedger := filepath.Join(f.dir, "public-ledger-sentinel.json")
+	if err := os.WriteFile(publicLedger, []byte(`{"version":1,"receipts":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name  string
@@ -250,6 +276,9 @@ func TestJournalBackupSettingsFailClosedWithoutTheirValues(t *testing.T) {
 		{"no destination", []string{"--recipients", f.recipients}, "--out or --publish is required", ""},
 		{"missing out", []string{"--recipients", f.recipients, "--out", missing}, "--out: no such file", missing},
 		{"out is a file", []string{"--recipients", f.recipients, "--out", notDir}, "--out: not a directory", notDir},
+		{"ledger in the journal directory", []string{"--recipients", f.recipients, "--out", f.out, "--ledger", filepath.Join(filepath.Dir(f.journalPath), "ledger-sentinel.json")}, "--ledger: must be outside the journal directory", "ledger-sentinel"},
+		{"ledger directory missing", []string{"--recipients", f.recipients, "--out", f.out, "--ledger", filepath.Join(missing, "ledger.json")}, "--ledger: its directory must exist", missing},
+		{"ledger not private", []string{"--recipients", f.recipients, "--out", f.out, "--ledger", publicLedger}, "--ledger: not a private", publicLedger},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stdout, stderr, err := f.run(t, tc.args...)
@@ -304,7 +333,7 @@ func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
 		t.Errorf("config failure = %v", err)
 	}
 
-	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: secretJournal, recipientsPath: f.recipients, outDir: f.out}, nowMillis()); err == nil || !strings.Contains(err.Error(), "journal_path:") || strings.Contains(err.Error(), secretJournal) {
+	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: secretJournal, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, nowMillis()); err == nil || !strings.Contains(err.Error(), "journal_path:") || strings.Contains(err.Error(), secretJournal) {
 		t.Errorf("snapshot failure = %v", err)
 	}
 
@@ -316,11 +345,11 @@ func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
 		{"directory sync", fmt.Errorf("journalbackup: write artifact: %w", &fs.PathError{Op: "sync", Path: secretOut, Err: errors.New("I/O error")})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
+			writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, []deletionledger.Receipt, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
 				return journalbackup.Artifact{}, tc.err
 			}
 			t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
-			err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, nowMillis())
+			err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, nowMillis())
 			if err == nil || !strings.Contains(err.Error(), "--out:") || strings.Contains(err.Error(), secretOut) {
 				t.Errorf("artifact failure = %v", err)
 			}
@@ -352,7 +381,7 @@ func TestJournalBackupReportsPlaintextCleanupFailure(t *testing.T) {
 				}
 			}()
 			if tc.artifactErr {
-				writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
+				writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, []deletionledger.Receipt, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
 					return journalbackup.Artifact{}, &fs.PathError{Op: "open", Path: secretPath, Err: fs.ErrPermission}
 				}
 				defer func() { writeBackupArtifact = journalbackup.Write }()
@@ -406,19 +435,56 @@ func TestJournalBackupCancellationDuringEncryptionRemovesBothFiles(t *testing.T)
 		t.Fatal(err)
 	}
 	db.Close()
-	writeBackupArtifact = func(ctx context.Context, dir string, m journalbackup.Manifest, input *os.File, recipients []age.Recipient) (journalbackup.Artifact, error) {
+	writeBackupArtifact = func(ctx context.Context, dir string, m journalbackup.Manifest, receipts []deletionledger.Receipt, input *os.File, recipients []age.Recipient) (journalbackup.Artifact, error) {
 		child, cancel := context.WithCancel(ctx)
 		defer cancel()
 		interrupted := &cancelAfterChecks{Context: child, cancel: cancel, limit: 12}
-		return journalbackup.Write(interrupted, dir, m, input, recipients)
+		return journalbackup.Write(interrupted, dir, m, receipts, input, recipients)
 	}
 	t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
-	err = runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, nowMillis())
+	err = runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, nowMillis())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted backup = %v, want context cancellation", err)
 	}
 	f.requireNoPlaintextLeft(t)
 	if got := f.artifacts(t); len(got) != 0 {
 		t.Errorf("interrupted encryption left artifacts %v", got)
+	}
+}
+
+func TestJournalBackupRequiresALedger(t *testing.T) {
+	f := newBackupFixture(t)
+	err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, nowMillis())
+	if err == nil || !strings.Contains(err.Error(), "--ledger is required") {
+		t.Fatalf("backup without a ledger = %v", err)
+	}
+	if got := f.artifacts(t); len(got) != 0 {
+		t.Errorf("refused backup wrote %v", got)
+	}
+	f.requireNoPlaintextLeft(t)
+	if err := os.Remove(f.ledger); err != nil {
+		t.Fatal(err)
+	}
+	err = runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, nowMillis())
+	if err == nil || !strings.Contains(err.Error(), "--ledger: file does not exist") {
+		t.Fatalf("backup with missing ledger = %v", err)
+	}
+	if got := f.artifacts(t); len(got) != 0 {
+		t.Errorf("missing ledger wrote artifacts %v", got)
+	}
+	configPath := filepath.Join(f.dir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("journal_path: "+f.journalPath+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newDeletionLedgerInitCmd()
+	cmd.SetArgs([]string{"--config", configPath, "--ledger", f.ledger})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("initialize empty ledger: %v", err)
+	}
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("reinitialize ledger = %v", err)
+	}
+	if _, _, err := f.run(t, "--recipients", f.recipients, "--out", f.out); err != nil {
+		t.Fatalf("backup after initialization: %v", err)
 	}
 }

@@ -33,7 +33,18 @@ const (
 // artifacts of the same second get distinct names.
 const backupNow = 1_790_000_000.25
 
-var backupLine = regexp.MustCompile(`^journal backup (\S+): (\d+) bytes, schema version (\d+)\n$`)
+var backupLine = regexp.MustCompile(`^journal backup (\S+): (\d+) bytes, schema version (\d+), (\d+) deletion receipt\(s\)\n$`)
+
+// backupLedger is a Deletion receipt ledger path outside every workdir's
+// journal directory. No deletion has written it, so it is an empty ledger.
+func backupLedger(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	if err := os.WriteFile(path, []byte("{\"version\":1,\"receipts\":[]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 // ageKeygen writes a throwaway identity file and returns it with its public
 // recipient.
@@ -105,7 +116,18 @@ func TestJournalBackupBesideServingWebDecryptsWithTheAgeCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--recipients", recipients, "--out", out)
+	ledger := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	missing := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", out)
+	if missing.ExitCode == 0 || !strings.Contains(missing.Stderr, "--ledger: file does not exist") {
+		t.Fatalf("backup with missing ledger: exit=%d %s%s", missing.ExitCode, missing.Stdout, missing.Stderr)
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatalf("backup with missing ledger left artifacts: %v %v", entries, err)
+	}
+	if init := w.RunRaw(t, "", backupNow, "accounts", "deletion-ledger", "init", "--ledger", ledger); init.ExitCode != 0 {
+		t.Fatalf("initialize ledger: exit=%d %s%s", init.ExitCode, init.Stdout, init.Stderr)
+	}
+	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", out)
 	if res.ExitCode != 0 {
 		t.Fatalf("journal backup exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -131,8 +153,8 @@ func TestJournalBackupBesideServingWebDecryptsWithTheAgeCLI(t *testing.T) {
 
 	for _, identity := range []string{current, next} {
 		names, members := ageDecryptMembers(t, artifact, identity)
-		if strings.Join(names, ",") != "manifest.json,journal.db" {
-			t.Fatalf("payload members = %v, want the manifest and the journal only", names)
+		if strings.Join(names, ",") != "manifest.json,deletion-ledger.json,journal.db" {
+			t.Fatalf("payload members = %v, want the manifest, the ledger and the journal only", names)
 		}
 		var manifest struct {
 			Format        string `json:"format"`
@@ -142,7 +164,7 @@ func TestJournalBackupBesideServingWebDecryptsWithTheAgeCLI(t *testing.T) {
 		if err := json.Unmarshal(members["manifest.json"], &manifest); err != nil {
 			t.Fatal(err)
 		}
-		if manifest.Format != "flip-journal-backup/1" || strconv.Itoa(manifest.SchemaVersion) != version || manifest.SnapshotAtMs != 1_790_000_000_250 {
+		if manifest.Format != "flip-journal-backup/2" || strconv.Itoa(manifest.SchemaVersion) != version || manifest.SnapshotAtMs != 1_790_000_000_250 {
 			t.Errorf("manifest = %+v, stdout said schema version %s", manifest, version)
 		}
 		restored := filepath.Join(t.TempDir(), "journal.db")
@@ -159,7 +181,7 @@ func TestJournalBackupBesideServingWebDecryptsWithTheAgeCLI(t *testing.T) {
 	if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
 		t.Errorf("GET /api/me after the backup = %d %s", resp.StatusCode, body)
 	}
-	if again := w.RunRaw(t, "", backupNow, "journal", "backup", "--recipients", recipients, "--out", out); again.ExitCode != 0 {
+	if again := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--out", out); again.ExitCode != 0 {
 		t.Fatalf("second backup exit %d: %s", again.ExitCode, again.Stderr)
 	}
 	if entries, err := os.ReadDir(out); err != nil || len(entries) != 2 {
@@ -214,7 +236,7 @@ func TestJournalBackupRefusesAnIdentityWithoutPrintingIt(t *testing.T) {
 	if err := os.Mkdir(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--recipients", mixed, "--out", out)
+	res := w.RunRaw(t, "", backupNow, "journal", "backup", "--ledger", backupLedger(t), "--recipients", mixed, "--out", out)
 	if res.ExitCode == 0 {
 		t.Fatalf("backup to a recipients file holding an identity succeeded: %s", res.Stdout)
 	}
@@ -261,11 +283,11 @@ func TestJournalBackupFailureNamesSettingWithoutValue(t *testing.T) {
 	}
 
 	missingConfig := w.Path("config-secret-value")
-	check("config", "--config", missingConfig, "journal", "backup", "--config", missingConfig, "--recipients", recipients, "--out", out)
+	check("config", "--config", missingConfig, "journal", "backup", "--ledger", backupLedger(t), "--config", missingConfig, "--recipients", recipients, "--out", out)
 
 	missingJournal := w.Path("journal-secret-value")
 	w.WriteConfig(t, harness.Config{JournalPath: &missingJournal})
-	check("journal", "journal_path", missingJournal, "journal", "backup", "--recipients", recipients, "--out", out)
+	check("journal", "journal_path", missingJournal, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--out", out)
 
 	if err := os.MkdirAll(filepath.Dir(w.JournalPath()), 0o700); err != nil {
 		t.Fatal(err)
@@ -278,5 +300,5 @@ func TestJournalBackupFailureNamesSettingWithoutValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(noWrite, 0o700) })
-	check("artifact", "--out", noWrite, "journal", "backup", "--recipients", recipients, "--out", noWrite)
+	check("artifact", "--out", noWrite, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--out", noWrite)
 }
