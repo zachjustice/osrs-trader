@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -48,9 +49,12 @@ func TestParseRecipientsRefusesWithoutQuotingTheLine(t *testing.T) {
 	}{
 		{"native identity", recipient + "\n" + secret + "\n", "line 2 holds a private identity", secret},
 		{"lower-case identity", strings.ToLower(secret), "line 1 holds a private identity", strings.ToLower(secret)},
+		{"commented identity", recipient + "\n# " + secret + "\n", "line 2 holds a private identity", secret},
+		{"spaced commented identity", recipient + "\n  # " + secret + "\n", "line 2 holds a private identity", secret},
 		{"post-quantum identity", pq.String(), "line 1 holds a private identity", pq.String()},
 		{"plugin identity", "AGE-PLUGIN-YUBIKEY-1QQQQQQQQQQQQQQQQQQQQQQ", "line 1 holds a private identity", "YUBIKEY-1QQQ"},
 		{"ssh private key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n", "line 1 holds a private identity", "OPENSSH"},
+		{"commented PEM private key", recipient + "\n# -----BEGIN OPENSSH PRIVATE KEY-----\n", "line 2 holds a private identity", "OPENSSH"},
 		{"ssh public key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator", "line 1 is not an age public recipient", "AAAAC3Nza"},
 		{"corrupt recipient", recipient[:len(recipient)-2] + "qq", "line 1 is not an age public recipient", recipient[:20]},
 		{"passphrase", "correct horse battery staple", "line 1 is not an age public recipient", "horse"},
@@ -135,7 +139,7 @@ func TestWriteEncryptsToEveryRecipient(t *testing.T) {
 	body := []byte("SQLite format 3\x00 sentinel-personal-row")
 	dir := t.TempDir()
 	m := Manifest{SchemaVersion: 35, SnapshotAtMs: 1_790_000_000_123}
-	a, err := Write(dir, m, writeSnapshot(t, body), []age.Recipient{current.Recipient(), next.Recipient()})
+	a, err := Write(context.Background(), dir, m, writeSnapshot(t, body), []age.Recipient{current.Recipient(), next.Recipient()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +184,7 @@ func TestWriteNeverReusesAName(t *testing.T) {
 	dir := t.TempDir()
 	recipients := []age.Recipient{newIdentity(t).Recipient()}
 	m := Manifest{SchemaVersion: 35, SnapshotAtMs: 1_790_000_000_000}
-	first, err := Write(dir, m, writeSnapshot(t, []byte("first")), recipients)
+	first, err := Write(context.Background(), dir, m, writeSnapshot(t, []byte("first")), recipients)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +192,7 @@ func TestWriteNeverReusesAName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Write(dir, m, writeSnapshot(t, []byte("second")), recipients)
+	second, err := Write(context.Background(), dir, m, writeSnapshot(t, []byte("second")), recipients)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +209,7 @@ func TestWriteRemovesAFailedArtifact(t *testing.T) {
 	dir := t.TempDir()
 	snapshot := writeSnapshot(t, []byte("journal"))
 	snapshot.Close()
-	if _, err := Write(dir, Manifest{SchemaVersion: 35}, snapshot, []age.Recipient{newIdentity(t).Recipient()}); err == nil {
+	if _, err := Write(context.Background(), dir, Manifest{SchemaVersion: 35}, snapshot, []age.Recipient{newIdentity(t).Recipient()}); err == nil {
 		t.Fatal("Write of an unreadable snapshot succeeded")
 	}
 	entries, err := os.ReadDir(dir)

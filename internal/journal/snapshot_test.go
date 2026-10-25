@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -37,6 +36,13 @@ func snapshotLeftovers(t *testing.T, journalPath string) []string {
 func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 	j := newTestJournal(t)
 	ctx := context.Background()
+	// Keep the real VACUUM INTO open long enough for a registration to commit.
+	if _, err := j.db.Exec("CREATE TABLE snapshot_padding (data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec("INSERT INTO snapshot_padding VALUES (randomblob(128 * 1024 * 1024))"); err != nil {
+		t.Fatal(err)
+	}
 	// Argon2id runs once; each registration reuses its hash under a new id.
 	template := registrationWrite(t, "template@example.com", "Template", 1)
 	register := func(name string, n int) error {
@@ -57,7 +63,25 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 3)
 	var committed atomic.Int64
+	var totalCommitted atomic.Int64
+	startWrites := make(chan struct{})
+	copyObserved := false
+	vacuumSnapshot = func(ctx context.Context, source, target string) error {
+		if !copyObserved {
+			copyObserved = true
+			before := totalCommitted.Load()
+			close(startWrites)
+			err := vacuumInto(ctx, source, target)
+			if after := totalCommitted.Load(); after <= before {
+				t.Errorf("no writer committed during VACUUM INTO: before %d, after %d", before, after)
+			}
+			return err
+		}
+		return vacuumInto(ctx, source, target)
+	}
+	t.Cleanup(func() { vacuumSnapshot = vacuumInto })
 	write := func(name string, onCommit func(n int)) {
+		<-startWrites
 		for n := range maxWrites {
 			select {
 			case <-stop:
@@ -69,6 +93,7 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 				return
 			}
 			onCommit(n)
+			totalCommitted.Add(1)
 		}
 	}
 	wg.Go(func() { write("ordered", func(n int) { committed.Store(int64(n + 1)) }) })
@@ -86,14 +111,7 @@ func TestSnapshotDuringConcurrentWritesIsAConsistentPrefix(t *testing.T) {
 			_ = s.snapshot.Remove()
 		}
 	}()
-	for _, at := range []int64{10, 40, 70} {
-		for committed.Load() < at {
-			select {
-			case err := <-errs:
-				t.Fatal(err)
-			case <-time.After(time.Millisecond):
-			}
-		}
+	for range 3 {
 		before := int(committed.Load())
 		s, err := TakeSnapshot(ctx, j.JournalPath)
 		if err != nil {
@@ -204,11 +222,11 @@ func TestSnapshotOfAnOlderJournalFailsItsCheckAndLeavesNothing(t *testing.T) {
 func TestSnapshotThatFailsIntegrityIsRemoved(t *testing.T) {
 	j := newTestJournal(t)
 	var checked string
-	checkSnapshot = func(path string, _ int) error {
+	checkSnapshot = func(_ context.Context, path string, _ int) error {
 		checked = path
 		return errors.New("quick_check: corrupt")
 	}
-	t.Cleanup(func() { checkSnapshot = checkBackup })
+	t.Cleanup(func() { checkSnapshot = checkBackupContext })
 	if _, err := TakeSnapshot(context.Background(), j.JournalPath); err == nil || !strings.Contains(err.Error(), "quick_check") {
 		t.Fatalf("TakeSnapshot = %v; want the integrity failure", err)
 	}

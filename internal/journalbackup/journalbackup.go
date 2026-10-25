@@ -24,6 +24,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -70,11 +71,11 @@ func ParseRecipients(r io.Reader) ([]age.Recipient, error) {
 	var hybrid, classic bool
 	for n := 1; scanner.Scan(); n++ {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
 		if isPrivate(line) {
 			return nil, fmt.Errorf("line %d holds a private identity; list public recipients only, and keep the identity off this host", n)
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
 		var rec age.Recipient
 		var err error
@@ -112,8 +113,8 @@ func ParseRecipients(r io.Reader) ([]age.Recipient, error) {
 // the private material most likely to be pasted into a recipients file.
 func isPrivate(line string) bool {
 	upper := strings.ToUpper(line)
-	return strings.HasPrefix(upper, "AGE-SECRET-KEY-") ||
-		strings.HasPrefix(upper, "AGE-PLUGIN-") ||
+	return strings.Contains(upper, "AGE-SECRET-KEY-") ||
+		strings.Contains(upper, "AGE-PLUGIN-") ||
 		strings.Contains(upper, "PRIVATE KEY")
 }
 
@@ -126,7 +127,10 @@ type Artifact struct {
 // Write encrypts the journal snapshot to recipients and writes it to a new
 // file in dir, named for the snapshot time with a random suffix. On any
 // failure the new file is removed.
-func Write(dir string, m Manifest, journal *os.File, recipients []age.Recipient) (Artifact, error) {
+func Write(ctx context.Context, dir string, m Manifest, journal *os.File, recipients []age.Recipient) (Artifact, error) {
+	if err := ctx.Err(); err != nil {
+		return Artifact{}, err
+	}
 	if len(recipients) == 0 {
 		return Artifact{}, errors.New("journalbackup: no recipients")
 	}
@@ -139,8 +143,11 @@ func Write(dir string, m Manifest, journal *os.File, recipients []age.Recipient)
 	if err != nil {
 		return Artifact{}, err
 	}
-	size, err := writePayload(f, manifest, time.UnixMilli(m.SnapshotAtMs), journal, recipients)
+	size, err := writePayload(ctx, f, manifest, time.UnixMilli(m.SnapshotAtMs), journal, recipients)
 	err = errors.Join(err, f.Close())
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil {
 		err = syncDir(dir)
 	}
@@ -172,8 +179,8 @@ func create(dir string, at time.Time) (*os.File, string, error) {
 	return nil, "", errors.New("journalbackup: no free artifact name")
 }
 
-func writePayload(f *os.File, manifest []byte, at time.Time, journal *os.File, recipients []age.Recipient) (int64, error) {
-	enc, err := age.Encrypt(f, recipients...)
+func writePayload(ctx context.Context, f *os.File, manifest []byte, at time.Time, journal *os.File, recipients []age.Recipient) (int64, error) {
+	enc, err := age.Encrypt(contextWriter{ctx, f}, recipients...)
 	if err != nil {
 		return 0, err
 	}
@@ -192,7 +199,10 @@ func writePayload(f *os.File, manifest []byte, at time.Time, journal *os.File, r
 	if err := tw.WriteHeader(&tar.Header{Name: JournalName, Mode: 0o600, Size: info.Size(), ModTime: at}); err != nil {
 		return 0, err
 	}
-	if _, err := io.Copy(tw, journal); err != nil {
+	if _, err := io.Copy(tw, contextReader{ctx, journal}); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	if err := errors.Join(tw.Close(), zw.Close(), enc.Close()); err != nil {
@@ -201,10 +211,37 @@ func writePayload(f *os.File, manifest []byte, at time.Time, journal *os.File, r
 	if err := f.Sync(); err != nil {
 		return 0, err
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if info, err = f.Stat(); err != nil {
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (w contextWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.w.Write(p)
 }
 
 func syncDir(dir string) error {

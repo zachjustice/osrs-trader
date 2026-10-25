@@ -23,7 +23,8 @@ type Snapshot struct {
 
 // checkSnapshot is a test seam: production checks a snapshot exactly as it
 // checks an upgrade backup.
-var checkSnapshot = checkBackup
+var checkSnapshot = checkBackupContext
+var vacuumSnapshot = vacuumInto
 
 // TakeSnapshot copies the journal at journalPath, which flip web may be
 // writing, into a fresh private directory beside it, then requires the copy
@@ -61,10 +62,13 @@ func (s *Snapshot) fill(ctx context.Context, journalPath string) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("journal: snapshot %s: %w", journalPath, err)
 	}
-	if err := vacuumInto(ctx, journalPath, s.Path); err != nil {
+	if err := vacuumSnapshot(ctx, journalPath, s.Path); err != nil {
 		return fmt.Errorf("journal: snapshot %s: %w", journalPath, err)
 	}
-	if err := checkSnapshot(s.Path, s.SchemaVersion); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := checkSnapshot(ctx, s.Path, s.SchemaVersion); err != nil {
 		return fmt.Errorf("journal: snapshot of %s failed its check: %w", journalPath, err)
 	}
 	return nil

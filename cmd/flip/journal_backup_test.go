@@ -7,11 +7,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"filippo.io/age"
@@ -281,4 +284,87 @@ func TestJournalBackupRefusesASnapshotAtAnotherSchemaVersion(t *testing.T) {
 		t.Errorf("refused backup wrote %v", got)
 	}
 	f.requireNoPlaintextLeft(t)
+}
+
+func TestJournalBackupFailureErrorsHideSettingValues(t *testing.T) {
+	f := newBackupFixture(t)
+	secretConfig := filepath.Join(f.dir, "config-secret-value")
+	secretJournal := filepath.Join(f.dir, "journal-secret-value")
+	secretOut := filepath.Join(f.dir, "out-secret-value")
+
+	cmd := newJournalCmd()
+	cmd.SetArgs([]string{"backup", "--config", secretConfig, "--recipients", f.recipients, "--out", f.out})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--config:") || strings.Contains(err.Error(), secretConfig) {
+		t.Errorf("config failure = %v", err)
+	}
+
+	if err := runJournalBackup(context.Background(), io.Discard, secretJournal, f.recipients, f.out, nowMillis()); err == nil || !strings.Contains(err.Error(), "journal_path:") || strings.Contains(err.Error(), secretJournal) {
+		t.Errorf("snapshot failure = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"artifact creation", fmt.Errorf("journalbackup: create artifact: %w", &fs.PathError{Op: "open", Path: secretOut, Err: fs.ErrPermission})},
+		{"directory sync", fmt.Errorf("journalbackup: write artifact: %w", &fs.PathError{Op: "sync", Path: secretOut, Err: errors.New("I/O error")})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeBackupArtifact = func(context.Context, string, journalbackup.Manifest, *os.File, []age.Recipient) (journalbackup.Artifact, error) {
+				return journalbackup.Artifact{}, tc.err
+			}
+			t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
+			err := runJournalBackup(context.Background(), io.Discard, f.journalPath, f.recipients, f.out, nowMillis())
+			if err == nil || !strings.Contains(err.Error(), "--out:") || strings.Contains(err.Error(), secretOut) {
+				t.Errorf("artifact failure = %v", err)
+			}
+			f.requireNoPlaintextLeft(t)
+		})
+	}
+}
+
+type cancelAfterChecks struct {
+	context.Context
+	cancel context.CancelFunc
+	checks atomic.Int64
+	limit  int64
+}
+
+func (c *cancelAfterChecks) Err() error {
+	if c.checks.Add(1) >= c.limit {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestJournalBackupCancellationDuringEncryptionRemovesBothFiles(t *testing.T) {
+	f := newBackupFixture(t)
+	db, err := sql.Open("sqlite", f.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE backup_padding (data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO backup_padding VALUES (randomblob(2 * 1024 * 1024))"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	writeBackupArtifact = func(ctx context.Context, dir string, m journalbackup.Manifest, input *os.File, recipients []age.Recipient) (journalbackup.Artifact, error) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		interrupted := &cancelAfterChecks{Context: child, cancel: cancel, limit: 12}
+		return journalbackup.Write(interrupted, dir, m, input, recipients)
+	}
+	t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
+	err = runJournalBackup(context.Background(), io.Discard, f.journalPath, f.recipients, f.out, nowMillis())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted backup = %v, want context cancellation", err)
+	}
+	f.requireNoPlaintextLeft(t)
+	if got := f.artifacts(t); len(got) != 0 {
+		t.Errorf("interrupted encryption left artifacts %v", got)
+	}
 }

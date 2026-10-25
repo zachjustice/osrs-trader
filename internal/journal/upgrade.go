@@ -220,20 +220,24 @@ func claimBackupFile(base string) (string, error) {
 // checkBackup reopens a backup and requires PRAGMA quick_check to say ok and
 // user_version to equal the version the journal had when it was copied.
 func checkBackup(path string, wantVersion int) error {
+	return checkBackupContext(context.Background(), path, wantVersion)
+}
+
+func checkBackupContext(ctx context.Context, path string, wantVersion int) error {
 	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	var check string
-	if err := db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil {
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	if check != "ok" {
 		return fmt.Errorf("quick_check: %s", check)
 	}
 	var got int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&got); err != nil {
 		return fmt.Errorf("read user_version: %w", err)
 	}
 	if got != wantVersion {

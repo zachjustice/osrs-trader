@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -40,7 +41,7 @@ func newJournalBackupCmd() *cobra.Command {
 		cmd.SilenceUsage = true
 		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
 		if err != nil {
-			return err
+			return safeBackupError("--config", err)
 		}
 		// A signal interrupts the snapshot instead of killing the process, so
 		// the plaintext copy is still removed.
@@ -65,29 +66,63 @@ func runJournalBackup(ctx context.Context, out io.Writer, journalPath, recipient
 	}
 	snapshot, err := journal.TakeSnapshot(ctx, journalPath)
 	if err != nil {
-		return err
+		return safeBackupError("journal_path", err)
 	}
-	artifact, err := encryptSnapshot(snapshot, outDir, nowMs, recipients)
+	artifact, err := encryptSnapshot(ctx, snapshot, outDir, nowMs, recipients)
 	if removeErr := snapshot.Remove(); removeErr != nil {
-		err = errors.Join(err, fmt.Errorf("remove plaintext snapshot %s: %w", snapshot.Path, removeErr))
+		err = errors.Join(err, fmt.Errorf("remove plaintext snapshot: %w", removeErr))
 	}
 	if err != nil {
-		return err
+		return safeBackupError("--out", err)
 	}
 	fmt.Fprintf(out, "journal backup %s: %d bytes, schema version %d\n", artifact.Path, artifact.Size, snapshot.SchemaVersion)
 	return nil
 }
 
-func encryptSnapshot(snapshot *journal.Snapshot, outDir string, nowMs int64, recipients []age.Recipient) (journalbackup.Artifact, error) {
+func encryptSnapshot(ctx context.Context, snapshot *journal.Snapshot, outDir string, nowMs int64, recipients []age.Recipient) (journalbackup.Artifact, error) {
 	f, err := os.Open(snapshot.Path)
 	if err != nil {
 		return journalbackup.Artifact{}, err
 	}
 	defer f.Close()
-	return journalbackup.Write(outDir, journalbackup.Manifest{
+	return writeBackupArtifact(ctx, outDir, journalbackup.Manifest{
 		SchemaVersion: snapshot.SchemaVersion,
 		SnapshotAtMs:  nowMs,
 	}, f, recipients)
+}
+
+var writeBackupArtifact = journalbackup.Write
+
+func safeBackupError(setting string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", setting, ctxError(err))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: no such file or directory", setting)
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%s: permission denied", setting)
+	}
+	if setting == "journal_path" {
+		if errors.Is(err, fs.ErrInvalid) {
+			return fmt.Errorf("%s: invalid journal", setting)
+		}
+		if strings.Contains(err.Error(), "user_version") {
+			return fmt.Errorf("%s: snapshot has an incompatible user_version", setting)
+		}
+		return fmt.Errorf("%s: snapshot failed", setting)
+	}
+	if setting == "--config" {
+		return fmt.Errorf("%s: invalid configuration", setting)
+	}
+	return fmt.Errorf("%s: could not write artifact", setting)
+}
+
+func ctxError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	return context.DeadlineExceeded
 }
 
 // loadRecipients and requireDirectory name the flag and the reason, never
