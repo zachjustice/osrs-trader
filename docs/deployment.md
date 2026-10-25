@@ -218,11 +218,10 @@ When the host is lost, rebuild rather than repair:
 2. On the trusted machine, download and check the newest backup with
    `flip accounts restore-check`
    ([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup)),
-   and download an older retained backup that predates a deletion for the
-   rehearsal in step 5. Keep the temporary identity file through step 5,
-   rather than removing it immediately after restore-check. Decrypt the
-   **newest** artifact's ledger on the trusted machine, with the same identity
-   used by restore-check:
+   using the backup itself as the receipts source. Keep the temporary identity
+   file through step 6 rather than removing it immediately after restore-check.
+   Decrypt the **newest** artifact's ledger on the trusted machine, with the
+   same identity used by restore-check:
 
    ```sh
    umask 077
@@ -260,28 +259,52 @@ When the host is lost, rebuild rather than repair:
    `systemctl start flip-backup.service`. Check its reported Deletion receipt
    count against step 2. Download that new encrypted artifact to the trusted
    machine as `after-recovery.age`.
-5. On the trusted machine, run `flip accounts restore-check` against the older
-   retained backup from step 2, using `--receipts-from after-recovery.age`
-   and a new destination. Load the same `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*`
-   settings used in step 2:
+5. On the trusted machine, check `after-recovery.age` with `flip accounts
+   restore-check` into a new destination. Load the same `FLIP_WEB_ORIGIN` and
+   `FLIP_STRIPE_*` settings used in step 2. Its own ledger is the receipts
+   source, so omit `--receipts-from`:
+
+   ```sh
+   bin/flip accounts restore-check --backup after-recovery.age \
+     --identity ~/flip-restore/identity.txt --destination ~/flip-restore/after-recovery.db
+   ```
+
+   Confirm that `Receipts:` matches the count in steps 2 and 4 and that
+   `Checks passed:` appears. Then enable the hourly timer on the host:
+
+   ```sh
+   systemctl enable --now flip-backup.timer
+   ```
+
+   Remove the checked copy from the trusted machine:
+
+   ```sh
+   rm ~/flip-restore/after-recovery.db
+   ```
+
+6. If a retained backup predating a deletion exists, download it as
+   `older.age` and rehearse restoring it with receipts from
+   `after-recovery.age`. Use a new destination and the same settings as in
+   step 5:
 
    ```sh
    bin/flip accounts restore-check --backup older.age --receipts-from after-recovery.age \
      --identity ~/flip-restore/identity.txt --destination ~/flip-restore/rehearsal.db
    sqlite3 ~/flip-restore/rehearsal.db \
      "SELECT count(*) FROM users WHERE user_id = 'DELETED_ACCOUNT_UUID';"  # must print 0
-   rm ~/flip-restore/rehearsal.db ~/flip-restore/identity.txt ~/flip-restore/ledger.json
+   rm ~/flip-restore/rehearsal.db
    ```
 
-   Check that restore-check reports reapplying the deletion, then enable the
-   timer on the host:
+   Check that restore-check reports reapplying the deletion. If no qualifying
+   older backup exists, skip this replay. Remove the temporary identity and
+   decrypted ledger after the checks:
 
    ```sh
-   systemctl enable --now flip-backup.timer
+   rm ~/flip-restore/identity.txt ~/flip-restore/ledger.json
    ```
 
-   This checks that later backups retain the receipts needed by older
-   restores. Every Account signs in again and every Plugin reconnects,
+   The optional replay checks that later backups retain the receipts needed
+   by older restores. Every Account signs in again and every Plugin reconnects,
    because restore-check retires every credential. The collector refills
    `market.db`, and Recommendations return once the first market tick
    publishes.

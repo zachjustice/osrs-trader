@@ -240,6 +240,16 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	if newBackup.ExitCode != 0 || newBackupLine == nil || newBackupLine[4] != "1" {
 		t.Fatalf("backup after recovery: exit=%d %s%s", newBackup.ExitCode, newBackup.Stdout, newBackup.Stderr)
 	}
+	postRecoveryCheck := filepath.Join(t.TempDir(), "post-recovery.db")
+	if got := run("accounts", "restore-check", "--backup", newBackupLine[1], "--identity", identity,
+		"--destination", postRecoveryCheck); got.ExitCode != 0 ||
+		!strings.Contains(got.Stdout, "Receipts: 1 Deletion receipt(s) from the backup itself") ||
+		!strings.Contains(got.Stdout, "Checks passed: integrity, foreign keys, schema version") {
+		t.Fatalf("post-recovery backup check: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if n := journalInt(t, postRecoveryCheck, `SELECT count(*) FROM users WHERE user_id=?`, restoreUserA); n != 0 {
+		t.Fatalf("post-recovery backup retained deleted Account: %d", n)
+	}
 	rehearsal := filepath.Join(t.TempDir(), "older-restored.db")
 	if got := run(restoreCheck(before, newBackupLine[1], identity, rehearsal)...); got.ExitCode != 0 ||
 		!strings.Contains(got.Stdout, "Reapplied 1 receipt(s): 1 Account(s) erased") {
@@ -281,6 +291,66 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		t.Error("the kept Account cannot sign in to the restored copy")
 	}
 	proc.Stop()
+}
+
+func TestCompiledRecoveryWithoutOlderDeletionBackup(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	seedLoginFixture(t, w, restoreUserB, restoreEmailB, "active", true)
+
+	keys := t.TempDir()
+	identity, recipient := ageKeygen(t, keys, "identity.txt")
+	recipients := filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(recipients, []byte(recipient+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := t.TempDir()
+	original := w.RunRaw(t, "", float64(time.Now().UnixMilli())/1000,
+		"journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--out", backupDir)
+	originalLine := backupLine.FindStringSubmatch(original.Stdout)
+	if original.ExitCode != 0 || originalLine == nil || originalLine[4] != "0" {
+		t.Fatalf("original backup: exit=%d %s%s", original.ExitCode, original.Stdout, original.Stderr)
+	}
+
+	recovered := harness.NewWorkdir(t)
+	recovered.WriteConfig(t, harness.Config{})
+	if err := os.MkdirAll(filepath.Dir(recovered.JournalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	firstCheck := w.RunRaw(t, "", float64(time.Now().UnixMilli())/1000,
+		"accounts", "restore-check", "--backup", originalLine[1], "--identity", identity,
+		"--destination", recovered.JournalPath())
+	if firstCheck.ExitCode != 0 || !strings.Contains(firstCheck.Stdout, "Receipts: 0 Deletion receipt(s) from the backup itself") {
+		t.Fatalf("initial recovery: exit=%d %s%s", firstCheck.ExitCode, firstCheck.Stdout, firstCheck.Stderr)
+	}
+	_, members := ageDecryptMembers(t, originalLine[1], identity)
+	recoveredLedger := filepath.Join(t.TempDir(), "ledger.json")
+	if err := os.WriteFile(recoveredLedger, members["deletion-ledger.json"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(originalLine[1]); err != nil {
+		t.Fatal(err)
+	}
+
+	newBackup := recovered.RunRaw(t, "", float64(time.Now().UnixMilli())/1000,
+		"journal", "backup", "--ledger", recoveredLedger, "--recipients", recipients, "--out", backupDir)
+	newBackupLine := backupLine.FindStringSubmatch(newBackup.Stdout)
+	if newBackup.ExitCode != 0 || newBackupLine == nil || newBackupLine[4] != "0" {
+		t.Fatalf("backup after recovery: exit=%d %s%s", newBackup.ExitCode, newBackup.Stdout, newBackup.Stderr)
+	}
+	destination := filepath.Join(t.TempDir(), "after-recovery.db")
+	checked := w.RunRaw(t, "", float64(time.Now().UnixMilli())/1000,
+		"accounts", "restore-check", "--backup", newBackupLine[1], "--identity", identity,
+		"--destination", destination)
+	if checked.ExitCode != 0 ||
+		!strings.Contains(checked.Stdout, "Receipts: 0 Deletion receipt(s) from the backup itself") ||
+		!strings.Contains(checked.Stdout, "Checks passed: integrity, foreign keys, schema version") {
+		t.Fatalf("post-recovery backup check without older deletion backup: exit=%d %s%s",
+			checked.ExitCode, checked.Stdout, checked.Stderr)
+	}
+	if n := journalInt(t, destination, `SELECT count(*) FROM users WHERE user_id=?`, restoreUserB); n != 1 {
+		t.Fatalf("post-recovery backup has %d Account(s), want the retained Account", n)
+	}
 }
 
 func artifactBytes(t *testing.T, path string) []byte {
