@@ -38,23 +38,27 @@ const (
 	recommendRate    = 1.0 // per second: 60 per minute
 	recommendBurst   = 24.0
 	missedBoundaryAt = 1.5 // completion gap, in intervals, that means a dropped tick
+	quoteBurst       = 30
+	quoteRefill      = time.Minute / 90
 )
 
 const (
-	gateNormalP95    = "p95 latency, normal"
-	gateOverlapP95   = "p95 latency, during overlap"
-	gateNo5xx        = "unexpected 5xx"
-	gateNoBusy       = "surfaced database-busy errors"
-	gateMemoryPeak   = "peak resident memory"
-	gateMemoryGrowth = "post-warm-up memory growth"
-	gateCycles       = "scheduler cycles finish before the next boundary"
-	gatePipelines    = "Account-triggered full pipelines"
-	gate429          = "Recommendation 429 behavior"
-	gateQuoteQuota   = "Quote quota admits intended Plugin traffic"
-	gateResMemory    = "bounded resident memory"
-	gateResErrors    = "unexpected 5xx and database-busy errors"
-	gateIntegrity    = "no journal corruption"
-	gateRecovery     = "recovery to representative latency"
+	gateNormalP95       = "p95 latency, normal"
+	gateOverlapP95      = "p95 latency, during overlap"
+	gateNo5xx           = "unexpected 5xx"
+	gateNoBusy          = "surfaced database-busy errors"
+	gateIntendedSuccess = "intended requests succeed"
+	gateMemoryPeak      = "peak resident memory"
+	gateMemoryGrowth    = "post-warm-up memory growth"
+	gateCycles          = "scheduler cycles finish before the next boundary"
+	gatePipelines       = "Account-triggered full pipelines"
+	gate429             = "Recommendation 429 behavior"
+	gateQuoteQuota      = "Quote quota admits intended Plugin traffic"
+	gateQuoteProbe      = "on-demand Quote burst and refill"
+	gateResMemory       = "bounded resident memory"
+	gateResErrors       = "unexpected 5xx and database-busy errors"
+	gateIntegrity       = "no journal corruption"
+	gateRecovery        = "recovery to representative latency"
 )
 
 type sample struct {
@@ -79,12 +83,22 @@ type rssSample struct {
 	KiB int64
 }
 
-// completion is a new last_scored_at_ms seen in the administrator health
-// detail: one scheduler cycle finished.
+// completion is one finished scheduler tick observed in administrator health.
 type completion struct {
-	At         time.Duration
-	ScoredAtMs int64
-	Scheduler  string
+	At          time.Duration // health poll, used only to order observations
+	StartedAt   time.Duration
+	CompletedAt time.Duration
+	Scheduler   string
+}
+
+type quoteProbe struct {
+	BurstAccepted, BurstRefused int
+	BurstElapsed                time.Duration
+	BurstRetryAfter             string
+	RefillStatus                int
+	AfterRefillStatus           int
+	IntendedStatus              int
+	Err                         string
 }
 
 // pipeline is one full market fetch seen at the fake Wiki.
@@ -111,6 +125,7 @@ type results struct {
 	Completions []completion
 	HealthPolls map[string]int // administrator scheduler state per poll
 	HealthError string
+	QuoteProbe  *quoteProbe
 
 	// PipelineMarkers is how many globally admitted items the run never
 	// quotes, so only a full pipeline fetches them.
@@ -226,10 +241,12 @@ func evaluate(r results) report {
 	next := 0
 	for ci, c := range completions {
 		if ci > 0 {
-			rep.CompletionGaps = append(rep.CompletionGaps, c.At-completions[ci-1].At)
+			rep.CompletionGaps = append(rep.CompletionGaps, c.CompletedAt-completions[ci-1].CompletedAt)
 		}
+		rep.CycleDurations = append(rep.CycleDurations, c.CompletedAt-c.StartedAt)
+		overlaps = append(overlaps, interval{c.StartedAt, c.CompletedAt})
 		matched := -1
-		for next < len(pipelines) && pipelines[next].Start < c.At {
+		for next < len(pipelines) && pipelines[next].Start < c.CompletedAt {
 			if matched >= 0 {
 				rep.AccountPipelines++
 				overlaps = append(overlaps, interval{pipelines[matched].Start, pipelines[matched].End})
@@ -238,8 +255,7 @@ func evaluate(r results) report {
 			next++
 		}
 		if matched >= 0 {
-			rep.CycleDurations = append(rep.CycleDurations, c.At-pipelines[matched].Start)
-			overlaps = append(overlaps, interval{pipelines[matched].Start, c.At})
+			overlaps = append(overlaps, interval{pipelines[matched].Start, c.CompletedAt})
 		}
 	}
 	for _, p := range pipelines[next:] {
@@ -326,7 +342,27 @@ func evaluate(r results) report {
 	add := func(profile, name, threshold, observed string, v verdict) {
 		rep.Gates = append(rep.Gates, gate{Profile: profile, Name: name, Threshold: threshold, Observed: observed, Verdict: v})
 	}
+	intended := func(phases ...phase) (total, unexpected int) {
+		for _, x := range r.Samples {
+			if x.Source == sourceAbusive {
+				continue
+			}
+			for _, p := range phases {
+				if x.Phase != p {
+					continue
+				}
+				total++
+				if x.Status != 200 && !(p == phaseResilience && x.Kind == kindRecommend && x.Status == 429) {
+					unexpected++
+				}
+				break
+			}
+		}
+		return total, unexpected
+	}
 	if representative {
+		total, unexpected := intended(phaseWarmup, phaseSoak)
+		add(profileRepresentative, gateIntendedSuccess, "all 200", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
 		add(profileRepresentative, gateNormalP95, "<= 250 ms", fmt.Sprintf("%s over %d requests", msString(rep.SoakNormalP95), len(normal)),
 			measured(len(normal) > 0, rep.SoakNormalP95 <= normalP95Limit))
 		add(profileRepresentative, gateOverlapP95, "<= 1 s", fmt.Sprintf("%s over %d requests", msString(rep.SoakOverlapP95), len(overlap)),
@@ -354,7 +390,7 @@ func evaluate(r results) report {
 
 		cyclesOK := true
 		for _, d := range rep.CycleDurations {
-			cyclesOK = cyclesOK && d < r.TickInterval
+			cyclesOK = cyclesOK && d >= 0 && d < r.TickInterval
 		}
 		for _, g := range rep.CompletionGaps {
 			cyclesOK = cyclesOK && float64(g) <= missedBoundaryAt*float64(r.TickInterval)
@@ -365,13 +401,13 @@ func evaluate(r results) report {
 				unhealthy += n
 			}
 		}
-		cyclesOK = cyclesOK && unhealthy == 0
+		cyclesOK = cyclesOK && unhealthy == 0 && r.HealthError == ""
 		longest := time.Duration(0)
 		for _, d := range rep.CycleDurations {
 			longest = max(longest, d)
 		}
 		add(profileRepresentative, gateCycles, fmt.Sprintf("each < %s", r.TickInterval),
-			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Second), unhealthy),
+			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Millisecond), unhealthy),
 			measured(len(completions) > 0, cyclesOK))
 		add(profileRepresentative, gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
 			measured(r.PipelineMarkers > 0, rep.AccountPipelines == 0))
@@ -389,6 +425,19 @@ func evaluate(r results) report {
 	}
 
 	if resilience {
+		total, unexpected := intended(phaseWarmup, phaseResilience, phaseRecovery)
+		add(profileResilience, gateIntendedSuccess, "all 200; Recommendation 429 allowed during resilience", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
+		probe := r.QuoteProbe
+		if probe == nil {
+			add(profileResilience, gateQuoteProbe, "30 admitted, 31st refused, one refill admitted", "probe not run", verdictNotMeasured)
+		} else {
+			retry, retryErr := strconv.Atoi(probe.BurstRetryAfter)
+			ok := probe.Err == "" && probe.BurstAccepted == quoteBurst && probe.BurstRefused == 1 && retryErr == nil && retry >= 1 &&
+				probe.RefillStatus == 200 && probe.AfterRefillStatus == 429 && probe.IntendedStatus == 200
+			add(profileResilience, gateQuoteProbe, "90/min, burst 30; intended Quote 200",
+				fmt.Sprintf("burst %d admitted/%d refused in %s; refill %d then %d; intended %d%s", probe.BurstAccepted, probe.BurstRefused, probe.BurstElapsed.Round(time.Millisecond), probe.RefillStatus, probe.AfterRefillStatus, probe.IntendedStatus, probeError(probe.Err)),
+				check(probe.BurstElapsed < quoteRefill && ok))
+		}
 		bad, unexpected, unenforced := rateLimitBehavior(r.Samples)
 		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",
 			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d admitted past it", rep.Resilience429, bad, unexpected, unenforced),
@@ -404,6 +453,13 @@ func evaluate(r results) report {
 			measured(recovered && rep.Counts[phaseRecovery] > 0, rep.P95[phaseRecovery] <= normalP95Limit))
 	}
 	return rep
+}
+
+func probeError(err string) string {
+	if err == "" {
+		return ""
+	}
+	return "; " + err
 }
 
 // rateLimitBehavior replays each Account's Recommendation requests through

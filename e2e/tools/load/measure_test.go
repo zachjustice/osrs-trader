@@ -21,6 +21,17 @@ func gateNamed(t *testing.T, gates []gate, name string) gate {
 	return gate{}
 }
 
+func gateForProfile(t *testing.T, gates []gate, profile, name string) gate {
+	t.Helper()
+	for _, g := range gates {
+		if g.Profile == profile && g.Name == name {
+			return g
+		}
+	}
+	t.Fatalf("no gate %q/%q in %+v", profile, name, gates)
+	return gate{}
+}
+
 // baseline is a passing representative and resilience run: a soak whose
 // one scheduler cycle and backup overlap, steady memory, and an abusive
 // stream the limiter answers as documented.
@@ -36,15 +47,16 @@ func baseline() results {
 		PipelineMarkers: 3,
 		Pipelines:       []pipeline{{Start: 50 * s, End: 52 * s}, {Start: 350 * s, End: 352 * s}, {Start: 650 * s, End: 652 * s}},
 		Completions: []completion{
-			{At: 55 * s, ScoredAtMs: 1, Scheduler: "ok"},
-			{At: 356 * s, ScoredAtMs: 2, Scheduler: "ok"},
-			{At: 655 * s, ScoredAtMs: 3, Scheduler: "ok"},
+			{At: 55 * s, StartedAt: 50 * s, CompletedAt: 55 * s, Scheduler: "ok"},
+			{At: 356 * s, StartedAt: 350 * s, CompletedAt: 355 * s, Scheduler: "ok"},
+			{At: 655 * s, StartedAt: 650 * s, CompletedAt: 655 * s, Scheduler: "ok"},
 		},
 		HealthPolls:  map[string]int{"ok": 400},
 		Backup:       &backupRun{Start: 349 * s, End: 360 * s},
 		Integrity:    "ok",
 		RSS:          []rssSample{{At: 90 * s, KiB: 100_000}, {At: 101 * s, KiB: 200_000}, {At: 690 * s, KiB: 210_000}, {At: 750 * s, KiB: 220_000}},
 		RSSAvailable: true,
+		QuoteProbe:   &quoteProbe{BurstAccepted: 30, BurstRefused: 1, BurstElapsed: 100 * time.Millisecond, BurstRetryAfter: "1", RefillStatus: 200, AfterRefillStatus: 429, IntendedStatus: 200},
 	}
 	add := func(at time.Duration, p phase, k kind, src source, status int, latency time.Duration) {
 		r.Samples = append(r.Samples, sample{At: at, Phase: p, Kind: k, Source: src, Status: status, Latency: latency, Account: 0})
@@ -156,6 +168,39 @@ func TestServerErrorsAndBusyDatabaseFailTheirGates(t *testing.T) {
 	}
 }
 
+func TestIntendedRequestsMustSucceedInBothProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		p    phase
+	}{
+		{"representative", 200 * s, phaseSoak},
+		{"resilience warm-up", 20 * s, phaseWarmup},
+		{"resilience", 720 * s, phaseResilience},
+		{"recovery", 770 * s, phaseRecovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			if tc.name == "resilience warm-up" {
+				delete(r.Phases, phaseSoak)
+			}
+			r.Samples = append(r.Samples, sample{At: tc.at, Phase: tc.p, Kind: kindQuote, Source: sourceQuoteCache, Status: 422})
+			profile := profileRepresentative
+			if tc.p != phaseSoak {
+				profile = profileResilience
+			}
+			if g := gateForProfile(t, evaluate(r).Gates, profile, gateIntendedSuccess); g.Verdict != verdictFail {
+				t.Errorf("intended Quote answered 422: %s (%s)", g.Verdict, g.Observed)
+			}
+		})
+	}
+	r := baseline()
+	r.Samples = append(r.Samples, sample{At: 725 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceIdleRecommend, Status: 429, RetryAfter: "1"})
+	if g := gateForProfile(t, evaluate(r).Gates, profileResilience, gateIntendedSuccess); g.Verdict != verdictPass {
+		t.Errorf("expected resilience Recommendation 429: %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 func TestMemoryGatesBoundPeakAndPostWarmupGrowth(t *testing.T) {
 	r := baseline()
 	r.RSS[2].KiB = 230_000 // 15% above the first post-warm-up sample
@@ -182,11 +227,25 @@ func TestSchedulerCyclesMustFinishBeforeTheNextBoundary(t *testing.T) {
 	r := baseline()
 	// The second cycle runs past its boundary, so the ticker drops one and
 	// the next completion is two intervals later.
+	r.Completions[1].CompletedAt = 660 * s
 	r.Completions[1].At = 660 * s
 	r.Completions = r.Completions[:2]
 	r.Pipelines = r.Pipelines[:2]
 	if g := gateNamed(t, evaluate(r).Gates, gateCycles); g.Verdict != verdictFail {
 		t.Errorf("a 310 s cycle = %s", g.Verdict)
+	}
+	r = baseline()
+	r.Pipelines = r.Pipelines[:1]
+	r.Completions[0].CompletedAt = 300 * s
+	r.Completions[0].At = 300 * s
+	r.Completions[1].CompletedAt = 651 * s
+	r.Completions[1].At = 651 * s
+	rep := evaluate(r)
+	if rep.CompletionGaps[0] > time.Duration(missedBoundaryAt*float64(r.TickInterval)) {
+		t.Fatalf("cache-served test gap %s already exceeds the gap allowance", rep.CompletionGaps[0])
+	}
+	if g := gateNamed(t, rep.Gates, gateCycles); g.Verdict != verdictFail {
+		t.Errorf("a cache-served 301 s cycle = %s (%s)", g.Verdict, g.Observed)
 	}
 	r = baseline()
 	r.HealthPolls = map[string]int{"ok": 300, "stalled": 2}
@@ -316,6 +375,30 @@ func TestQuoteQuotaNeedsIntendedResilienceTraffic(t *testing.T) {
 	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(5)})
 	if g := gateNamed(t, evaluate(r).Gates, gateQuoteQuota); g.Verdict != verdictPass {
 		t.Errorf("admitted resilience Quote = %s", g.Verdict)
+	}
+}
+
+func TestQuoteProbeChecksBurstAndRefillBesideIntendedTraffic(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		edit func(*quoteProbe)
+	}{
+		{"burst admitted too many", func(p *quoteProbe) { p.BurstAccepted++ }},
+		{"burst refused too early", func(p *quoteProbe) { p.BurstAccepted-- }},
+		{"burst crossed refill window", func(p *quoteProbe) { p.BurstElapsed = time.Second }},
+		{"burst order wrong", func(p *quoteProbe) { p.Err = "Quote 2 within the burst was refused" }},
+		{"missing retry guidance", func(p *quoteProbe) { p.BurstRetryAfter = "" }},
+		{"refill still refused", func(p *quoteProbe) { p.RefillStatus = 429 }},
+		{"second refill request admitted", func(p *quoteProbe) { p.AfterRefillStatus = 200 }},
+		{"intended Plugin Quote refused", func(p *quoteProbe) { p.IntendedStatus = 429 }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			r := baseline()
+			change.edit(r.QuoteProbe)
+			if g := gateNamed(t, evaluate(r).Gates, gateQuoteProbe); g.Verdict != verdictFail {
+				t.Errorf("probe = %s (%s)", g.Verdict, g.Observed)
+			}
+		})
 	}
 }
 

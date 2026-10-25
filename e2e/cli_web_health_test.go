@@ -101,6 +101,11 @@ func TestWebHealthReportsPublicAndAdministratorBodies(t *testing.T) {
 	if got := detail["last_scored_at_ms"]; got != float64(int64(marketFixtureNow*1000)) {
 		t.Errorf("last_scored_at_ms = %v, want the fixture clock %d", got, int64(marketFixtureNow*1000))
 	}
+	started, startedOK := detail["tick_started_at_ms"].(float64)
+	completed, completedOK := detail["tick_completed_at_ms"].(float64)
+	if !startedOK || !completedOK || started <= 0 || completed < started {
+		t.Errorf("administrator tick timing = %v, want completed wall time after start", detail)
+	}
 	if observed, ok := detail["latest_market_at_ms"].(float64); !ok || observed <= 0 || observed > marketFixtureNow*1000 {
 		t.Errorf("latest_market_at_ms = %v, want a market trade time no later than the fixture clock", detail["latest_market_at_ms"])
 	}

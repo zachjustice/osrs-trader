@@ -107,7 +107,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 		return nil, fmt.Errorf("prepare the backup: %w", err)
 	}
 	fmt.Fprintf(log, "waiting for the first shared Market Snapshot\n")
-	firstScored, err := waitForSnapshot(admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
+	firstTick, err := waitForSnapshot(admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +124,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 			pool = append(pool, id)
 		}
 	}
+	onDemandPool := len(pool) > 0
 	if len(pool) == 0 && len(markers) > 1 {
 		pool, markers = markers[1:], markers[:1]
 	}
@@ -204,7 +205,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	}()
 	go func() {
 		defer monitors.Done()
-		last := firstScored
+		last := *firstTick.TickCompletedAtMs
 		every(opts.HealthEvery, stop, func() {
 			h, err := adminHealth(admin)
 			mu.Lock()
@@ -214,9 +215,16 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 				return
 			}
 			r.HealthPolls[h.Scheduler]++
-			if h.LastScoredAtMs != nil && *h.LastScoredAtMs != last {
-				last = *h.LastScoredAtMs
-				r.Completions = append(r.Completions, completion{At: time.Since(t0), ScoredAtMs: last, Scheduler: h.Scheduler})
+			if h.TickStartedAtMs == nil || h.TickCompletedAtMs == nil {
+				r.HealthError = "administrator health omitted scheduler tick timing"
+				return
+			}
+			if *h.TickCompletedAtMs != last {
+				last = *h.TickCompletedAtMs
+				r.Completions = append(r.Completions, completion{
+					At: time.Since(t0), StartedAt: time.UnixMilli(*h.TickStartedAtMs).Sub(t0),
+					CompletedAt: time.UnixMilli(last).Sub(t0), Scheduler: h.Scheduler,
+				})
 			}
 		})
 	}()
@@ -313,6 +321,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 		if r.Integrity, err = d.integrity(); err != nil {
 			r.Integrity = "integrity check failed to run: " + err.Error()
 		}
+		r.QuoteProbe = runQuoteProbe(accounts, onDemandPool)
 	}
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
 	out.Results, out.Report, out.WikiRequests = r, evaluate(r), r.WikiRequests
@@ -320,8 +329,10 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 }
 
 type healthDetail struct {
-	Scheduler      string `json:"scheduler"`
-	LastScoredAtMs *int64 `json:"last_scored_at_ms"`
+	Scheduler         string `json:"scheduler"`
+	LastScoredAtMs    *int64 `json:"last_scored_at_ms"`
+	TickStartedAtMs   *int64 `json:"tick_started_at_ms"`
+	TickCompletedAtMs *int64 `json:"tick_completed_at_ms"`
 }
 
 func adminHealth(a *account) (healthDetail, error) {
@@ -342,20 +353,20 @@ func adminHealth(a *account) (healthDetail, error) {
 	return *body.Admin, nil
 }
 
-// waitForSnapshot waits for the scheduler's first scored tick, returning its
-// score time.
-func waitForSnapshot(admin *account, timeout time.Duration) (int64, error) {
+// waitForSnapshot waits for the scheduler's first scored tick and returns its
+// health detail so monitoring can ignore that setup tick.
+func waitForSnapshot(admin *account, timeout time.Duration) (healthDetail, error) {
 	deadline := time.Now().Add(timeout)
 	var last string
 	for time.Now().Before(deadline) {
 		h, err := adminHealth(admin)
-		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil {
-			return *h.LastScoredAtMs, nil
+		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickCompletedAtMs != nil {
+			return h, nil
 		}
 		last = fmt.Sprintf("%+v %v", h, err)
 		time.Sleep(time.Second)
 	}
-	return 0, fmt.Errorf("no Market Snapshot within %s (last health: %s)", timeout, last)
+	return healthDetail{}, fmt.Errorf("no Market Snapshot within %s (last health: %s)", timeout, last)
 }
 
 func every(period time.Duration, stop <-chan struct{}, f func()) {
