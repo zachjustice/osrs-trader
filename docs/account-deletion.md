@@ -1,7 +1,7 @@
 # Account deletion and restore
 
 Use this runbook to fulfil an emailed Account deletion request on the current
-macOS deployment, and to prepare a restored journal so a deleted Account does
+macOS deployment, and to restore a journal backup so a deleted Account does
 not come back. Both use the local `flip accounts` commands; there is no HTTP
 route for either. Run the commands from the repository the launchd service
 uses, so `data/journal.db` is the served journal.
@@ -15,7 +15,9 @@ Three things are written, and each has its own rule:
 - **The Deletion receipt ledger.** A private file outside the journal
   directory, holding only Account ids and the time each deletion was
   recorded. The receipt is written before erasure, so every committed
-  deletion has one, and recording again keeps the first receipt.
+  deletion has one, and recording again keeps the first receipt. Every
+  `flip journal backup` carries an encrypted copy of it, which is how the
+  receipt leaves the host.
 - **Stripe.** Erasure keeps a Cancellation obligation for a paying Account.
   Stripe is called after the commit; a failure leaves the obligation for
   flip web's billing sweep, which retries with backoff across restarts.
@@ -85,24 +87,28 @@ receipt stays. Fix the reported problem and rerun the same command. Rerunning
 after success, or after an interruption, is safe: an erased Account reports
 `already erased` and the command only retries billing.
 
-## 4. Verify and copy the receipt off-host
+## 4. Verify, then back up before restarting
 
 ```sh
 bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"          # must say: no account ... exists
 bin/flip accounts deletion-ledger show --ledger "$FLIP_DELETION_LEDGER"
 ```
 
-Copy the ledger to the protected off-host location where the deployment's
-restore material is kept (an encrypted volume or host only the operator can
-read), preserving its mode, and check the copy reads back:
+Then, still before restarting, take and publish a journal backup with the
+same ledger, so the receipt is off-host now rather than at the next hourly
+backup ([`journal-backup.md`](journal-backup.md) sections 2 and 5):
 
 ```sh
-cp -p "$FLIP_DELETION_LEDGER" "/Volumes/<protected off-host volume>/flip-deletion-ledger.json"
-bin/flip accounts deletion-ledger show --ledger "/Volumes/<protected off-host volume>/flip-deletion-ledger.json"
+(. ~/.config/flip/backup-s3.env
+ bin/flip journal backup --recipients ~/.config/flip/backup-recipients.txt \
+   --ledger "$FLIP_DELETION_LEDGER" --publish)
 ```
 
-The deletion is not complete until the copy lists the receipt. Repeat the
-copy after every deletion and every prune.
+Confirm it exited zero and that its first line counts the new receipt
+(`… schema version 35, N deletion receipt(s)`, where N includes this
+deletion), followed by `published hourly/…`. If it fails, fix the reported
+problem and rerun it; do not restart until a backup has succeeded. The
+deletion is not complete until then.
 
 ## 5. Restart
 
@@ -137,7 +143,9 @@ What the requester may still see is expected:
 
 A receipt must outlive every backup that could contain its Account, including
 journal upgrade backups (`data/journal.db.v*-pre-v*`) and any maintenance
-backup kept from section 5. While any such backup is older than the receipt,
+backup kept from section 5. Because every journal backup carries the ledger
+as it stood when the backup was taken, the newest backup holds every receipt
+still kept, and restoring any older backup reapplies them from it. While any such backup is older than the receipt,
 keep it. Once the planned 30-day backup policy is the only source of backups,
 receipts are kept for 35 days:
 
@@ -153,34 +161,95 @@ command reports it.
 
 A restored journal predates every deletion made since its backup, and its
 Browser sessions, Plugin credentials and Account actions may have been revoked
-since. It must not be served until both are corrected. Never hand-write SQL
-for this.
+since. `flip accounts restore-check` corrects both before the copy exists
+anywhere a server could open it. Never hand-write SQL for this.
 
-1. Stop flip web and every journal writer as in section 2 above. Keep them
-   stopped until step 5 below.
-2. Copy the backup to an isolated path outside the repository, for example
-   `$HOME/.local/state/flip-restore/journal.db`. Do not overwrite
-   `data/journal.db` yet.
-3. Use the local ledger, or the off-host copy if the host was lost. Apply it to
-   the copy:
+Do steps 1–3 on the trusted machine that holds the backup identity, never on
+the host, from a checkout of this repository built with
+`go build -o bin/flip ./cmd/flip` at the deployment's commit or later.
+
+1. **Download two artifacts** with the bucket's read credential (see
+   [Restore from the bucket](journal-backup.md#restore-from-the-bucket)): the
+   backup to restore, and the **newest** backup in the bucket, from `hourly/`
+   or `daily/`, whichever is later. The newest one's ledger holds a receipt for
+   every Account any older backup could contain. If they are the same
+   artifact, download it once.
 
    ```sh
-   (set -a; source ~/.config/flip/web.env; source ~/.config/flip/stripe-test.env; set +a
-    bin/flip accounts deletion-ledger apply --ledger "$FLIP_DELETION_LEDGER" \
-      --journal "$HOME/.local/state/flip-restore/journal.db")
+   aws s3 ls s3://BUCKET/hourly/ --profile flip-backup-read
+   aws s3 cp s3://BUCKET/daily/flip-journal-20261020.tar.gz.age restore.age --profile flip-backup-read
+   aws s3 cp s3://BUCKET/hourly/flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age newest.age --profile flip-backup-read
    ```
 
-   The command first checks Stripe for each receipt's Customer and refuses to
-   prepare the copy if Stripe cannot be checked. In one transaction it retains
-   cancellation obligations for discovered Customers, erases every ledger
-   Account again, and ends every Browser session, Plugin credential, Plugin
-   authorization and pending Account action in the copy, then verifies both.
-   It prints `Verified. This copy may be promoted.` only on success. A failed
-   Stripe lookup leaves the copy unchanged. On any failure, **do not promote**
-   the copy: fix the reported problem and run it again, or start over from the
-   backup.
-4. Promote the verified copy: move the current `data/journal.db` (and its
-   `-wal` and `-shm` files) aside, then move the copy into `data/journal.db`.
-5. Restart as in section 5 above. Every Account signs in again; Plugins reconnect.
-   The billing sweep attempts the Cancellation obligations the apply
-   recreated; any already settled in Stripe are confirmed without a charge.
+2. **Put the identity in a private file** from the password manager entry
+   ([`journal-backup.md`](journal-backup.md) section 1). restore-check reads
+   only the file named by `--identity`; there is no default path or
+   environment variable.
+
+   ```sh
+   umask 077
+   mkdir -p ~/flip-restore
+   pbpaste > ~/flip-restore/identity.txt   # after copying the AGE-SECRET-KEY-1… line
+   ```
+
+3. **Run the check** into a path that does not exist yet:
+
+   ```sh
+   bin/flip accounts restore-check --backup restore.age --receipts-from newest.age \
+     --identity ~/flip-restore/identity.txt --destination ~/flip-restore/journal.db
+   rm ~/flip-restore/identity.txt
+   ```
+
+   Omit `--receipts-from` only when restoring the newest backup itself. In a
+   private directory beside the destination it decrypts the backup, opens it
+   through the normal journal open path (an older schema upgrades, a newer one
+   is refused), and in one transaction erases every receipt Account again,
+   keeping any Cancellation obligation that erasure retains, and retires every
+   Browser session, Plugin session and refresh token, refresh recovery result,
+   approved authorization code, pending Plugin request and pending Account
+   action. It then checks integrity, foreign keys and schema version, and only
+   then moves the copy to `--destination`. It makes no Stripe call.
+
+   The report has one line per stage, with counts only:
+
+   ```
+   Decrypted backup: schema version 35, snapshot 2026-10-20T00:00:00Z.
+   Receipts: 2 Deletion receipt(s) from the receipts source, snapshot 2026-10-25T01:00:00Z.
+   Opened: schema version 35.
+   Reapplied 2 receipt(s): 1 Account(s) erased, 1 already absent, 0 Cancellation obligation(s) retained.
+   Retired credentials: 14 Browser session(s), 3 Plugin session(s) with their access and refresh tokens, 0 refresh recovery result(s), 0 approved authorization code(s), 0 pending Plugin request(s), 2 Account action(s).
+   Checks passed: integrity, foreign keys, schema version 35.
+   Billing: 0 Stripe cancellation(s) pending; flip web attempts them when it starts.
+   Restored copy written to /Users/zach/flip-restore/journal.db. Promote it only with every journal writer stopped.
+   ```
+
+   It refuses, and writes nothing to the destination, when the destination
+   already exists, `--identity` is missing or does not open the artifacts,
+   either artifact is corrupt or truncated, the receipts source is older than
+   the backup, or any stage fails. Fix the reported problem and run it again
+   with the same destination.
+
+4. **Promote the checked copy** with every writer stopped. Copy
+   `~/flip-restore/journal.db` to the host over a private channel (for
+   example `scp`), then on the host stop flip web and every journal writer as
+   in section 2 above, and keep them stopped until the copy is in place:
+
+   ```sh
+   cd /Users/zach/Code/osrs-trader
+   mkdir -p -m 700 data/replaced
+   for f in data/journal.db data/journal.db-wal data/journal.db-shm; do
+     [ -e "$f" ] && mv "$f" data/replaced/
+   done
+   mv ~/flip-restore/journal.db data/journal.db
+   ```
+
+5. **Restart** as in section 5 above. Every Account signs in again; Plugins
+   reconnect. The billing sweep attempts any Cancellation obligation the
+   erasure retained; any already settled in Stripe are confirmed without a
+   charge. Delete `~/flip-restore` on the trusted machine, and treat
+   `data/replaced` like any other backup that may contain deleted Accounts.
+
+`flip accounts deletion-ledger apply --ledger … --journal …` is for a
+plaintext copy already on the host, such as a journal upgrade backup or a
+maintenance backup: it applies the local ledger in place and also asks Stripe
+for each receipt Account's Customer.

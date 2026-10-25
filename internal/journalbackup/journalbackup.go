@@ -1,32 +1,40 @@
 // Package journalbackup writes the encrypted artifact a journal backup
-// leaves on disk, and reads the age recipients it is encrypted to.
+// leaves on disk, reads the age recipients it is encrypted to, and reads an
+// artifact back for a restore.
 //
 // Invariants:
 //   - Recipients are public only. A recipients file holding a private
 //     identity, or any line that is not an age public recipient, is refused
 //     whole, and no error quotes the line: an identity pasted into the wrong
-//     file must not reach a terminal or a log. Nothing here accepts an
-//     identity or a passphrase, so the host that writes an artifact can never
-//     read it back.
+//     file must not reach a terminal or a log. Writing accepts no identity
+//     or passphrase, so the host that writes an artifact can never read it
+//     back; Read takes identities the operator supplies on a trusted
+//     machine, and its errors never quote them either.
 //   - An artifact is created exclusively under a fresh unique name and is
 //     removed if writing it fails, so it never replaces an earlier one and a
 //     partial file never looks like a backup.
 //   - The payload, once decrypted with the standard age CLI, is a gzipped tar
-//     holding manifest.json and then journal.db. The manifest carries the
-//     snapshot time and schema version, so renaming the file cannot change
-//     what it claims to hold.
+//     holding manifest.json, deletion-ledger.json and then journal.db. The
+//     manifest carries the snapshot time and schema version, so renaming the
+//     file cannot change what it claims to hold.
+//   - Every artifact carries the Deletion receipt ledger as it stood just
+//     after its snapshot, so the newest artifact holds a receipt for every
+//     Account any restorable artifact could contain. The ledger comes before
+//     the journal, so reading receipts never needs the whole snapshot.
 //   - Off-host, an artifact lives under HourlyPrefix, and the first one of
 //     each UTC day also under DailyKey. Bucket lifecycle rules retain each
 //     prefix for its own period, so these names are part of the operator's
 //     bucket setup (docs/journal-backup.md).
 //
 // The package holds no database handle: journal.TakeSnapshot produces the
-// plaintext it encrypts.
+// plaintext it encrypts, and Read hands the decrypted snapshot to a writer
+// the caller owns.
 package journalbackup
 
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -42,16 +50,30 @@ import (
 	"time"
 
 	"filippo.io/age"
+
+	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 )
 
 // Format names the payload layout in every manifest, so a reader can refuse
 // a layout it does not know.
-const Format = "flip-journal-backup/1"
+const Format = "flip-journal-backup/2"
+
+// JournalOnlyFormat is a layout without the ledger member. Read still
+// restores its journal, but it cannot supply Deletion receipts.
+const JournalOnlyFormat = "flip-journal-backup/1"
 
 // Payload member names, in the order they appear.
 const (
 	ManifestName = "manifest.json"
+	LedgerName   = "deletion-ledger.json"
 	JournalName  = "journal.db"
+)
+
+// Size bounds Read applies to the small members, so a hostile artifact cannot
+// make it buffer without limit.
+const (
+	maxManifest = 64 << 10
+	maxLedger   = 16 << 20
 )
 
 // Off-host prefixes. Lifecycle rules expire hourly artifacts after 48 hours
@@ -143,10 +165,10 @@ type Artifact struct {
 	Size int64
 }
 
-// Write encrypts the journal snapshot to recipients and writes it to a new
-// file in dir, named for the snapshot time with a random suffix. On any
-// failure the new file is removed.
-func Write(ctx context.Context, dir string, m Manifest, journal *os.File, recipients []age.Recipient) (Artifact, error) {
+// Write encrypts the journal snapshot and the Deletion receipts to recipients
+// and writes them to a new file in dir, named for the snapshot time with a
+// random suffix. On any failure the new file is removed.
+func Write(ctx context.Context, dir string, m Manifest, receipts []deletionledger.Receipt, journal *os.File, recipients []age.Recipient) (Artifact, error) {
 	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
 	}
@@ -158,11 +180,15 @@ func Write(ctx context.Context, dir string, m Manifest, journal *os.File, recipi
 	if err != nil {
 		return Artifact{}, err
 	}
+	ledger, err := deletionledger.Marshal(receipts)
+	if err != nil {
+		return Artifact{}, err
+	}
 	f, path, err := create(dir, time.UnixMilli(m.SnapshotAtMs))
 	if err != nil {
 		return Artifact{}, err
 	}
-	size, err := writePayload(ctx, f, manifest, time.UnixMilli(m.SnapshotAtMs), journal, recipients)
+	size, err := writePayload(ctx, f, manifest, ledger, time.UnixMilli(m.SnapshotAtMs), journal, recipients)
 	err = errors.Join(err, f.Close())
 	if err == nil {
 		err = ctx.Err()
@@ -198,18 +224,23 @@ func create(dir string, at time.Time) (*os.File, string, error) {
 	return nil, "", errors.New("journalbackup: no free artifact name")
 }
 
-func writePayload(ctx context.Context, f *os.File, manifest []byte, at time.Time, journal *os.File, recipients []age.Recipient) (int64, error) {
+func writePayload(ctx context.Context, f *os.File, manifest, ledger []byte, at time.Time, journal *os.File, recipients []age.Recipient) (int64, error) {
 	enc, err := age.Encrypt(contextWriter{ctx, f}, recipients...)
 	if err != nil {
 		return 0, err
 	}
 	zw := gzip.NewWriter(enc)
 	tw := tar.NewWriter(zw)
-	if err := tw.WriteHeader(&tar.Header{Name: ManifestName, Mode: 0o600, Size: int64(len(manifest)), ModTime: at}); err != nil {
-		return 0, err
-	}
-	if _, err := tw.Write(manifest); err != nil {
-		return 0, err
+	for _, member := range []struct {
+		name string
+		body []byte
+	}{{ManifestName, manifest}, {LedgerName, ledger}} {
+		if err := tw.WriteHeader(&tar.Header{Name: member.name, Mode: 0o600, Size: int64(len(member.body)), ModTime: at}); err != nil {
+			return 0, err
+		}
+		if _, err := tw.Write(member.body); err != nil {
+			return 0, err
+		}
 	}
 	info, err := journal.Stat()
 	if err != nil {
@@ -269,4 +300,137 @@ func syncDir(dir string) error {
 		return err
 	}
 	return errors.Join(d.Sync(), d.Close())
+}
+
+// ErrNoMatchingIdentity means the artifact is intact but encrypted to none of
+// the identities supplied.
+var ErrNoMatchingIdentity = errors.New("journalbackup: the identity does not open this artifact")
+
+// ErrUnreadable means the artifact is not a complete backup in a known
+// layout: truncated, corrupted, or not a backup at all.
+var ErrUnreadable = errors.New("journalbackup: not a readable backup artifact")
+
+// Contents is what Read found in an artifact.
+type Contents struct {
+	Manifest Manifest
+	// Receipts is meaningful only when HasReceipts: a JournalOnlyFormat
+	// artifact carries none, which is not the same as an empty ledger.
+	Receipts    []deletionledger.Receipt
+	HasReceipts bool
+}
+
+// ParseIdentities reads an age identity file. Its errors never quote a line.
+func ParseIdentities(r io.Reader) ([]age.Identity, error) {
+	ids, err := age.ParseIdentities(r)
+	if err != nil {
+		return nil, errors.New("not an age identity file")
+	}
+	return ids, nil
+}
+
+// Read decrypts an artifact and checks its layout. With a non-nil journal it
+// copies the snapshot there and reads the payload to its end, so a truncated
+// or altered artifact fails; with nil it stops after the receipts. Its errors
+// are ErrNoMatchingIdentity, ErrUnreadable, or the context's.
+func Read(ctx context.Context, artifact io.Reader, identities []age.Identity, journal io.Writer) (Contents, error) {
+	c, err := read(ctx, artifact, identities, journal)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Contents{}, ctxErr
+		}
+		if _, ok := errors.AsType[*age.NoIdentityMatchError](err); ok {
+			return Contents{}, ErrNoMatchingIdentity
+		}
+		if errors.Is(err, errJournalWrite) {
+			return Contents{}, err
+		}
+		return Contents{}, ErrUnreadable
+	}
+	return c, nil
+}
+
+var errJournalWrite = errors.New("journalbackup: write the restored journal")
+
+func read(ctx context.Context, artifact io.Reader, identities []age.Identity, journal io.Writer) (Contents, error) {
+	plain, err := age.Decrypt(contextReader{ctx, artifact}, identities...)
+	if err != nil {
+		return Contents{}, err
+	}
+	zr, err := gzip.NewReader(plain)
+	if err != nil {
+		return Contents{}, err
+	}
+	tr := tar.NewReader(zr)
+	var c Contents
+	raw, err := member(tr, ManifestName, maxManifest)
+	if err != nil {
+		return Contents{}, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c.Manifest); err != nil {
+		return Contents{}, err
+	}
+	m := c.Manifest
+	if (m.Format != Format && m.Format != JournalOnlyFormat) || m.SchemaVersion <= 0 || m.SnapshotAtMs <= 0 {
+		return Contents{}, errors.New("unknown manifest")
+	}
+	if m.Format == Format {
+		raw, err := member(tr, LedgerName, maxLedger)
+		if err != nil {
+			return Contents{}, err
+		}
+		if c.Receipts, err = deletionledger.Parse(raw); err != nil {
+			return Contents{}, err
+		}
+		c.HasReceipts = true
+	}
+	if journal == nil {
+		return c, nil
+	}
+	h, err := tr.Next()
+	if err != nil {
+		return Contents{}, err
+	}
+	if h.Name != JournalName || h.Typeflag != tar.TypeReg {
+		return Contents{}, errors.New("unexpected member")
+	}
+	if _, err := io.Copy(journalWriter{journal}, tr); err != nil {
+		return Contents{}, err
+	}
+	if _, err := tr.Next(); err != io.EOF {
+		return Contents{}, errors.New("unexpected member after the journal")
+	}
+	// Reading both streams to their end checks gzip's checksum and age's
+	// final chunk, which is what detects a truncated artifact.
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		return Contents{}, err
+	}
+	if _, err := io.Copy(io.Discard, plain); err != nil {
+		return Contents{}, err
+	}
+	return c, nil
+}
+
+func member(tr *tar.Reader, name string, limit int64) ([]byte, error) {
+	h, err := tr.Next()
+	if err != nil {
+		return nil, err
+	}
+	if h.Name != name || h.Typeflag != tar.TypeReg || h.Size > limit {
+		return nil, errors.New("unexpected member")
+	}
+	return io.ReadAll(tr)
+}
+
+// journalWriter marks failures of the caller's writer, so Read reports a
+// full disk as that rather than as a corrupt artifact.
+type journalWriter struct{ w io.Writer }
+
+func (j journalWriter) Write(p []byte) (int, error) {
+	n, err := j.w.Write(p)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errJournalWrite, err)
+	}
+	return n, err
 }

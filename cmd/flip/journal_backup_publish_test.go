@@ -15,6 +15,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/zachjustice/osrs-trader/internal/artifactstore"
+	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
 )
@@ -77,7 +78,7 @@ const publishDayMs = 1_792_886_400_000
 func TestJournalBackupPublishesHourlyAndOneDailyPerUTCDay(t *testing.T) {
 	f := newBackupFixture(t)
 	store := newMemoryStore()
-	opts := backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, store: store}
+	opts := backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, store: store}
 	var outputs []string
 	for _, at := range []int64{publishDayMs + 3_600_000, publishDayMs + 7_200_000, publishDayMs + 86_400_000 + 60_000} {
 		var out bytes.Buffer
@@ -143,7 +144,7 @@ func restoreArtifactBytes(t *testing.T, artifact []byte, f backupFixture) (m jou
 func TestJournalBackupPublishKeepsALocalCopyWithOut(t *testing.T) {
 	f := newBackupFixture(t)
 	store := newMemoryStore()
-	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out, store: store}, publishDayMs); err != nil {
+	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out, store: store}, publishDayMs); err != nil {
 		t.Fatal(err)
 	}
 	local := f.artifacts(t)
@@ -190,7 +191,7 @@ func TestJournalBackupPublishRetriesWithinTheRunThenFails(t *testing.T) {
 			store := newMemoryStore()
 			store.fail, store.landThenFail = tc.fail, tc.land
 			var out bytes.Buffer
-			err := runJournalBackup(context.Background(), &out, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, store: store}, publishDayMs)
+			err := runJournalBackup(context.Background(), &out, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, store: store}, publishDayMs)
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("backup = %v", err)
 			}
@@ -217,15 +218,15 @@ func TestJournalBackupPublishRetriesWithinTheRunThenFails(t *testing.T) {
 func TestJournalBackupRetriesATransientArtifactFailure(t *testing.T) {
 	f := newBackupFixture(t)
 	var attempts int
-	writeBackupArtifact = func(ctx context.Context, dir string, m journalbackup.Manifest, in *os.File, r []age.Recipient) (journalbackup.Artifact, error) {
+	writeBackupArtifact = func(ctx context.Context, dir string, m journalbackup.Manifest, receipts []deletionledger.Receipt, in *os.File, r []age.Recipient) (journalbackup.Artifact, error) {
 		attempts++
 		if attempts == 1 {
 			return journalbackup.Artifact{}, errors.New("journalbackup: write artifact: I/O error")
 		}
-		return journalbackup.Write(ctx, dir, m, in, r)
+		return journalbackup.Write(ctx, dir, m, receipts, in, r)
 	}
 	t.Cleanup(func() { writeBackupArtifact = journalbackup.Write })
-	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, outDir: f.out}, publishDayMs); err != nil {
+	if err := runJournalBackup(context.Background(), io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, outDir: f.out}, publishDayMs); err != nil {
 		t.Fatal(err)
 	}
 	if attempts != 2 || len(f.artifacts(t)) != 1 {
@@ -274,7 +275,7 @@ func TestJournalBackupPublishInterruptedBetweenAttemptsStops(t *testing.T) {
 		cancel()
 		return &artifactstore.UnreachableError{}
 	}
-	err := runJournalBackup(ctx, io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, store: store}, publishDayMs)
+	err := runJournalBackup(ctx, io.Discard, backupOptions{journalPath: f.journalPath, recipientsPath: f.recipients, ledgerPath: f.ledger, store: store}, publishDayMs)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted publish = %v", err)
 	}

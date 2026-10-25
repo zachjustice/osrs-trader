@@ -2,7 +2,7 @@
 
 `journal.db` holds the only copy of every Account, credential, Flip, Decision
 and Offer Observation. `flip journal backup` writes one encrypted artifact of
-it while `flip web` keeps serving, and with `--publish` sends it to versioned,
+it, together with the Deletion receipt ledger, while `flip web` keeps serving, and with `--publish` sends it to versioned,
 S3-compatible storage off the host (section 5), so losing the host does not
 lose the data. `market.db` is a cache the collector rebuilds and is never
 included.
@@ -50,15 +50,24 @@ exposed.
 
 ```sh
 cd /Users/zach/Code/osrs-trader
-mkdir -p -m 700 ~/flip-backups
-bin/flip journal backup --recipients ~/.config/flip/backup-recipients.txt --out ~/flip-backups
+mkdir -p -m 700 ~/flip-backups ~/.local/state/flip-deletions
+bin/flip journal backup --recipients ~/.config/flip/backup-recipients.txt \
+  --ledger "$HOME/.local/state/flip-deletions/ledger.json" --out ~/flip-backups
 ```
 
-It prints one line naming the artifact, its size and schema version:
+It prints one line naming the artifact, its size, schema version and how many
+Deletion receipts it carries:
 
 ```
-journal backup /Users/zach/flip-backups/flip-journal-20261024T150405Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35
+journal backup /Users/zach/flip-backups/flip-journal-20261024T150405Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
 ```
+
+- `--ledger` is required and names the Deletion receipt ledger
+  ([`account-deletion.md`](account-deletion.md) section 3). A ledger no
+  deletion has created yet is an empty one, but its directory must exist. The
+  ledger is read just after the snapshot, so the artifact carries a receipt
+  for every deletion the snapshot reflects, and the newest artifact carries
+  every receipt still kept; restoring relies on that.
 
 - Run it while `flip web` serves. The snapshot is SQLite's own consistent copy
   (`VACUUM INTO`, the mechanism the schema upgrade's backup uses), including
@@ -82,21 +91,27 @@ once published. With both, the local copy is kept.
 ## 3. Check a backup can be read
 
 On the trusted machine, with the identity pasted from the password manager
-into a temporary file:
+into a temporary file, run `flip accounts restore-check` into a new path
+([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup),
+step 3). It decrypts, checks and reports without touching the artifact; a
+copy it writes is safe to delete or, with every writer stopped, to promote.
+
+The payload is also readable with the standard tools, which is how to look at
+it without `flip`:
 
 ```sh
 umask 077
-mkdir restore-check && cd restore-check
+mkdir inspect && cd inspect
 age --decrypt --identity ../identity.txt /path/to/flip-journal-….tar.gz.age | tar -xz
 cat manifest.json            # format, schema_version, snapshot_at_ms
+cat deletion-ledger.json     # Deletion receipts: Account ids and times only
 sqlite3 journal.db 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
 ```
 
-Delete the temporary identity file and `restore-check` afterwards: the
-decrypted journal holds every Account's data. Before promoting a restored
-journal to production, follow [Restoring a journal backup](account-deletion.md#restoring-a-journal-backup)
-so a deleted Account does not come
-back.
+Delete the temporary identity file and the decrypted files afterwards: the
+journal holds every Account's data. Never promote a journal decrypted this
+way; only a copy restore-check wrote has had deletions reapplied and
+credentials retired.
 
 ## 4. Rotate the identity
 
@@ -236,7 +251,8 @@ cat > ~/.config/flip/flip-backup-launch.sh <<'SH'
 set -eu
 . "$HOME/.config/flip/backup-s3.env"
 cd /Users/zach/Code/osrs-trader
-exec bin/flip journal backup --recipients "$HOME/.config/flip/backup-recipients.txt" --publish
+exec bin/flip journal backup --recipients "$HOME/.config/flip/backup-recipients.txt" \
+  --ledger "$HOME/.local/state/flip-deletions/ledger.json" --publish
 SH
 chmod 700 ~/.config/flip/flip-backup-launch.sh
 ```
@@ -245,7 +261,7 @@ Schedule the script hourly (a launchd job with `StartInterval` 3600, or a cron
 entry) and alert on a non-zero exit. A successful run prints:
 
 ```
-journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35
+journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
 published hourly/flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age
 published daily/flip-journal-20261025.tar.gz.age
 ```
@@ -262,6 +278,8 @@ aws s3 cp s3://BUCKET/daily/flip-journal-20261025.tar.gz.age . --profile flip-ba
 
 For an hourly artifact, list `hourly/` instead. To recover an object that was
 overwritten or deleted, `aws s3api list-object-versions --prefix daily/` finds
-its earlier version and `aws s3api get-object --version-id` downloads it. Then
-decrypt and check it as in section 3. `rclone` or the provider's console work
+its earlier version and `aws s3api get-object --version-id` downloads it. To
+restore, also download the newest artifact in either prefix: its ledger is
+what `flip accounts restore-check --receipts-from` reapplies
+([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup)). `rclone` or the provider's console work
 equally well; `flip` itself has no way to read the bucket.

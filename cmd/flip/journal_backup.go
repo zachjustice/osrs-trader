@@ -18,6 +18,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/zachjustice/osrs-trader/internal/artifactstore"
+	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
 )
@@ -27,6 +28,11 @@ import (
 // to the off-host artifact store. It takes public recipients only: there is
 // no identity or passphrase flag, so the host that runs it can never decrypt
 // what it wrote. market.db is a rebuildable cache and is never included.
+//
+// Every artifact also carries the Deletion receipt ledger, read after the
+// snapshot: a receipt is recorded before its erasure commits, so the copy
+// holds a receipt for every erasure the snapshot reflects, and
+// `flip accounts restore-check` reapplies them from the newest artifact.
 func newJournalBackupCmd() *cobra.Command {
 	var configPath string
 	var opts backupOptions
@@ -35,7 +41,8 @@ func newJournalBackupCmd() *cobra.Command {
 		Use:   "backup",
 		Short: "Write an age-encrypted, consistent snapshot of the journal to a new file or off-host storage",
 		Long: "Snapshots journal.db through SQLite while flip web keeps serving, checks the snapshot's " +
-			"integrity and schema version, and encrypts it to every public recipient in --recipients " +
+			"integrity and schema version, and encrypts it with the Deletion receipts in --ledger to every " +
+			"public recipient in --recipients " +
 			"as a new, uniquely named file in --out. --publish also sends it to the S3-compatible " +
 			"bucket the FLIP_BACKUP_S3_* environment names, under hourly/ and, once per UTC day, " +
 			"daily/. See docs/journal-backup.md.",
@@ -44,6 +51,7 @@ func newJournalBackupCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().StringVar(&opts.recipientsPath, "recipients", "", "age recipients file listing public recipients only")
 	cmd.Flags().StringVar(&opts.outDir, "out", "", "existing directory the artifact is written to and kept in")
+	cmd.Flags().StringVar(&opts.ledgerPath, "ledger", "", "Deletion receipt ledger file, outside the journal directory")
 	cmd.Flags().BoolVar(&publish, "publish", false, "publish the artifact to the FLIP_BACKUP_S3_* bucket")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
@@ -71,7 +79,7 @@ func newJournalBackupCmd() *cobra.Command {
 // backupOptions are one run's settings. At least one of outDir and store
 // names where the artifact goes.
 type backupOptions struct {
-	journalPath, recipientsPath string
+	journalPath, recipientsPath, ledgerPath string
 	// outDir keeps the artifact; without it the artifact is staged beside
 	// the journal only until it is published.
 	outDir string
@@ -89,6 +97,10 @@ var backupRetryDelays = []time.Duration{2 * time.Second, 8 * time.Second}
 // artifact, its size and schema version, and nothing from the journal.
 func runJournalBackup(ctx context.Context, out io.Writer, opts backupOptions, nowMs int64) error {
 	recipients, err := loadRecipients(opts.recipientsPath)
+	if err != nil {
+		return err
+	}
+	ledger, err := loadBackupLedger(opts.ledgerPath, opts.journalPath)
 	if err != nil {
 		return err
 	}
@@ -113,10 +125,10 @@ func runJournalBackup(ctx context.Context, out io.Writer, opts backupOptions, no
 	}
 
 	var artifact journalbackup.Artifact
-	var version int
+	var version, receipts int
 	for attempt := 0; ; attempt++ {
 		var retry bool
-		artifact, version, retry, err = backupOnce(ctx, opts.journalPath, dir, nowMs, recipients)
+		artifact, version, receipts, retry, err = backupOnce(ctx, opts.journalPath, ledger, dir, nowMs, recipients)
 		if err == nil || !retry || attempt == len(backupRetryDelays) {
 			break
 		}
@@ -131,7 +143,7 @@ func runJournalBackup(ctx context.Context, out io.Writer, opts backupOptions, no
 	if opts.outDir == "" {
 		name = filepath.Base(artifact.Path)
 	}
-	fmt.Fprintf(out, "journal backup %s: %d bytes, schema version %d\n", name, artifact.Size, version)
+	fmt.Fprintf(out, "journal backup %s: %d bytes, schema version %d, %d deletion receipt(s)\n", name, artifact.Size, version, receipts)
 	if opts.store == nil {
 		return nil
 	}
@@ -140,12 +152,16 @@ func runJournalBackup(ctx context.Context, out io.Writer, opts backupOptions, no
 
 // backupOnce is one attempt at a snapshot and its artifact. Its errors are
 // already sanitized; retry reports whether another attempt could succeed.
-func backupOnce(ctx context.Context, journalPath, dir string, nowMs int64, recipients []age.Recipient) (artifact journalbackup.Artifact, version int, retry bool, err error) {
+func backupOnce(ctx context.Context, journalPath string, ledger *deletionledger.Ledger, dir string, nowMs int64, recipients []age.Recipient) (artifact journalbackup.Artifact, version, receiptCount int, retry bool, err error) {
 	snapshot, err := journal.TakeSnapshot(ctx, journalPath)
 	if err != nil {
-		return journalbackup.Artifact{}, 0, transientBackupError(err), safeBackupError("journal_path", err)
+		return journalbackup.Artifact{}, 0, 0, transientBackupError(err), safeBackupError("journal_path", err)
 	}
-	artifact, err = encryptSnapshot(ctx, snapshot, dir, nowMs, recipients)
+	receipts, err := ledger.Receipts()
+	if err != nil {
+		return journalbackup.Artifact{}, 0, 0, false, errors.Join(ledgerSettingError(err), removeBackupSnapshot(snapshot))
+	}
+	artifact, err = encryptSnapshot(ctx, snapshot, receipts, dir, nowMs, recipients)
 	removeErr := removeBackupSnapshot(snapshot)
 	retry = err != nil && transientBackupError(err)
 	if err != nil {
@@ -156,7 +172,7 @@ func backupOnce(ctx context.Context, journalPath, dir string, nowMs int64, recip
 		retry = false
 		err = errors.Join(err, errors.New("plaintext snapshot cleanup failed"))
 	}
-	return artifact, snapshot.SchemaVersion, retry, err
+	return artifact, snapshot.SchemaVersion, len(receipts), retry, err
 }
 
 // transientBackupError reports whether err, before sanitizing, could pass on
@@ -229,7 +245,7 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func encryptSnapshot(ctx context.Context, snapshot *journal.Snapshot, outDir string, nowMs int64, recipients []age.Recipient) (journalbackup.Artifact, error) {
+func encryptSnapshot(ctx context.Context, snapshot *journal.Snapshot, receipts []deletionledger.Receipt, outDir string, nowMs int64, recipients []age.Recipient) (journalbackup.Artifact, error) {
 	f, err := os.Open(snapshot.Path)
 	if err != nil {
 		return journalbackup.Artifact{}, err
@@ -238,7 +254,7 @@ func encryptSnapshot(ctx context.Context, snapshot *journal.Snapshot, outDir str
 	return writeBackupArtifact(ctx, outDir, journalbackup.Manifest{
 		SchemaVersion: snapshot.SchemaVersion,
 		SnapshotAtMs:  nowMs,
-	}, f, recipients)
+	}, receipts, f, recipients)
 }
 
 var writeBackupArtifact = journalbackup.Write
@@ -293,6 +309,36 @@ func loadRecipients(path string) ([]age.Recipient, error) {
 		return nil, fmt.Errorf("--recipients: %w", err)
 	}
 	return recipients, nil
+}
+
+// loadBackupLedger checks the ledger is readable before anything is
+// snapshotted. A ledger not created yet is an empty one: no deletion has
+// happened.
+func loadBackupLedger(path, journalPath string) (*deletionledger.Ledger, error) {
+	if path == "" {
+		return nil, errors.New("--ledger is required: the Deletion receipt ledger every backup carries")
+	}
+	ledger, err := deletionledger.Open(path, journalPath)
+	if err != nil {
+		return nil, ledgerSettingError(err)
+	}
+	if _, err := ledger.Receipts(); err != nil {
+		return nil, ledgerSettingError(err)
+	}
+	return ledger, nil
+}
+
+func ledgerSettingError(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return errors.New("--ledger: its directory must exist")
+	case errors.Is(err, fs.ErrPermission):
+		return errors.New("--ledger: permission denied")
+	case strings.Contains(err.Error(), "outside the journal directory"):
+		return errors.New("--ledger: must be outside the journal directory, where journal backups are written")
+	default:
+		return errors.New("--ledger: not a private (mode 0600) version 1 Deletion receipt ledger")
+	}
 }
 
 func requireDirectory(path string) error {

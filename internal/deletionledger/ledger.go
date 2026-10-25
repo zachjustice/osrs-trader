@@ -5,13 +5,14 @@
 // A receipt holds only the Account identifier and the time the deletion was
 // recorded. That is all reapplying the deletion to a restored copy needs, and
 // it identifies nobody once the Account is gone. The ledger is a small local
-// file the operator also copies off-host; it is never published
-// automatically.
+// file; every journal backup carries an encrypted copy of it off-host, which
+// is what `flip accounts restore-check` reapplies.
 //
 // Three rules make the ledger trustworthy:
 //
-//   - It lives outside the journal's directory, where journal backups are
-//     written, so no backup carries it and no restore overwrites it.
+//   - It lives outside the journal's directory, where journal snapshots and
+//     upgrade backups are written, so restoring a journal never overwrites
+//     it.
 //   - It is private (mode 0600). A wider mode is refused rather than
 //     tightened, because it means something else has been writing it.
 //   - Every write replaces the whole file through a synced temporary file
@@ -25,6 +26,7 @@
 package deletionledger
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,18 +130,48 @@ func (l *Ledger) read() (document, error) {
 	if err != nil {
 		return document{}, fmt.Errorf("deletion ledger: %w", err)
 	}
+	doc, err := parse(raw)
+	if err != nil {
+		return document{}, fmt.Errorf("deletion ledger: %s %w", l.path, err)
+	}
+	return doc, nil
+}
+
+// Parse reads receipts from a ledger document, such as the copy a journal
+// backup carries. Its errors never quote the document.
+func Parse(raw []byte) ([]Receipt, error) {
+	doc, err := parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("deletion ledger: %w", err)
+	}
+	return doc.Receipts, nil
+}
+
+func parse(raw []byte) (document, error) {
 	var doc document
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil || doc.Version != 1 {
-		return document{}, fmt.Errorf("deletion ledger: %s is not a version 1 ledger", l.path)
+	if err := dec.Decode(&doc); err != nil || doc.Version != 1 || dec.More() {
+		return document{}, errors.New("is not a version 1 ledger")
 	}
 	for _, r := range doc.Receipts {
 		if _, err := auth.ParseUserID(string(r.AccountID)); err != nil || r.RecordedAtMs <= 0 {
-			return document{}, fmt.Errorf("deletion ledger: %s holds a malformed receipt", l.path)
+			return document{}, errors.New("holds a malformed receipt")
 		}
 	}
 	return doc, nil
+}
+
+// Marshal encodes receipts as a ledger document.
+func Marshal(receipts []Receipt) ([]byte, error) {
+	if receipts == nil {
+		receipts = []Receipt{}
+	}
+	raw, err := json.MarshalIndent(document{Version: 1, Receipts: receipts}, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("deletion ledger: encode: %w", err)
+	}
+	return append(raw, '\n'), nil
 }
 
 // Record durably adds a receipt for accountID, or returns the one already
@@ -184,9 +216,9 @@ func (l *Ledger) Prune(retentionDays int, nowMs int64) (int, error) {
 }
 
 func (l *Ledger) write(doc document) error {
-	raw, err := json.MarshalIndent(doc, "", "  ")
+	raw, err := Marshal(doc.Receipts)
 	if err != nil {
-		return fmt.Errorf("deletion ledger: encode: %w", err)
+		return err
 	}
 	dir := filepath.Dir(l.path)
 	tmp, err := os.CreateTemp(dir, ".ledger-*")
@@ -198,7 +230,7 @@ func (l *Ledger) write(doc document) error {
 		tmp.Close()
 		return fmt.Errorf("deletion ledger: %w", err)
 	}
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+	if _, err := tmp.Write(raw); err != nil {
 		tmp.Close()
 		return fmt.Errorf("deletion ledger: %w", err)
 	}

@@ -152,3 +152,34 @@ func TestPruneRejectsOverflowWithoutChangingLedger(t *testing.T) {
 		t.Fatalf("ledger after refused prune = %+v %v", got, err)
 	}
 }
+
+func TestMarshalledReceiptsParseBackAndMalformedOnesAreRefused(t *testing.T) {
+	receipts := []Receipt{{AccountID: accountA, RecordedAtMs: 100}, {AccountID: accountB, RecordedAtMs: 200}}
+	raw, err := Marshal(receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(raw)
+	if err != nil || len(got) != 2 || got[0] != receipts[0] || got[1] != receipts[1] {
+		t.Fatalf("parse = %v %v", got, err)
+	}
+	if empty, err := Marshal(nil); err != nil {
+		t.Fatal(err)
+	} else if got, err := Parse(empty); err != nil || len(got) != 0 {
+		t.Fatalf("empty ledger = %v %v", got, err)
+	}
+	for name, doc := range map[string]string{
+		"not json":        `{`,
+		"other version":   `{"version":2,"receipts":[]}`,
+		"unknown field":   `{"version":1,"receipts":[],"extra":1}`,
+		"bad account":     `{"version":1,"receipts":[{"account_id":"nobody","recorded_at_ms":1}]}`,
+		"no time":         `{"version":1,"receipts":[{"account_id":"` + string(accountA) + `","recorded_at_ms":0}]}`,
+		"trailing object": `{"version":1,"receipts":[]}{}`,
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s was accepted", name)
+		} else if strings.Contains(err.Error(), "nobody") {
+			t.Errorf("%s: error quotes the document: %v", name, err)
+		}
+	}
+}

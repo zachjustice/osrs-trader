@@ -1,0 +1,217 @@
+package e2e
+
+// `flip accounts restore-check` against the compiled binary: a backup taken
+// before an Account was deleted is restored with the receipts carried by a
+// backup taken after, and a `flip web` serving the checked copy refuses the
+// deleted Account and every credential the backup held. Every refusal leaves
+// the destination absent and the artifacts unchanged.
+
+import (
+	"bytes"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
+)
+
+const (
+	restoreUserA  = "38400000-0000-4000-8000-00000000000a"
+	restoreUserB  = "38400000-0000-4000-8000-00000000000b"
+	restoreEmailA = "restore-deleted-a@example.com"
+	restoreEmailB = "restore-kept-b@example.com"
+)
+
+func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	seedDeletionAccount(t, w, restoreUserA, restoreEmailA, "user")
+	seedDeletionAccount(t, w, restoreUserB, restoreEmailB, "admin")
+	w.SeedMarket(t, []harness.FiveMinuteRow{{TS: 1_700_000_000, ItemID: 560, HighPriceVolume: 5, LowPriceVolume: 5}})
+	now := time.Now().UnixMilli()
+	resetA := seedResetAction(t, w, restoreUserA, now, now+3_600_000)
+	resetB := seedResetAction(t, w, restoreUserB, now, now+3_600_000)
+
+	addr := harness.FreeLoopbackAddr(t)
+	proc := w.StartWebAt(t, addr, nil)
+	browserA, browserB := signedInBrowser(t, proc, restoreEmailA), signedInBrowser(t, proc, restoreEmailB)
+	pluginA := connectPluginFrom(t, proc, browserA, pluginBearerRequest{email: restoreEmailA})
+	pluginB := connectPluginFrom(t, proc, browserB, pluginBearerRequest{email: restoreEmailB})
+	proc.Stop()
+	secrets := []string{restoreUserA, restoreUserB, restoreEmailA, restoreEmailB, loginFixtureHash, resetA, resetB,
+		pluginA.AccessToken, pluginA.RefreshToken, pluginB.AccessToken, pluginB.RefreshToken}
+
+	// Each command runs at the real time it starts, so the backups, the
+	// deletion and the check are ordered as an operator would run them.
+	run := func(args ...string) harness.Result {
+		t.Helper()
+		return w.RunRawEnv(t, nil, "", float64(time.Now().UnixMilli())/1000, args...)
+	}
+	keys := t.TempDir()
+	identity, recipient := ageKeygen(t, keys, "identity.txt")
+	wrongIdentity, _ := ageKeygen(t, keys, "wrong.txt")
+	if raw, err := os.ReadFile(identity); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "AGE-SECRET-KEY-") {
+				secrets = append(secrets, line)
+			}
+		}
+	}
+	recipients := filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(recipients, []byte(recipient+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(t.TempDir(), "deletion-ledger.json")
+	backups := t.TempDir()
+	backup := func(receipts string) string {
+		t.Helper()
+		res := run("journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", backups)
+		m := backupLine.FindStringSubmatch(res.Stdout)
+		if res.ExitCode != 0 || m == nil || m[4] != receipts {
+			t.Fatalf("backup: exit=%d %s%s; want %s deletion receipt(s)", res.ExitCode, res.Stdout, res.Stderr, receipts)
+		}
+		return m[1]
+	}
+
+	// The hourly backup before the deletion, then the deletion checklist's
+	// backup after it.
+	before := backup("0")
+	if got := run("accounts", "delete", "--user", restoreUserA, "--confirm", restoreUserA, "--ledger", ledger); got.ExitCode != 0 || !strings.Contains(got.Stdout, "Erased Account") {
+		t.Fatalf("delete: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	after := backup("1")
+	beforeBytes, afterBytes := artifactBytes(t, before), artifactBytes(t, after)
+	live := journalDump(t, w.JournalPath(), "")
+
+	restored := harness.NewWorkdir(t)
+	destination := restored.JournalPath()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	truncated := filepath.Join(scratch, "truncated.age")
+	if err := os.WriteFile(truncated, beforeBytes[:len(beforeBytes)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(scratch, "unreadable.age")
+	if err := os.WriteFile(unreadable, append(bytes.Clone(afterBytes[:200]), make([]byte, 64)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(scratch, "existing.db")
+	if err := os.WriteFile(existing, []byte("an existing journal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restoreCheck := func(backup, receipts, identity, destination string) []string {
+		args := []string{"accounts", "restore-check", "--backup", backup, "--receipts-from", receipts, "--destination", destination}
+		if identity != "" {
+			args = append(args, "--identity", identity)
+		}
+		return args
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"existing destination":       {restoreCheck(before, after, identity, existing), "--destination already exists"},
+		"no identity":                {restoreCheck(before, after, "", destination), "--identity is required"},
+		"wrong identity":             {restoreCheck(before, after, wrongIdentity, destination), "--identity does not decrypt it"},
+		"corrupt backup":             {restoreCheck(truncated, after, identity, destination), "--backup: not a complete, readable backup artifact"},
+		"unreadable receipts source": {restoreCheck(before, unreadable, identity, destination), "--receipts-from: not a complete, readable backup artifact"},
+		"older receipts source":      {restoreCheck(after, before, identity, destination), "--receipts-from was taken at"},
+	} {
+		got := run(tc.args...)
+		if got.ExitCode == 0 || !strings.Contains(got.Stderr, tc.want) {
+			t.Errorf("%s: exit=%d, want %q\n%s%s", name, got.ExitCode, tc.want, got.Stdout, got.Stderr)
+		}
+		for _, s := range secrets {
+			if strings.Contains(got.Stdout+got.Stderr, s) {
+				t.Errorf("%s: output names a personal or secret value", name)
+			}
+		}
+		if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+			t.Fatalf("%s: destination exists after a refusal: %v", name, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(destination), ".restore-check-*")); len(left) != 0 {
+			t.Errorf("%s: private directory left behind: %v", name, left)
+		}
+		if !bytes.Equal(artifactBytes(t, before), beforeBytes) || !bytes.Equal(artifactBytes(t, after), afterBytes) {
+			t.Fatalf("%s: a refusal changed a backup artifact", name)
+		}
+		if string(artifactBytes(t, existing)) != "an existing journal" {
+			t.Fatalf("%s: a refusal changed an existing file", name)
+		}
+	}
+	if journalDump(t, w.JournalPath(), "") != live {
+		t.Fatal("restore-check touched the serving journal")
+	}
+
+	checked := run(restoreCheck(before, after, identity, destination)...)
+	if checked.ExitCode != 0 {
+		t.Fatalf("restore-check: exit=%d\n%s%s", checked.ExitCode, checked.Stdout, checked.Stderr)
+	}
+	for _, want := range []string{
+		"Receipts: 1 Deletion receipt(s) from the receipts source",
+		"Reapplied 1 receipt(s): 1 Account(s) erased, 0 already absent",
+		"Retired credentials: 1 Browser session(s), 1 Plugin session(s)",
+		"1 Account action(s).",
+		"Checks passed: integrity, foreign keys, schema version",
+		"Restored copy written to " + destination,
+	} {
+		if !strings.Contains(checked.Stdout, want) {
+			t.Errorf("report lacks %q:\n%s", want, checked.Stdout)
+		}
+	}
+	for _, s := range secrets {
+		if strings.Contains(checked.Stdout+checked.Stderr, s) {
+			t.Errorf("report names a personal or secret value %q", s)
+		}
+	}
+	if !bytes.Equal(artifactBytes(t, before), beforeBytes) || !bytes.Equal(artifactBytes(t, after), afterBytes) {
+		t.Fatal("restore-check changed a backup artifact")
+	}
+
+	// The checked copy, served: the deleted Account and every credential the
+	// backup held are refused, and the kept Account signs in afresh.
+	proc = restored.StartWebAt(t, addr, nil)
+	if got := meStatus(t, browserA, proc.BaseURL); got != http.StatusUnauthorized {
+		t.Errorf("deleted Account's Browser session = %d", got)
+	}
+	if got := meStatus(t, browserB, proc.BaseURL); got != http.StatusUnauthorized {
+		t.Errorf("kept Account's restored Browser session = %d", got)
+	}
+	for name, plugin := range map[string]tokenSuccessBody{"deleted": pluginA, "kept": pluginB} {
+		if got, body := pluginCall(t, proc.BaseURL, plugin.AccessToken, http.MethodGet, "/api/me", ""); got != http.StatusUnauthorized {
+			t.Errorf("%s Account's restored Plugin access token = %d %s", name, got, body)
+		}
+		if got, body := refreshPlugin(t, proc, plugin.RefreshToken); got != http.StatusBadRequest || !strings.Contains(body, "invalid_grant") {
+			t.Errorf("%s Account's restored refresh token = %d %s", name, got, body)
+		}
+	}
+	for name, token := range map[string]string{"deleted": resetA, "kept": resetB} {
+		resp := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset", resetBody(token, "a brand new password for "+name))
+		if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%s Account's restored action link = %d %s", name, resp.StatusCode, body)
+		}
+	}
+	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, restoreEmailA, loginFixturePassword); resp.StatusCode == http.StatusOK {
+		t.Error("the deleted Account signed in to the restored copy")
+	} else {
+		readAndClose(t, resp)
+	}
+	if fresh := signedInBrowser(t, proc, restoreEmailB); meStatus(t, fresh, proc.BaseURL) != http.StatusOK {
+		t.Error("the kept Account cannot sign in to the restored copy")
+	}
+	proc.Stop()
+}
+
+func artifactBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
