@@ -15,13 +15,10 @@
 //     it.
 //   - It is private (mode 0600). A wider mode is refused rather than
 //     tightened, because it means something else has been writing it.
-//   - Receipt reads validate the complete artifact while discarding the
-//     journal as it is read, so they do not retain the whole snapshot in
-//     memory. Initialization uses an exclusive create; subsequent writes
-//     replace the whole file through a synced temporary file and rename, so a
-//     crash leaves either the old ledger or the new one and never a torn
-//     receipt. Recording is idempotent: a retried deletion keeps its first
-//     receipt.
+//   - Initialization uses an exclusive create; subsequent writes replace the
+//     whole file through a synced temporary file and rename, so a crash leaves
+//     either the old ledger or the new one and never a torn receipt. Recording
+//     is idempotent: a retried deletion keeps its first receipt.
 //
 // A receipt must outlive every backup that could contain its Account.
 // Prune therefore takes a retention of at least MinRetentionDays, which

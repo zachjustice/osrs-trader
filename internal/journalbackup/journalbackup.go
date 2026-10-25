@@ -20,7 +20,9 @@
 //   - Every artifact carries the Deletion receipt ledger as it stood just
 //     after its snapshot, so the newest artifact holds a receipt for every
 //     Account any restorable artifact could contain. The ledger comes before
-//     the journal, so reading receipts never needs the whole snapshot.
+//     the journal. Read always drains and validates the complete artifact;
+//     callers reading only receipts discard the journal as it is read rather
+//     than retaining the snapshot in memory.
 //   - Off-host, an artifact lives under HourlyPrefix, and the first one of
 //     each UTC day also under DailyKey. Bucket lifecycle rules retain each
 //     prefix for its own period, so these names are part of the operator's
