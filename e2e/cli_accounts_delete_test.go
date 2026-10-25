@@ -505,6 +505,15 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 	if shown := run("accounts", "deletion-ledger", "show", "--ledger", ledger); shown.ExitCode != 0 || !strings.Contains(shown.Stdout, delUserA) || !strings.Contains(shown.Stdout, "1 receipt(s)") {
 		t.Fatalf("show: %s%s", shown.Stdout, shown.Stderr)
 	}
+	if pruned := run("accounts", "deletion-ledger", "prune", "--ledger", ledger, "--retain-days", "34"); pruned.ExitCode == 0 || !strings.Contains(pruned.Stderr, "at least 35") {
+		t.Fatalf("prune below minimum: exit=%d\n%s%s", pruned.ExitCode, pruned.Stdout, pruned.Stderr)
+	}
+	if pruned := run("accounts", "deletion-ledger", "prune", "--ledger", ledger, "--retain-days", "35"); pruned.ExitCode != 0 || !strings.Contains(pruned.Stdout, "Removed 0 receipt(s)") {
+		t.Fatalf("prune: exit=%d\n%s%s", pruned.ExitCode, pruned.Stdout, pruned.Stderr)
+	}
+	if shown := run("accounts", "deletion-ledger", "show", "--ledger", ledger); shown.ExitCode != 0 || !strings.Contains(shown.Stdout, delUserA) || !strings.Contains(shown.Stdout, "1 receipt(s)") {
+		t.Fatalf("show after prune: %s%s", shown.Stdout, shown.Stderr)
+	}
 
 	// Restoring the pre-deletion backup: applying the ledger erases the
 	// Account again and ends every restored credential, including the other
