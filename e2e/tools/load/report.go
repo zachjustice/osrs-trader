@@ -1,0 +1,171 @@
+package main
+
+// report.go renders a run as Markdown the runbook includes verbatim: the
+// host, the traffic actually sent, every measure, every gate with its
+// verdict, and the measures that could not be taken. Resilience is its own
+// section so it is never read as the latency benchmark.
+
+import (
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+)
+
+func writeReport(w io.Writer, out *runOutput, host hostInfo) {
+	o, r, rep := out.Options, out.Results, out.Report
+	p := func(format string, args ...any) { fmt.Fprintf(w, format, args...) }
+
+	p("## Load rehearsal %s\n\n", out.Started.Format(time.RFC3339))
+	p("### Host\n\n| | |\n|---|---|\n")
+	p("| OS | %s |\n| CPU | %s |\n| Logical CPUs | %d |\n| Memory | %s |\n| Disk | %s |\n\n", host.OS, host.CPU, host.Cores, host.Memory, host.Disk)
+
+	p("### Run\n\n")
+	p("- Deployment: `tools/qa` compiled HTTPS `flip web` (%s) at %s, fake Wiki, mail capture\n", out.FlipBin, out.BaseURL)
+	addrs := "one loopback source address per Account"
+	if !out.DistinctAddrs {
+		addrs = "every Account from 127.0.0.1"
+	}
+	p("- %d active Accounts, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
+	p("- Scheduler interval %ds; Quote pool %d items outside the globally admitted set; %d admitted items mark full pipelines\n", o.TickSeconds, out.QuotePool, r.PipelineMarkers)
+	s := o.Representative
+	p("- Representative: one interaction per Account every %s (%s); %d requests/s sustained; %d-request bursts every %s; %d-item cold Quote burst then refreshes every %s; tax config every %s, evidence every %s on UTC boundaries, idle Recommendations every %s\n",
+		s.InteractionEvery, kindsList(interactionMix), s.RatePerSecond, s.BurstSize, s.BurstEvery, s.QuoteItems, s.QuoteTTL, s.TaxConfigEvery, s.EvidenceEvery, s.IdleRecommendEvery)
+	p("- Resilience: every Account sends 30 Recommendations every %s (60/min) beside its intended Plugin traffic; Account bursts are staggered\n", o.Abusive.AbusiveRecommendEvery)
+	p("- Phases:")
+	for _, ph := range phaseOrder {
+		if iv, ok := r.Phases[ph]; ok {
+			p(" %s %s;", ph, (iv.To - iv.From).Round(time.Second))
+		}
+	}
+	p("\n")
+	if r.Backup != nil {
+		p("- `flip journal backup` ran %s into the run for %s: %s\n", r.Backup.Start.Round(time.Second), (r.Backup.End - r.Backup.Start).Round(time.Millisecond), orUnknown(firstNonEmpty(r.Backup.Err, r.Backup.Line)))
+	}
+	p("\n")
+
+	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
+	p("| p95 latency, soak, normal | %s (%d requests) |\n", msString(rep.SoakNormalP95), rep.SoakNormalN)
+	p("| p95 latency, soak, during scheduler cycle or backup | %s (%d requests) |\n", msString(rep.SoakOverlapP95), rep.SoakOverlapN)
+	for _, ph := range phaseOrder {
+		if _, ok := r.Phases[ph]; ok {
+			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])
+		}
+	}
+	p("| Peak resident memory | %s |\n", mibString(max(rep.PeakKiB, rep.ResiliencePeakKiB)))
+	p("| Soak resident memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
+	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
+	p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
+	p("| Fake Wiki requests | %s |\n", counts(r.WikiRequests))
+	p("| Database-busy lines in the server log | %d |\n", r.ServerBusyLines)
+	p("| Journal integrity after resilience | %s |\n\n", orUnknown(r.Integrity))
+
+	p("Resident memory over time (MiB):\n\n```\n")
+	for i, m := range r.RSS {
+		p("%7s %7.1f", m.At.Round(time.Second), float64(m.KiB)/1024)
+		if i%4 == 3 || i == len(r.RSS)-1 {
+			p("\n")
+		} else {
+			p("   ")
+		}
+	}
+	p("```\n\n")
+
+	p("Status codes by phase and request (0 is no response):\n\n| Phase | Request | Statuses |\n|---|---|---|\n")
+	for _, ph := range phaseOrder {
+		byKind := out.Statuses[ph]
+		for _, k := range slices.Sorted(maps.Keys(byKind)) {
+			p("| %s | %s | %s |\n", ph, k, statusList(byKind[k]))
+		}
+	}
+	p("\n")
+
+	for _, profile := range []string{profileRepresentative, profileResilience} {
+		title := "Representative gates (the latency benchmark)"
+		if profile == profileResilience {
+			title = "Resilience gates (not a latency benchmark)"
+		}
+		var rows []gate
+		for _, g := range rep.Gates {
+			if g.Profile == profile {
+				rows = append(rows, g)
+			}
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		p("### %s: %s\n\n| Gate | Threshold | Observed | Verdict |\n|---|---|---|---|\n", title, overall(rows))
+		for _, g := range rows {
+			p("| %s | %s | %s | %s |\n", g.Name, g.Threshold, g.Observed, g.Verdict)
+		}
+		p("\n")
+	}
+
+	p("### Not measured\n\n")
+	if len(rep.NotTaken) == 0 {
+		p("Every listed measure was taken.\n")
+	}
+	for _, n := range rep.NotTaken {
+		p("- %s\n", n)
+	}
+	p("\nThe fake Wiki counts a pipeline only when the wiki client's five-minute cache misses, so a tick it answered from cache is a completed cycle with no counted pipeline; that can undercount pipelines but never invents an Account-triggered one.\n")
+}
+
+// overall is a profile's verdict: FAIL if any gate failed, PASS only if
+// every gate was measured and passed.
+func overall(gates []gate) verdict {
+	v := verdictPass
+	for _, g := range gates {
+		switch g.Verdict {
+		case verdictFail:
+			return verdictFail
+		case verdictNotMeasured:
+			v = verdictNotMeasured
+		}
+	}
+	return v
+}
+
+func kindsList(ks []kind) string {
+	s := make([]string, len(ks))
+	for i, k := range ks {
+		s[i] = string(k)
+	}
+	return strings.Join(s, ", ")
+}
+
+func statusList(m map[int]int) string {
+	var s []string
+	for _, code := range slices.Sorted(maps.Keys(m)) {
+		s = append(s, fmt.Sprintf("%d x%d", code, m[code]))
+	}
+	return strings.Join(s, ", ")
+}
+
+func counts(m map[string]int) string {
+	var s []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		s = append(s, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	return strings.Join(s, ", ")
+}
+
+func durations(ds []time.Duration) string {
+	if len(ds) == 0 {
+		return "none"
+	}
+	s := make([]string, len(ds))
+	for i, d := range ds {
+		s[i] = d.Round(100 * time.Millisecond).String()
+	}
+	return strings.Join(s, " ")
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

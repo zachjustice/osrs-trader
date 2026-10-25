@@ -1,0 +1,492 @@
+package main
+
+// measure.go turns what a run observed into the recorded measures and the
+// public-readiness gates. It is pure: the runner gathers results, and
+// evaluate decides, so every gate's arithmetic is testable without a server.
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"time"
+)
+
+type phase string
+
+const (
+	phaseWarmup     phase = "warm-up"
+	phaseSoak       phase = "soak"
+	phaseResilience phase = "resilience"
+	phaseRecovery   phase = "recovery"
+)
+
+var phaseOrder = []phase{phaseWarmup, phaseSoak, phaseResilience, phaseRecovery}
+
+const (
+	profileRepresentative = "representative"
+	profileResilience     = "resilience"
+)
+
+// The gate thresholds. They are the release criteria, not tunables.
+const (
+	normalP95Limit   = 250 * time.Millisecond
+	overlapP95Limit  = time.Second
+	memoryLimitKiB   = 512 * 1024
+	memoryGrowthMax  = 0.10
+	refusalSlack     = 2.0 // tokens of clock skew between send and arrival
+	recommendRate    = 1.0 // per second: 60 per minute
+	recommendBurst   = 24.0
+	missedBoundaryAt = 1.5 // completion gap, in intervals, that means a dropped tick
+)
+
+const (
+	gateNormalP95    = "p95 latency, normal"
+	gateOverlapP95   = "p95 latency, during overlap"
+	gateNo5xx        = "unexpected 5xx"
+	gateNoBusy       = "surfaced database-busy errors"
+	gateMemoryPeak   = "peak resident memory"
+	gateMemoryGrowth = "post-warm-up memory growth"
+	gateCycles       = "scheduler cycles finish before the next boundary"
+	gatePipelines    = "Account-triggered full pipelines"
+	gate429          = "Recommendation 429 behavior"
+	gateQuoteQuota   = "Quote quota admits intended Plugin traffic"
+	gateResMemory    = "bounded resident memory"
+	gateResErrors    = "unexpected 5xx and database-busy errors"
+	gateIntegrity    = "no journal corruption"
+	gateRecovery     = "recovery to representative latency"
+)
+
+type sample struct {
+	At         time.Duration // when it was sent, from the start of load
+	Phase      phase
+	Kind       kind
+	Source     source
+	Account    int
+	Batch      int // synchronized Recommendation burst; 0 for other traffic
+	Status     int // 0: no response at all
+	Latency    time.Duration
+	RetryAfter string
+	Busy       bool // the body surfaced a database-busy error
+}
+
+type interval struct{ From, To time.Duration }
+
+func (i interval) contains(at time.Duration) bool { return at >= i.From && at <= i.To }
+
+type rssSample struct {
+	At  time.Duration
+	KiB int64
+}
+
+// completion is a new last_scored_at_ms seen in the administrator health
+// detail: one scheduler cycle finished.
+type completion struct {
+	At         time.Duration
+	ScoredAtMs int64
+	Scheduler  string
+}
+
+// pipeline is one full market fetch seen at the fake Wiki.
+type pipeline struct {
+	Start, End time.Duration
+	Requests   int
+}
+
+type backupRun struct {
+	Start, End time.Duration
+	Err        string
+	Line       string
+}
+
+type results struct {
+	TickInterval time.Duration
+	Phases       map[phase]interval
+	Samples      []sample
+
+	RSS          []rssSample
+	RSSAvailable bool
+	RSSError     string
+
+	Completions []completion
+	HealthPolls map[string]int // administrator scheduler state per poll
+	HealthError string
+
+	// PipelineMarkers is how many globally admitted items the run never
+	// quotes, so only a full pipeline fetches them.
+	PipelineMarkers int
+	Pipelines       []pipeline
+	WikiRequests    map[string]int
+
+	Backup          *backupRun
+	Integrity       string
+	ServerBusyLines int
+	// ObservedUntil is when health and the fake Wiki were last read.
+	ObservedUntil time.Duration
+}
+
+type verdict string
+
+const (
+	verdictPass        verdict = "PASS"
+	verdictFail        verdict = "FAIL"
+	verdictNotMeasured verdict = "NOT MEASURED"
+)
+
+type gate struct {
+	Profile   string
+	Name      string
+	Threshold string
+	Observed  string
+	Verdict   verdict
+}
+
+type report struct {
+	Gates    []gate
+	NotTaken []string
+
+	Status map[phase]map[int]int
+	P95    map[phase]time.Duration
+	Counts map[phase]int
+
+	SoakNormalP95, SoakOverlapP95 time.Duration
+	SoakNormalN, SoakOverlapN     int
+
+	PeakKiB, ResiliencePeakKiB int64
+	BaselineKiB, FinalKiB      int64
+	Growth                     float64
+
+	CycleDurations   []time.Duration
+	CompletionGaps   []time.Duration
+	PipelineCount    int
+	AccountPipelines int
+	Resilience429    int
+	Quote429         int
+}
+
+// percentile is the nearest-rank percentile; zero for no samples.
+func percentile(latencies []time.Duration, p float64) time.Duration {
+	if len(latencies) == 0 {
+		return 0
+	}
+	sorted := append([]time.Duration(nil), latencies...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	rank := int(math.Ceil(p*float64(len(sorted)))) - 1
+	return sorted[max(rank, 0)]
+}
+
+func check(ok bool) verdict {
+	if ok {
+		return verdictPass
+	}
+	return verdictFail
+}
+
+func evaluate(r results) report {
+	rep := report{Status: map[phase]map[int]int{}, P95: map[phase]time.Duration{}, Counts: map[phase]int{}}
+	_, representative := r.Phases[phaseSoak]
+	_, resilience := r.Phases[phaseResilience]
+	observedUntil := r.ObservedUntil
+	for _, p := range r.Phases {
+		observedUntil = max(observedUntil, p.To)
+	}
+
+	byPhase := map[phase][]time.Duration{}
+	quoteCount := 0
+	for _, x := range r.Samples {
+		if rep.Status[x.Phase] == nil {
+			rep.Status[x.Phase] = map[int]int{}
+		}
+		rep.Status[x.Phase][x.Status]++
+		byPhase[x.Phase] = append(byPhase[x.Phase], x.Latency)
+		if x.Kind == kindQuote && ((resilience && x.Phase == phaseResilience) || (!resilience && (x.Phase == phaseWarmup || x.Phase == phaseSoak))) {
+			quoteCount++
+			if x.Status == 429 {
+				rep.Quote429++
+			}
+		}
+		if x.Phase == phaseResilience && x.Status == 429 {
+			rep.Resilience429++
+		}
+	}
+	for p, l := range byPhase {
+		rep.P95[p], rep.Counts[p] = percentile(l, 0.95), len(l)
+	}
+
+	// Each completion is the cycle of the newest pipeline before it; any
+	// other pipeline since the previous completion had no cycle to explain
+	// it. A tick the wiki client's cache answered is a completion with no
+	// pipeline, which is harmless.
+	pipelines := append([]pipeline(nil), r.Pipelines...)
+	sort.Slice(pipelines, func(i, j int) bool { return pipelines[i].Start < pipelines[j].Start })
+	completions := append([]completion(nil), r.Completions...)
+	sort.Slice(completions, func(i, j int) bool { return completions[i].At < completions[j].At })
+	rep.PipelineCount = len(pipelines)
+	var overlaps []interval
+	next := 0
+	for ci, c := range completions {
+		if ci > 0 {
+			rep.CompletionGaps = append(rep.CompletionGaps, c.At-completions[ci-1].At)
+		}
+		matched := -1
+		for next < len(pipelines) && pipelines[next].Start < c.At {
+			if matched >= 0 {
+				rep.AccountPipelines++
+				overlaps = append(overlaps, interval{pipelines[matched].Start, pipelines[matched].End})
+			}
+			matched = next
+			next++
+		}
+		if matched >= 0 {
+			rep.CycleDurations = append(rep.CycleDurations, c.At-pipelines[matched].Start)
+			overlaps = append(overlaps, interval{pipelines[matched].Start, c.At})
+		}
+	}
+	for _, p := range pipelines[next:] {
+		overlaps = append(overlaps, interval{p.Start, p.End})
+		// A pipeline started within one interval of the last observation
+		// may simply not have finished yet.
+		if p.Start < observedUntil-r.TickInterval {
+			rep.AccountPipelines++
+		}
+	}
+	if r.Backup != nil {
+		overlaps = append(overlaps, interval{r.Backup.Start, r.Backup.End})
+	}
+
+	var normal, overlap []time.Duration
+	if soak, ok := r.Phases[phaseSoak]; ok {
+		for _, x := range r.Samples {
+			if x.Phase != phaseSoak || !soak.contains(x.At) {
+				continue
+			}
+			inOverlap := false
+			for _, o := range overlaps {
+				if o.contains(x.At) {
+					inOverlap = true
+					break
+				}
+			}
+			if inOverlap {
+				overlap = append(overlap, x.Latency)
+			} else {
+				normal = append(normal, x.Latency)
+			}
+		}
+	}
+	rep.SoakNormalP95, rep.SoakNormalN = percentile(normal, 0.95), len(normal)
+	rep.SoakOverlapP95, rep.SoakOverlapN = percentile(overlap, 0.95), len(overlap)
+
+	errorsIn := func(phases ...phase) (fiveXX, busy int) {
+		for _, x := range r.Samples {
+			for _, p := range phases {
+				if x.Phase != p {
+					continue
+				}
+				if x.Status == 0 || x.Status >= 500 {
+					fiveXX++
+				}
+				if x.Busy {
+					busy++
+				}
+			}
+		}
+		return fiveXX, busy + r.ServerBusyLines
+	}
+	peakIn := func(phases ...phase) (peak int64) {
+		for _, m := range r.RSS {
+			for _, p := range phases {
+				if iv, ok := r.Phases[p]; ok && m.At >= iv.From && m.At < iv.To {
+					peak = max(peak, m.KiB)
+				}
+			}
+		}
+		return peak
+	}
+
+	if !r.RSSAvailable {
+		rep.NotTaken = append(rep.NotTaken, "resident memory over time: "+orUnknown(r.RSSError))
+	}
+	if len(completions) == 0 {
+		rep.NotTaken = append(rep.NotTaken, "scheduler cycle completion: "+orUnknown(r.HealthError))
+	}
+	if r.PipelineMarkers == 0 {
+		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: every globally admitted item is also quoted, so the fake Wiki cannot tell a pipeline from a Quote")
+	}
+	if representative && len(overlap) == 0 {
+		rep.NotTaken = append(rep.NotTaken, "p95 latency during overlap: no soak request overlapped a scheduler cycle or a backup")
+	}
+	if r.Backup != nil && r.Backup.Err != "" {
+		rep.NotTaken = append(rep.NotTaken, "backup overlap: flip journal backup failed: "+r.Backup.Err)
+	}
+	if representative && r.Backup == nil {
+		rep.NotTaken = append(rep.NotTaken, "backup overlap: no flip journal backup ran during the soak")
+	}
+
+	add := func(profile, name, threshold, observed string, v verdict) {
+		rep.Gates = append(rep.Gates, gate{Profile: profile, Name: name, Threshold: threshold, Observed: observed, Verdict: v})
+	}
+	if representative {
+		add(profileRepresentative, gateNormalP95, "<= 250 ms", fmt.Sprintf("%s over %d requests", msString(rep.SoakNormalP95), len(normal)),
+			measured(len(normal) > 0, rep.SoakNormalP95 <= normalP95Limit))
+		add(profileRepresentative, gateOverlapP95, "<= 1 s", fmt.Sprintf("%s over %d requests", msString(rep.SoakOverlapP95), len(overlap)),
+			measured(len(overlap) > 0, rep.SoakOverlapP95 <= overlapP95Limit))
+		fiveXX, busy := errorsIn(phaseWarmup, phaseSoak)
+		add(profileRepresentative, gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
+		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy), check(busy == 0))
+
+		rep.PeakKiB = peakIn(phaseWarmup, phaseSoak)
+		soak := r.Phases[phaseSoak]
+		for _, m := range r.RSS {
+			if m.At >= soak.From && m.At < soak.To {
+				if rep.BaselineKiB == 0 {
+					rep.BaselineKiB = m.KiB
+				}
+				rep.FinalKiB = m.KiB
+			}
+		}
+		if rep.BaselineKiB > 0 {
+			rep.Growth = float64(rep.FinalKiB-rep.BaselineKiB) / float64(rep.BaselineKiB)
+		}
+		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", mibString(rep.PeakKiB), measured(r.RSSAvailable && rep.PeakKiB > 0, rep.PeakKiB <= memoryLimitKiB))
+		add(profileRepresentative, gateMemoryGrowth, "<= 10%", fmt.Sprintf("%+.1f%% (%s -> %s)", rep.Growth*100, mibString(rep.BaselineKiB), mibString(rep.FinalKiB)),
+			measured(r.RSSAvailable && rep.BaselineKiB > 0, rep.Growth <= memoryGrowthMax))
+
+		cyclesOK := true
+		for _, d := range rep.CycleDurations {
+			cyclesOK = cyclesOK && d < r.TickInterval
+		}
+		for _, g := range rep.CompletionGaps {
+			cyclesOK = cyclesOK && float64(g) <= missedBoundaryAt*float64(r.TickInterval)
+		}
+		unhealthy := 0
+		for state, n := range r.HealthPolls {
+			if state != "ok" {
+				unhealthy += n
+			}
+		}
+		cyclesOK = cyclesOK && unhealthy == 0
+		longest := time.Duration(0)
+		for _, d := range rep.CycleDurations {
+			longest = max(longest, d)
+		}
+		add(profileRepresentative, gateCycles, fmt.Sprintf("each < %s", r.TickInterval),
+			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Second), unhealthy),
+			measured(len(completions) > 0, cyclesOK))
+		add(profileRepresentative, gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
+			measured(r.PipelineMarkers > 0, rep.AccountPipelines == 0))
+	}
+
+	quoteProfile := profileRepresentative
+	if resilience {
+		quoteProfile = profileResilience
+	}
+	if representative || resilience {
+		if quoteCount == 0 {
+			rep.NotTaken = append(rep.NotTaken, "Quote quota: no intended Plugin Quotes were sent in the evaluated profile")
+		}
+		add(quoteProfile, gateQuoteQuota, "0 Quote 429s", fmt.Sprintf("%d of %d Quotes refused", rep.Quote429, quoteCount), measured(quoteCount > 0, rep.Quote429 == 0))
+	}
+
+	if resilience {
+		bad, unexpected, unenforced := rateLimitBehavior(r.Samples)
+		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",
+			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d admitted past it", rep.Resilience429, bad, unexpected, unenforced),
+			check(rep.Resilience429 > 0 && bad == 0 && unexpected == 0 && unenforced == 0))
+		rep.ResiliencePeakKiB = peakIn(phaseResilience, phaseRecovery)
+		add(profileResilience, gateResMemory, "<= 512 MiB", mibString(rep.ResiliencePeakKiB),
+			measured(r.RSSAvailable && rep.ResiliencePeakKiB > 0, rep.ResiliencePeakKiB <= memoryLimitKiB))
+		fiveXX, busy := errorsIn(phaseResilience, phaseRecovery)
+		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy", fiveXX, busy), check(fiveXX == 0 && busy == 0))
+		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(r.Integrity), measured(r.Integrity != "", r.Integrity == "ok"))
+		_, recovered := r.Phases[phaseRecovery]
+		add(profileResilience, gateRecovery, "<= 250 ms p95", fmt.Sprintf("%s over %d requests", msString(rep.P95[phaseRecovery]), rep.Counts[phaseRecovery]),
+			measured(recovered && rep.Counts[phaseRecovery] > 0, rep.P95[phaseRecovery] <= normalP95Limit))
+	}
+	return rep
+}
+
+// rateLimitBehavior replays each Account's Recommendation requests through
+// the documented token bucket, charging only what the server admitted, and
+// judges every resilience answer against it: malformed is anything but 200
+// or a 429 with Retry-After; unexpected is a refusal while the Account still
+// had allowance; unenforced is an admission well past it.
+func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int) {
+	byAccount := map[int][]sample{}
+	for _, x := range samples {
+		if x.Kind == kindRecommend {
+			byAccount[x.Account] = append(byAccount[x.Account], x)
+		}
+	}
+	for _, xs := range byAccount {
+		batchAt := map[int]time.Duration{}
+		for _, x := range xs {
+			if x.Batch > 0 {
+				if at, ok := batchAt[x.Batch]; !ok || x.At < at {
+					batchAt[x.Batch] = x.At
+				}
+			}
+		}
+		at := func(x sample) time.Duration {
+			if x.Batch > 0 {
+				return batchAt[x.Batch]
+			}
+			return x.At
+		}
+		// Concurrent requests can finish in any order. Judge each burst by
+		// its aggregate allowance, applying admitted requests before refusals.
+		sort.SliceStable(xs, func(i, j int) bool {
+			if at(xs[i]) != at(xs[j]) {
+				return at(xs[i]) < at(xs[j])
+			}
+			return xs[i].Status == 200 && xs[j].Status != 200
+		})
+		tokens, last := recommendBurst, at(xs[0])
+		for _, x := range xs {
+			now := at(x)
+			tokens = math.Min(recommendBurst, tokens+(now-last).Seconds()*recommendRate)
+			last = now
+			if x.Phase == phaseResilience {
+				switch x.Status {
+				case 200:
+					if tokens < 1-refusalSlack {
+						unenforced++
+					}
+				case 429:
+					if n, err := strconv.Atoi(x.RetryAfter); err != nil || n < 1 {
+						malformed++
+					}
+					if tokens >= refusalSlack {
+						unexpected++
+					}
+				default:
+					malformed++
+				}
+			}
+			if x.Status == 200 {
+				tokens--
+			}
+		}
+	}
+	return malformed, unexpected, unenforced
+}
+
+func measured(taken, ok bool) verdict {
+	if !taken {
+		return verdictNotMeasured
+	}
+	return check(ok)
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "not taken"
+	}
+	return s
+}
+
+func msString(d time.Duration) string {
+	return fmt.Sprintf("%.1f ms", float64(d)/float64(time.Millisecond))
+}
+
+func mibString(kib int64) string { return fmt.Sprintf("%.1f MiB", float64(kib)/1024) }

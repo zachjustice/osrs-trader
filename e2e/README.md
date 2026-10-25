@@ -287,6 +287,48 @@ immediately as a wrong prefilter count and a blown golden.
 - `tools/capture/` — the one-shot recorder (below).
 - `tools/qa/` — the manual QA launcher (below).
 
+## Operator load rehearsal
+
+`tools/load` measures the single-server model on the release host. It runs
+outside the automated suite because its latency and memory numbers depend on
+that host. It starts a disposable `tools/qa` compiled HTTPS deployment with
+the fake Wiki and mail capture, creates 25 Accounts through the production
+routes, links two devices per Account, and sends traffic from one active
+device. It never opens the operator's journal or contacts the real Wiki or a
+real mailbox.
+
+```sh
+e2e/setup.sh
+cd e2e
+FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -out load-rehearsal.md
+```
+
+The default run warms for 10 minutes, soaks for 30 minutes across scheduler
+cycles and a `flip journal backup`, then sends the 60 Recommendation requests
+per minute per Account for five minutes and measures five minutes of
+recovery. The Markdown output includes host CPU, memory, disk and OS, traffic,
+latency, status codes, memory samples, scheduler completions, fake Wiki
+pipeline counts, gates and any measure it could not take. Include that output
+verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
+needs operator review. `-keep` retains the disposable workdir for inspection.
+
+Registration mail allows three attempts per client address per hour. Linux
+normally routes distinct 127/8 source addresses, which the harness uses for
+the 25 Accounts. On macOS, alias `127.0.0.2` through `127.0.0.26` on `lo0`
+before a full run; the command reports this prerequisite if it cannot use
+distinct addresses. Remove the aliases afterward. A quick local check uses
+three Accounts and a 20-second scheduler tick, and can run with one address:
+
+```sh
+cd e2e
+FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md
+```
+
+The smoke run checks the harness path in a few minutes. Its shortened window
+may contain no fake Wiki pipeline cache miss or request during the brief
+backup, so the overlap p95 can correctly say `NOT MEASURED`. Use the default
+run for the release result.
+
 ## Manual QA launcher
 
 `tools/qa` starts one isolated, disposable deployment for a manual pass over
