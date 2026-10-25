@@ -99,6 +99,15 @@ mergeability() {
 arg_after() { local prev="" a; for a in "${@:2}"; do [[ "$prev" == "$1" ]] && { printf '%s' "$a"; return; }; prev="$a"; done; }
 arg_prefixed() { local a; for a in "${@:2}"; do [[ "$a" == "$1"* ]] && { printf '%s' "${a#"$1"}"; return; }; done; }
 case "$joined" in
+  *"api repos/"*"/pulls/1/comments"*)
+    # An inline review comment: GitHub answers with the whole comment object,
+    # and the flow reads findings back out of the stored comments.
+    body="$(arg_prefixed body= "$@")"
+    if [[ -f "$STATE/flow" ]]; then
+      n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
+      jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
+    fi
+    jq -n --arg body "$body" '{id: 1, body: $body, diff_hunk: "@@ -1 +1 @@"}' ;;
   *"pr view 1"*"--json state"*)
     # Outside a flow scenario: what GitHub says after `pr merge` ran is still
     # open, i.e. the merge did not take. The driver must not clean up on this.
@@ -241,6 +250,25 @@ chmod +x "$STUBS/sleep"
 cat > "$STUBS/agent-flow" <<'STUB'
 #!/usr/bin/env bash
 engine="$1"; shift
+# FLOW_LIMIT_ON="review fix": the first attempt at each named phase finds BOTH
+# engines out of quota. Each prints a transcript line first, which is the text
+# the driver must keep off the terminal for the phases it runs quietly.
+phase=""
+prev=""
+for arg in "$@"; do
+  case "$arg" in
+    --output-schema|--json-schema) phase=review ;;
+  esac
+  [[ "$prev" == "--output-format" && "$arg" == "text" ]] && phase=fix
+  prev="$arg"
+done
+[[ "$engine" == "codex" && -z "$phase" ]] && phase=fix
+if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase" ]]; then
+  printf '%s transcript line that must stay off the terminal\n' "$engine"
+  echo "You've hit your usage limit."
+  [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
+  exit 1
+fi
 if [[ "$engine" == "claude" ]]; then
   git commit --quiet --allow-empty -m "stub implement" && touch "$STATE/committed"
   printf 'Implemented the ticket.\n\nOUTCOME: complete\n'
@@ -257,8 +285,10 @@ done
 if [[ $review -eq 1 ]]; then
   n=$(( $(cat "$STATE/reviews" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$STATE/reviews"
   findings='[]'
+  anchor='"file":null,"line":null'
+  [[ -n "${FLOW_ANCHORED_FINDING:-}" ]] && anchor='"file":"shared.txt","line":1'
   if [[ $n -eq 1 ]]; then
-    findings='[{"summary":"Rename the helper.","file":null,"line":null,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
+    findings='[{"summary":"Rename the helper.",'"$anchor"',"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
   fi
   printf '{"ciAssessment":"No CI runs on a draft.","findings":%s}' "$findings" > "$out"
   exit 0
@@ -350,7 +380,10 @@ check "claude was tried first" grep -q '^claude invocation 1$' "$STATE/order"
 check "codex picked the phase up after claude's limit" grep -q '^codex invocation 1$' "$STATE/order"
 check "the swap was announced" in_out "retrying the same prompt on codex"
 check "both engines limited was detected" in_out "both engines reported a usage limit"
-check "the driver waited in process" in_out "waiting out the usage limit"
+check "the driver waited in process" in_out "usage limit wait is over"
+check "a log that is not a terminal gets no progress line per interval" \
+  not_in_out_re "waiting out the usage limit: [0-9]+s"
+check "...nor any spinner frames or cursor control" not_in_out $'\033'
 check "the phase was retried after the wait" grep -q '^claude invocation 2$' "$STATE/order"
 check "the ticket reached a terminal phase" in_out "merged"
 
@@ -681,6 +714,57 @@ check "the conflict phase pushed the resolved merge" \
   test "$(grep -c '^push refs/heads/ticket/87 ' "$RECORD")" -ge 2
 check "no hand-back was posted for a resolvable conflict" not_in_rec "--add-label ready-for-human"
 
+printf '\n--- scenario 14: both engines limited during review and fix, on a terminal ---\n'
+# ---------------------------------------------------------------------------
+# The review, fix and ci-fix phases run their agents quietly: the engines' own
+# transcripts and the runner's swap notices belong in the ticket log, and the
+# terminal gets the driver's timeline. A usage limit wait has to hold to that
+# even though it reports on the engines' limit messages, and on a terminal it
+# shows a spinner rather than a line per interval.
+# ---------------------------------------------------------------------------
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt13/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
+: > "$RECORD"
+WT_PATH="$WORK/wt14/osrs-ticket-87"
+export WT_PATH
+cat > "$WORK/pty_driver.py" <<'PY'
+import os, pty, sys
+
+out = open(sys.argv[1], "wb")
+def copy(fd):
+    data = os.read(fd, 4096)
+    out.write(data)
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], copy)))
+PY
+TICKET_LOG="$REPO_DIR/.scratch/afk-logs/ticket-87.log"
+LANG=en_US.UTF-8 TERM=xterm AGENT_REPLY_MODE=flow FLOW_LIMIT_ON="review fix" FLOW_ANCHORED_FINDING=1 \
+  LIMIT_RETRY_INTERVAL=2 CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=14 \
+  python3 "$WORK/pty_driver.py" "$WORK/limited-out.txt" \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main --worktree-dir "$WORK/wt14" < /dev/null
+LIMITED_STATUS=$?
+
+OUT="$WORK/limited-out.txt"
+check "the ticket still merges" test "$LIMITED_STATUS" -eq 0
+check "each limited phase was retried after its wait" \
+  test "$(phase_sequence)" = "implement,open-pr,review,review,fix,fix,review,ready,wait-ci,merge"
+# Positive control: the engines really did print these, and the log kept them.
+check "the engines' transcripts were kept in the ticket log" \
+  grep -q "codex transcript line that must stay off the terminal" "$TICKET_LOG"
+check "...including the fallback engine's" \
+  grep -q "claude transcript line that must stay off the terminal" "$TICKET_LOG"
+check "no engine transcript reaches the terminal" not_in_out "must stay off the terminal"
+check "...nor the limit message the wait reads" not_in_out "hit your usage limit"
+check "...nor the runner's swap notices" not_in_out "retrying the same prompt"
+check "each wait is announced once, by phase" \
+  test "$(grep -c 'limit-wait' "$OUT")" -eq 2
+# The reviewer's finding is posted inline, and GitHub echoes the comment back.
+check "the posted finding was kept in the ticket log" grep -q "Rename the helper." "$TICKET_LOG"
+check "...and its echo stays off the terminal" not_in_out "Rename the helper."
+check "the wait draws a spinner on a terminal" in_out "waiting out the usage limit"
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
@@ -703,6 +787,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/kick-out.txt" 2>/dev/null
   printf '\n--- scenario 13 driver output ---\n'
   cat "$WORK/conflict-out.txt" 2>/dev/null
+  printf '\n--- scenario 14 driver output ---\n'
+  cat -v "$WORK/limited-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

@@ -248,6 +248,11 @@ jobs:
       - name: Agent runner tests
         run: bash .github/scripts/run-agent.test.sh
 
+      # The limit-wait spinner is terminal behaviour -- one redrawn line, a
+      # cursor that always comes back -- so it is driven through a real pty.
+      - name: Wait spinner tests
+        run: bash .github/scripts/wait-spinner.test.sh
+
       # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
       # and both agent CLIs stubbed, for the one invariant no unit test reaches:
       # a usage limit must never reach hand_back.
