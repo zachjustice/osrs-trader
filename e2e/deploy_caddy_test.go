@@ -36,14 +36,14 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 
 	w := harness.NewWorkdir(t)
 	// Caddy verifies flip web's certificate as the name `localhost`.
-	certFile, keyFile := harness.WriteSelfSignedCert(t, t.TempDir(), "localhost")
+	certFile, keyFile, caFile := writeUpstreamCertificate(t)
 	web := w.StartWeb(t, map[string]string{
 		"FLIP_WEB_ORIGIN":          "https://" + caddyHost,
 		"FLIP_WEB_TLS_CERT_FILE":   certFile,
 		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
 		"FLIP_WEB_TRUSTED_PROXIES": "127.0.0.1",
 	})
-	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), certFile)
+	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), caFile)
 
 	t.Run("serves the canonical host over HTTPS", func(t *testing.T) {
 		resp := px.get(t, "https", caddyHost, "/api/tax-config", nil)
@@ -105,7 +105,7 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 	})
 
 	t.Run("redacts credentials from the access log", func(t *testing.T) {
-		resp := px.get(t, "https", caddyHost, "/authorize?request_id=SECRETREQUEST&return_to=SECRETRETURN", map[string]string{
+		resp := px.get(t, "https", caddyHost, "/authorize?request_id=SECRETREQUEST&return_to=SECRETRETURN&refresh_request_id=SECRETREFRESHREQUEST", map[string]string{
 			"Authorization": "Bearer SECRETBEARER",
 			"Cookie":        "session=SECRETCOOKIE",
 			"X-CSRF-Token":  "SECRETCSRF",
@@ -125,6 +125,35 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 			t.Errorf("access log carries a credential:\n%s", log)
 		}
 	})
+}
+
+// writeUpstreamCertificate follows the deployment's CA and leaf signing
+// sequence so Caddy must validate a separate issuer and localhost SAN.
+func writeUpstreamCertificate(t *testing.T) (certFile, keyFile, caFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	caKey := filepath.Join(dir, "ca.key")
+	caFile = filepath.Join(dir, "ca.pem")
+	keyFile = filepath.Join(dir, "upstream.key")
+	csrFile := filepath.Join(dir, "upstream.csr")
+	extFile := filepath.Join(dir, "ext.cnf")
+	certFile = filepath.Join(dir, "upstream.pem")
+	commands := [][]string{
+		{"genrsa", "-out", caKey, "2048"},
+		{"req", "-x509", "-new", "-key", caKey, "-sha256", "-days", "1", "-subj", "/CN=flip upstream CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", caFile},
+		{"genrsa", "-out", keyFile, "2048"},
+		{"req", "-new", "-key", keyFile, "-subj", "/CN=localhost", "-out", csrFile},
+		{"x509", "-req", "-in", csrFile, "-CA", caFile, "-CAkey", caKey, "-CAcreateserial", "-days", "1", "-sha256", "-extfile", extFile, "-out", certFile},
+	}
+	if err := os.WriteFile(extFile, []byte("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range commands {
+		if output, err := exec.Command("openssl", args...).CombinedOutput(); err != nil {
+			t.Fatalf("openssl %s: %v: %s", args[0], err, output)
+		}
+	}
+	return certFile, keyFile, caFile
 }
 
 type caddyProxy struct {

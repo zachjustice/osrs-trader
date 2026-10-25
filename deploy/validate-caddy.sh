@@ -58,12 +58,15 @@ if [[ "${1:-}" == "--bin" ]]; then
 	exit 0
 fi
 
-"$caddy" fmt --diff "$here/Caddyfile"
-
 # validate provisions every module, so the access log and the upstream CA
 # must exist; point them at a scratch directory instead of /var/log and /etc.
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
+"$caddy" fmt "$here/Caddyfile" > "$scratch/Caddyfile.formatted"
+if ! diff -u "$here/Caddyfile" "$scratch/Caddyfile.formatted"; then
+	echo "validate-caddy: format deploy/Caddyfile with caddy fmt --overwrite" >&2
+	exit 1
+fi
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
 	-subj "/CN=flip validate-caddy" -keyout "$scratch/ca.key" -out "$scratch/ca.pem" 2>/dev/null
 FLIP_HOST=flip.example.com ACME_EMAIL=ops@example.com \

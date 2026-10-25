@@ -124,9 +124,9 @@ already point at the host.
    `bin/flip` to `/opt/flip/bin/flip` and `web/dist` to `/opt/flip/web/dist`.
    `flip web` finds the page shells beside its binary.
 
-4. **The loopback certificate.** A private CA signs a certificate for
-   `localhost`, the name Caddy verifies. Only the CA's public certificate goes
-   to Caddy; the CA key stays off the host.
+4. **The loopback certificate.** On the trusted machine, create a private CA
+   and use it to sign the upstream certificate for `localhost`, the name
+   Caddy verifies. Keep `ca.key`, `upstream.csr` and `ext.cnf` on that machine.
 
    ```sh
    umask 077
@@ -137,24 +137,42 @@ already point at the host.
    openssl req -new -key upstream.key -subj "/CN=localhost" -out upstream.csr
    printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n' > ext.cnf
    openssl x509 -req -in upstream.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 397 -sha256 -extfile ext.cnf -out upstream.pem
+   ```
+
+   Transfer only `upstream.pem`, `upstream.key` and the public `ca.pem` over a
+   private channel to the new host. As root on the host, from the directory
+   holding those three transferred files:
+
+   ```sh
    install -d -o flip -g flip -m 700 /etc/flip/tls
    install -o flip -g flip -m 600 upstream.pem upstream.key /etc/flip/tls/
    install -o root -g caddy -m 644 ca.pem /etc/caddy/flip-upstream-ca.pem
+   openssl verify -CAfile /etc/caddy/flip-upstream-ca.pem -verify_hostname localhost \
+     -purpose sslserver /etc/flip/tls/upstream.pem
+   rm upstream.pem upstream.key ca.pem
    ```
 
    Renew `upstream.pem` with the same CA before it expires; Caddy needs no
-   change.
+   change. The Caddy e2e test rehearses the upstream TLS connection with a
+   separate CA certificate, a signed `localhost` certificate and its key.
 
 5. **Secrets and settings.** Copy each `deploy/env/*.example` into place and
    fill it in. `web.env` and `backup.env` are `root:root 0600`; systemd reads
    them before dropping privileges. Create the refresh recovery key and the
-   Deletion receipt ledger as `flip`, and put the backup recipients file in
-   place ([`journal-backup.md`](journal-backup.md) section 1):
+   Deletion receipt ledger as `flip` for a new installation, and put the
+   backup recipients file in place ([`journal-backup.md`](journal-backup.md)
+   section 1). During recovery, restore the ledger in [Recovery](#recovery)
+   instead of initializing an empty one:
 
    ```sh
    install -o flip -g flip -m 600 /dev/null /etc/flip/recovery.keys
    echo "1 $(openssl rand -hex 32)" > /etc/flip/recovery.keys
    install -o root -g root -m 644 backup-recipients.txt /etc/flip/backup-recipients.txt
+   ```
+
+   For a new installation only:
+
+   ```sh
    runuser -u flip -- /opt/flip/bin/flip accounts deletion-ledger init --ledger /var/lib/flip/deletions/ledger.json
    ```
 
@@ -195,13 +213,75 @@ any schema upgrade the new binary makes. Change the Caddyfile only after
 When the host is lost, rebuild rather than repair:
 
 1. Provision a fresh host and run [Host setup](#host-setup) steps 1–5 with
-   the same settings, keys and recipients file.
+   the same settings, keys and recipients file. Skip the new-installation
+   `deletion-ledger init` command in step 5. Keep `flip-backup.timer` disabled.
 2. On the trusted machine, download and check the newest backup with
    `flip accounts restore-check`
    ([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup)),
-   then copy the checked `journal.db` to `/var/lib/flip/data/journal.db`,
-   owned by `flip`, mode 600.
-3. Point DNS at the new host if its address changed, then run step 7. Every
-   Account signs in again and every Plugin reconnects, because restore-check
-   retires every credential. The collector refills `market.db`, and
-   Recommendations return once the first market tick publishes.
+   and download an older retained backup that predates a deletion for the
+   rehearsal in step 5. Keep the temporary identity file through step 5,
+   rather than removing it immediately after restore-check. Decrypt the
+   **newest** artifact's ledger on the trusted machine, with the same identity
+   used by restore-check:
+
+   ```sh
+   umask 077
+   set -o pipefail
+   go tool age --decrypt --identity ~/flip-restore/identity.txt newest.age | \
+     tar -xzO -f - deletion-ledger.json > ~/flip-restore/ledger.json
+   bin/flip accounts deletion-ledger show --ledger ~/flip-restore/ledger.json
+   ```
+
+   Compare its receipt count with restore-check's `Receipts:` line. Copy the
+   checked `journal.db` and this ledger to the host over a private channel.
+   As root on the host, install both before starting either service or timer:
+
+   ```sh
+   install -o flip -g flip -m 600 journal.db /var/lib/flip/data/journal.db
+   install -o flip -g flip -m 600 ledger.json /var/lib/flip/deletions/ledger.json
+   runuser -u flip -- /opt/flip/bin/flip accounts deletion-ledger show --ledger /var/lib/flip/deletions/ledger.json
+   rm journal.db ledger.json
+   ```
+
+   Confirm the host's receipt count matches the trusted machine's count.
+3. Point DNS at the new host if its address changed. Install the Caddyfile
+   and systemd units as in host setup step 7, then start the web, Caddy and
+   collector services with the backup timer still disabled:
+
+   ```sh
+   cp deploy/Caddyfile /etc/caddy/Caddyfile
+   cp deploy/systemd/* /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now flip-web.service caddy.service flip-collect.timer
+   curl -fsS https://HOST/health
+   ```
+
+4. Take one new backup with the restored ledger by running
+   `systemctl start flip-backup.service`. Check its reported Deletion receipt
+   count against step 2. Download that new encrypted artifact to the trusted
+   machine as `after-recovery.age`.
+5. On the trusted machine, run `flip accounts restore-check` against the older
+   retained backup from step 2, using `--receipts-from after-recovery.age`
+   and a new destination. Load the same `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*`
+   settings used in step 2:
+
+   ```sh
+   bin/flip accounts restore-check --backup older.age --receipts-from after-recovery.age \
+     --identity ~/flip-restore/identity.txt --destination ~/flip-restore/rehearsal.db
+   sqlite3 ~/flip-restore/rehearsal.db \
+     "SELECT count(*) FROM users WHERE user_id = 'DELETED_ACCOUNT_UUID';"  # must print 0
+   rm ~/flip-restore/rehearsal.db ~/flip-restore/identity.txt ~/flip-restore/ledger.json
+   ```
+
+   Check that restore-check reports reapplying the deletion, then enable the
+   timer on the host:
+
+   ```sh
+   systemctl enable --now flip-backup.timer
+   ```
+
+   This checks that later backups retain the receipts needed by older
+   restores. Every Account signs in again and every Plugin reconnects,
+   because restore-check retires every credential. The collector refills
+   `market.db`, and Recommendations return once the first market tick
+   publishes.

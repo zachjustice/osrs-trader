@@ -84,6 +84,7 @@
 				replace token REDACTED
 				replace access_token REDACTED
 				replace refresh_token REDACTED
+				replace refresh_request_id REDACTED
 			}
 			resp_headers>Location delete
 			request>headers>Authorization delete

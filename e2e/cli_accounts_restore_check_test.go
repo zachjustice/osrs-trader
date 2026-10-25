@@ -215,6 +215,40 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		t.Fatalf("post-snapshot Customer has %d Cancellation obligations, want 1", n)
 	}
 
+	// A rebuilt host restores the ledger from the newest encrypted artifact,
+	// then its next backup must still protect an older retained snapshot.
+	recovered := harness.NewWorkdir(t)
+	recovered.WriteConfig(t, harness.Config{})
+	if err := os.MkdirAll(filepath.Dir(recovered.JournalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	checkedJournal, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recovered.JournalPath(), checkedJournal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, members := ageDecryptMembers(t, after, identity)
+	recoveredLedger := filepath.Join(t.TempDir(), "ledger.json")
+	if err := os.WriteFile(recoveredLedger, members["deletion-ledger.json"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newBackup := recovered.RunRawEnv(t, env, "", float64(time.Now().UnixMilli())/1000,
+		"journal", "backup", "--ledger", recoveredLedger, "--recipients", recipients, "--out", backups)
+	newBackupLine := backupLine.FindStringSubmatch(newBackup.Stdout)
+	if newBackup.ExitCode != 0 || newBackupLine == nil || newBackupLine[4] != "1" {
+		t.Fatalf("backup after recovery: exit=%d %s%s", newBackup.ExitCode, newBackup.Stdout, newBackup.Stderr)
+	}
+	rehearsal := filepath.Join(t.TempDir(), "older-restored.db")
+	if got := run(restoreCheck(before, newBackupLine[1], identity, rehearsal)...); got.ExitCode != 0 ||
+		!strings.Contains(got.Stdout, "Reapplied 1 receipt(s): 1 Account(s) erased") {
+		t.Fatalf("older restore with post-recovery receipts: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
+	}
+	if n := journalInt(t, rehearsal, `SELECT count(*) FROM users WHERE user_id=?`, restoreUserA); n != 0 {
+		t.Fatalf("older restore with post-recovery receipts retained deleted Account: %d", n)
+	}
+
 	// The checked copy, served: the deleted Account and every credential the
 	// backup held are refused, and the kept Account signs in afresh.
 	proc = restored.StartWebAt(t, addr, nil)
