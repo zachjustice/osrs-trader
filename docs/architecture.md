@@ -157,6 +157,13 @@ allocates, and because the Snapshot is scored with every Account value
 cleared, no Account can remove another's candidates. A tier whose latest score is more than twice
 `MarketSnapshotIntervalSeconds` old answers 503 rather than serve stale prices.
 
+`GET /health` answers 503 by that same rule, and also when the journal or
+scheduler is unhealthy, so a monitor sees unavailable exactly when
+Recommendations are. It reads only state the server already holds, so polling
+it cannot fetch, score, write or spend the upstream budget. For the same
+reason it never opens journal.db itself, which is why `flip web` opens the
+journal at startup instead of on first use.
+
 On-demand Quotes for items outside the Snapshot share one cache keyed by
 (generation, tier, item), never by Account. Personal checks run afterwards on a
 copy, so one Account's warm entry answers another with that Account's own

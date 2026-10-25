@@ -1,0 +1,388 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	webdocs "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
+)
+
+// healthMarket scores every tier at the controlled clock, ageMs in the past,
+// and counts every fetch-and-score call so a probe that caused one shows up.
+type healthMarket struct {
+	scores      atomic.Int64
+	evaluations atomic.Int64
+	ageMs       atomic.Int64
+	fail        atomic.Bool
+}
+
+func (m *healthMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+	m.scores.Add(1)
+	if m.fail.Load() {
+		return nil, errors.New("wiki unreachable")
+	}
+	at := snapshotClockMs() - m.ageMs.Load()
+	out := make([]*snapshot.Snapshot, len(tiers))
+	for i, tier := range tiers {
+		out[i] = snapshot.New(tier, at, nil, nil)
+	}
+	return out, nil
+}
+
+func (m *healthMarket) EvaluateItem(context.Context, int64, int) (*ItemScore, error) {
+	m.evaluations.Add(1)
+	return nil, nil
+}
+
+const healthEpoch = 1_700_000_000
+
+// setHealthClock moves the FLIP_NOW clock to healthEpoch plus offset.
+func setHealthClock(t *testing.T, offset time.Duration) {
+	t.Helper()
+	t.Setenv("FLIP_NOW", fmt.Sprintf("%d", healthEpoch+int64(offset/time.Second)))
+}
+
+func healthServer(t *testing.T) (*Server, *healthMarket) {
+	t.Helper()
+	setHealthClock(t, 0)
+	cfg := config.Default()
+	market := &healthMarket{}
+	s := newTestServer(t, market, &cfg)
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com",
+		RecoveryKeys: testRecoveryKeys}
+	return s, market
+}
+
+// healthLogin signs in a fresh Account with the given standing.
+func healthLogin(t *testing.T, s *Server, id auth.UserID, status string, verified bool, role auth.Role) *authClient {
+	t.Helper()
+	email := string(id) + "@health.example.com"
+	seedCredential(t, s.journalPath, id, email, authTestPassword, status, verified)
+	if _, err := openJournalFile(t, s.journalPath).Exec(`UPDATE users SET role=? WHERE user_id=?`, string(role), string(id)); err != nil {
+		t.Fatal(err)
+	}
+	c := newAuthClient(t, s)
+	if rr := c.postCSRF("/api/auth/login", loginBody(email, authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("login %s = %d: %s", email, rr.Code, rr.Body.String())
+	}
+	return c
+}
+
+type healthProbe struct {
+	status int
+	body   map[string]any
+	header http.Header
+}
+
+func probeHealth(t *testing.T, c *authClient, headers map[string]string) healthProbe {
+	t.Helper()
+	rr := c.do(http.MethodGet, "/health", nil, headers)
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("GET /health = %d, body is not JSON: %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /health Cache-Control = %q, want no-store", got)
+	}
+	return healthProbe{status: rr.Code, body: body, header: rr.Header()}
+}
+
+func keysOf(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func adminDetail(t *testing.T, p healthProbe) map[string]any {
+	t.Helper()
+	admin, ok := p.body["admin"].(map[string]any)
+	if !ok {
+		t.Fatalf("administrator body has no admin detail: %v", p.body)
+	}
+	return admin
+}
+
+func TestHealthShowsAdminDetailOnlyToACurrentAdministratorBrowser(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	admin := healthLogin(t, s, "40404040-4040-4040-8040-404040404040", "active", true, auth.RoleAdmin)
+	pendingAdmin := healthLogin(t, s, "41414141-4141-4141-8141-414141414141", "pending", false, auth.RoleAdmin)
+	user := healthLogin(t, s, "42424242-4242-4242-8242-424242424242", "active", true, auth.RoleUser)
+
+	public := []string{"db", "http"}
+	for name, tc := range map[string]struct {
+		c       *authClient
+		headers map[string]string
+	}{
+		"anonymous":                  {newAuthClient(t, s), nil},
+		"pending administrator":      {pendingAdmin, nil},
+		"non-administrator":          {user, nil},
+		"Plugin bearer":              {newAuthClient(t, s), map[string]string{"Authorization": "Bearer anything"}},
+		"bearer beside admin cookie": {admin, map[string]string{"Authorization": "Bearer anything"}},
+	} {
+		p := probeHealth(t, tc.c, tc.headers)
+		if p.status != http.StatusOK || !reflect.DeepEqual(keysOf(p.body), public) ||
+			p.body["http"] != "ok" || p.body["db"] != "ok" {
+			t.Errorf("%s: GET /health = %d %v, want 200 with only http and db ok", name, p.status, p.body)
+		}
+	}
+
+	p := probeHealth(t, admin, nil)
+	if p.status != http.StatusOK || p.body["http"] != "ok" || p.body["db"] != "ok" {
+		t.Fatalf("administrator: GET /health = %d %v", p.status, p.body)
+	}
+	detail := adminDetail(t, p)
+	want := map[string]any{
+		"scheduler":           "ok",
+		"market":              "ok",
+		"last_scored_at_ms":   float64(healthEpoch * 1000),
+		"latest_market_at_ms": nil,
+		"mail_configured":     false,
+	}
+	if !reflect.DeepEqual(detail, want) {
+		t.Errorf("administrator detail = %v, want %v", detail, want)
+	}
+
+	// The role is reread on every probe, like every administrator route.
+	if _, err := openJournalFile(t, s.journalPath).Exec(`UPDATE users SET role='user' WHERE user_id=?`,
+		"40404040-4040-4040-8040-404040404040"); err != nil {
+		t.Fatal(err)
+	}
+	if p := probeHealth(t, admin, nil); p.body["admin"] != nil {
+		t.Errorf("demoted administrator still sees admin detail: %v", p.body)
+	}
+}
+
+func TestHealthMailConfigurationIsReportedButNeverChangesTheStatus(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	admin := healthLogin(t, s, "43434343-4343-4343-8343-434343434343", "active", true, auth.RoleAdmin)
+	if p := probeHealth(t, admin, nil); p.status != http.StatusOK || adminDetail(t, p)["mail_configured"] != false {
+		t.Errorf("unconfigured mail: %d %v, want 200 with mail_configured false", p.status, p.body)
+	}
+	links, err := mail.NewLinkBuilder("https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mail = mail.Service{Transport: &mail.Sink{}, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x55}, 32))}
+	if p := probeHealth(t, admin, nil); p.status != http.StatusOK || adminDetail(t, p)["mail_configured"] != true {
+		t.Errorf("configured mail: %d %v, want 200 with mail_configured true", p.status, p.body)
+	}
+}
+
+// TestHealthReadinessFollowsEachConditionAndRecovers drives each failure
+// independently under the controlled clock: 503 while it holds, 200 once it
+// clears, with no restart.
+func TestHealthReadinessFollowsEachConditionAndRecovers(t *testing.T) {
+	s, market := healthServer(t)
+	admin := healthLogin(t, s, "44444444-4444-4444-8444-444444444444", "active", true, auth.RoleAdmin)
+	anon := newAuthClient(t, s)
+	interval := MarketSnapshotIntervalSeconds * time.Second
+	tick := func() { _ = s.RunMarketTick(context.Background()) }
+
+	expect := func(step string, status int, component, state string) {
+		t.Helper()
+		if p := probeHealth(t, anon, nil); p.status != status || !reflect.DeepEqual(keysOf(p.body), []string{"db", "http"}) {
+			t.Errorf("%s: anonymous GET /health = %d %v, want %d with the public body only", step, p.status, p.body, status)
+		}
+		p := probeHealth(t, admin, nil)
+		if p.status != status {
+			t.Errorf("%s: administrator GET /health = %d, want %d", step, p.status, status)
+		}
+		got := p.body[component]
+		if detail, ok := p.body["admin"].(map[string]any); ok && component != "db" {
+			got = detail[component]
+		}
+		if got != state {
+			t.Errorf("%s: %s = %v, want %q (%v)", step, component, got, state, p.body)
+		}
+	}
+
+	expect("before the first tick", http.StatusServiceUnavailable, "scheduler", "starting")
+	tick()
+	expect("after a tick", http.StatusOK, "scheduler", "ok")
+
+	// The scheduler stops completing ticks: its last one ages out together
+	// with the Snapshots it published.
+	setHealthClock(t, snapshot.MaxAgeIntervals*interval+time.Second)
+	expect("no tick for two intervals", http.StatusServiceUnavailable, "scheduler", "stalled")
+	tick()
+	expect("a tick resumes", http.StatusOK, "scheduler", "ok")
+
+	// A tick that fails publishes nothing usable.
+	market.fail.Store(true)
+	tick()
+	expect("a failed tick", http.StatusServiceUnavailable, "scheduler", "failing")
+	market.fail.Store(false)
+	tick()
+	expect("the next tick succeeds", http.StatusOK, "scheduler", "ok")
+
+	// A tick that completes on time but scores data already past the bound
+	// Recommendations enforce: only the market is unhealthy.
+	market.ageMs.Store((snapshot.MaxAgeIntervals*interval + time.Second).Milliseconds())
+	tick()
+	expect("stale Snapshots, scheduler current", http.StatusServiceUnavailable, "market", string(snapshot.ReasonStale))
+	expect("stale Snapshots, scheduler current", http.StatusServiceUnavailable, "scheduler", "ok")
+	market.ageMs.Store(0)
+	tick()
+	expect("fresh Snapshots", http.StatusOK, "market", "ok")
+
+	// The journal under the running server stops answering at this build's
+	// schema version.
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", journal.SchemaVersion+1)); err != nil {
+		t.Fatal(err)
+	}
+	if p := probeHealth(t, anon, nil); p.status != http.StatusServiceUnavailable || p.body["db"] != "unavailable" {
+		t.Errorf("unusable journal: GET /health = %d %v, want 503 with db unavailable", p.status, p.body)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", journal.SchemaVersion)); err != nil {
+		t.Fatal(err)
+	}
+	expect("the journal answers again", http.StatusOK, "db", "ok")
+
+	if market.evaluations.Load() != 0 {
+		t.Errorf("probes ran %d on-demand evaluations", market.evaluations.Load())
+	}
+}
+
+func TestHealthBoundsASlowJournal(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OpenJournal(); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	defer close(release)
+	s.journalReadiness = func(ctx context.Context, _ *journal.Journal) error {
+		select {
+		case <-release:
+		case <-time.After(time.Minute):
+		}
+		return nil
+	}
+	anon := newAuthClient(t, s)
+	for i := range 2 {
+		start := time.Now()
+		p := probeHealth(t, anon, nil)
+		if elapsed := time.Since(start); elapsed > healthJournalTimeout+time.Second {
+			t.Errorf("probe %d took %v against a hung journal", i, elapsed)
+		}
+		if p.status != http.StatusServiceUnavailable || p.body["db"] != "unavailable" {
+			t.Errorf("probe %d: GET /health = %d %v, want 503 with db unavailable", i, p.status, p.body)
+		}
+	}
+}
+
+// TestHealthNeverOpensTheJournalOrRunsTheMarket pins that a probe reads only
+// state the server already holds: no journal pool appears because of one,
+// and no fetch or scoring pass runs however often it is asked.
+func TestHealthNeverOpensTheJournalOrRunsTheMarket(t *testing.T) {
+	s, market := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	anon := newAuthClient(t, s)
+	for range 5 {
+		if p := probeHealth(t, anon, nil); p.status != http.StatusServiceUnavailable || p.body["db"] != "unavailable" {
+			t.Errorf("unopened journal: GET /health = %d %v, want 503 with db unavailable", p.status, p.body)
+		}
+	}
+	if s.openJournal.Load() != nil {
+		t.Error("a health probe opened the journal")
+	}
+	if err := s.OpenJournal(); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if p := probeHealth(t, anon, nil); p.status != http.StatusOK {
+			t.Errorf("GET /health = %d %v, want 200", p.status, p.body)
+		}
+	}
+	if got := market.scores.Load(); got != 1 {
+		t.Errorf("market scored %d times, want only the one tick", got)
+	}
+	if got := market.evaluations.Load(); got != 0 {
+		t.Errorf("market evaluated %d items on demand, want none", got)
+	}
+}
+
+func TestHealthRefusesQueryAndBody(t *testing.T) {
+	s, _ := healthServer(t)
+	if err := s.RunMarketTick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OpenJournal(); err != nil {
+		t.Fatal(err)
+	}
+	c := newAuthClient(t, s)
+	for name, rr := range map[string]interface {
+		Result() *http.Response
+	}{
+		"query": c.do(http.MethodGet, "/health?verbose=1", nil, nil),
+		"body":  c.do(http.MethodGet, "/health", []byte(`{}`), nil),
+	} {
+		res := rr.Result()
+		if res.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%s: GET /health = %d, want 422", name, res.StatusCode)
+		}
+		if got := res.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, got)
+		}
+	}
+	rr := c.do(http.MethodPost, "/health", nil, nil)
+	if rr.Code == http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("POST /health = %d Cache-Control %q, want a refusal that is not cached", rr.Code, rr.Header().Get("Cache-Control"))
+	}
+}
+
+func TestHealthIsDocumentedWithBothBodies(t *testing.T) {
+	var doc struct {
+		Paths       map[string]map[string]map[string]any `json:"paths"`
+		Definitions map[string]map[string]any            `json:"definitions"`
+	}
+	if err := json.Unmarshal([]byte(webdocs.SwaggerInfo.ReadDoc()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	get, ok := doc.Paths["/health"]["get"]
+	if !ok {
+		t.Fatal("Swagger does not document GET /health")
+	}
+	responses, _ := get["responses"].(map[string]any)
+	for _, code := range []string{"200", "422", "503"} {
+		if _, ok := responses[code]; !ok {
+			t.Errorf("GET /health documents no %s response", code)
+		}
+	}
+	if !strings.Contains(fmt.Sprint(get["description"]), "administrator") {
+		t.Error("GET /health does not say who receives admin")
+	}
+	props, _ := doc.Definitions["web.HealthDoc"]["properties"].(map[string]any)
+	if _, ok := props["admin"]; !ok {
+		t.Errorf("HealthDoc properties = %v, want an optional admin", props)
+	}
+}

@@ -137,7 +137,7 @@ func TestClientErrorRoutesAreTheRegisteredPages(t *testing.T) {
 	for pattern := range s.policies {
 		path, ok := strings.CutPrefix(pattern, "GET ")
 		if !ok || strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/assets/") ||
-			strings.HasPrefix(path, "/swagger/") || path == "/favicon.svg" {
+			strings.HasPrefix(path, "/swagger/") || path == "/favicon.svg" || path == healthPath {
 			continue
 		}
 		if path == "/{$}" {
@@ -155,7 +155,7 @@ func TestClientErrorRoutesAreTheRegisteredPages(t *testing.T) {
 	if len(reports.reports) != len(routes) {
 		t.Errorf("relayed %d of %d page routes", len(reports.reports), len(routes))
 	}
-	for _, route := range []string{"/swagger/", "/api/me", "/assets/shell.js", "/login/", ""} {
+	for _, route := range []string{"/swagger/", "/api/me", "/assets/shell.js", healthPath, "/login/", ""} {
 		s.limits = newLimiters(nil)
 		body := `{"kind":"render","route":"` + route + `","type":"Error","frames":[]}`
 		if rr := postClientError(s, body, nil); rr.Code != http.StatusUnprocessableEntity {

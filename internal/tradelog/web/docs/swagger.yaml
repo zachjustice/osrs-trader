@@ -247,6 +247,57 @@ definitions:
     required:
     - devices
     type: object
+  web.HealthAdminDoc:
+    properties:
+      last_scored_at_ms:
+        type: integer
+        x-nullable: true
+      latest_market_at_ms:
+        type: integer
+        x-nullable: true
+      mail_configured:
+        type: boolean
+      market:
+        enum:
+        - ok
+        - disabled
+        - not_ready
+        - scheduler_error
+        - partial_tick
+        - stale
+        type: string
+      scheduler:
+        enum:
+        - ok
+        - disabled
+        - starting
+        - failing
+        - stalled
+        type: string
+    required:
+    - last_scored_at_ms
+    - latest_market_at_ms
+    - mail_configured
+    - market
+    - scheduler
+    type: object
+  web.HealthDoc:
+    properties:
+      admin:
+        $ref: '#/definitions/web.HealthAdminDoc'
+      db:
+        enum:
+        - ok
+        - unavailable
+        type: string
+      http:
+        enum:
+        - ok
+        type: string
+    required:
+    - db
+    - http
+    type: object
   web.HistoryBucketDoc:
     properties:
       cumulative_profit:
@@ -5871,6 +5922,42 @@ paths:
       summary: Get GE tax configuration
       tags:
       - config
+  /health:
+    get:
+      description: 'Public and read-only. Anyone receives http and db; admin appears
+        only for a verified, active Browser session whose Account currently holds
+        the administrator role, reread on every probe. A pending or non-administrator
+        Browser, an anonymous caller, and any request carrying an Authorization header
+        (even beside an administrator cookie) receive the public body. db is ok only
+        when the server''s already-open journal answers a read at this build''s schema
+        version within one second; a journal the server has not opened, or one that
+        is locked, slow or unusable, is unavailable. The status is 503 when the journal
+        is unavailable, when the scheduler has not completed a tick within two Market
+        Snapshot intervals (or its newest tick failed, or none has completed since
+        startup), or when any configured tier''s Market Snapshot is unusable by the
+        same rule Recommendations apply; the public body does not say which. Unconfigured
+        mail never changes the status. The probe never fetches the market, scores,
+        writes or opens a database file. Times are Unix milliseconds, null when unknown.
+        Any query parameter or body is 422. Every response is Cache-Control: no-store.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.HealthDoc'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: the journal, scheduler or Market Snapshots are unhealthy; an
+            administrator's admin detail names which
+          schema:
+            $ref: '#/definitions/web.HealthDoc'
+      summary: Report server health
+      tags:
+      - health
 securityDefinitions:
   BrowserSession:
     description: Send the __Host-flip_session cookie issued by POST /api/auth/login.

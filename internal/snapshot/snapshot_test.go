@@ -209,6 +209,12 @@ func TestScoreRunsOneModelPassPerItemWithAccountFreeConfig(t *testing.T) {
 		in.Series[m.ID] = Series{}
 		in.Latest[m.ID] = evaluate.LatestMissing()
 	}
+	// The newest trade either side of any scored item is the market's
+	// latest observation; an unscored item's is not.
+	newest, older, unscored := int64(1_699_999_900), int64(1_699_999_000), int64(1_699_999_990)
+	in.Latest[freeItem] = evaluate.Latest{HighTS: &older, LowTS: &newest}
+	in.Latest[membersItem] = evaluate.Latest{HighTS: &older}
+	in.Latest[thinMarginItem] = evaluate.Latest{HighTS: &unscored}
 
 	calls := map[int64]int{}
 	scorer := func(item evaluate.ItemMeta, _, _ series.MarketSeries, latest *evaluate.Latest, got *config.Config, now float64) evaluate.Evaluation {
@@ -239,6 +245,9 @@ func TestScoreRunsOneModelPassPerItemWithAccountFreeConfig(t *testing.T) {
 	}
 	if snap.Tier() != 60 || snap.GeneratedAtMs() != 1_700_000_000_250 {
 		t.Errorf("tier/generated = %d/%d", snap.Tier(), snap.GeneratedAtMs())
+	}
+	if got := snap.LatestObservedAtMs(); got != newest*1000 {
+		t.Errorf("latest observation = %d, want %d", got, newest*1000)
 	}
 	if got := idsOf(snap.Evaluations()); !reflect.DeepEqual(got, []int64{freeItem, membersItem, blacklisted}) {
 		t.Errorf("evaluated ids = %v", got)

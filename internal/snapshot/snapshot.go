@@ -55,7 +55,10 @@ type Scorer func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *e
 type Snapshot struct {
 	tier          int
 	generatedAtMs int64
-	generation    uint64
+	// latestObservedAtMs is the newest trade time /latest reported for any
+	// scored item, zero when none reported one.
+	latestObservedAtMs int64
+	generation         uint64
 	// measurements are the global admission's Prefilter evidence: the
 	// retained hourly measurements the min_net_margin, members and
 	// blacklist checks re-run over, and the inputs AdmitPrefilter ranks by.
@@ -85,6 +88,7 @@ func Score(in Inputs, cfg *config.Config, tier int, score Scorer) (*Snapshot, er
 		return nil, err
 	}
 	evaluations := make([]evaluate.Evaluation, 0, len(in.Measurements))
+	var latestS int64
 	for _, m := range in.Measurements {
 		sp, ok := in.Series[m.ID]
 		if !ok {
@@ -92,9 +96,16 @@ func Score(in Inputs, cfg *config.Config, tier int, score Scorer) (*Snapshot, er
 		}
 		meta := evaluate.ItemMeta{ID: m.ID, Name: m.Name, Limit: m.Limit, Members: m.Members}
 		live := in.Latest[m.ID]
+		for _, ts := range []*int64{live.HighTS, live.LowTS} {
+			if ts != nil && *ts > latestS {
+				latestS = *ts
+			}
+		}
 		evaluations = append(evaluations, score(meta, sp.S5m, sp.S1h, &live, marketCfg, in.Now))
 	}
-	return New(tier, int64(in.Now*1000), in.Measurements, evaluations), nil
+	snap := New(tier, int64(in.Now*1000), in.Measurements, evaluations)
+	snap.latestObservedAtMs = latestS * 1000
+	return snap, nil
 }
 
 // MarketConfig is cfg priced at tier with every Account-dependent value
@@ -156,6 +167,11 @@ func (s *Snapshot) Tier() int { return s.tier }
 // GeneratedAtMs is when this Snapshot's scores were computed, in Unix
 // milliseconds. It is the score time, not any caller's request time.
 func (s *Snapshot) GeneratedAtMs() int64 { return s.generatedAtMs }
+
+// LatestObservedAtMs is the newest market trade time behind this
+// Snapshot's scores, in Unix milliseconds: how current the wiki's data was,
+// as opposed to when it was scored. Zero when no scored item reported one.
+func (s *Snapshot) LatestObservedAtMs() int64 { return s.latestObservedAtMs }
 
 // Generation is the Store generation this Snapshot was published under;
 // every tier published by one tick shares it. Zero for a Snapshot that has
