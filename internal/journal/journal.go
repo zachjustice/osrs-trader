@@ -1048,10 +1048,13 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// either reads user_version, so a second opener of an older journal sees
 	// the first one's result and upgrades nothing; a failed initialization or
 	// step rolls back together with the version stamp.
+	requested := time.Now()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
+	hold := holdWriteLock(requested)
 	committed := false
+	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
@@ -1116,6 +1119,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		}
 		upgradedFrom = stored
 	}
+	hold.commit()
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return 0, fmt.Errorf("journal: commit schema initialization: %w", err)
 	}

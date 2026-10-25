@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -183,10 +184,13 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 	// BEGIN IMMEDIATE, as withImmediateTx uses: the capacity count
 	// below must be read under the write lock, or two concurrent logins for
 	// the same Account can both count 19 and both insert a 20th.
+	requested := time.Now()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("journal: session commit: %w", err)
 	}
+	hold := holdWriteLock(requested)
 	committed := false
+	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
@@ -248,6 +252,7 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 		}
 	}
 
+	hold.commit()
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return fmt.Errorf("journal: commit session: %w", err)
 	}
