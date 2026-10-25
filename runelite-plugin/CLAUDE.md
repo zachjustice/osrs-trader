@@ -501,11 +501,14 @@ Rules a change must keep:
   is `MALFORMED_RESPONSE`. `CharacterScopedTransportTest` pins every route.
 
 **Offer Tracker.** See `CONTEXT.md`. It records only into a connected
-partition (`PartitionedOfferEvidence`): one per canonical origin, Account,
-Linked device and app Character ID, under
+partition (`PartitionedOfferEvidence`): one per canonical origin, Account
+and app Character ID, under
 `~/.runelite/flipcopilot/authenticated`, so several Characters record side by
 side on one installation and every event keeps the Character it was recorded
-for. Recording starts only from the Character detection named for this login
+for. The Linked device is not part of the key. Re-linking issues a new
+device, and a partition keyed by it would start empty: the Sidebar's held buy
+(`offers/Holdings`) and its break-even would then forget what the operator
+still holds. Recording starts only from the Character detection named for this login
 (`OfferTracker.connectedInGame`); with no connected session, before detection
 or for a Character the website has not linked, it keeps nothing and writes no
 file. It reads, writes and uploads no
@@ -519,7 +522,7 @@ permanent rejection is written in full to the partition's dead letter first.
 See the root `CLAUDE.md` for the observation ledger.
 
 **Evidence delivery.** `offers/EvidenceDelivery` drains every Character
-partition of the live credential's Account and Linked device to
+partition of the live credential's Account to
 `POST /api/characters/{character_id}/offer-observations`, each to the Character
 it was recorded for, never the one detected now: queues drain while another
 Character is in the game or the game is logged out, and a Character whose
@@ -530,10 +533,12 @@ logout. `EvidenceDeliveryTest` drives it through `SessionHarness` with a real
 `CrossProcessOfferEvidenceTest` runs real JVMs (`OfferEvidencePeer`) on one
 partition. Rules a change must keep:
 
-- The partitions come from the live credential's Account and Linked device
-  only. Another Account's or device's partition is never read, sent, removed or
-  dead-lettered; it stays paused and intact until its own device connects, and
-  with no connected session (a revoked or logged-out one) nothing is read.
+- The partitions come from the live credential's Account only. Another
+  Account's partition is never read, sent, removed or dead-lettered; it stays
+  paused and intact until its own Account connects, and with no connected
+  session (a revoked or logged-out one) nothing is read. Which device uploads
+  a queued event is the credential's, not the event's: a revoked device's
+  leftovers go out under its successor.
 - A batch is a prefix of one partition's queue within 1 MiB, 1,000 Parents and
   5,000 Observations (`EvidenceBatch`), with one recorded Parent per Offer.
   Nothing queued is edited: retries and new cuts send the same event IDs,
@@ -608,14 +613,13 @@ must keep:
   digest of the local recording key (`account:<hash>`, never sent); a
   detection that pairs the directory with another key is refused, not merged.
   Reconciliation sees only that Character's local Offers and Slots, so another
-  Character played on this device in between is neither continued nor
-  departed. A partition from before app Character IDs (one Character per
-  Account and device) moves into the Character's partition, event IDs intact,
-  only when detection resolves the same `account:<hash>`; a username-bound,
-  unreadable or other binding stays where it is for repair and is never
-  delivered. The move holds the device's `account-character-binding.lock`;
-  another process holding it is `bindingBusy`, retried from the client thread
-  without waiting on it.
+  Character played on this installation in between is neither continued nor
+  departed. Creating a partition's marker holds the Account's
+  `account-character-binding.lock`; another process holding it is
+  `bindingBusy`, retried from the client thread without waiting on it.
+  Partitions written by a build that keyed them by Linked device sit under
+  another directory name and are not read; move their files into the
+  Character's directory by hand to keep that history.
 - `FlipCopilotPlugin.personalAllowed()` is the one gate: `currentLiveContext()`
   (so every Recommendation poll and Quote, including the in-game highlighters'
   through `QuoteCache`), `reportDecision`, `fetchFlipStats` and the

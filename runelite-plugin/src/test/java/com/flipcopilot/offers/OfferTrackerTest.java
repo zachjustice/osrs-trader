@@ -145,12 +145,10 @@ public class OfferTrackerTest
 			com.google.gson.JsonObject.class);
 		assertEquals(1, checkpoint.get("format_version").getAsInt());
 		assertEquals("account-a", checkpoint.get("user_id").getAsString());
-		assertEquals("device-a", checkpoint.get("device_id").getAsString());
 		assertEquals("https://example.com", checkpoint.get("origin").getAsString());
 		assertEquals(3, checkpoint.getAsJsonObject("sequences").get(events.get(0).parent.uuid).getAsLong());
 		assertEquals("https://example.com", events.get(0).origin);
 		assertEquals("account-a", events.get(0).userId);
-		assertEquals("device-a", events.get(0).deviceId);
 	}
 
 	// Regression: break-even vanished for an item being sold once the Plugin
@@ -639,37 +637,46 @@ public class OfferTrackerTest
 		assertEquals(1, new OfferObservationOutbox().readAll(second).size());
 	}
 
+	// Re-linking issues a new Linked device. The Character's history must come
+	// with it: an empty partition would drop the operator's held buy, and with
+	// it break-even, for items bought before the re-link.
 	@Test
-	public void oneAccountKeepsSeparateDeviceEvidenceAndSeveralCharactersPerDevice() throws Exception
+	public void reLinkedDeviceResumesTheCharactersPartitionAndHeldBuy() throws Exception
 	{
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		assertTrue(tracker.characterVerified());
-		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
 		Path first = tracker.authenticatedOutboxPath();
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
 
 		tracker.connected("https://example.com", "account-a", "device-b");
 		login(tracker, A);
 		assertTrue(tracker.characterVerified());
-		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
-		Path second = tracker.authenticatedOutboxPath();
-		assertFalse(first.equals(second));
-		assertTrue(Files.exists(first));
-		assertTrue(Files.exists(second));
+		assertEquals(first, tracker.authenticatedOutboxPath());
+		assertEquals("the buy made on the earlier device is still held", Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
 
+	@Test
+	public void oneAccountKeepsSeveralCharactersApart() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		Path first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		login(tracker, B);
-		assertTrue(tracker.isRecording());
-		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 556, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
 
-		assertEquals(List.of("character-a"), characterIds(PartitionedOfferEvidence.selectAll(root,
-			"https://example.com", "account-a", "device-a")));
+		assertFalse(first.equals(tracker.authenticatedOutboxPath()));
 		assertEquals(List.of("character-a", "character-b"), characterIds(PartitionedOfferEvidence.selectAll(root,
-			"https://example.com", "account-a", "device-b")));
+			"https://example.com", "account-a")));
 		assertEquals(List.of(), characterIds(PartitionedOfferEvidence.selectAll(root,
-			"https://example.com", "account-a", "device-c")));
+			"https://example.com", "account-b")));
 	}
 
 	private static List<String> characterIds(List<PartitionedOfferEvidence.Partition> partitions)
@@ -678,7 +685,7 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void concurrentClientsOpenTheirOwnCharactersPartitionsOnOneDevice() throws Exception
+	public void concurrentClientsOpenTheirOwnCharactersPartitions() throws Exception
 	{
 		ExecutorService clients = Executors.newFixedThreadPool(2);
 		try
@@ -688,8 +695,8 @@ public class OfferTrackerTest
 				Path root = tmp.getRoot().toPath().resolve("concurrent-" + round);
 				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root, id -> "");
 				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root, id -> "");
-				first.connected("https://example.com", "account-a", "device-a");
-				second.connected("https://example.com", "account-a", "device-a");
+				first.connected("https://example.com", "account-a");
+				second.connected("https://example.com", "account-a");
 				CountDownLatch ready = new CountDownLatch(2);
 				CountDownLatch start = new CountDownLatch(1);
 				Future<Boolean> a = clients.submit(() -> {
@@ -717,7 +724,7 @@ public class OfferTrackerTest
 				}
 				assertTrue("each Character opens its own partition", boundA && boundB);
 				assertEquals(List.of("character-a", "character-b"), characterIds(PartitionedOfferEvidence.selectAll(
-					root, "https://example.com", "account-a", "device-a")));
+					root, "https://example.com", "account-a")));
 			}
 		}
 		finally

@@ -169,11 +169,10 @@ public class EvidenceBatchTest
 		observation.qtyFilled = (int) seq;
 		observation.spent = seq * 5;
 		observation.state = "BUYING";
-		OfferObservationOutbox.PendingEvent event = new OfferObservationOutbox.PendingEvent(parent, observation, "device-a");
+		OfferObservationOutbox.PendingEvent event = new OfferObservationOutbox.PendingEvent(parent, observation);
 		event.formatVersion = 1;
 		event.origin = "https://example.com";
 		event.userId = "account-a";
-		event.deviceId = "device-a";
 		event.characterBinding = "character";
 		return event;
 	}

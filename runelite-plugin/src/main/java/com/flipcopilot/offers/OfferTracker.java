@@ -27,12 +27,12 @@ import net.runelite.client.game.ItemManager;
 
 /**
  * Records the operator's Grand Exchange offers as Offer evidence for the
- * connected Account, Linked device and detected Character. Tracks every offer across
+ * connected Account and detected Character. Tracks every offer across
  * all 8 slots (not just Flip Copilot's own suggestions), matching what the
  * server's FIFO matching assumes: full account history.
  *
  * {@link PartitionedOfferEvidence} owns recording: a separate evidence
- * partition per Account, Linked device and app Character, under a root the
+ * partition per Account and app Character, under a root the
  * plugin names with {@link #configureAuthenticated}. Nothing is recorded
  * before a Plugin session is connected and detection has resolved the
  * Character in the game, so with no Server address, no connection or an
@@ -246,7 +246,7 @@ public class OfferTracker
 		String[] selected = connectedPartition;
 		try
 		{
-			authenticatedEvidence.connected(selected[0], selected[1], selected[2]);
+			authenticatedEvidence.connected(selected[0], selected[1]);
 			if (authenticatedEvidence.login(character))
 			{
 				recordingPartition = selected;
