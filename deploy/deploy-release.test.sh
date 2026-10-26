@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# Behavioural tests for deploy-release.sh against a throwaway release layout,
+# with systemctl and curl stubbed on PATH. The backup is `systemctl start
+# flip-backup.service`, so the systemctl stub stands in for it too. Each stub
+# call records where the release symlink pointed at that moment, which is how
+# these tests prove ordering: the backup ran before the swap, the restart after.
+#
+# Run: bash deploy/deploy-release.test.sh
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEPLOY="$SCRIPT_DIR/deploy-release.sh"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+STUB_DIR="$WORK/bin"
+mkdir -p "$STUB_DIR"
+
+cat > "$STUB_DIR/systemctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemctl %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+if [[ "$*" == "start flip-backup.service" ]]; then
+  # A gated backup holds the deploy mid-flight until the test releases it.
+  if [[ -n "${BACKUP_GATE:-}" ]]; then
+    : > "$BACKUP_GATE.reached"
+    for _ in $(seq 100); do
+      [[ -e "$BACKUP_GATE" ]] && break
+      sleep 0.1
+    done
+  fi
+  exit "${BACKUP_STATUS:-0}"
+fi
+exit 0
+STUB
+
+# Answers each call with the next code in CURL_CODES; the last one repeats.
+cat > "$STUB_DIR/curl" <<'STUB'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$CALLS"
+n=$(( $(cat "$CURL_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$CURL_COUNT"
+set -- $CURL_CODES
+code="${!#}"
+(( n <= $# )) && code="${!n}"
+printf '%s' "$code"
+STUB
+chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl"
+
+PATH="$STUB_DIR:$PATH"
+export PATH
+
+FAILURES=0
+OLD=aaaaaaa
+PREV=bbbbbbb
+CUR=ccccccc
+NEW=dddddddddddddddddddddddddddddddddddddddd
+
+# new_host -- a fresh host: releases OLD (oldest), PREV and CUR, with the
+# release symlink on CUR. Exports the paths the deploy script reads.
+new_host() {
+  HOST="$WORK/host-$RANDOM$RANDOM"
+  mkdir -p "$HOST/releases" "$HOST/run" "$HOST/etc" "$HOST/tmp"
+  for r in "$OLD" "$PREV" "$CUR"; do
+    mkdir -p "$HOST/releases/$r/bin" "$HOST/releases/$r/web/dist"
+  done
+  ln -s "$HOST/releases/$CUR" "$HOST/flip"
+  printf 'FLIP_WEB_ADDR=127.0.0.1:8443\nFLIP_WEB_ORIGIN=https://flip.example.com\n' > "$HOST/etc/web.env"
+  export FLIP_DEPLOY_RELEASES="$HOST/releases"
+  export FLIP_DEPLOY_CURRENT="$HOST/flip"
+  export FLIP_DEPLOY_LOCK="$HOST/run/flip-deploy.lock"
+  export FLIP_DEPLOY_WEB_ENV="$HOST/etc/web.env"
+  export FLIP_DEPLOY_HEALTH_TIMEOUT=5
+  export FLIP_DEPLOY_HEALTH_INTERVAL=0.1
+  export CALLS="$HOST/calls"
+  export CURL_COUNT="$HOST/curl-count"
+  : > "$CALLS"
+}
+
+# stage_upload -- what the workflow copies to the host: the tarball and this
+# script, in a mktemp directory. Sets UPLOAD.
+stage_upload() {
+  local src="$WORK/src-$RANDOM$RANDOM"
+  mkdir -p "$src/bin" "$src/web/dist"
+  printf '#!/bin/sh\necho flip\n' > "$src/bin/flip"
+  chmod +x "$src/bin/flip"
+  printf '<!doctype html>\n' > "$src/web/dist/index.html"
+  UPLOAD="$(mktemp -d "$HOST/tmp/flip-deploy.XXXXXX")"
+  tar -czf "$UPLOAD/release.tar.gz" -C "$src" bin web
+  cp "$DEPLOY" "$UPLOAD/deploy-release.sh"
+}
+
+# run_deploy <name> [commit] -- runs the uploaded script as the unit would.
+run_deploy() {
+  CASE_NAME="$1"
+  bash "$UPLOAD/deploy-release.sh" "$UPLOAD" "${2:-$NEW}" > "$HOST/out" 2>&1
+  STATUS=$?
+  OUT="$(cat "$HOST/out")"
+}
+
+target() { basename "$(readlink "$FLIP_DEPLOY_CURRENT")"; }
+releases() { (cd "$FLIP_DEPLOY_RELEASES" && ls -A | sort | tr '\n' ' ' | sed 's/ $//'); }
+calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
+exists() { [[ -e "$1" ]] && echo yes || echo no; }
+
+check() {
+  local what="$1" got="$2" want="$3"
+  if [[ "$got" == "$want" ]]; then
+    printf 'ok   %s: %s\n' "$CASE_NAME" "$what"
+  else
+    printf 'FAIL %s: %s\n       want: %s\n        got: %s\n' "$CASE_NAME" "$what" "$want" "$got"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+check_match() {
+  local what="$1" got="$2" pattern="$3"
+  if [[ "$got" =~ $pattern ]]; then
+    printf 'ok   %s: %s\n' "$CASE_NAME" "$what"
+  else
+    printf 'FAIL %s: %s\n    pattern: %s\n        got: %s\n' "$CASE_NAME" "$what" "$pattern" "$got"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# ---------------------------------------------------------------------------
+
+new_host
+stage_upload
+CURL_CODES="000 503 200" run_deploy "healthy deploy"
+check "exit status" "$STATUS" 0
+check "symlink is on the new release" "$(target)" "$NEW"
+check "keeps the previous release, removes older ones" "$(releases)" "$CUR $NEW"
+check "backup ran on the old release, restart on the new" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW"
+check "the release holds the binary" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip"
+check "the release holds the website" "$(exists "$FLIP_DEPLOY_CURRENT/web/dist/index.html")" "yes"
+check "polled /health until it answered 200" "$(grep -c '^curl' "$CALLS")" 3
+check_match "health goes to the canonical host through local Caddy" "$(calls curl)" \
+  "--resolve flip.example.com:443:127.0.0.1 .*https://flip.example.com/health"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+check "no temporary files left on the host" "$(ls -A "$HOST/tmp" "$HOST/run" | grep -v ':$' | grep -c .)" 0
+
+new_host
+stage_upload
+BACKUP_STATUS=1 CURL_CODES=200 run_deploy "failed backup"
+check "exit status" "$STATUS" 1
+check_match "names the backup" "$OUT" "backup failed"
+check "symlink unchanged" "$(target)" "$CUR"
+check "flip-web never restarted" "$(calls 'systemctl restart')" ""
+check "no release unpacked, nothing pruned" "$(releases)" "$OLD $PREV $CUR"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+new_host
+stage_upload
+FLIP_DEPLOY_HEALTH_TIMEOUT=1 CURL_CODES=503 run_deploy "health never reaches 200"
+check "exit status" "$STATUS" 1
+check_match "names the health check" "$OUT" "/health did not answer 200 within 1s"
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+# Two real deploys: the first is held inside its backup while the second
+# starts, so the lock is contended exactly as on the host.
+new_host
+stage_upload
+FIRST_UPLOAD="$UPLOAD"
+GATE="$HOST/backup-gate"
+BACKUP_GATE="$GATE" CURL_CODES=200 \
+  bash "$FIRST_UPLOAD/deploy-release.sh" "$FIRST_UPLOAD" "$NEW" > "$HOST/first-out" 2>&1 &
+FIRST_PID=$!
+for _ in $(seq 100); do
+  [[ -e "$GATE.reached" ]] && break
+  sleep 0.1
+done
+stage_upload
+CURL_CODES=200 run_deploy "second deploy while one runs" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+check "exit status" "$STATUS" 1
+check_match "names the running deploy" "$OUT" "another deploy is running \\(pid $FIRST_PID\\)"
+check "only the first deploy's backup ran" "$(calls systemctl)" "systemctl start flip-backup.service @$CUR"
+check "its own temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "the running deploy keeps its lock" "$(exists "$FLIP_DEPLOY_LOCK")" "yes"
+: > "$GATE"
+wait "$FIRST_PID"
+FIRST_STATUS=$?
+CASE_NAME="first deploy after the refusal"
+check "exit status" "$FIRST_STATUS" 0
+check "symlink is on the first deploy's release" "$(target)" "$NEW"
+check "its temporary directory removed" "$(exists "$FIRST_UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+# A deploy killed outright never ran its cleanup; what it left half-done
+# needs an operator's eyes before the next one proceeds.
+new_host
+stage_upload
+mkdir "$FLIP_DEPLOY_LOCK"
+sh -c 'exit 0' &
+DEAD_PID=$!
+wait "$DEAD_PID"
+echo "$DEAD_PID" > "$FLIP_DEPLOY_LOCK/pid"
+CURL_CODES=200 run_deploy "lock left by a killed deploy"
+check "exit status" "$STATUS" 1
+check_match "names the lock to inspect" "$OUT" "$FLIP_DEPLOY_LOCK"
+check "nothing ran" "$(calls systemctl)" ""
+check "lock kept for the operator" "$(exists "$FLIP_DEPLOY_LOCK")" "yes"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+# A redeploy of the serving commit, such as re-running a deploy whose health
+# check timed out, must not prune the previous release it would otherwise
+# mistake for older.
+new_host
+mv "$HOST/releases/$CUR" "$HOST/releases/$NEW"
+ln -sfn "$HOST/releases/$NEW" "$HOST/flip"
+stage_upload
+CURL_CODES=200 run_deploy "redeploy of the serving commit"
+check "exit status" "$STATUS" 0
+check "symlink unchanged" "$(target)" "$NEW"
+check "nothing pruned" "$(releases)" "$OLD $PREV $NEW"
+check "flip-web restarted" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+# Redeploying the previous release replaces its directory with the upload.
+new_host
+stage_upload
+CURL_CODES=200 run_deploy "deploy over a retained release" "$NEW"
+stage_upload
+printf '#!/bin/sh\necho flip again\n' > "$WORK/flip-again"
+mkdir -p "$WORK/again/bin" "$WORK/again/web/dist"
+cp "$WORK/flip-again" "$WORK/again/bin/flip"
+chmod +x "$WORK/again/bin/flip"
+tar -czf "$UPLOAD/release.tar.gz" -C "$WORK/again" bin web
+CURL_CODES=200 run_deploy "deploy over a retained release" $CUR
+check "exit status" "$STATUS" 0
+check "symlink is back on the retained release" "$(target)" "$CUR"
+check "its directory holds the upload" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip again"
+check "keeps the release it replaced" "$(releases)" "$CUR $NEW"
+
+# An install from before the release layout has a real /opt/flip directory.
+# Swapping it for a symlink is a host setup step, not something to guess at.
+new_host
+rm "$HOST/flip"
+mkdir -p "$HOST/flip/bin"
+stage_upload
+CURL_CODES=200 run_deploy "release path is not a symlink"
+check "exit status" "$STATUS" 1
+check_match "names the path" "$OUT" "$HOST/flip is not a symlink"
+check "nothing ran" "$(calls systemctl)" ""
+check "directory untouched" "$(exists "$HOST/flip/bin")" "yes"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+new_host
+stage_upload
+CURL_CODES=200 run_deploy "commit is not a hash" "../../etc"
+check "exit status" "$STATUS" 1
+check "nothing ran" "$(calls systemctl)" ""
+check "nothing unpacked" "$(releases)" "$OLD $PREV $CUR"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+new_host
+stage_upload
+rm "$UPLOAD/release.tar.gz"
+mkdir -p "$WORK/nobin/web/dist"
+tar -czf "$UPLOAD/release.tar.gz" -C "$WORK/nobin" web
+CURL_CODES=200 run_deploy "release without a binary"
+check "exit status" "$STATUS" 1
+check_match "names the missing binary" "$OUT" "bin/flip"
+check "nothing ran" "$(calls systemctl)" ""
+check "nothing unpacked" "$(releases)" "$OLD $PREV $CUR"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+echo
+if [[ $FAILURES -gt 0 ]]; then
+  echo "$FAILURES check(s) failed"
+  exit 1
+fi
+echo "all checks passed"

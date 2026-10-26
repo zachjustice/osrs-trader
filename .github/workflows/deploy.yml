@@ -1,0 +1,142 @@
+name: Deploy
+
+# Deploys the selected ref's commit to the production host
+# (docs/deployment.md, Pushed deploys). The host runs deploy/deploy-release.sh
+# as a transient root systemd unit, so a runner that sleeps or disconnects
+# mid-deploy does not stop it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Queue rather than cancel: cancelling the job would not stop the deploy on the
+# host, only the job reporting it. The host refuses an overlapping deploy too.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, macOS, ARM64]
+    environment: production
+    # The publishing backup alone may take up to its 30-minute start timeout.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      # These persistent runners share Go's local caches (pr-ci.yml).
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build flip for the host
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o "$RUNNER_TEMP/release/bin/flip" ./cmd/flip
+
+      - name: Build the website
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          mkdir -p "$RUNNER_TEMP/release/web"
+          cp -R dist "$RUNNER_TEMP/release/web/dist"
+
+      # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
+      # an archive the host's tar unpacks.
+      - name: Package the release
+        env:
+          COPYFILE_DISABLE: '1'
+        run: |
+          tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 -czf "$RUNNER_TEMP/release.tar.gz" \
+            -C "$RUNNER_TEMP/release" bin web
+
+      - name: Deploy
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir="$RUNNER_TEMP/deploy-ssh"
+          mkdir -p "$ssh_dir"
+          upload=""
+          keep_upload=0
+          # The host script removes the upload itself; this covers a deploy
+          # that never started. A deploy that outlived its SSH session may
+          # still be reading it.
+          cleanup() {
+            if [[ -n "$upload" && $keep_upload -eq 0 ]]; then
+              remote rm -rf "$upload" || true
+            fi
+            rm -rf "$ssh_dir"
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          # The pinned host key, never one learned on first connection.
+          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
+          # -F none keeps the runner's own ssh configuration out of the deploy.
+          ssh_opts=(-F none -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          remote() { ssh "${ssh_opts[@]}" "deploy@$DEPLOY_HOST" "$@"; }
+
+          upload="$(remote mktemp -d /tmp/flip-deploy.XXXXXXXX)"
+          scp "${ssh_opts[@]}" -q "$RUNNER_TEMP/release.tar.gz" deploy/deploy-release.sh \
+            "deploy@$DEPLOY_HOST:$upload/"
+
+          # One unit name per attempt, so its journal is this deploy's alone.
+          unit="flip-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "Deploying $COMMIT as $unit"
+          set +e
+          remote sudo -n systemd-run --unit="$unit" "--description='flip deploy $COMMIT'" \
+            --service-type=exec --wait --collect --quiet --property=RuntimeMaxSec=40min \
+            /bin/bash "$upload/deploy-release.sh" "$upload" "$COMMIT"
+          status=$?
+          set -e
+
+          # 255 is ssh's own failure: the session dropped, and the deploy goes
+          # on without it. Wait for the unit to finish, then judge it by the
+          # last line the script logs, since a collected unit keeps no result.
+          if [[ $status -eq 255 ]]; then
+            keep_upload=1
+            echo "::warning::Lost the SSH session; waiting for $unit on the host"
+            for _ in $(seq 240); do
+              sleep 10
+              state="$(remote systemctl is-active "$unit" || true)"
+              [[ -n "$state" && "$state" != "active" && "$state" != "activating" && "$state" != "deactivating" ]] && break
+            done
+          fi
+
+          echo "::group::$unit log"
+          log="$(remote journalctl --unit="$unit" --output=cat --no-pager)" || log=""
+          printf '%s\n' "$log"
+          echo "::endgroup::"
+
+          if [[ $status -eq 255 ]]; then
+            if [[ "$(printf '%s\n' "$log" | grep '^deploy: ' | tail -n 1)" == "deploy: finished" ]]; then
+              status=0
+            else
+              status=1
+            fi
+          fi
+          if [[ $status -ne 0 ]]; then
+            echo "::error::The deploy of $COMMIT failed with exit status $status; see the $unit log above"
+          fi
+          exit "$status"
