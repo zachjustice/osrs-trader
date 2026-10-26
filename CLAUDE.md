@@ -15,7 +15,10 @@ tools support internal research and operations (ADR 0019).
 - One route's request and response: Swagger under `internal/tradelog/web/docs/`, then the handler file
 - Frontend UI, routing, forms, data access, styling and verification: [`web/AGENTS.md`](web/AGENTS.md).
 - e2e harness and manual QA: [`e2e/README.md`](e2e/README.md)
-- Dev setup: one launchd service runs flip web on localhost:8443 via ~/.config/flip/flip-web-launch.sh, which always sources stripe-test.env
+- Production: https://flip.zachjustice.dev, one Linux host set up as in
+  [`docs/deployment.md`](docs/deployment.md), with live Stripe and real Accounts.
+  Nothing serves flip on the development machine; run it locally through
+  `cd e2e && go run ./tools/qa` or [`docs/local-https-runelite.md`](docs/local-https-runelite.md).
 
 ## Commands
 Personal CLI commands need --user; flip web is env-configured only.

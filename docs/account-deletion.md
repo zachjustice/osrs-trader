@@ -1,10 +1,13 @@
 # Account deletion and restore
 
-Use this runbook to fulfil an emailed Account deletion request on the current
-macOS deployment, and to restore a journal backup so a deleted Account does
-not come back. Both use the local `flip accounts` commands; there is no HTTP
-route for either. Run the commands from the repository the launchd service
-uses, so `data/journal.db` is the served journal.
+Use this runbook to fulfil an emailed Account deletion request on the
+production host ([`deployment.md`](deployment.md)), and to restore a journal
+backup so a deleted Account does not come back. Both use the local
+`flip accounts` commands; there is no HTTP route for either. Run them as root
+on the host from `/var/lib/flip`, flip web's working directory, so
+`data/journal.db` is the served journal. Each `flip` command runs as the
+`flip` user through `runuser`: a file written as root, such as the ledger,
+would be unreadable to the services.
 
 Three things are written, and each has its own rule:
 
@@ -26,7 +29,7 @@ Three things are written, and each has its own rule:
 ## 1. Verify the request
 
 1. Take the requester's address from the email, then find the Account:
-   `bin/flip accounts list`. Note the exact Account id.
+   `cd /var/lib/flip && runuser -u flip -- /opt/flip/bin/flip accounts list`. Note the exact Account id.
 2. Reply only to the **registered** address shown by `accounts list`, never to
    a different reply-to. Ask the requester to confirm from that address that
    they want this Account and all its Characters, trading records, Linked
@@ -35,9 +38,9 @@ Three things are written, and each has its own rule:
 3. Run the read-only preview and check it is the Account the requester means:
 
    ```sh
-   cd /Users/zach/Code/osrs-trader
+   cd /var/lib/flip
    export FLIP_DELETE_ACCOUNT='paste-account-uuid'
-   bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"
+   runuser -u flip -- /opt/flip/bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"
    ```
 
    It names the email, display name, Characters and record counts and changes
@@ -51,29 +54,28 @@ Three things are written, and each has its own rule:
 
 In [`account-administration.md`](account-administration.md), run the `export`
 block at the start of section 1 with `FLIP_ADMIN_ACCOUNT` set to the same id
-(its action and reason are not used here), then all of section 2: it unloads
-flip web with `launchctl bootout`, confirms with `lsof` that nothing holds the
+(its action and reason are not used here), then all of section 2: it stops
+flip web with `systemctl stop`, confirms with `lsof` that nothing holds the
 journal, and takes a maintenance backup. Do not run its section 3. The
 collector writes only `market.db` and can keep running.
 
 ## 3. Delete
 
-The ledger lives outside the repository and its `data` directory, where
-journal backups are written; the command refuses a path inside it. Create its
-directory once:
+The ledger lives outside the `data` directory, where journal backups are
+written; the command refuses a path inside it. Host setup creates it
+([`deployment.md`](deployment.md#host-setup) step 5), and the hourly backup
+reads the same file:
 
 ```sh
-export FLIP_DELETION_LEDGER="$HOME/.local/state/flip-deletions/ledger.json"
-mkdir -p -m 700 "$(dirname "$FLIP_DELETION_LEDGER")"
-bin/flip accounts deletion-ledger init --ledger "$FLIP_DELETION_LEDGER"
+export FLIP_DELETION_LEDGER=/var/lib/flip/deletions/ledger.json
 ```
 
 Run the deletion with the same configuration flip web uses, so it can call
-Stripe with the deployment's key:
+Stripe with the deployment's key. `runuser` keeps the sourced variables:
 
 ```sh
-(set -a; source ~/.config/flip/web.env; source ~/.config/flip/stripe-test.env; set +a
- bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT" --confirm "$FLIP_DELETE_ACCOUNT" \
+(set -a; . /etc/flip/web.env; set +a
+ runuser -u flip -- /opt/flip/bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT" --confirm "$FLIP_DELETE_ACCOUNT" \
    --ledger "$FLIP_DELETION_LEDGER")
 ```
 
@@ -91,21 +93,22 @@ after success, or after an interruption, is safe: an erased Account reports
 ## 4. Verify, then back up before restarting
 
 ```sh
-bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"          # must say: no account ... exists
-bin/flip accounts deletion-ledger show --ledger "$FLIP_DELETION_LEDGER"
+runuser -u flip -- /opt/flip/bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"   # must say: no account ... exists
+runuser -u flip -- /opt/flip/bin/flip accounts deletion-ledger show --ledger "$FLIP_DELETION_LEDGER"
 ```
 
-Then, still before restarting, take and publish a journal backup with the
-same ledger, so the receipt is off-host now rather than at the next hourly
-backup ([`journal-backup.md`](journal-backup.md) sections 2 and 5):
+Then, still before restarting, run the hourly backup by hand, so the receipt
+leaves the host now rather than at the next timer run
+([`journal-backup.md`](journal-backup.md) section 5). It uses the same ledger,
+publishes, and pings the heartbeat; `systemctl start` waits for it and fails
+if the backup fails:
 
 ```sh
-(. ~/.config/flip/backup-s3.env
- bin/flip journal backup --recipients ~/.config/flip/backup-recipients.txt \
-   --ledger "$FLIP_DELETION_LEDGER" --publish)
+systemctl start flip-backup.service
+journalctl -u flip-backup.service -n 10 --no-pager -o cat
 ```
 
-Confirm it exited zero and that its first line counts the new receipt
+Confirm that the newest `journal backup …` line counts the new receipt
 (`… schema version 35, N deletion receipt(s)`, where N includes this
 deletion), followed by `published hourly/…`. If it fails, fix the reported
 problem and rerun it; do not restart until a backup has succeeded. The
@@ -114,7 +117,7 @@ deletion is not complete until then.
 ## 5. Restart
 
 Run section 4 of [`account-administration.md`](account-administration.md):
-`launchctl bootstrap` and the HTTPS check. The billing sweep starts with the
+`systemctl start` and the HTTPS check. The billing sweep starts with the
 server and retries any pending cancellation.
 
 Then remove that section's maintenance backup: it still contains the deleted
@@ -147,11 +150,11 @@ journal upgrade backups (`data/journal.db.v*-pre-v*`) and any maintenance
 backup kept from section 5. Because every journal backup carries the ledger
 as it stood when the backup was taken, the newest backup holds every receipt
 still kept, and restoring any older backup reapplies them from it. While any such backup is older than the receipt,
-keep it. Once the planned 30-day backup policy is the only source of backups,
+keep it. Once the bucket's 30-day retention is the only source of backups,
 receipts are kept for 35 days:
 
 ```sh
-bin/flip accounts deletion-ledger prune --ledger "$FLIP_DELETION_LEDGER" --retain-days 35
+runuser -u flip -- /opt/flip/bin/flip accounts deletion-ledger prune --ledger "$FLIP_DELETION_LEDGER" --retain-days 35
 ```
 
 `prune` refuses fewer than 35 days. A pending Cancellation obligation lives in
@@ -195,16 +198,19 @@ the host, from a checkout of this repository built with
 
 3. **Run the check** into a path that does not exist yet:
 
-   Load the deployment's `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*` settings before
-   this step. restore-check asks Stripe for every receipt Account's Customer,
-   including Customers created after the backup. If Stripe is unavailable or
-   those settings are missing, the check refuses to write the destination.
+   Load the deployment's `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*` settings, the
+   lines of the host's `/etc/flip/web.env` kept in the password manager,
+   before this step. restore-check asks Stripe for every receipt Account's
+   Customer, including Customers created after the backup. If Stripe is
+   unavailable or those settings are missing, the check refuses to write the
+   destination.
 
    ```sh
-   (set -a; source ~/.config/flip/web.env; source ~/.config/flip/stripe-test.env; set +a
+   pbpaste > ~/flip-restore/web.env   # after copying those lines
+   (set -a; . ~/flip-restore/web.env; set +a
     bin/flip accounts restore-check --backup restore.age --receipts-from newest.age \
       --identity ~/flip-restore/identity.txt --destination ~/flip-restore/journal.db)
-   rm ~/flip-restore/identity.txt
+   rm ~/flip-restore/identity.txt ~/flip-restore/web.env
    ```
 
    Omit `--receipts-from` only when restoring the newest backup itself. In a
@@ -238,20 +244,26 @@ the host, from a checkout of this repository built with
    with the same destination.
 
 4. **Promote the checked copy** with every writer stopped. Copy
-   `~/flip-restore/journal.db` to the host over a private channel (for
-   example `scp`), then on the host stop flip web and every journal writer as
-   in section 2 above, and keep them stopped until the copy is in place:
+   `~/flip-restore/journal.db` to root's home on the host over a private
+   channel (for example `scp ~/flip-restore/journal.db root@HOST:`). On the
+   host, run `systemctl stop flip-backup.timer` so no backup opens the journal
+   while it is replaced, then stop flip web and every journal writer as in
+   section 2 above, and keep them stopped until the copy is in place. The copy
+   is staged beside the journal so the final `mv` is a single rename:
 
    ```sh
-   cd /Users/zach/Code/osrs-trader
-   mkdir -p -m 700 data/replaced
+   cd /var/lib/flip
+   install -d -o flip -g flip -m 700 data/replaced
+   install -o flip -g flip -m 600 /root/journal.db data/journal.db.restored
    for f in data/journal.db data/journal.db-wal data/journal.db-shm; do
      [ -e "$f" ] && mv "$f" data/replaced/
    done
-   mv ~/flip-restore/journal.db data/journal.db
+   mv data/journal.db.restored data/journal.db
+   rm /root/journal.db
    ```
 
-5. **Restart** as in section 5 above. Every Account signs in again; Plugins
+5. **Restart** as in section 5 above, then run
+   `systemctl start flip-backup.timer`. Every Account signs in again; Plugins
    reconnect. The billing sweep attempts any Cancellation obligation the
    erasure retained; any already settled in Stripe are confirmed without a
    charge. Delete `~/flip-restore` on the trusted machine, and treat

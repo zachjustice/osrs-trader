@@ -97,11 +97,6 @@ and names it. Set it to:
   ([`local-https-runelite.md`](local-https-runelite.md)): forwarded headers
   are then ignored from every peer.
 
-**Upgrade note.** A deployment launched without this variable stops starting
-once its binary includes this check. Add `FLIP_WEB_TRUSTED_PROXIES=none` to
-the existing launch script (`~/.config/flip/flip-web-launch.sh`) before the
-new binary deploys.
-
 ## Host setup
 
 As root, on a fresh host. `HOST` is the canonical name, which DNS must

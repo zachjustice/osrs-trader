@@ -1,27 +1,29 @@
 # Manual Account administration
 
-Use this runbook for occasional host-side administration on the current macOS
-deployment. It uses direct SQL through Python's standard SQLite library; no
-administrator HTTP API is needed. Commands target journal schema **35** and
-refuse other versions. Account deletion and restoring a journal backup have
-their own runbook, [`account-deletion.md`](account-deletion.md).
+Use this runbook for occasional administration on the production host
+([`deployment.md`](deployment.md)). It uses direct SQL through Python's
+standard SQLite library; no administrator HTTP API is needed. Commands target
+journal schema **35** and refuse other versions. Account deletion and
+restoring a journal backup have their own runbook,
+[`account-deletion.md`](account-deletion.md).
 
 ## 1. Find the Account and choose the action
 
-Run `bash`, then run the following blocks in that same shell. `set -e` stops
-the shell if a command fails. Replace the three example values below with the
-Account UUID, action and reason you intend.
+Sign in to the host as root and run `bash`, then run the following blocks in
+that same shell. `set -e` stops that shell, not the SSH session, if a command
+fails. Replace the three example values below with the Account UUID, action
+and reason you intend.
 Keep passwords, email addresses and credential values out of the reason.
 
 ```sh
 set -e
-export FLIP_ADMIN_REPO=/Users/zach/Code/osrs-trader
-export FLIP_ADMIN_DB="$FLIP_ADMIN_REPO/data/journal.db"
-export FLIP_ADMIN_PLIST="$HOME/Library/LaunchAgents/dev.zachjustice.flip-web.plist"
-export FLIP_ADMIN_SERVICE="gui/$(id -u)/dev.zachjustice.flip-web"
+export FLIP_ADMIN_DB=/var/lib/flip/data/journal.db
+export FLIP_ADMIN_SERVICE=flip-web.service
+export FLIP_ADMIN_ORIGIN=https://flip.zachjustice.dev
 test -f "$FLIP_ADMIN_DB"
 command -v python3
 command -v sqlite3
+command -v lsof
 sqlite3 -readonly -header -column "$FLIP_ADMIN_DB" \
   'SELECT user_id, email, display_name, status, role,
           email_verified_at_ms IS NOT NULL AS verified
@@ -76,25 +78,25 @@ preview. For audit inspection only, skip to section 5; no downtime is needed.
 
 ## 2. Stop writers and take a backup
 
-Run this block once per mutation. `bootout` unloads the service so launchd will
-not restart it during maintenance. The collector only writes `market.db` and
-can keep running. The plist assertions prevent stopping a service whose
-working directory differs from the selected repository.
+Run this block once per mutation. A requested `systemctl stop` keeps flip web
+down until section 4 starts it; `Restart=on-failure` does not apply to it. The
+collector only writes `market.db` and can keep running, and the hourly backup
+only reads the journal. The working-directory assertion prevents stopping a
+service that serves a different journal from the one selected.
 
 ```sh
-test "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$FLIP_ADMIN_PLIST")" = dev.zachjustice.flip-web
-test "$(/usr/libexec/PlistBuddy -c 'Print :WorkingDirectory' "$FLIP_ADMIN_PLIST")" = "$FLIP_ADMIN_REPO"
-launchctl bootout "$FLIP_ADMIN_SERVICE"
-sleep 2
+test "$(systemctl show --property=WorkingDirectory --value "$FLIP_ADMIN_SERVICE")" = /var/lib/flip
+systemctl stop "$FLIP_ADMIN_SERVICE"
 lsof -nP "$FLIP_ADMIN_DB" "$FLIP_ADMIN_DB-wal" "$FLIP_ADMIN_DB-shm" 2>/dev/null || true
 ```
 
-The `lsof` command must print no rows (`|| true` handles its no-openers status). If it
-prints rows, run `kill -TERM PID`, replacing `PID` with each printed PID, then
-rerun that exact `lsof` command. Do not proceed while rows remain. If a PID
-returns, run `ps -p PID -o pid=,ppid=,command=` to identify the process, then run
-section 4 and stop this maintenance attempt; another supervisor is reopening
-the journal.
+The `lsof` command must print no rows (`|| true` handles its no-openers status).
+If it prints rows, run `ps -p PID -o pid=,unit=,command=` for each printed PID.
+For `flip-backup.service`, wait a minute and rerun the `lsof` command rather
+than killing it: a killed backup skips that hour's heartbeat. Otherwise run
+`kill -TERM PID`, then rerun that exact `lsof` command. Do not proceed while
+rows remain. If a killed PID returns, run section 4 and stop this maintenance
+attempt; another supervisor is reopening the journal.
 
 Run this block to create a private, consistent backup including committed WAL
 data. It refuses any remaining database opener, checks integrity and foreign
@@ -111,9 +113,10 @@ import os, sqlite3, subprocess
 from pathlib import Path
 
 path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
-if subprocess.run(['launchctl', 'print', os.environ['FLIP_ADMIN_SERVICE']],
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-    raise SystemExit('Service is still loaded; rerun section 2.')
+state = subprocess.run(['systemctl', 'is-active', os.environ['FLIP_ADMIN_SERVICE']],
+                       capture_output=True, text=True).stdout.strip()
+if state not in ('inactive', 'failed'):
+    raise SystemExit('Service is ' + (state or 'unknown') + ', not stopped; rerun section 2.')
 holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'-shm'],
                          capture_output=True, text=True)
 if holders.returncode not in (0, 1) or holders.stdout.strip():
@@ -152,9 +155,10 @@ path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
 action, reason = os.environ['FLIP_ADMIN_ACTION'], os.environ['FLIP_ADMIN_REASON'].strip()
 if action not in ('disable', 'enable', 'revoke', 'cleanup') or not 1 <= len(reason) <= 500:
     raise SystemExit('Invalid action/reason; rerun section 1.')
-if subprocess.run(['launchctl', 'print', os.environ['FLIP_ADMIN_SERVICE']],
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-    raise SystemExit('Service is still loaded; rerun section 2.')
+state = subprocess.run(['systemctl', 'is-active', os.environ['FLIP_ADMIN_SERVICE']],
+                       capture_output=True, text=True).stdout.strip()
+if state not in ('inactive', 'failed'):
+    raise SystemExit('Service is ' + (state or 'unknown') + ', not stopped; rerun section 2.')
 holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'-shm'],
                          capture_output=True, text=True)
 if holders.returncode not in (0, 1) or holders.stdout.strip():
@@ -240,7 +244,7 @@ Offer Observations or Portfolio rows are deleted.
 
 ## 4. Restart and handle failures
 
-If an earlier error exited Bash, run `bash` and the four `export` commands at
+If an earlier error exited Bash, run `bash` and the three `export` commands at
 the start of section 1 to recover the service variables before this section.
 To recover the backup path, run `ls -dt "$HOME/.local/state/flip-admin/"*/`, then
 run `export FLIP_ADMIN_BACKUP_DIR='DIRECTORY'`, replacing `DIRECTORY` with this
@@ -274,27 +278,25 @@ with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
 PY
 ```
 
-Run these commands after success or a rolled-back action. Skip `bootstrap` if
-`launchctl print` succeeds: that means the service is already loaded. The
-launcher sources the existing configuration, including `stripe-test.env`.
+Run these commands after success or a rolled-back action. flip web runs as
+`flip` and cannot open a journal file owned by root, so the `find` must print
+nothing; run `chown flip:flip` on anything it prints before starting.
+`systemctl start` does nothing if the service is already running.
 
 ```sh
-if ! launchctl print "$FLIP_ADMIN_SERVICE" >/dev/null 2>&1; then
-  launchctl bootstrap "gui/$(id -u)" "$FLIP_ADMIN_PLIST"
-fi
+find /var/lib/flip/data ! -user flip
+systemctl start "$FLIP_ADMIN_SERVICE"
 curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
-  --max-time 5 -o /dev/null https://localhost:8443/login
+  --max-time 5 -o /dev/null "$FLIP_ADMIN_ORIGIN/login"
 ```
 
-Exit status 0 from `curl` confirms the HTTPS login page responds using this
-Mac's existing certificate trust. If it fails, run these commands for the
-launchd state and the last 50 error-log lines. Keep secret values out of shared
-notes.
+Exit status 0 from `curl` confirms the login page answers through Caddy. If
+it fails, run these commands for the unit state and the last 50 log lines.
+Keep secret values out of shared notes.
 
 ```sh
-launchctl print "$FLIP_ADMIN_SERVICE" || true
-FLIP_ADMIN_LOG=$(/usr/libexec/PlistBuddy -c 'Print :StandardErrorPath' "$FLIP_ADMIN_PLIST")
-tail -n 50 "$FLIP_ADMIN_LOG"
+systemctl status "$FLIP_ADMIN_SERVICE" --no-pager || true
+journalctl -u "$FLIP_ADMIN_SERVICE" -n 50 --no-pager
 ```
 
 A reported SQL failure leaves the Account unchanged; correct the exported

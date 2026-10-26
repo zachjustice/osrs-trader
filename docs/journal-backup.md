@@ -31,11 +31,12 @@ go tool age-keygen -y flip-backup-identity.txt   # prints it again, any time
    on an encrypted USB drive, and keep it somewhere a loss of your password
    manager (or of the device you use it on) does not also take.
 3. Delete `flip-backup-identity.txt` from disk. Nothing else should hold it.
-4. On the host, create the recipients file with the public key only:
+4. As root on the host, write the public key only into the recipients file,
+   readable by the `flip` user the backup runs as:
 
    ```sh
-   mkdir -p ~/.config/flip
-   printf '# flip backup, created YYYY-MM-DD\nage1...\n' > ~/.config/flip/backup-recipients.txt
+   printf '# flip backup, created YYYY-MM-DD\nage1...\n' > /etc/flip/backup-recipients.txt
+   chmod 644 /etc/flip/backup-recipients.txt
    ```
 
 A recipients file lists one `age1…` public key per line; blank lines and lines
@@ -48,18 +49,21 @@ exposed.
 
 ## 2. Take a backup
 
+`flip-backup.service` runs this every hour with `--publish` (section 5). To
+keep a local copy instead, run it as root on the host with `--out`:
+
 ```sh
-cd /Users/zach/Code/osrs-trader
-mkdir -p -m 700 ~/flip-backups ~/.local/state/flip-deletions
-bin/flip journal backup --recipients ~/.config/flip/backup-recipients.txt \
-  --ledger "$HOME/.local/state/flip-deletions/ledger.json" --out ~/flip-backups
+cd /var/lib/flip
+install -d -o flip -g flip -m 700 backups
+runuser -u flip -- /opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipients.txt \
+  --ledger /var/lib/flip/deletions/ledger.json --out /var/lib/flip/backups
 ```
 
 It prints one line naming the artifact, its size, schema version and how many
 Deletion receipts it carries:
 
 ```
-journal backup /Users/zach/flip-backups/flip-journal-20261024T150405Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
+journal backup /var/lib/flip/backups/flip-journal-20261024T150405Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
 ```
 
 - `--ledger` is required and names the Deletion receipt ledger
@@ -235,33 +239,19 @@ credential.
 | `FLIP_BACKUP_S3_ACCESS_KEY_ID` | The host credential's access key id. |
 | `FLIP_BACKUP_S3_SECRET_ACCESS_KEY` | The host credential's secret. |
 
-Keep them in a file only the service account can read, and run the backup
-hourly from a script that sources it:
+They live in `/etc/flip/backup.env` with `FLIP_BACKUP_HEARTBEAT_URL`,
+root-owned and `0600`; systemd reads it before `flip-backup.service` drops to
+`flip`. `flip-backup.timer` runs the service hourly, and the service pings the
+heartbeat only after a successful run, so a failed run, a skipped run and a
+down host all alert ([`deployment.md`](deployment.md#host-setup) step 6). To
+run one now and read its output:
 
 ```sh
-umask 077
-cat > ~/.config/flip/backup-s3.env <<'ENV'
-export FLIP_BACKUP_S3_ENDPOINT=https://s3.us-east-1.amazonaws.com
-export FLIP_BACKUP_S3_REGION=us-east-1
-export FLIP_BACKUP_S3_BUCKET=BUCKET
-export FLIP_BACKUP_S3_ACCESS_KEY_ID=AKIA...
-export FLIP_BACKUP_S3_SECRET_ACCESS_KEY=...
-ENV
-cat > ~/.config/flip/flip-backup-launch.sh <<'SH'
-#!/bin/sh
-set -eu
-. "$HOME/.config/flip/backup-s3.env"
-cd /Users/zach/Code/osrs-trader
-exec bin/flip journal backup --recipients "$HOME/.config/flip/backup-recipients.txt" \
-  --ledger "$HOME/.local/state/flip-deletions/ledger.json" --publish
-SH
-chmod 700 ~/.config/flip/flip-backup-launch.sh
+systemctl start flip-backup.service
+journalctl -u flip-backup.service -n 10 --no-pager -o cat
 ```
 
-Schedule the script hourly (a launchd job with `StartInterval` 3600, or a cron
-entry) and alert on a non-zero exit. On the production host,
-`deploy/systemd/flip-backup.timer` does both, alerting through a
-dead-man's-switch ping ([`deployment.md`](deployment.md#host-setup)). A successful run prints:
+A successful run prints:
 
 ```
 journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
