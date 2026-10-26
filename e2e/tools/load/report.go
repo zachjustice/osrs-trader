@@ -10,26 +10,39 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
-func writeReport(w io.Writer, out *runOutput, host hostInfo) {
-	o, r, rep := out.Options, out.Results, out.Report
+func writeReport(w io.Writer, out *runOutput) {
+	o, r, rep, host := out.Options, out.Results, out.Report, out.Host
 	p := func(format string, args ...any) { fmt.Fprintf(w, format, args...) }
+	local := o.RemoteURL == ""
 
 	p("## Load rehearsal %s\n\n", out.Started.Format(time.RFC3339))
-	p("### Host\n\n| | |\n|---|---|\n")
-	p("| OS | %s |\n| CPU | %s |\n| Logical CPUs | %d |\n| Memory | %s |\n| Disk | %s |\n\n", host.OS, host.CPU, host.Cores, host.Memory, host.Disk)
+	cores := "unknown"
+	if host.Cores > 0 {
+		cores = strconv.Itoa(host.Cores)
+	}
+	p("### Server host\n\n| | |\n|---|---|\n")
+	p("| OS | %s |\n| CPU | %s |\n| Logical CPUs | %s |\n| Memory | %s |\n| Disk | %s |\n\n", host.OS, host.CPU, cores, host.Memory, host.Disk)
 
 	p("### Run\n\n")
-	p("- Deployment: `tools/qa` compiled HTTPS `flip web` (%s) at %s, fake Wiki, mail capture\n", out.FlipBin, out.BaseURL)
+	p("- Deployment: %s\n", out.Deployment)
 	addrs := "one loopback source address per Account"
-	if !out.DistinctAddrs {
+	switch {
+	case !local:
+		addrs = "every Account from this machine's address"
+	case !out.DistinctAddrs:
 		addrs = "every Account from 127.0.0.1"
 	}
-	p("- %d active Accounts, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
-	p("- Scheduler interval %ds; Quote pool %d items outside the globally admitted set; %d admitted items mark full pipelines\n", o.TickSeconds, out.QuotePool, r.PipelineMarkers)
+	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
+	pool := "outside the Market Snapshot"
+	if !out.OnDemandPool {
+		pool = "in the Market Snapshot (no on-demand item was found)"
+	}
+	p("- Scheduler interval %ds; Quote pool %d items %s; %d admitted items mark full pipelines\n", o.TickSeconds, out.QuotePool, pool, r.PipelineMarkers)
 	s := o.Representative
 	p("- Representative: one interaction per Account every %s (%s); %d requests/s sustained; %d-request bursts every %s; %d-item cold Quote burst then refreshes every %s; tax config every %s, evidence every %s on UTC boundaries, idle Recommendations every %s\n",
 		s.InteractionEvery, kindsList(interactionMix), s.RatePerSecond, s.BurstSize, s.BurstEvery, s.QuoteItems, s.QuoteTTL, s.TaxConfigEvery, s.EvidenceEvery, s.IdleRecommendEvery)
@@ -57,9 +70,15 @@ func writeReport(w io.Writer, out *runOutput, host hostInfo) {
 	p("| Peak resident memory | %s |\n", mibString(max(rep.PeakKiB, rep.ResiliencePeakKiB)))
 	p("| Soak resident memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
-	p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
-	p("| Fake Wiki requests | %s |\n", counts(r.WikiRequests))
-	p("| Database-busy lines in the server log | %d |\n", r.ServerBusyLines)
+	if local {
+		p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
+		p("| Fake Wiki requests | %s |\n", counts(r.WikiRequests))
+	}
+	busy := strconv.Itoa(r.ServerBusyLines)
+	if r.ServerLogUnobserved != "" {
+		busy = "not measured: " + r.ServerLogUnobserved
+	}
+	p("| Database-busy lines in the server log | %s |\n", busy)
 	p("| Journal integrity after resilience | %s |\n\n", orUnknown(r.Integrity))
 
 	p("Resident memory over time (MiB):\n\n```\n")
@@ -110,7 +129,11 @@ func writeReport(w io.Writer, out *runOutput, host hostInfo) {
 	for _, n := range rep.NotTaken {
 		p("- %s\n", n)
 	}
-	p("\nThe fake Wiki counts a pipeline only when the wiki client's five-minute cache misses, so a tick it answered from cache is a completed cycle with no counted pipeline; that can undercount pipelines but never invents an Account-triggered one.\n")
+	if local {
+		p("\nThe fake Wiki counts a pipeline only when the wiki client's five-minute cache misses, so a tick it answered from cache is a completed cycle with no counted pipeline; that can undercount pipelines but never invents an Account-triggered one.\n")
+	} else {
+		p("\nLatency includes the network round trip from this machine to the host; run from a machine in the host's region to judge the server.\n")
+	}
 }
 
 // overall is a profile's verdict: FAIL if any gate failed, PASS only if

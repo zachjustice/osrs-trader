@@ -289,13 +289,17 @@ immediately as a wrong prefilter count and a blown golden.
 
 ## Operator load rehearsal
 
-`tools/load` measures the single-server model on the release host. It runs
-outside the automated suite because its latency and memory numbers depend on
-that host. It starts a disposable `tools/qa` compiled HTTPS deployment with
-the fake Wiki and mail capture, creates 25 Accounts through the production
-routes, links two devices per Account, and sends traffic from one active
-device. It never opens the operator's journal or contacts the real Wiki or a
-real mailbox.
+`tools/load` measures the single-server model under 25 active Accounts. It
+runs outside the automated suite because its latency and memory numbers depend
+on the host. Every simulated Account is a Test Account from
+`flip accounts create-test` (docs/account-administration.md §6): verified,
+with one purchased Character slot and so Paid access, as a paying person has.
+The harness signs each one in, links two devices per Account, and sends
+traffic from one active device.
+
+By default it starts a disposable `tools/qa` compiled HTTPS deployment with
+the fake Wiki, provisions the Test Accounts with that deployment's binary, and
+never opens the operator's journal or contacts the real Wiki:
 
 ```sh
 e2e/setup.sh
@@ -304,9 +308,9 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -out load-rehearsal.md
 ```
 
 The default run warms for 10 minutes, soaks for 30 minutes across scheduler
-cycles and a `flip journal backup`, then sends the 60 Recommendation requests
-per minute per Account for five minutes and measures five minutes of
-recovery. The Markdown output includes host CPU, memory, disk and OS, traffic,
+cycles and a journal backup, then sends the 60 Recommendation requests per
+minute per Account for five minutes and measures five minutes of recovery. The
+Markdown output includes the server host's CPU, memory, disk and OS, traffic,
 latency, status codes, memory samples, scheduler completions, fake Wiki
 pipeline counts, gates and any measure it could not take. Include that output
 verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
@@ -321,12 +325,12 @@ one, and reports `NOT MEASURED` when the harness took more than three refill
 intervals to reach the first refusal. Probe requests stay out of the latency
 profile.
 
-Registration mail allows three attempts per client address per hour. Linux
-normally routes distinct 127/8 source addresses, which the harness uses for
-the 25 Accounts. On macOS, alias `127.0.0.2` through `127.0.0.26` on `lo0`
-before a full run; the command reports this prerequisite if it cannot use
-distinct addresses. Remove the aliases afterward. A quick local check uses
-three Accounts and a 20-second scheduler tick, and can run with one address:
+Locally each Account speaks from its own loopback source address when the
+host routes them (Linux does), as 25 people would; otherwise every Account
+uses 127.0.0.1 and setup waits out the per-address sign-in and authorize
+budgets. On macOS, `sudo ifconfig lo0 alias 127.0.0.N up` for N = 2..26 gives
+distinct addresses; remove the aliases afterward. A quick check uses three
+Accounts and a 20-second scheduler tick:
 
 ```sh
 cd e2e
@@ -337,6 +341,48 @@ The smoke run checks the harness path in a few minutes. Its shortened window
 may contain no fake Wiki pipeline cache miss or request during the brief
 backup, so the overlap p95 can correctly say `NOT MEASURED`. Use the default
 run for the release result.
+
+### Against the production host
+
+`-url` loads a running host instead, with its own Wiki, journal and
+configuration. It writes Recommendations, Decisions and Offer evidence to the
+Test Accounts' Portfolios, runs a real published backup, and spends real Wiki
+fetches, so run it deliberately:
+
+```sh
+cd e2e
+export FLIP_LOAD_ADMIN_EMAIL=you@example.com FLIP_LOAD_ADMIN_PASSWORD='…'
+go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-production.md
+```
+
+- **Test Accounts.** With `-ssh` the harness runs `flip accounts create-test`
+  on the host and keeps the printed credentials in memory, which also rotates
+  out any session an earlier run left. `-accounts-file creds.json` signs in
+  with credentials made earlier instead. Either way, the run signs every Test
+  Account it signed in out everywhere when it ends.
+- **Scheduler cycles** come from the operator's own administrator sign-in in
+  `FLIP_LOAD_ADMIN_EMAIL` and `FLIP_LOAD_ADMIN_PASSWORD`; the harness never
+  makes a Test Account an administrator, and logs that one session out
+  afterward. Without them, the scheduler gate is `NOT MEASURED`.
+  `-tick-seconds` must match the host's `FLIP_MARKET_TICK_SECONDS` (default
+  300), even with `-smoke`.
+- **Host-side measures** go over root SSH (key-based, one multiplexed
+  connection): resident memory of the `flip-web` unit, database-busy lines in
+  its journal, the soak's backup through `flip-backup.service`, the
+  post-resilience `PRAGMA integrity_check`, and the host description. Without
+  `-ssh` each is `NOT MEASURED`.
+- **Full market pipelines** are always `NOT MEASURED`: the host's Wiki traffic
+  is not visible to the harness.
+- **Quotes** need items outside the host's Market Snapshot. The harness quotes
+  items from the fake Wiki's capture once each, keeping those whose Quote was
+  scored on demand rather than served from the Snapshot, and stops at 40.
+  If the Snapshot holds every one, the on-demand Quote probe is
+  `NOT MEASURED`.
+- **One address.** Setup comes from one client address, so it waits out the
+  sign-in limit of 5 per minute and the authorize limit of 10 per minute;
+  about five minutes for 25 Accounts. Measured traffic is limited per Account.
+- **Latency** includes the network round trip. Run from a machine in the
+  host's region (for example a droplet beside it) to judge the server.
 
 ## Manual QA launcher
 

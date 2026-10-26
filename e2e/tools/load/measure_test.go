@@ -279,6 +279,23 @@ func TestAPipelineNoSchedulerCycleExplainsIsAccountTriggered(t *testing.T) {
 	}
 }
 
+// TestAnUnobservedMarketLeavesThePipelineGateUnmeasured: a run with no view
+// of the market's upstream, as against a remote host, reports why it could
+// not count pipelines rather than passing the gate on an empty count.
+func TestAnUnobservedMarketLeavesThePipelineGateUnmeasured(t *testing.T) {
+	r := baseline()
+	r.Pipelines, r.PipelineMarkers = nil, 0
+	r.PipelinesUnobserved = "the remote host's Wiki traffic is not visible"
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gatePipelines); g.Verdict != verdictNotMeasured {
+		t.Errorf("pipeline gate = %s, want NOT MEASURED", g.Verdict)
+	}
+	notTaken := strings.Join(rep.NotTaken, "\n")
+	if !strings.Contains(notTaken, r.PipelinesUnobserved) || strings.Contains(notTaken, "fake Wiki") {
+		t.Errorf("not taken = %v, want the run's own reason", rep.NotTaken)
+	}
+}
+
 func TestResilienceRefusalsMustFollowTheDocumentedAllowance(t *testing.T) {
 	// Two requests per second drain the burst after ~24 s; from then on
 	// the limiter admits about one per second.
@@ -435,6 +452,42 @@ func TestAProfileThatDidNotRunHasNoGates(t *testing.T) {
 	for _, g := range evaluate(r).Gates {
 		if g.Profile == profileResilience {
 			t.Errorf("resilience gate %s evaluated without a resilience run", g.Name)
+		}
+	}
+}
+
+// TestHostMeasuresATargetCannotTakeAreNamedNotFailed: a remote run without
+// SSH has no server log, backup or journal to read, and says so for each.
+func TestHostMeasuresATargetCannotTakeAreNamedNotFailed(t *testing.T) {
+	r := baseline()
+	r.Backup, r.Integrity = nil, ""
+	r.BackupUnobserved, r.IntegrityUnobserved, r.ServerLogUnobserved = "needs -ssh", "needs -ssh", "needs -ssh"
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateIntegrity); g.Verdict != verdictNotMeasured || !strings.Contains(g.Observed, "needs -ssh") {
+		t.Errorf("integrity gate = %s %q, want NOT MEASURED with the reason", g.Verdict, g.Observed)
+	}
+	notTaken := strings.Join(rep.NotTaken, "\n")
+	for _, want := range []string{"backup overlap: needs -ssh", "database-busy lines in the server log: needs -ssh", "journal integrity: needs -ssh"} {
+		if !strings.Contains(notTaken, want) {
+			t.Errorf("not taken = %v, want %q", rep.NotTaken, want)
+		}
+	}
+	if strings.Contains(notTaken, "no flip journal backup ran") {
+		t.Errorf("not taken = %v, want the reason rather than a missing backup", rep.NotTaken)
+	}
+}
+
+func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		seen, after, want time.Duration
+	}{
+		{"seen before the soak", -40 * s, 600 * s, 860 * s},
+		{"on a boundary", -40 * s, 560 * s, 560 * s},
+		{"seen after the soak began", 700 * s, 600 * s, 700 * s},
+	} {
+		if got := nextCycleStart(c.seen, 300*s, c.after); got != c.want {
+			t.Errorf("%s: nextCycleStart = %s, want %s", c.name, got, c.want)
 		}
 	}
 }

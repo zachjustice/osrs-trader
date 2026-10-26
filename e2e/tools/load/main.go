@@ -1,19 +1,21 @@
 // Command load measures what active Accounts do to the service, so public
-// readiness rests on recorded numbers. It drives a disposable production-path
-// deployment -- the `tools/qa` compiled HTTPS `flip web`, with its mail
-// capture and a fake Wiki -- through two load profiles with a deterministic
-// traffic shape, and prints a Markdown report the runbook records verbatim.
+// readiness rests on recorded numbers. It drives Test Accounts through two
+// load profiles with a deterministic traffic shape, and prints a Markdown
+// report the runbook records verbatim. By default the target is a disposable
+// production-path deployment -- the `tools/qa` compiled HTTPS `flip web` and
+// a fake Wiki -- that touches no real Account or market API; -url targets a
+// running host instead (target.go).
 //
 //	cd e2e
 //	go run ./tools/load                    # the full rehearsal (about an hour)
 //	go run ./tools/load -smoke             # a few minutes, proving the harness works
 //	go run ./tools/load -out report.md     # also write the report to a file
+//	go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST
 //
 // It is an operator-run rehearsal, not part of the automated suite: its
 // numbers mean something only on the declared hardware (docs/deployment.md).
-// No real Account, market API or mailbox is touched. It exits 1 when a gate
-// fails, so a rehearsal script can stop on it; a gate that could not be
-// measured is reported, not failed.
+// It exits 1 when a gate fails, so a rehearsal script can stop on it; a gate
+// that could not be measured is reported, not failed.
 package main
 
 import (
@@ -37,7 +39,10 @@ func main() {
 	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up")
 	flag.DurationVar(&opts.Resilience, "resilience", opts.Resilience, "rate-limit-resilience phase")
 	flag.DurationVar(&opts.Recovery, "recovery", opts.Recovery, "representative recovery after resilience")
-	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS)")
+	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, the host's own setting")
+	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
+	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
+	flag.StringVar(&opts.AccountsFile, "accounts-file", "", "with -url: flip accounts create-test output to sign in with, instead of provisioning over -ssh")
 	flag.StringVar(&opts.FlipBin, "bin", "", "prebuilt flip binary (default: $FLIP_BIN, else tools/qa builds <root>/bin/flip)")
 	flag.StringVar(&opts.Root, "root", "", "repository root (default: walk up from the working directory)")
 	flag.StringVar(&outPath, "out", "", "also write the report to this file")
@@ -77,8 +82,12 @@ func defaultOptions() runOptions {
 
 // applySmoke shrinks every duration so the whole run, setup included, takes
 // a few minutes, keeping any value the caller set explicitly. Three Accounts
-// is what one address may register in an hour, so it runs anywhere.
+// fit one address's per-minute sign-in budget, so setup never waits on it.
+// A remote host keeps its own scheduler interval, which the gates judge by.
 func applySmoke(o *runOptions, set map[string]bool) {
+	if o.RemoteURL != "" {
+		set["tick-seconds"] = true
+	}
 	defaults := map[string]func(){
 		"accounts":     func() { o.Accounts = 3 },
 		"warmup":       func() { o.Warmup = 30 * time.Second },
@@ -116,6 +125,9 @@ func (o *runOptions) validate() error {
 	if o.Accounts < 1 || o.TickSeconds < 1 {
 		return fmt.Errorf("-accounts and -tick-seconds must be positive")
 	}
+	if o.RemoteURL == "" && (o.SSH != "" || o.AccountsFile != "") {
+		return fmt.Errorf("-ssh and -accounts-file need -url")
+	}
 	o.Representative.Accounts, o.Abusive.Accounts = o.Accounts, o.Accounts
 	if o.Root == "" {
 		root, err := findRepoRoot()
@@ -134,7 +146,7 @@ func rehearse(opts runOptions, stdout io.Writer, outPath string) (int, error) {
 		return 1, err
 	}
 	var buf bytes.Buffer
-	writeReport(&buf, out, describeHost(os.TempDir()))
+	writeReport(&buf, out)
 	if _, err := stdout.Write(buf.Bytes()); err != nil {
 		return 1, err
 	}

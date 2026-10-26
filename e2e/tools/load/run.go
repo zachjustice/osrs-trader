@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"sort"
@@ -24,6 +25,12 @@ type runOptions struct {
 	TickSeconds int
 	Profile     string // "all", "representative" or "resilience"
 
+	// RemoteURL is a running host to load instead of a local deployment;
+	// SSH and AccountsFile serve only a remote run.
+	RemoteURL    string
+	SSH          string
+	AccountsFile string
+
 	Warmup, Soak, Resilience, Recovery time.Duration
 	Representative, Abusive            shape
 
@@ -37,13 +44,24 @@ type runOutput struct {
 	Started       time.Time
 	Results       results
 	Report        report
-	BaseURL       string
-	FlipBin       string
+	Deployment    string
+	Host          hostInfo
 	DistinctAddrs bool
 	QuotePool     int
+	OnDemandPool  bool
 	SetupTook     time.Duration
-	WikiRequests  map[string]int
 	Statuses      map[phase]map[kind]map[int]int
+}
+
+// remoteQuoteItems bounds the distinct items a remote run quotes, since each
+// item outside the Market Snapshot costs the host a real Wiki fetch.
+const remoteQuoteItems = 40
+
+func openTarget(opts runOptions, log io.Writer) (target, error) {
+	if opts.RemoteURL != "" {
+		return newRemote(opts.RemoteURL, opts.SSH, opts.AccountsFile)
+	}
+	return startDeployment(deployOptions{Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds, Keep: opts.Keep, Log: log})
 }
 
 func runRehearsal(opts runOptions) (*runOutput, error) {
@@ -52,39 +70,35 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 		log = io.Discard
 	}
 	out := &runOutput{Options: opts, Started: time.Now().UTC()}
-	ips, distinct := sourceAddresses(opts.Accounts)
-	out.DistinctAddrs = distinct
-	// Registration mail is budgeted at three per hour per address.
-	if !distinct && opts.Accounts > 3 {
-		return nil, fmt.Errorf("%w: %d Accounts cannot register from one address (three registrations per hour); "+
-			"run on Linux, or alias loopback addresses (macOS: sudo ifconfig lo0 alias 127.0.0.N up for N = 2..%d), or pass -accounts 3",
-			errNoSourceAddresses, opts.Accounts, opts.Accounts+1)
-	}
-
-	d, err := startDeployment(deployOptions{Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds, Keep: opts.Keep, Log: log})
+	tg, err := openTarget(opts, log)
 	if err != nil {
 		return nil, err
 	}
-	defer d.stop(opts.Keep)
-	out.BaseURL, out.FlipBin = d.BaseURL, d.FlipBin
-	if d.ServerPID == 0 {
-		fmt.Fprintf(log, "could not find the flip web process; resident memory will not be measured\n")
-	}
+	defer tg.stop(opts.Keep)
+	out.Deployment, out.Host = tg.describe(), tg.host()
 
+	ips := make([]net.IP, opts.Accounts)
+	if tg.loopbackSources() {
+		ips, out.DistinctAddrs = sourceAddresses(opts.Accounts)
+	}
 	setupStart := time.Now()
+	creds, err := tg.testAccounts(opts.Accounts)
+	if err != nil {
+		return nil, err
+	}
 	runID := newUUID()[:8]
 	accounts := make([]*account, opts.Accounts)
 	for i := range accounts {
-		if accounts[i], err = newAccount(i, ips[i], d.BaseURL, d.CertFile, runID); err != nil {
+		if accounts[i], err = newAccount(i, ips[i], tg.baseURL(), tg.rootCAs(), runID); err != nil {
 			return nil, err
 		}
 	}
-	fmt.Fprintf(log, "setting up %d Accounts, each with two Linked devices\n", len(accounts))
-	// The QA deployment has two SMTP send slots. Registration is the only
-	// mail-producing step here, so keep setup within that production limit.
-	if err := parallel(accounts, 2, func(a *account) error {
+	defer signOut(accounts, log)
+	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
+	// The per-address sign-in and authorize budgets pace setup, not this.
+	if err := parallel(accounts, 4, func(a *account) error {
 		for _, step := range []func() error{
-			func() error { return a.register(d) },
+			func() error { return a.login(creds[a.idx]) },
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,
@@ -98,49 +112,52 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	}); err != nil {
 		return nil, err
 	}
-	admin := accounts[0]
-	if err := d.grantAdministrator(admin.userID); err != nil {
-		return nil, fmt.Errorf("grant the administrator role: %w", err)
-	}
-	kit, err := d.prepareBackup()
-	if err != nil {
-		return nil, fmt.Errorf("prepare the backup: %w", err)
-	}
-	fmt.Fprintf(log, "waiting for the first shared Market Snapshot\n")
-	firstTick, err := waitForSnapshot(admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
-	if err != nil {
-		return nil, err
-	}
-	out.SetupTook = time.Since(setupStart)
 
-	// Every item the first tick fetched is globally admitted. Quotes use the
-	// others, so a request for an admitted item can only be a pipeline.
-	admitted := d.Wiki.timeseriesItemsSince(time.Time{})
-	var pool, markers []int
-	for _, id := range d.Wiki.itemIDs {
-		if admitted[id] {
-			markers = append(markers, id)
-		} else {
-			pool = append(pool, id)
+	r := results{TickInterval: time.Duration(opts.TickSeconds) * time.Second, Phases: map[phase]interval{}, HealthPolls: map[string]int{}}
+	admin, release, err := tg.administrator(accounts)
+	var firstTick *healthDetail
+	switch {
+	case errors.Is(err, errNoAdministrator):
+		r.HealthError = err.Error()
+		fmt.Fprintf(log, "scheduler cycles will not be measured: %v\n", err)
+		if err := waitForHealthy(accounts[0], 2*time.Minute); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, err
+	default:
+		defer release()
+		fmt.Fprintf(log, "waiting for the first shared Market Snapshot\n")
+		h, err := waitForSnapshot(admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		firstTick = &h
+	}
+
+	wiki := tg.wiki()
+	var pool []int
+	markerSet := map[int]bool{}
+	if wiki != nil {
+		pool, markerSet, out.OnDemandPool = localQuotePool(wiki)
+	} else {
+		r.PipelinesUnobserved = "the remote host's Wiki traffic is not visible to the harness"
+		candidates, err := capturedItemIDs(opts.Root)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(log, "finding which of %d items the Market Snapshot holds\n", len(candidates))
+		if pool, out.OnDemandPool, err = classifyQuoteItems(accounts, candidates, remoteQuoteItems); err != nil {
+			return nil, err
 		}
 	}
-	onDemandPool := len(pool) > 0
-	if len(pool) == 0 && len(markers) > 1 {
-		pool, markers = markers[1:], markers[:1]
-	}
-	if len(pool) == 0 {
-		pool, markers = slices.Clone(d.Wiki.itemIDs), nil
-	}
-	markerSet := map[int]bool{}
-	for _, id := range markers {
-		markerSet[id] = true
-	}
+	r.PipelineMarkers = len(markerSet)
+	out.SetupTook = time.Since(setupStart)
 	out.QuotePool = len(pool)
 	for _, a := range accounts {
 		a.quotePool = append(slices.Clone(pool[a.idx%len(pool):]), pool[:a.idx%len(pool)]...)
 	}
 
-	r := results{TickInterval: time.Duration(opts.TickSeconds) * time.Second, Phases: map[phase]interval{}, PipelineMarkers: len(markers), HealthPolls: map[string]int{}}
 	var schedule []event
 	at := time.Duration(0)
 	t0 := time.Now()
@@ -184,75 +201,88 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	var mu sync.Mutex
 	stop := make(chan struct{})
 	var monitors sync.WaitGroup
-	monitors.Add(2)
+	monitors.Add(1)
 	go func() {
 		defer monitors.Done()
-		r.RSSAvailable = d.ServerPID != 0
-		if d.ServerPID == 0 {
-			r.RSSError = "the flip web process was not found under the QA launcher"
+		if _, err := tg.residentKiB(); err != nil {
+			r.RSSError = err.Error()
 			return
 		}
+		r.RSSAvailable = true
 		every(opts.MemoryEvery, stop, func() {
-			kib, err := residentKiB(d.ServerPID)
+			kib, err := twice(tg.residentKiB)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				r.RSSAvailable, r.RSSError = false, "ps could not read the server's resident set: "+err.Error()
+				r.RSSAvailable, r.RSSError = false, "could not read the server's resident set: "+err.Error()
 				return
 			}
 			r.RSS = append(r.RSS, rssSample{At: time.Since(t0), KiB: kib})
 		})
 	}()
-	go func() {
-		defer monitors.Done()
-		last := *firstTick.TickCompletedAtMs
-		every(opts.HealthEvery, stop, func() {
-			h, err := adminHealth(admin)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				r.HealthError = err.Error()
-				return
-			}
-			r.HealthPolls[h.Scheduler]++
-			if h.TickStartedAtMs == nil || h.TickCompletedAtMs == nil {
-				r.HealthError = "administrator health omitted scheduler tick timing"
-				return
-			}
-			if *h.TickCompletedAtMs != last {
-				last = *h.TickCompletedAtMs
-				r.Completions = append(r.Completions, completion{
-					At: time.Since(t0), StartedAt: time.UnixMilli(*h.TickStartedAtMs).Sub(t0),
-					CompletedAt: time.UnixMilli(last).Sub(t0), Scheduler: h.Scheduler,
-				})
-			}
-		})
-	}()
+	if firstTick != nil {
+		monitors.Add(1)
+		go func() {
+			defer monitors.Done()
+			last := *firstTick.TickCompletedAtMs
+			every(opts.HealthEvery, stop, func() {
+				h, err := twice(func() (healthDetail, error) { return adminHealth(admin) })
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					r.HealthError = err.Error()
+					return
+				}
+				r.HealthPolls[h.Scheduler]++
+				if h.TickStartedAtMs == nil || h.TickCompletedAtMs == nil {
+					r.HealthError = "administrator health omitted scheduler tick timing"
+					return
+				}
+				if *h.TickCompletedAtMs != last {
+					last = *h.TickCompletedAtMs
+					r.Completions = append(r.Completions, completion{
+						At: time.Since(t0), StartedAt: time.UnixMilli(*h.TickStartedAtMs).Sub(t0),
+						CompletedAt: time.UnixMilli(last).Sub(t0), Scheduler: h.Scheduler,
+					})
+				}
+			})
+		}()
+	}
 
-	// The soak's backup starts with the first scheduler cycle seen after the
-	// soak begins, so the two contend; failing that, two thirds in.
+	// The soak's backup starts with the first scheduler cycle after the soak
+	// begins, so the two contend: the one the fake Wiki sees start, or the
+	// one the scheduler's ticker is due to start. Failing both, two thirds in.
 	var backupDone sync.WaitGroup
 	if soak, ok := r.Phases[phaseSoak]; ok {
 		backupDone.Add(1)
 		go func() {
 			defer backupDone.Done()
-			fallback := soak.From + (soak.To-soak.From)*2/3
-			for time.Since(t0) < fallback {
-				if slices.ContainsFunc(d.Wiki.pipelines(markerSet, t0, 5*time.Second), func(p pipeline) bool { return p.Start >= soak.From }) {
+			startAt := soak.From + (soak.To-soak.From)*2/3
+			if wiki == nil && firstTick != nil {
+				if next := nextCycleStart(time.UnixMilli(*firstTick.TickStartedAtMs).Sub(t0), r.TickInterval, soak.From); next < soak.To {
+					startAt = next
+				}
+			}
+			for time.Since(t0) < startAt {
+				if wiki != nil && slices.ContainsFunc(wiki.pipelines(markerSet, t0, 5*time.Second), func(p pipeline) bool { return p.Start >= soak.From }) {
 					break
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
 			b := &backupRun{Start: time.Since(t0)}
-			line, err := d.backup(kit)
+			line, err := tg.backup()
 			b.End, b.Line = time.Since(t0), line
+			mu.Lock()
+			defer mu.Unlock()
+			if errors.Is(err, errNeedsSSH) {
+				r.BackupUnobserved = err.Error()
+				return
+			}
 			if err != nil {
 				b.Err = fmt.Sprintf("%v: %s", err, line)
 			}
-			fmt.Fprintf(log, "backup at %s took %s: %s\n", b.Start.Round(time.Second), (b.End - b.Start).Round(time.Millisecond), line)
-			mu.Lock()
+			fmt.Fprintf(log, "backup at %s took %s: %s\n", b.Start.Round(time.Second), (b.End - b.Start).Round(time.Millisecond), firstNonEmpty(b.Err, line))
 			r.Backup = b
-			mu.Unlock()
 		}()
 	}
 
@@ -314,18 +344,49 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	monitors.Wait()
 
 	r.ObservedUntil = time.Since(t0)
-	r.Pipelines = d.Wiki.pipelines(markerSet, t0, 5*time.Second)
-	r.WikiRequests = d.Wiki.requestCounts()
-	r.ServerBusyLines = d.busyLines()
+	if wiki != nil {
+		r.Pipelines = wiki.pipelines(markerSet, t0, 5*time.Second)
+		r.WikiRequests = wiki.requestCounts()
+	}
+	if r.ServerBusyLines, err = tg.busyLines(out.Started); err != nil {
+		r.ServerLogUnobserved = err.Error()
+	}
 	if _, ok := r.Phases[phaseResilience]; ok {
-		if r.Integrity, err = d.integrity(); err != nil {
-			r.Integrity = "integrity check failed to run: " + err.Error()
+		switch r.Integrity, err = tg.integrity(); {
+		case errors.Is(err, errNeedsSSH):
+			r.Integrity, r.IntegrityUnobserved = "", err.Error()
+		case err != nil:
+			r.Integrity = firstNonEmpty(r.Integrity, "integrity check failed to run: "+err.Error())
 		}
-		r.QuoteProbe = runQuoteProbe(accounts, onDemandPool)
+		r.QuoteProbe = runQuoteProbe(accounts, out.OnDemandPool)
 	}
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
-	out.Results, out.Report, out.WikiRequests = r, evaluate(r), r.WikiRequests
+	out.Results, out.Report = r, evaluate(r)
 	return out, nil
+}
+
+// nextCycleStart is when the scheduler starts its first cycle at or after
+// after, given one cycle seen starting at seen. Its ticker runs from the
+// server's start, so cycles begin a whole number of intervals apart.
+func nextCycleStart(seen, interval, after time.Duration) time.Duration {
+	if seen >= after {
+		return seen
+	}
+	return seen + (after-seen+interval-1)/interval*interval
+}
+
+// signOut ends every session the run opened for its Test Accounts, including
+// those of a setup that stopped partway.
+func signOut(accounts []*account, log io.Writer) {
+	_ = parallel(accounts, 4, func(a *account) error {
+		if a.userID == "" {
+			return nil
+		}
+		if err := a.signOutEverywhere(); err != nil {
+			fmt.Fprintf(log, "sign Account %d out: %v\n", a.idx, err)
+		}
+		return nil
+	})
 }
 
 type healthDetail struct {
@@ -353,6 +414,24 @@ func adminHealth(a *account) (healthDetail, error) {
 	return *body.Admin, nil
 }
 
+// waitForHealthy waits for public health to answer 200, which needs every
+// configured tier's Market Snapshot, when no administrator detail is there
+// to say more.
+func waitForHealthy(a *account, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodGet, a.base+"/health", nil)
+		r, err := a.do(a.plugin, req)
+		if err == nil && r.status == http.StatusOK {
+			return nil
+		}
+		last = fmt.Sprintf("%d %s %v", r.status, r.body, err)
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("public health was not ok within %s (last: %s)", timeout, last)
+}
+
 // waitForSnapshot waits for the scheduler's first scored tick and returns its
 // health detail so monitoring can ignore that setup tick.
 func waitForSnapshot(admin *account, timeout time.Duration) (healthDetail, error) {
@@ -360,13 +439,24 @@ func waitForSnapshot(admin *account, timeout time.Duration) (healthDetail, error
 	var last string
 	for time.Now().Before(deadline) {
 		h, err := adminHealth(admin)
-		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickCompletedAtMs != nil {
+		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickStartedAtMs != nil && h.TickCompletedAtMs != nil {
 			return h, nil
 		}
 		last = fmt.Sprintf("%+v %v", h, err)
 		time.Sleep(time.Second)
 	}
 	return healthDetail{}, fmt.Errorf("no Market Snapshot within %s (last health: %s)", timeout, last)
+}
+
+// twice retries one monitor read, so a single network blip during a remote
+// run is not reported as the server failing.
+func twice[T any](read func() (T, error)) (T, error) {
+	v, err := read()
+	if err != nil {
+		time.Sleep(time.Second)
+		v, err = read()
+	}
+	return v, err
 }
 
 func every(period time.Duration, stop <-chan struct{}, f func()) {

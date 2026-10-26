@@ -133,12 +133,20 @@ type results struct {
 	// PipelineMarkers is how many globally admitted items the run never
 	// quotes, so only a full pipeline fetches them.
 	PipelineMarkers int
-	Pipelines       []pipeline
-	WikiRequests    map[string]int
+	// PipelinesUnobserved says why the run could not see the market's
+	// upstream at all; it is empty when the fake Wiki counted.
+	PipelinesUnobserved string
+	Pipelines           []pipeline
+	WikiRequests        map[string]int
 
 	Backup          *backupRun
 	Integrity       string
 	ServerBusyLines int
+	// Each names why the target could not take that host-side measure at
+	// all; empty when it was taken or attempted.
+	BackupUnobserved    string
+	IntegrityUnobserved string
+	ServerLogUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -329,7 +337,11 @@ func evaluate(r results) report {
 	if len(completions) == 0 {
 		rep.NotTaken = append(rep.NotTaken, "scheduler cycle completion: "+orUnknown(r.HealthError))
 	}
-	if r.PipelineMarkers == 0 {
+	pipelinesCounted := r.PipelinesUnobserved == "" && r.PipelineMarkers > 0
+	switch {
+	case r.PipelinesUnobserved != "":
+		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: "+r.PipelinesUnobserved)
+	case r.PipelineMarkers == 0:
 		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: every globally admitted item is also quoted, so the fake Wiki cannot tell a pipeline from a Quote")
 	}
 	if representative && len(overlap) == 0 {
@@ -338,8 +350,17 @@ func evaluate(r results) report {
 	if r.Backup != nil && r.Backup.Err != "" {
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: flip journal backup failed: "+r.Backup.Err)
 	}
-	if representative && r.Backup == nil {
+	switch {
+	case r.BackupUnobserved != "":
+		rep.NotTaken = append(rep.NotTaken, "backup overlap: "+r.BackupUnobserved)
+	case representative && r.Backup == nil:
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: no flip journal backup ran during the soak")
+	}
+	if r.ServerLogUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "database-busy lines in the server log: "+r.ServerLogUnobserved)
+	}
+	if resilience && r.IntegrityUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
 	}
 
 	add := func(profile, name, threshold, observed string, v verdict) {
@@ -413,7 +434,7 @@ func evaluate(r results) report {
 			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Millisecond), unhealthy),
 			measured(len(completions) > 0, cyclesOK))
 		add(profileRepresentative, gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
-			measured(r.PipelineMarkers > 0, rep.AccountPipelines == 0))
+			measured(pipelinesCounted, rep.AccountPipelines == 0))
 	}
 
 	quoteProfile := profileRepresentative
@@ -463,7 +484,8 @@ func evaluate(r results) report {
 			measured(r.RSSAvailable && rep.ResiliencePeakKiB > 0, rep.ResiliencePeakKiB <= memoryLimitKiB))
 		fiveXX, busy := errorsIn(phaseResilience, phaseRecovery)
 		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy", fiveXX, busy), check(fiveXX == 0 && busy == 0))
-		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(r.Integrity), measured(r.Integrity != "", r.Integrity == "ok"))
+		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
+			measured(r.Integrity != "", r.Integrity == "ok"))
 		_, recovered := r.Phases[phaseRecovery]
 		add(profileResilience, gateRecovery, "<= 250 ms p95", fmt.Sprintf("%s over %d requests", msString(rep.P95[phaseRecovery]), rep.Counts[phaseRecovery]),
 			measured(recovered && rep.Counts[phaseRecovery] > 0, rep.P95[phaseRecovery] <= normalP95Limit))

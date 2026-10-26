@@ -1,13 +1,14 @@
 package main
 
-// deploy.go stands up the disposable deployment under load: the QA
-// launcher's compiled HTTPS `flip web` (tools/qa -json, so the server is
-// configured exactly as for manual QA, with its mail capture), pointed at
-// the shifted fake Wiki, in a workdir this tool creates and removes.
+// deploy.go stands up the local target: the QA launcher's compiled HTTPS
+// `flip web` (tools/qa -json, so the server is configured exactly as for
+// manual QA), pointed at the shifted fake Wiki, in a workdir this tool
+// creates and removes.
 
 import (
 	"bufio"
 	"bytes"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -39,14 +39,12 @@ min_net_margin: 0
 `
 
 type qaEvent struct {
-	Event       string   `json:"event"`
-	BaseURL     string   `json:"base_url"`
-	CertFile    string   `json:"cert_file"`
-	Dir         string   `json:"dir"`
-	JournalPath string   `json:"journal_path"`
-	FlipBin     string   `json:"flip_bin"`
-	To          []string `json:"to"`
-	Links       []string `json:"links"`
+	Event       string `json:"event"`
+	BaseURL     string `json:"base_url"`
+	CertFile    string `json:"cert_file"`
+	Dir         string `json:"dir"`
+	JournalPath string `json:"journal_path"`
+	FlipBin     string `json:"flip_bin"`
 }
 
 type deployment struct {
@@ -64,9 +62,8 @@ type deployment struct {
 	qa        *exec.Cmd
 	serverLog string
 	exited    chan struct{}
-
-	mu   sync.Mutex
-	mail []qaEvent
+	kit       backupKit
+	roots     *x509.CertPool
 }
 
 type deployOptions struct {
@@ -135,16 +132,8 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 		scanner.Buffer(make([]byte, 1<<20), 1<<20)
 		for scanner.Scan() {
 			var ev qaEvent
-			if json.Unmarshal(scanner.Bytes(), &ev) != nil {
-				continue
-			}
-			switch ev.Event {
-			case "ready":
+			if json.Unmarshal(scanner.Bytes(), &ev) == nil && ev.Event == "ready" {
 				ready <- ev
-			case "mail":
-				d.mu.Lock()
-				d.mail = append(d.mail, ev)
-				d.mu.Unlock()
 			}
 		}
 	}()
@@ -156,35 +145,64 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	select {
 	case ev := <-ready:
 		d.BaseURL, d.CertFile, d.Dir, d.JournalPath, d.FlipBin = ev.BaseURL, ev.CertFile, ev.Dir, ev.JournalPath, ev.FlipBin
+		d.roots = x509.NewCertPool()
+		if !d.roots.AppendCertsFromPEM(mustRead(d.CertFile)) {
+			return nil, fmt.Errorf("%s holds no certificate", d.CertFile)
+		}
 	case <-d.exited:
 		return nil, fmt.Errorf("the QA launcher exited before it was ready:\n%s", tail(d.serverLog, 40))
 	case <-time.After(5 * time.Minute):
 		return nil, errors.New("the QA launcher was not ready after 5 minutes")
 	}
 	d.ServerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin))
+	// Prepared now so a measured backup times the backup alone.
+	if d.kit, err = d.prepareBackup(); err != nil {
+		return nil, fmt.Errorf("prepare the backup: %w", err)
+	}
 	ok = true
 	return d, nil
 }
 
-// waitForLink returns the first link mailed to email.
-func (d *deployment) waitForLink(email string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		d.mu.Lock()
-		for _, m := range d.mail {
-			if len(m.To) == 1 && m.To[0] == email && len(m.Links) > 0 {
-				d.mu.Unlock()
-				return m.Links[0], nil
-			}
-		}
-		d.mu.Unlock()
-		select {
-		case <-d.exited:
-			return "", errors.New("the deployment exited")
-		case <-time.After(100 * time.Millisecond):
-		}
+func (d *deployment) baseURL() string       { return d.BaseURL }
+func (d *deployment) loopbackSources() bool { return true }
+func (d *deployment) wiki() *shiftedWiki    { return d.Wiki }
+func (d *deployment) host() hostInfo        { return describeHost(localRunner, d.Dir) }
+
+func (d *deployment) rootCAs() *x509.CertPool { return d.roots }
+
+func (d *deployment) describe() string {
+	return fmt.Sprintf("`tools/qa` compiled HTTPS `flip web` (%s) at %s, fake Wiki", d.FlipBin, d.BaseURL)
+}
+
+// testAccounts provisions through the deployment's own binary, beside the
+// running server, exactly as an operator does on the production host.
+func (d *deployment) testAccounts(n int) ([]credential, error) {
+	cmd := exec.Command(d.FlipBin, "accounts", "create-test", "--count", strconv.Itoa(n))
+	cmd.Dir = d.Dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("flip accounts create-test: %w: %s", err, stderr.String())
 	}
-	return "", fmt.Errorf("no mail reached %s within %s", email, timeout)
+	return parseCredentials(out, n)
+}
+
+// administrator grants the first Account the role in the disposable journal,
+// the host-side step docs/account-administration.md describes; there is no
+// route for it.
+func (d *deployment) administrator(accounts []*account) (*account, func(), error) {
+	if err := d.grantAdministrator(accounts[0].userID); err != nil {
+		return nil, nil, fmt.Errorf("grant the administrator role: %w", err)
+	}
+	return accounts[0], func() {}, nil
+}
+
+func (d *deployment) residentKiB() (int64, error) {
+	if d.ServerPID == 0 {
+		return 0, errors.New("the flip web process was not found under the QA launcher")
+	}
+	return residentKiB(d.ServerPID)
 }
 
 func (d *deployment) stop(keep bool) {
@@ -205,9 +223,6 @@ func (d *deployment) stop(keep bool) {
 	}
 }
 
-// grantAdministrator gives the Account the administrator role in the
-// disposable journal, the host-side step docs/account-administration.md
-// describes; there is no route for it.
 func (d *deployment) grantAdministrator(userID string) error {
 	return d.withJournal(func(db *sql.DB) error {
 		res, err := db.Exec(`UPDATE users SET role = 'admin' WHERE user_id = ?`, userID)
@@ -280,8 +295,8 @@ func (d *deployment) prepareBackup() (backupKit, error) {
 	return k, nil
 }
 
-func (d *deployment) backup(k backupKit) (string, error) {
-	out, err := d.flip("journal", "backup", "--ledger", k.ledger, "--recipients", k.recipients, "--out", k.out)
+func (d *deployment) backup() (string, error) {
+	out, err := d.flip("journal", "backup", "--ledger", d.kit.ledger, "--recipients", d.kit.recipients, "--out", d.kit.out)
 	return strings.TrimSpace(out), err
 }
 
@@ -296,15 +311,9 @@ func (d *deployment) flip(args ...string) (string, error) {
 	return out.String(), err
 }
 
-// busyLines counts server log lines that surface SQLite contention.
-func (d *deployment) busyLines() int {
-	n := 0
-	for _, line := range strings.Split(string(mustRead(d.serverLog)), "\n") {
-		if isBusy(line) {
-			n++
-		}
-	}
-	return n
+// busyLines reads the whole server log, which this run's server alone wrote.
+func (d *deployment) busyLines(time.Time) (int, error) {
+	return countBusy(string(mustRead(d.serverLog))), nil
 }
 
 func isBusy(s string) bool {

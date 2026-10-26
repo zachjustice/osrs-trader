@@ -1,14 +1,18 @@
 package main
 
 // client.go is each simulated Account: its Browser, its two Linked devices
-// and the Plugin requests the load profiles send. Setup goes only through
-// production routes -- registration, the mailed link, sign-in, loopback PKCE
-// Connect, detection -- with no seeded identity.
+// and the Plugin requests the load profiles send. Each is a Test Account
+// (`flip accounts create-test`); setup goes only through production routes
+// -- sign-in, loopback PKCE Connect, detection -- with no seeded state.
 //
-// Each Account speaks from its own loopback source address when the host
-// allows it, as 25 people on 25 connections would. That is also what makes
-// setup possible at all: registration mail is budgeted at three per hour per
-// client address.
+// Against a local server each Account speaks from its own loopback source
+// address when the host allows it, as 25 people on 25 connections would, so
+// the per-address sign-in and authorize budgets pace setup no more than they
+// would pace real use. A remote run comes from one address, and setup waits
+// out those budgets.
+//
+// Every id an Account writes carries the run's id, because a remote run
+// reuses the same Test Accounts and Characters each time.
 
 import (
 	"bytes"
@@ -18,14 +22,13 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +37,6 @@ import (
 )
 
 const (
-	loadPassword   = "correct horse battery staple"
 	pluginClientID = "flip-runelite"
 	adviceGold     = 100_000_000
 	adviceHorizon  = 480
@@ -61,6 +63,7 @@ type recommended struct {
 
 type account struct {
 	idx       int
+	run       string
 	email     string
 	source    net.IP
 	userID    string
@@ -100,19 +103,16 @@ func sourceAddresses(n int) ([]net.IP, bool) {
 	return ips, distinct
 }
 
-func newAccount(idx int, source net.IP, base, certFile string, runID string) (*account, error) {
-	pem, err := os.ReadFile(certFile)
-	if err != nil {
-		return nil, err
+// newAccount builds one Account's clients. A nil source dials from the
+// default route; nil roots trust the system's.
+func newAccount(idx int, source net.IP, base string, roots *x509.CertPool, runID string) (*account, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if source != nil {
+		dialer.LocalAddr = &net.TCPAddr{IP: source}
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("%s holds no certificate", certFile)
-	}
-	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: source}, Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		DialContext:         dialer.DialContext,
-		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:     &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		MaxIdleConns:        256,
 		MaxIdleConnsPerHost: 64,
 		IdleConnTimeout:     90 * time.Second,
@@ -121,7 +121,7 @@ func newAccount(idx int, source net.IP, base, certFile string, runID string) (*a
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	a := &account{
 		idx:     idx,
-		email:   fmt.Sprintf("load-%s-%02d@example.com", runID, idx),
+		run:     runID,
 		source:  source,
 		base:    base,
 		browser: &http.Client{Timeout: 60 * time.Second, Transport: transport, Jar: jar, CheckRedirect: noRedirect},
@@ -176,12 +176,18 @@ func (a *account) browserJSON(method, path string, body any, want int) (response
 		if err != nil {
 			return nil, nil, err
 		}
-		b, _ := json.Marshal(body)
-		req, err := http.NewRequest(method, a.base+path, bytes.NewReader(b))
+		var reader io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			reader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, a.base+path, reader)
 		if err != nil {
 			return nil, nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		req.Header.Set("X-CSRF-Token", csrf)
 		req.Header.Set("Referer", a.base+"/")
 		return req, a.browser, nil
@@ -203,25 +209,10 @@ func (a *account) csrf() (string, error) {
 	return body.Token, nil
 }
 
-// register creates and verifies the Account through its mailed link, then
-// signs its Browser in.
-func (a *account) register(d *deployment) error {
-	if _, err := a.browserJSON(http.MethodPost, "/api/auth/register",
-		map[string]string{"email": a.email, "password": loadPassword, "display_name": fmt.Sprintf("Load %02d", a.idx)}, http.StatusAccepted); err != nil {
-		return err
-	}
-	link, err := d.waitForLink(a.email, 2*time.Minute)
-	if err != nil {
-		return err
-	}
-	_, token, ok := strings.Cut(link, "#")
-	if !ok {
-		return fmt.Errorf("verification link %q carries no token", link)
-	}
-	if _, err := a.browserJSON(http.MethodPost, "/api/auth/email/verify", map[string]string{"token": token}, http.StatusOK); err != nil {
-		return err
-	}
-	if _, err := a.browserJSON(http.MethodPost, "/api/auth/login", map[string]string{"email": a.email, "password": loadPassword}, http.StatusOK); err != nil {
+// login signs the Account's Browser in.
+func (a *account) login(c credential) error {
+	a.email = c.Email
+	if _, err := a.browserJSON(http.MethodPost, "/api/auth/login", map[string]string{"email": c.Email, "password": c.Password}, http.StatusOK); err != nil {
 		return err
 	}
 	r, err := a.setupCall(func() (*http.Request, *http.Client, error) {
@@ -239,8 +230,24 @@ func (a *account) register(d *deployment) error {
 	if err := json.Unmarshal(r.body, &me); err != nil || me.User.UserID == "" {
 		return fmt.Errorf("GET /api/me = %s", r.body)
 	}
+	if c.UserID != "" && me.User.UserID != c.UserID {
+		return fmt.Errorf("%s signed in as Account %s, not %s", c.Email, me.User.UserID, c.UserID)
+	}
 	a.userID = me.User.UserID
 	return nil
+}
+
+// signOutEverywhere ends every Browser and Plugin session the run opened, so
+// reruns against the same Test Accounts never reach the session cap.
+func (a *account) signOutEverywhere() error {
+	_, err := a.browserJSON(http.MethodPost, "/api/me/sign-out-everywhere", nil, http.StatusNoContent)
+	return err
+}
+
+// logout ends this Browser session alone, for the operator's own Account.
+func (a *account) logout() error {
+	_, err := a.browserJSON(http.MethodPost, "/api/auth/logout", nil, http.StatusNoContent)
+	return err
 }
 
 // connect links device n through the loopback PKCE flow the Plugin uses.
@@ -332,9 +339,11 @@ func (a *account) bearer() (string, error) {
 }
 
 // detect has the active device report its logged-in Character, which the
-// Account's free slot takes.
+// Account's purchased slot takes. The hash follows the Account, not its
+// place in this run, so a rerun finds the Character it linked before.
 func (a *account) detect() error {
-	body := fmt.Sprintf(`{"account_hash":"%d","profile_type":"standard","display_name":"Load %02d","membership":"member"}`, 387_000_000+a.idx, a.idx)
+	hash := 387_000_000 + int64(crc32.ChecksumIEEE([]byte(a.userID))%1_000_000)
+	body := fmt.Sprintf(`{"account_hash":"%d","profile_type":"standard","display_name":"Load %02d","membership":"member"}`, hash, a.idx)
 	r, err := a.pluginSetup(http.MethodPost, "/api/character-detections", body)
 	if err != nil {
 		return err
@@ -363,9 +372,10 @@ func (a *account) seedHistory() error {
 		}
 	}
 	now := time.Now().UnixMilli()
-	batch := observationBatch("seed", []map[string]any{parent("seed-buy", true, 5, 0, now-2000), parent("seed-sell", false, 7, 1, now-1000)},
-		observation("seed-buy-filled", "seed-buy", 0, now-2000, 100, "BOUGHT", "terminal"),
-		observation("seed-sell-filled", "seed-sell", 0, now-1000, 100, "SOLD", "terminal"))
+	buy, sell := a.id("seed-buy"), a.id("seed-sell")
+	batch := observationBatch(a.id("seed"), []map[string]any{parent(buy, true, 5, 0, now-2000), parent(sell, false, 7, 1, now-1000)},
+		observation(buy+"-filled", buy, 0, now-2000, 100, "BOUGHT", "terminal"),
+		observation(sell+"-filled", sell, 0, now-1000, 100, "SOLD", "terminal"))
 	_, err := a.pluginSetup(http.MethodPost, a.path("/offer-observations"), batch)
 	return err
 }
@@ -399,6 +409,9 @@ func (a *account) pluginRequest(method, path, body string) (*http.Request, error
 
 func (a *account) path(suffix string) string { return "/api/characters/" + a.character + suffix }
 
+// id is name made unique to this run.
+func (a *account) id(name string) string { return "load-" + a.run + "-" + name }
+
 // request builds the Plugin request one planned event sends. What it
 // actually sent is returned as its kind: a Decision with no advice yet to
 // decide on asks for advice instead.
@@ -414,7 +427,7 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		} else {
 			item := rec.item
 			body, _ := json.Marshal(map[string]any{
-				"decision_id": fmt.Sprintf("load-%d", n), "recommendation_id": rec.id, "item_id": item["item_id"],
+				"decision_id": a.id(fmt.Sprintf("decision-%d", n)), "recommendation_id": rec.id, "item_id": item["item_id"],
 				"action": []string{"accept", "skip"}[n%2], "buy": item["buy"], "sell": item["sell"], "qty": item["qty"], "net_unit": item["net_unit"],
 			})
 			req, err := a.pluginRequest(http.MethodPost, a.path("/decisions"), string(body))
@@ -429,10 +442,7 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		}
 		return req, k, err
 	case kindQuote:
-		item := a.quotePool[e.Item%len(a.quotePool)]
-		q := url.Values{"horizon": {strconv.Itoa(adviceHorizon)}, "gold": {strconv.Itoa(adviceGold)}, "slots": {"8"},
-			"active_offers": {"[]"}, "membership": {"member"}, "f2p_world": {"false"}}
-		req, err := a.pluginRequest(http.MethodGet, a.path(fmt.Sprintf("/quote/%d?%s", item, q.Encode())), "")
+		req, err := a.pluginRequest(http.MethodGet, a.path(quotePath(a.quotePool[e.Item%len(a.quotePool)])), "")
 		return req, k, err
 	case kindLastBuy:
 		req, err := a.pluginRequest(http.MethodGet, a.path(fmt.Sprintf("/last-buy/%d", boughtItem)), "")
@@ -445,16 +455,16 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		return req, k, err
 	case kindSlotChange:
 		// A new buy placed in the next slot.
-		uuid := fmt.Sprintf("load-offer-%d", n)
+		uuid := a.id(fmt.Sprintf("offer-%d", n))
 		item := a.quotePool[int(n)%len(a.quotePool)]
 		now := time.Now().UnixMilli()
 		a.mu.Lock()
 		a.offer = uuid
 		a.mu.Unlock()
-		body := observationBatch(fmt.Sprintf("slot-%d", n), []map[string]any{{
+		body := observationBatch(a.id(fmt.Sprintf("slot-%d", n)), []map[string]any{{
 			"uuid": uuid, "origin": "posted", "item_id": item, "item_name": "Item", "is_buy": true, "price": 10,
 			"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": now, "completed_at_ms": nil,
-		}}, observation(fmt.Sprintf("slot-%d-posted", n), uuid, 0, now, 0, "BUYING", "posted"))
+		}}, observation(a.id(fmt.Sprintf("slot-%d-posted", n)), uuid, 0, now, 0, "BUYING", "posted"))
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
 		return req, k, err
 	case kindEvidence:
@@ -465,9 +475,9 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		a.mu.Unlock()
 		var obs []map[string]any
 		if offer != "" {
-			obs = append(obs, observation(fmt.Sprintf("evidence-%d", n), offer, n, time.Now().UnixMilli(), n%100, "BUYING", "fill_change"))
+			obs = append(obs, observation(a.id(fmt.Sprintf("evidence-%d", n)), offer, n, time.Now().UnixMilli(), n%100, "BUYING", "fill_change"))
 		}
-		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), observationBatch(fmt.Sprintf("evidence-%d", n), nil, obs...))
+		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), observationBatch(a.id(fmt.Sprintf("evidence-%d", n)), nil, obs...))
 		return req, k, err
 	}
 	return nil, k, fmt.Errorf("unplanned kind %s", k)
@@ -521,5 +531,3 @@ func newUUID() string {
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
-
-var errNoSourceAddresses = errors.New("this host routes only 127.0.0.1")
