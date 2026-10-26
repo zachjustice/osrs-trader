@@ -37,6 +37,16 @@ STUB
 cat > "$STUB_DIR/curl" <<'STUB'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$CALLS"
+if [[ -n "${CURL_SLOW:-}" ]]; then
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --max-time ]]; then
+      max_time="$2"
+      break
+    fi
+    shift
+  done
+  sleep "$(awk -v slow="$CURL_SLOW" -v max="$max_time" 'BEGIN { print (slow < max ? slow : max) }')"
+fi
 n=$(( $(cat "$CURL_COUNT" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$CURL_COUNT"
 set -- $CURL_CODES
@@ -44,7 +54,14 @@ code="${!#}"
 (( n <= $# )) && code="${!n}"
 printf '%s' "$code"
 STUB
-chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl"
+cat > "$STUB_DIR/mv" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${FAIL_SWAP:-0}" == 1 && "$*" == *'.next.'* ]]; then
+  exit 1
+fi
+/bin/mv "$@"
+STUB
+chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/mv"
 
 PATH="$STUB_DIR:$PATH"
 export PATH
@@ -154,6 +171,14 @@ check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
 new_host
 stage_upload
+FAIL_SWAP=1 CURL_CODES=200 run_deploy "failed symlink swap"
+check "exit status" "$STATUS" 1
+check "symlink unchanged" "$(target)" "$CUR"
+check "temporary symlink removed" "$(find "$HOST" -maxdepth 1 -name 'flip.next.*' | wc -l | tr -d ' ')" 0
+check "upload removed" "$(exists "$UPLOAD")" "no"
+
+new_host
+stage_upload
 FLIP_DEPLOY_HEALTH_TIMEOUT=1 CURL_CODES=503 run_deploy "health never reaches 200"
 check "exit status" "$STATUS" 1
 check_match "names the health check" "$OUT" "/health did not answer 200 within 1s"
@@ -161,6 +186,23 @@ check "symlink stays on the new release" "$(target)" "$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+new_host
+stage_upload
+started="$(date +%s)"
+FLIP_DEPLOY_HEALTH_TIMEOUT=2 FLIP_DEPLOY_HEALTH_INTERVAL=5 CURL_SLOW=4 CURL_CODES=503 run_deploy "slow health probe"
+elapsed=$(( $(date +%s) - started ))
+check "exit status" "$STATUS" 1
+check_match "health check times out" "$OUT" "/health did not answer 200 within 2s"
+check "one probe before deadline" "$(grep -c '^curl' "$CALLS")" 1
+check_match "probe timeout capped to deadline" "$(calls curl)" "--max-time 2 "
+CASE_NAME="slow health probe"
+if ((elapsed > 3)); then
+  printf 'FAIL %s: elapsed %ss exceeds 3s\n' "$CASE_NAME" "$elapsed"
+  FAILURES=$((FAILURES + 1))
+else
+  printf 'ok   %s: elapsed %ss\n' "$CASE_NAME" "$elapsed"
+fi
 
 # Two real deploys: the first is held inside its backup while the second
 # starts, so the lock is contended exactly as on the host.

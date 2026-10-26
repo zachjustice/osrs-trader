@@ -78,9 +78,8 @@ jobs:
           mkdir -p "$ssh_dir"
           upload=""
           keep_upload=0
-          # The host script removes the upload itself; this covers a deploy
-          # that never started. A deploy that outlived its SSH session may
-          # still be reading it.
+          # The host script removes the upload itself. After an SSH disconnect,
+          # keep it until the unit has stopped or is absent.
           cleanup() {
             if [[ -n "$upload" && $keep_upload -eq 0 ]]; then
               remote rm -rf "$upload" || true
@@ -119,8 +118,26 @@ jobs:
             echo "::warning::Lost the SSH session; waiting for $unit on the host"
             for _ in $(seq 240); do
               sleep 10
-              state="$(remote systemctl is-active "$unit" || true)"
-              [[ -n "$state" && "$state" != "active" && "$state" != "activating" && "$state" != "deactivating" ]] && break
+              if state="$(remote systemctl is-active "$unit")"; then
+                :
+              elif [[ $? -eq 255 ]]; then
+                continue
+              fi
+              case "$state" in
+                inactive|failed)
+                  keep_upload=0
+                  break
+                  ;;
+                unknown)
+                  # The unit may not exist yet if systemd-run survived SSH.
+                  if remote pgrep -f "[s]ystemd-run --unit=$unit" >/dev/null; then
+                    continue
+                  elif [[ $? -eq 1 ]]; then
+                    keep_upload=0
+                    break
+                  fi
+                  ;;
+              esac
             done
           fi
 

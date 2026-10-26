@@ -25,6 +25,7 @@ HEALTH_INTERVAL="${FLIP_DEPLOY_HEALTH_INTERVAL:-5}"
 
 UPLOAD=""
 STAGING=""
+NEXT_LINK=""
 OWN_LOCK=0
 
 log() { printf 'deploy: %s\n' "$*"; }
@@ -36,6 +37,7 @@ fail() {
 cleanup() {
   local status=$?
   [[ -n "$STAGING" ]] && rm -rf "$STAGING"
+  [[ -n "$NEXT_LINK" ]] && rm -f "$NEXT_LINK"
   [[ -n "$UPLOAD" ]] && rm -rf "$UPLOAD"
   [[ $OWN_LOCK -eq 1 ]] && rm -rf "$LOCK"
   if [[ $status -eq 0 ]]; then
@@ -81,18 +83,23 @@ canonical_host() {
 # Asks local Caddy under the canonical name, so the check covers Caddy and
 # flip web without depending on the host reaching its own public address.
 wait_healthy() {
-  local host="$1" code deadline=$((SECONDS + HEALTH_TIMEOUT))
+  local host="$1" code remaining probe_timeout deadline=$((SECONDS + HEALTH_TIMEOUT))
   while :; do
-    code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
+    remaining=$((deadline - SECONDS))
+    if ((remaining <= 0)); then
+      fail "/health did not answer 200 within ${HEALTH_TIMEOUT}s (last: ${code:-none}); the release symlink stays on the new release"
+    fi
+    probe_timeout=$remaining
+    ((probe_timeout > 10)) && probe_timeout=10
+    code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time "$probe_timeout" \
       --resolve "$host:443:127.0.0.1" "https://$host/health" || true)"
     if [[ "$code" == "200" ]]; then
       log "/health answered 200"
       return
     fi
-    if ((SECONDS >= deadline)); then
-      fail "/health did not answer 200 within ${HEALTH_TIMEOUT}s (last: ${code:-none}); the release symlink stays on the new release"
-    fi
-    sleep "$HEALTH_INTERVAL"
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || continue
+    sleep "$(awk -v interval="$HEALTH_INTERVAL" -v remaining="$remaining" 'BEGIN { print (interval < remaining ? interval : remaining) }')"
   done
 }
 
@@ -100,13 +107,15 @@ wait_healthy() {
 # under a timer that starts mid-deploy. GNU mv spells "replace the link, do not
 # descend into it" -T; BSD mv, where the tests run, spells it -h.
 swap_symlink() {
-  local release="$1" next="$CURRENT.next.$$"
-  ln -s "$release" "$next"
+  local release="$1"
+  NEXT_LINK="$CURRENT.next.$$"
+  ln -s "$release" "$NEXT_LINK"
   if mv --version >/dev/null 2>&1; then
-    mv -T "$next" "$CURRENT"
+    mv -T "$NEXT_LINK" "$CURRENT"
   else
-    mv -fh "$next" "$CURRENT"
+    mv -fh "$NEXT_LINK" "$CURRENT"
   fi
+  NEXT_LINK=""
 }
 
 prune() {

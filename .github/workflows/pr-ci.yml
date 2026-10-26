@@ -265,4 +265,6 @@ jobs:
       # rehearsed against a throwaway release layout with systemctl, curl and
       # the backup stubbed.
       - name: Production deploy script tests
-        run: bash deploy/deploy-release.test.sh
+        run: |
+          bash deploy/deploy-release.test.sh
+          bash deploy/deploy-workflow.test.sh
