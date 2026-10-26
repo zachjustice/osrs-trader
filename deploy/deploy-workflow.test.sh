@@ -20,6 +20,11 @@ awk '
 mkdir -p "$work/bin"
 cat > "$work/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
+while [[ "$1" != "deploy@$DEPLOY_HOST" ]]; do shift; done
+shift
+# SSH joins remote arguments into one command for the host shell to parse.
+remote_command="$*"
+eval "set -- $remote_command"
 case " $* " in
   *" mktemp -d /tmp/flip-deploy.XXXXXXXX ")
     mkdir -p "$HOST_UPLOAD"
@@ -37,6 +42,10 @@ case " $* " in
     exit 4
     ;;
   *" pgrep -f "*)
+    if [[ $# -ne 3 || "$3" != '[s]ystemd-run --unit=flip-deploy-1-1' ]]; then
+      printf 'pgrep did not receive the matching pattern as one argument\n' >&2
+      exit 2
+    fi
     if [[ "${START_PENDING:-0}" == 1 && "$(cat "$STATE_COUNT")" -eq 1 ]]; then
       exit 0
     fi
@@ -92,3 +101,4 @@ check_disconnect 'disconnect before unit creation' unknown
 check_disconnect 'disconnect while unit is active' 'active inactive'
 export START_PENDING=1
 check_disconnect 'unit appears after reconnect' 'unknown active inactive'
+check_disconnect 'inactive while unit start is pending' 'inactive active inactive'

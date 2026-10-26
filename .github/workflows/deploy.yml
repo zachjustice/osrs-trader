@@ -124,13 +124,13 @@ jobs:
                 continue
               fi
               case "$state" in
-                inactive|failed)
+                failed)
                   keep_upload=0
                   break
                   ;;
-                unknown)
-                  # The unit may not exist yet if systemd-run survived SSH.
-                  if remote pgrep -f "[s]ystemd-run --unit=$unit" >/dev/null; then
+                inactive|unknown)
+                  # is-active can report inactive before systemd-run creates the unit.
+                  if remote pgrep -f "'[s]ystemd-run --unit=$unit'" >/dev/null; then
                     continue
                   elif [[ $? -eq 1 ]]; then
                     keep_upload=0
