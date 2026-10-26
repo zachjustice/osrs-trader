@@ -3,9 +3,10 @@
 Use this runbook for occasional administration on the production host
 ([`deployment.md`](deployment.md)). It uses direct SQL through Python's
 standard SQLite library; no administrator HTTP API is needed. Commands target
-journal schema **35** and refuse other versions. Account deletion and
+journal schema **36** and refuse other versions. Account deletion and
 restoring a journal backup have their own runbook,
-[`account-deletion.md`](account-deletion.md).
+[`account-deletion.md`](account-deletion.md). Test Accounts for load and QA
+runs are in section 6.
 
 ## 1. Find the Account and choose the action
 
@@ -21,7 +22,7 @@ export FLIP_ADMIN_DB=/var/lib/flip/data/journal.db
 test -f "$FLIP_ADMIN_DB"
 sqlite3 -readonly -header -column "$FLIP_ADMIN_DB" \
   'SELECT user_id, email, display_name, status, role,
-          email_verified_at_ms IS NOT NULL AS verified
+          email_verified_at_ms IS NOT NULL AS verified, live_mode
    FROM users ORDER BY created_at_ms, user_id LIMIT 100;'
 
 export FLIP_ADMIN_ACCOUNT='paste-account-uuid-from-the-list'
@@ -53,8 +54,8 @@ if not 1 <= len(reason) <= 500:
     raise SystemExit('Reason must contain 1–500 characters.')
 path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
 with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
-    if db.execute('PRAGMA user_version').fetchone()[0] != 35:
-        raise SystemExit('Expected schema 35; revise this runbook for the installed schema.')
+    if db.execute('PRAGMA user_version').fetchone()[0] != 36:
+        raise SystemExit('Expected schema 36; revise this runbook for the installed schema.')
     if action == 'cleanup':
         print(path, 'cleanup: events older than 90 days and expired auth rows')
     else:
@@ -161,8 +162,8 @@ event = str(uuid.uuid4())
 with sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, isolation_level=None) as db:
     db.execute('PRAGMA foreign_keys=ON')
     db.execute('BEGIN IMMEDIATE')
-    if db.execute('PRAGMA user_version').fetchone()[0] != 35:
-        raise SystemExit('Expected schema 35; nothing changed.')
+    if db.execute('PRAGMA user_version').fetchone()[0] != 36:
+        raise SystemExit('Expected schema 36; nothing changed.')
     if action == 'cleanup':
         predicates = {
             'security_events': ('occurred_at_ms < ?', now - 90*86400000),
@@ -316,3 +317,31 @@ sqlite3 -readonly -header -column "$FLIP_ADMIN_DB" \
    WHERE occurred_at_ms >= (strftime('%s','now')-7*86400)*1000
    ORDER BY occurred_at_ms DESC, event_id DESC LIMIT 50;"
 ```
+
+## 6. Test Accounts
+
+Load and QA runs against production sign in as test Accounts, never as a
+person's Account. A test Account is verified, has `live_mode = 0`, and holds one
+purchased Character slot with no Stripe customer, so its Character gets Paid
+access and the billing sweep never selects it. Creating and rotating them
+writes what registration writes, so flip web keeps running.
+
+Run this from your workstation, replacing `HOST` with the droplet's SSH address.
+The credentials reach only your disk:
+
+```sh
+(umask 077; ssh root@HOST 'cd /var/lib/flip && runuser -u flip -- /opt/flip/bin/flip accounts create-test --count 25' > creds.json)
+```
+
+The addresses are `flip-test-01@example.com` upward; `example.com` is reserved,
+so a password reset sent to one reaches nobody. Rerunning gives every test
+Account it names a new password and signs it out everywhere, which retires a
+leaked `creds.json`. The command refuses an address a person's Account holds
+and a disabled test Account, and prints no credentials when it stops; a rerun
+after the fix provisions them all again.
+Each creation and rotation records an `operator.test_account_created` or
+`operator.test_account_rotated` event, readable through section 5.
+
+`flip accounts list` marks test Accounts `test`. Remove one with
+`flip accounts delete` per [`account-deletion.md`](account-deletion.md), which
+stops flip web.

@@ -11,6 +11,12 @@ The website identity through which a person manages their Characters, trading
 records, and Subscription.
 _Avoid_: OSRS account, character, portfolio
 
+**Test Account**:
+An operator's Account for load and QA traffic on a real deployment, kept apart
+from every Account a person registered. It has Paid access for one Character
+without a Subscription.
+_Avoid_: fake account, demo account, administrator
+
 **Character**:
 An individual OSRS identity with its own Portfolio, unchanged by a display-name
 change.

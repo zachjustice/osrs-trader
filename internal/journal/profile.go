@@ -26,9 +26,9 @@ func (u *UserJournal) UpdateDisplayName(displayName string, nowMs int64) (User, 
 	err := u.j.db.QueryRow(`UPDATE users
 		SET display_name = ?, updated_at_ms = ?
 		WHERE user_id = ?
-		RETURNING user_id, email, display_name, status, role, email_verified_at_ms`,
+		RETURNING user_id, email, display_name, status, role, email_verified_at_ms, live_mode`,
 		displayName, nowMs, string(u.userID),
-	).Scan(&id, &out.Email, &out.DisplayName, &status, &role, &verifiedAtMs)
+	).Scan(&id, &out.Email, &out.DisplayName, &status, &role, &verifiedAtMs, &out.LiveMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrAccountNotFound
 	}

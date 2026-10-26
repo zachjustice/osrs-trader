@@ -70,8 +70,8 @@ func TestPluginCredentialsAuthenticateResolvesCurrentState(t *testing.T) {
 	if principal.User.UserID != "alice" {
 		t.Errorf("UserID = %q, want alice", principal.User.UserID)
 	}
-	if !principal.User.EmailVerified || principal.User.Status != auth.StatusActive {
-		t.Errorf("User = %+v, want verified active", principal.User)
+	if !principal.User.EmailVerified || principal.User.Status != auth.StatusActive || !principal.User.LiveMode {
+		t.Errorf("User = %+v, want verified active live", principal.User)
 	}
 	if principal.DeviceID != "device-a" {
 		t.Errorf("DeviceID = %q, want device-a", principal.DeviceID)

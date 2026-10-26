@@ -174,7 +174,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 35
+const SchemaVersion = 36
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -194,6 +194,11 @@ const MaxSafeInteger int64 = 9007199254740991
 // two case- or whitespace-variant spellings of the same address can never
 // register two accounts.
 //
+// live_mode is 1 for every Account a person registered and 0 for an
+// operator's test Account (ProvisionTestAccount), so load and QA traffic in
+// production stays distinguishable from real use and the provisioning
+// command can never rewrite a real Account's credential.
+//
 // security_events.metadata_json is allowlisted structured context a caller
 // chooses to record (never raw request bodies, email addresses, credential
 // material, or IP/cookie values -- see the schema contract) and so is
@@ -208,7 +213,8 @@ CREATE TABLE IF NOT EXISTS users (
     role                 TEXT NOT NULL CHECK (role IN ('user', 'admin')),
     email_verified_at_ms INTEGER,
     created_at_ms        INTEGER NOT NULL,
-    updated_at_ms        INTEGER NOT NULL
+    updated_at_ms        INTEGER NOT NULL,
+    live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS password_credentials (

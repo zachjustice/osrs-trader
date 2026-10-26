@@ -107,7 +107,7 @@ func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, 
 	var principal PluginPrincipal
 	var userID, status, role string
 	var verifiedAtMs sql.NullInt64
-	err = p.db.QueryRowContext(ctx, `SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms,
+	err = p.db.QueryRowContext(ctx, `SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, u.live_mode,
 			s.session_id, s.device_id, s.scope
 		FROM plugin_access_tokens a
 		JOIN plugin_sessions s ON s.user_id = a.user_id AND s.session_id = a.session_id
@@ -118,7 +118,7 @@ func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, 
 		  AND d.revoked_at_ms IS NULL
 		  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
 		string(token.Hash()), nowMs, nowMs,
-	).Scan(&userID, &principal.User.Email, &principal.User.DisplayName, &status, &role, &verifiedAtMs,
+	).Scan(&userID, &principal.User.Email, &principal.User.DisplayName, &status, &role, &verifiedAtMs, &principal.User.LiveMode,
 		&principal.SessionID, &principal.DeviceID, &principal.Scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PluginPrincipal{}, ErrInvalidPluginAccessToken

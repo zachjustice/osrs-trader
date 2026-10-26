@@ -9,14 +9,15 @@ import (
 )
 
 // accountsJSON mirrors cmd/flip/accounts.go's jsonAccountsOut contract
-// exactly: {"users":[{"user_id","email","display_name","status","role"}]},
-// five fields per entry and nothing else.
+// exactly: {"users":[{"user_id","email","display_name","status","role","live_mode"}]},
+// six fields per entry and nothing else.
 type accountJSON struct {
 	UserID      string `json:"user_id"`
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
 	Status      string `json:"status"`
 	Role        string `json:"role"`
+	LiveMode    bool   `json:"live_mode"`
 }
 
 type accountsJSON struct {
@@ -59,7 +60,7 @@ func TestAccountsListEmpty(t *testing.T) {
 }
 
 // TestAccountsListSingle: one seeded user round-trips through the exact
-// five-field shape.
+// six-field shape.
 func TestAccountsListSingle(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -76,7 +77,7 @@ func TestAccountsListSingle(t *testing.T) {
 	if len(got.Users) != 1 {
 		t.Fatalf("expected 1 user, got %+v", got.Users)
 	}
-	want := accountJSON{UserID: "u1", Email: "alice@example.com", DisplayName: "Alice", Status: "active", Role: "user"}
+	want := accountJSON{UserID: "u1", Email: "alice@example.com", DisplayName: "Alice", Status: "active", Role: "user", LiveMode: true}
 	if got.Users[0] != want {
 		t.Errorf("got %+v, want %+v", got.Users[0], want)
 	}
@@ -119,7 +120,7 @@ func TestAccountsListIncludesPendingAdminUnfiltered(t *testing.T) {
 
 // TestAccountsListRedactsCredentials: a seeded sentinel password hash must
 // never appear anywhere in `flip accounts list --json`'s output, and the
-// output must contain only the five documented fields per entry (no
+// output must contain only the six documented fields per entry (no
 // password_hash, salt, or other credential/security-event key).
 func TestAccountsListRedactsCredentials(t *testing.T) {
 	t.Parallel()
@@ -141,7 +142,7 @@ func TestAccountsListRedactsCredentials(t *testing.T) {
 		t.Fatalf("parse --json output: %v\nstdout: %s", err, res.Stdout)
 	}
 	entry := raw["users"][0]
-	wantKeys := map[string]bool{"user_id": true, "email": true, "display_name": true, "status": true, "role": true}
+	wantKeys := map[string]bool{"user_id": true, "email": true, "display_name": true, "status": true, "role": true, "live_mode": true}
 	if len(entry) != len(wantKeys) {
 		t.Fatalf("expected exactly %d fields per user, got %+v", len(wantKeys), entry)
 	}
