@@ -41,6 +41,9 @@ type fakeBucket struct {
 	requests []string
 	// answer, when set, replaces the response to every request.
 	answer func(w http.ResponseWriter)
+	// lockExisting answers a collision as R2 does when a bucket lock rule
+	// covers the key: 409 ObjectLockedByBucketPolicy instead of 412.
+	lockExisting bool
 }
 
 func newFakeBucket(t *testing.T) (*fakeBucket, *httptest.Server) {
@@ -77,6 +80,10 @@ func (f *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := f.objects[r.URL.Path]; ok {
+		if f.lockExisting {
+			http.Error(w, "<Error><Code>ObjectLockedByBucketPolicy</Code></Error>", http.StatusConflict)
+			return
+		}
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
@@ -141,6 +148,26 @@ func TestHostSideStoreCanOnlyCreate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(bucket.requests, want) {
 		t.Errorf("requests = %v, want only conditional PUTs %v", bucket.requests, want)
+	}
+}
+
+// Every run after a UTC day's first asks for that day's daily name again, so
+// under an R2 bucket lock the collision must still read as "already published"
+// rather than a failed backup.
+func TestCollisionUnderABucketLockIsErrExists(t *testing.T) {
+	bucket, srv := newFakeBucket(t)
+	bucket.lockExisting = true
+	store := newTestStore(t, srv.URL)
+	first, later := []byte("first artifact"), []byte("a later run")
+	if err := store.Publish(context.Background(), "daily/d.age", bytes.NewReader(first), int64(len(first))); err != nil {
+		t.Fatal(err)
+	}
+	err := store.Publish(context.Background(), "daily/d.age", bytes.NewReader(later), int64(len(later)))
+	if !errors.Is(err, ErrExists) || Retryable(err) {
+		t.Fatalf("publishing over a locked name = %v, want a final ErrExists", err)
+	}
+	if got := bucket.objects["/flip-backups/daily/d.age"]; !bytes.Equal(got, first) {
+		t.Errorf("stored object = %q after a collision, want the first artifact kept", got)
 	}
 }
 
@@ -223,6 +250,7 @@ func TestPublishFailuresAreActionableAndCarryNoCredential(t *testing.T) {
 		{"wrong region", http.StatusMovedPermanently, "", false, "check FLIP_BACKUP_S3_ENDPOINT and FLIP_BACKUP_S3_REGION"},
 		{"outage", http.StatusServiceUnavailable, "<Error><Code>" + testSecret + "</Code></Error>", true, "HTTP 503; the provider is failing"},
 		{"throttled", http.StatusTooManyRequests, "<Error><Code>SlowDown</Code></Error>", true, "HTTP 429 SlowDown"},
+		{"other conflict", http.StatusConflict, "<Error><Code>OperationAborted</Code></Error>", false, "HTTP 409 OperationAborted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bucket, srv := newFakeBucket(t)

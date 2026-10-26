@@ -147,9 +147,9 @@ no retry state, so the next scheduled run starts fresh.
 ### Bucket setup
 
 Do this once in the provider's console or CLI, with an administrator
-credential that never reaches the host. The commands are AWS's; other
-S3-compatible providers (Cloudflare R2, Backblaze B2, MinIO) offer the same
-controls under their own names.
+credential that never reaches the host. The commands are AWS's; Backblaze B2
+and MinIO offer the same controls under their own names. Cloudflare R2 does
+not, so it has its own setup in [Cloudflare R2](#cloudflare-r2).
 
 1. **Create the bucket** in the region you want, with public access blocked.
 2. **Turn versioning on.** A provider that ignores `If-None-Match` overwrites
@@ -219,6 +219,28 @@ controls under their own names.
    the bucket is created, and its default retention applies to both prefixes,
    so keep it no longer than the hourly expiry (2 days) or hourly artifacts
    outlive their rule. `flip` sends `Content-MD5`, which locked buckets require.
+
+### Cloudflare R2
+
+R2 has no versioning, and no key that can create objects without also reading,
+listing, overwriting and deleting them. Its bucket lock rules take the place of
+both: a rule on a prefix blocks overwrites and deletes, lifecycle removal
+included, until its retention ends. A compromised host key therefore cannot
+destroy backup history, though it can still read and list the encrypted
+artifacts.
+
+- Object lifecycle rules: `hourly/` deletes objects 2 days after upload,
+  `daily/` after 30 days.
+- Bucket lock rules on the same prefixes, retaining for 2 and 30 days.
+- The host key is an Object Read & Write API token scoped to this bucket and,
+  where the form offers it, to the host's address. The read credential is an
+  Object Read only token kept with the operator.
+- `FLIP_BACKUP_S3_ENDPOINT` is `https://ACCOUNT_ID.r2.cloudflarestorage.com`
+  and `FLIP_BACKUP_S3_REGION` is `auto`.
+
+R2 answers a create over a locked name with `409 ObjectLockedByBucketPolicy`
+before it evaluates `If-None-Match`. `flip` reads that as already published,
+as it does a `412`, so every run after a day's first still succeeds.
 
 ### Configure the host
 
