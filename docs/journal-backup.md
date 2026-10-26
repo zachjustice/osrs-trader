@@ -49,22 +49,9 @@ exposed.
 
 ## 2. Take a backup
 
-`flip-backup.service` runs this every hour with `--publish` (section 5). To
-keep a local copy instead, run it as root on the host with `--out`:
-
-```sh
-cd /var/lib/flip
-install -d -o flip -g flip -m 700 backups
-runuser -u flip -- /opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipients.txt \
-  --ledger /var/lib/flip/deletions/ledger.json --out /var/lib/flip/backups
-```
-
-It prints one line naming the artifact, its size, schema version and how many
-Deletion receipts it carries:
-
-```
-journal backup /var/lib/flip/backups/flip-journal-20261024T150405Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
-```
+`flip-backup.service` runs `flip journal backup` hourly with `--publish`;
+section 5 shows its output, one line naming the artifact, its size, schema
+version and how many Deletion receipts it carries.
 
 - `--ledger` is required and names the Deletion receipt ledger
   ([`account-deletion.md`](account-deletion.md) section 3). Initialize the
@@ -239,12 +226,9 @@ credential.
 | `FLIP_BACKUP_S3_ACCESS_KEY_ID` | The host credential's access key id. |
 | `FLIP_BACKUP_S3_SECRET_ACCESS_KEY` | The host credential's secret. |
 
-They live in `/etc/flip/backup.env` with `FLIP_BACKUP_HEARTBEAT_URL`,
-root-owned and `0600`; systemd reads it before `flip-backup.service` drops to
-`flip`. `flip-backup.timer` runs the service hourly, and the service pings the
-heartbeat only after a successful run, so a failed run, a skipped run and a
-down host all alert ([`deployment.md`](deployment.md#host-setup) step 6). To
-run one now and read its output:
+They go in `/etc/flip/backup.env` with `FLIP_BACKUP_HEARTBEAT_URL`
+([`deployment.md`](deployment.md#host-setup) steps 5–6), and
+`flip-backup.timer` runs the backup hourly. To run one now:
 
 ```sh
 systemctl start flip-backup.service

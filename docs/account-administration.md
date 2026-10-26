@@ -18,12 +18,7 @@ Keep passwords, email addresses and credential values out of the reason.
 ```sh
 set -e
 export FLIP_ADMIN_DB=/var/lib/flip/data/journal.db
-export FLIP_ADMIN_SERVICE=flip-web.service
-export FLIP_ADMIN_ORIGIN=https://flip.zachjustice.dev
 test -f "$FLIP_ADMIN_DB"
-command -v python3
-command -v sqlite3
-command -v lsof
 sqlite3 -readonly -header -column "$FLIP_ADMIN_DB" \
   'SELECT user_id, email, display_name, status, role,
           email_verified_at_ms IS NOT NULL AS verified
@@ -78,25 +73,18 @@ preview. For audit inspection only, skip to section 5; no downtime is needed.
 
 ## 2. Stop writers and take a backup
 
-Run this block once per mutation. A requested `systemctl stop` keeps flip web
-down until section 4 starts it; `Restart=on-failure` does not apply to it. The
-collector only writes `market.db` and can keep running, and the hourly backup
-only reads the journal. The working-directory assertion prevents stopping a
-service that serves a different journal from the one selected.
+Run this block once per mutation. The collector only writes `market.db` and
+can keep running.
 
 ```sh
-test "$(systemctl show --property=WorkingDirectory --value "$FLIP_ADMIN_SERVICE")" = /var/lib/flip
-systemctl stop "$FLIP_ADMIN_SERVICE"
+systemctl stop flip-web
 lsof -nP "$FLIP_ADMIN_DB" "$FLIP_ADMIN_DB-wal" "$FLIP_ADMIN_DB-shm" 2>/dev/null || true
 ```
 
-The `lsof` command must print no rows (`|| true` handles its no-openers status).
-If it prints rows, run `ps -p PID -o pid=,unit=,command=` for each printed PID.
-For `flip-backup.service`, wait a minute and rerun the `lsof` command rather
-than killing it: a killed backup skips that hour's heartbeat. Otherwise run
-`kill -TERM PID`, then rerun that exact `lsof` command. Do not proceed while
-rows remain. If a killed PID returns, run section 4 and stop this maintenance
-attempt; another supervisor is reopening the journal.
+`lsof` must print nothing (`|| true` absorbs its no-match status). A row whose
+`ps -p PID -o unit=` is `flip-backup.service` clears within a minute; rerun
+`lsof`. For any other row, `kill -TERM PID` and rerun. If a killed PID
+returns, run section 4 and stop: another supervisor is reopening the journal.
 
 Run this block to create a private, consistent backup including committed WAL
 data. It refuses any remaining database opener, checks integrity and foreign
@@ -113,10 +101,10 @@ import os, sqlite3, subprocess
 from pathlib import Path
 
 path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
-state = subprocess.run(['systemctl', 'is-active', os.environ['FLIP_ADMIN_SERVICE']],
+state = subprocess.run(['systemctl', 'is-active', 'flip-web.service'],
                        capture_output=True, text=True).stdout.strip()
 if state not in ('inactive', 'failed'):
-    raise SystemExit('Service is ' + (state or 'unknown') + ', not stopped; rerun section 2.')
+    raise SystemExit(f'flip web is {state}; rerun section 2.')
 holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'-shm'],
                          capture_output=True, text=True)
 if holders.returncode not in (0, 1) or holders.stdout.strip():
@@ -155,10 +143,10 @@ path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
 action, reason = os.environ['FLIP_ADMIN_ACTION'], os.environ['FLIP_ADMIN_REASON'].strip()
 if action not in ('disable', 'enable', 'revoke', 'cleanup') or not 1 <= len(reason) <= 500:
     raise SystemExit('Invalid action/reason; rerun section 1.')
-state = subprocess.run(['systemctl', 'is-active', os.environ['FLIP_ADMIN_SERVICE']],
+state = subprocess.run(['systemctl', 'is-active', 'flip-web.service'],
                        capture_output=True, text=True).stdout.strip()
 if state not in ('inactive', 'failed'):
-    raise SystemExit('Service is ' + (state or 'unknown') + ', not stopped; rerun section 2.')
+    raise SystemExit(f'flip web is {state}; rerun section 2.')
 holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'-shm'],
                          capture_output=True, text=True)
 if holders.returncode not in (0, 1) or holders.stdout.strip():
@@ -232,9 +220,10 @@ print('Committed audit event:', event)
 PY
 ```
 
-The host operator is recorded in allowlisted metadata; `actor_user_id` is NULL
-because this action has no authenticated Browser Account. Record the printed
-event ID in the support or incident notes. To inspect it, run section 5.
+`actor_user_id` is NULL because this action has no authenticated Browser
+Account; the allowlisted metadata's `operator` is the host user, `root`.
+Record the printed event ID in the support or incident notes. To inspect it,
+run section 5.
 
 For `cleanup`, rerun section 3 before restarting if another batch is wanted;
 reuse the same backup. This only removes
@@ -244,8 +233,8 @@ Offer Observations or Portfolio rows are deleted.
 
 ## 4. Restart and handle failures
 
-If an earlier error exited Bash, run `bash` and the three `export` commands at
-the start of section 1 to recover the service variables before this section.
+If an earlier error exited Bash, run `bash` and the `FLIP_ADMIN_DB` export at
+the start of section 1 before this section.
 To recover the backup path, run `ls -dt "$HOME/.local/state/flip-admin/"*/`, then
 run `export FLIP_ADMIN_BACKUP_DIR='DIRECTORY'`, replacing `DIRECTORY` with this
 attempt's full directory path from that output.
@@ -278,25 +267,19 @@ with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
 PY
 ```
 
-Run these commands after success or a rolled-back action. flip web runs as
-`flip` and cannot open a journal file owned by root, so the `find` must print
-nothing; run `chown flip:flip` on anything it prints before starting.
-`systemctl start` does nothing if the service is already running.
+Run these commands after success or a rolled-back action:
 
 ```sh
-find /var/lib/flip/data ! -user flip
-systemctl start "$FLIP_ADMIN_SERVICE"
-curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
-  --max-time 5 -o /dev/null "$FLIP_ADMIN_ORIGIN/login"
+systemctl start flip-web
+curl --fail --silent --show-error --retry 10 --retry-delay 1 \
+  --max-time 5 -o /dev/null https://flip.zachjustice.dev/login
 ```
 
-Exit status 0 from `curl` confirms the login page answers through Caddy. If
-it fails, run these commands for the unit state and the last 50 log lines.
-Keep secret values out of shared notes.
+If `curl` fails, inspect the unit; keep secret values out of shared notes:
 
 ```sh
-systemctl status "$FLIP_ADMIN_SERVICE" --no-pager || true
-journalctl -u "$FLIP_ADMIN_SERVICE" -n 50 --no-pager
+systemctl status flip-web --no-pager || true
+journalctl -u flip-web -n 50 --no-pager
 ```
 
 A reported SQL failure leaves the Account unchanged; correct the exported

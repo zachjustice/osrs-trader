@@ -4,10 +4,9 @@ Use this runbook to fulfil an emailed Account deletion request on the
 production host ([`deployment.md`](deployment.md)), and to restore a journal
 backup so a deleted Account does not come back. Both use the local
 `flip accounts` commands; there is no HTTP route for either. Run them as root
-on the host from `/var/lib/flip`, flip web's working directory, so
-`data/journal.db` is the served journal. Each `flip` command runs as the
-`flip` user through `runuser`: a file written as root, such as the ledger,
-would be unreadable to the services.
+on the host from `/var/lib/flip`, flip web's working directory, and run each
+`flip` command through `runuser -u flip` so the files it writes stay readable
+to the services.
 
 Three things are written, and each has its own rule:
 
@@ -38,7 +37,6 @@ Three things are written, and each has its own rule:
 3. Run the read-only preview and check it is the Account the requester means:
 
    ```sh
-   cd /var/lib/flip
    export FLIP_DELETE_ACCOUNT='paste-account-uuid'
    runuser -u flip -- /opt/flip/bin/flip accounts delete --user "$FLIP_DELETE_ACCOUNT"
    ```
@@ -61,17 +59,16 @@ collector writes only `market.db` and can keep running.
 
 ## 3. Delete
 
-The ledger lives outside the `data` directory, where journal backups are
-written; the command refuses a path inside it. Host setup creates it
-([`deployment.md`](deployment.md#host-setup) step 5), and the hourly backup
-reads the same file:
+The ledger is the file host setup created
+([`deployment.md`](deployment.md#host-setup) step 5) and the hourly backup
+reads:
 
 ```sh
 export FLIP_DELETION_LEDGER=/var/lib/flip/deletions/ledger.json
 ```
 
-Run the deletion with the same configuration flip web uses, so it can call
-Stripe with the deployment's key. `runuser` keeps the sourced variables:
+Load flip web's settings so the command can reach Stripe (`runuser` passes
+them through):
 
 ```sh
 (set -a; . /etc/flip/web.env; set +a
@@ -97,22 +94,19 @@ runuser -u flip -- /opt/flip/bin/flip accounts delete --user "$FLIP_DELETE_ACCOU
 runuser -u flip -- /opt/flip/bin/flip accounts deletion-ledger show --ledger "$FLIP_DELETION_LEDGER"
 ```
 
-Then, still before restarting, run the hourly backup by hand, so the receipt
-leaves the host now rather than at the next timer run
-([`journal-backup.md`](journal-backup.md) section 5). It uses the same ledger,
-publishes, and pings the heartbeat; `systemctl start` waits for it and fails
-if the backup fails:
+Then, still before restarting, publish a backup now so the receipt leaves the
+host ([`journal-backup.md`](journal-backup.md) section 5). `systemctl start`
+returns when it finishes:
 
 ```sh
 systemctl start flip-backup.service
 journalctl -u flip-backup.service -n 10 --no-pager -o cat
 ```
 
-Confirm that the newest `journal backup …` line counts the new receipt
-(`… schema version 35, N deletion receipt(s)`, where N includes this
-deletion), followed by `published hourly/…`. If it fails, fix the reported
-problem and rerun it; do not restart until a backup has succeeded. The
-deletion is not complete until then.
+Confirm the newest `journal backup …` line's receipt count includes this
+deletion and is followed by `published hourly/…`. Until it is, fix the
+reported problem and rerun; flip web stays stopped and the deletion is not
+complete.
 
 ## 5. Restart
 
@@ -196,14 +190,12 @@ the host, from a checkout of this repository built with
    pbpaste > ~/flip-restore/identity.txt   # after copying the AGE-SECRET-KEY-1… line
    ```
 
-3. **Run the check** into a path that does not exist yet:
-
-   Load the deployment's `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*` settings, the
-   lines of the host's `/etc/flip/web.env` kept in the password manager,
-   before this step. restore-check asks Stripe for every receipt Account's
-   Customer, including Customers created after the backup. If Stripe is
-   unavailable or those settings are missing, the check refuses to write the
-   destination.
+3. **Run the check** into a path that does not exist yet. restore-check asks
+   Stripe for every receipt Account's Customer, including ones created after
+   the backup, so it needs the host's `FLIP_WEB_ORIGIN` and `FLIP_STRIPE_*`
+   lines from `/etc/flip/web.env`, kept in the password manager
+   ([`deployment.md`](deployment.md#host-setup) step 5); without them, or
+   without Stripe, it writes nothing.
 
    ```sh
    pbpaste > ~/flip-restore/web.env   # after copying those lines
@@ -243,13 +235,12 @@ the host, from a checkout of this repository built with
    the backup, or any stage fails. Fix the reported problem and run it again
    with the same destination.
 
-4. **Promote the checked copy** with every writer stopped. Copy
-   `~/flip-restore/journal.db` to root's home on the host over a private
-   channel (for example `scp ~/flip-restore/journal.db root@HOST:`). On the
-   host, run `systemctl stop flip-backup.timer` so no backup opens the journal
-   while it is replaced, then stop flip web and every journal writer as in
-   section 2 above, and keep them stopped until the copy is in place. The copy
-   is staged beside the journal so the final `mv` is a single rename:
+4. **Promote the checked copy** with every writer stopped. Copy it to the host
+   with `scp ~/flip-restore/journal.db root@HOST:`. On the host, run
+   `systemctl stop flip-backup.timer` so no backup opens the journal mid-swap,
+   then stop every journal writer as in section 2 above. The copy is staged
+   before the live journal moves because flip web creates an empty journal
+   when none is in place:
 
    ```sh
    cd /var/lib/flip
