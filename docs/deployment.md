@@ -97,11 +97,6 @@ and names it. Set it to:
   ([`local-https-runelite.md`](local-https-runelite.md)): forwarded headers
   are then ignored from every peer.
 
-**Upgrade note.** A deployment launched without this variable stops starting
-once its binary includes this check. Add `FLIP_WEB_TRUSTED_PROXIES=none` to
-the existing launch script (`~/.config/flip/flip-web-launch.sh`) before the
-new binary deploys.
-
 ## Host setup
 
 As root, on a fresh host. `HOST` is the canonical name, which DNS must
@@ -116,6 +111,9 @@ already point at the host.
    install -d -o caddy -g caddy -m 750 /var/lib/caddy /var/log/caddy
    install -d -m 755 /etc/flip /etc/caddy /opt/flip
    ```
+
+   The operator runbooks also need `python3`, `sqlite3` and `lsof`; install
+   any the image lacks.
 
 2. **Caddy**, at the release `deploy/validate-caddy.sh` pins, verified
    against the checksum pinned there, installed as `/usr/local/bin/caddy`.
@@ -158,16 +156,17 @@ already point at the host.
 
 5. **Secrets and settings.** Copy each `deploy/env/*.example` into place and
    fill it in. `web.env` and `backup.env` are `root:root 0600`; systemd reads
-   them before dropping privileges. Create the refresh recovery key and the
-   Deletion receipt ledger as `flip` for a new installation, and put the
-   backup recipients file in place ([`journal-backup.md`](journal-backup.md)
-   section 1). During recovery, restore the ledger in [Recovery](#recovery)
-   instead of initializing an empty one:
+   them before dropping privileges. Keep a copy of both in the password
+   manager: recovery and restore-check need them. Create the refresh recovery
+   key and the Deletion receipt ledger as `flip` for a new installation, and
+   put the backup recipients file in place
+   ([`journal-backup.md`](journal-backup.md) section 1). During recovery,
+   restore the ledger in [Recovery](#recovery) instead of initializing an
+   empty one:
 
    ```sh
    install -o flip -g flip -m 600 /dev/null /etc/flip/recovery.keys
    echo "1 $(openssl rand -hex 32)" > /etc/flip/recovery.keys
-   install -o root -g root -m 644 backup-recipients.txt /etc/flip/backup-recipients.txt
    ```
 
    For a new installation only:
