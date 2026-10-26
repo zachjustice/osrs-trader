@@ -155,6 +155,13 @@ func TestHealthShowsAdminDetailOnlyToACurrentAdministratorBrowser(t *testing.T) 
 		t.Fatalf("administrator: GET /health = %d %v", p.status, p.body)
 	}
 	detail := adminDetail(t, p)
+	started, startedOK := detail["tick_started_at_ms"].(float64)
+	completed, completedOK := detail["tick_completed_at_ms"].(float64)
+	if !startedOK || !completedOK || started <= 0 || completed < started {
+		t.Errorf("administrator tick timing = %v, want completed wall time after start", detail)
+	}
+	delete(detail, "tick_started_at_ms")
+	delete(detail, "tick_completed_at_ms")
 	want := map[string]any{
 		"scheduler":           "ok",
 		"market":              "ok",
@@ -432,16 +439,17 @@ func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
 		}
 		return got
 	}
-	s.recordTick(1, []*snapshot.Snapshot{snap(300)}, nil)
-	s.recordTick(2, []*snapshot.Snapshot{snap(100)}, nil)
+	started := time.Now().UnixMilli()
+	s.recordTick(1, started, []*snapshot.Snapshot{snap(300)}, nil)
+	s.recordTick(2, started, []*snapshot.Snapshot{snap(100)}, nil)
 	if got := s.lastTick.observedAtMs; got != 100_000 {
 		t.Errorf("older successful tick observation = %d, want 100000", got)
 	}
-	s.recordTick(3, nil, errors.New("market unavailable"))
+	s.recordTick(3, started, nil, errors.New("market unavailable"))
 	if got := s.lastTick.observedAtMs; got != 100_000 {
 		t.Errorf("failed tick observation = %d, want retained 100000", got)
 	}
-	s.recordTick(4, []*snapshot.Snapshot{snap(0)}, nil)
+	s.recordTick(4, started, []*snapshot.Snapshot{snap(0)}, nil)
 	if got := s.lastTick.observedAtMs; got != 0 {
 		t.Errorf("unobserved successful tick observation = %d, want 0", got)
 	}

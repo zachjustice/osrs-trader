@@ -1,0 +1,440 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const s = time.Second
+
+func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+
+func gateNamed(t *testing.T, gates []gate, name string) gate {
+	t.Helper()
+	for _, g := range gates {
+		if g.Name == name {
+			return g
+		}
+	}
+	t.Fatalf("no gate %q in %+v", name, gates)
+	return gate{}
+}
+
+func gateForProfile(t *testing.T, gates []gate, profile, name string) gate {
+	t.Helper()
+	for _, g := range gates {
+		if g.Profile == profile && g.Name == name {
+			return g
+		}
+	}
+	t.Fatalf("no gate %q/%q in %+v", profile, name, gates)
+	return gate{}
+}
+
+// baseline is a passing representative and resilience run: a soak whose
+// one scheduler cycle and backup overlap, steady memory, and an abusive
+// stream the limiter answers as documented.
+func baseline() results {
+	r := results{
+		TickInterval: 300 * s,
+		Phases: map[phase]interval{
+			phaseWarmup:     {From: 0, To: 100 * s},
+			phaseSoak:       {From: 100 * s, To: 700 * s},
+			phaseResilience: {From: 700 * s, To: 760 * s},
+			phaseRecovery:   {From: 760 * s, To: 800 * s},
+		},
+		PipelineMarkers: 3,
+		Pipelines:       []pipeline{{Start: 50 * s, End: 52 * s}, {Start: 350 * s, End: 352 * s}, {Start: 650 * s, End: 652 * s}},
+		Completions: []completion{
+			{At: 55 * s, StartedAt: 50 * s, CompletedAt: 55 * s, Scheduler: "ok"},
+			{At: 356 * s, StartedAt: 350 * s, CompletedAt: 355 * s, Scheduler: "ok"},
+			{At: 655 * s, StartedAt: 650 * s, CompletedAt: 655 * s, Scheduler: "ok"},
+		},
+		HealthPolls:  map[string]int{"ok": 400},
+		Backup:       &backupRun{Start: 349 * s, End: 360 * s},
+		Integrity:    "ok",
+		RSS:          []rssSample{{At: 90 * s, KiB: 100_000}, {At: 101 * s, KiB: 200_000}, {At: 690 * s, KiB: 210_000}, {At: 750 * s, KiB: 220_000}},
+		RSSAvailable: true,
+		// 15 refills by 10.2 s at 90 per minute.
+		QuoteProbe: &quoteProbe{BurstAdmitted: 30, BurstRefusedAt: ms(100), RetryAfter: "1", RefillAdmitted: 15, RefillRefusedAt: ms(10_200), IntendedStatus: 200},
+	}
+	add := func(at time.Duration, p phase, k kind, src source, status int, latency time.Duration) {
+		r.Samples = append(r.Samples, sample{At: at, Phase: p, Kind: k, Source: src, Status: status, Latency: latency, Account: 0})
+	}
+	for at := 100 * s; at < 700*s; at += s {
+		latency := ms(40)
+		if at >= 350*s && at <= 360*s {
+			latency = ms(600) // contention while the cycle and backup run
+		}
+		add(at, phaseSoak, kindLastBuy, sourceTopUp, 200, latency)
+	}
+	for at := 760 * s; at < 800*s; at += s {
+		add(at, phaseRecovery, kindQuote, sourceQuoteCache, 200, ms(30))
+	}
+	// The first burst spends the allowance and proves a documented refusal.
+	for i := 0; i < 30; i++ {
+		status, retry := 200, ""
+		if i >= 24 {
+			status, retry = 429, "1"
+		}
+		r.Samples = append(r.Samples, sample{At: 700 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: status, RetryAfter: retry, Latency: ms(50)})
+	}
+	// One request per second thereafter follows the 1/s refill.
+	for at := 701 * s; at < 760*s; at += s {
+		add(at, phaseResilience, kindRecommend, sourceAbusive, 200, ms(50))
+	}
+	add(720*s, phaseResilience, kindQuote, sourceQuoteCache, 200, ms(5))
+	return r
+}
+
+func TestPercentileIsNearestRank(t *testing.T) {
+	var latencies []time.Duration
+	for i := 1; i <= 100; i++ {
+		latencies = append(latencies, ms(i))
+	}
+	if got := percentile(latencies, 0.95); got != ms(95) {
+		t.Errorf("p95 of 1..100 ms = %v, want 95ms", got)
+	}
+	if got := percentile([]time.Duration{ms(7)}, 0.95); got != ms(7) {
+		t.Errorf("p95 of one sample = %v", got)
+	}
+	if got := percentile(nil, 0.95); got != 0 {
+		t.Errorf("p95 of nothing = %v", got)
+	}
+}
+
+func TestBaselinePassesEveryGate(t *testing.T) {
+	rep := evaluate(baseline())
+	for _, g := range rep.Gates {
+		if g.Verdict != verdictPass {
+			t.Errorf("gate %s/%s = %s (%s)", g.Profile, g.Name, g.Verdict, g.Observed)
+		}
+	}
+	if len(rep.NotTaken) != 0 {
+		t.Errorf("not taken = %v", rep.NotTaken)
+	}
+}
+
+func TestOverlapRequestsAreJudgedAgainstTheLooserGate(t *testing.T) {
+	rep := evaluate(baseline())
+	if rep.SoakNormalP95 != ms(40) || rep.SoakOverlapP95 != ms(600) {
+		t.Fatalf("normal/overlap p95 = %v/%v, want 40ms/600ms", rep.SoakNormalP95, rep.SoakOverlapP95)
+	}
+	r := baseline()
+	for i := range r.Samples {
+		if r.Samples[i].Latency == ms(600) {
+			r.Samples[i].Latency = 1500 * time.Millisecond
+		}
+	}
+	rep = evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateOverlapP95); g.Verdict != verdictFail {
+		t.Errorf("1.5 s during overlap = %s", g.Verdict)
+	}
+	if g := gateNamed(t, rep.Gates, gateNormalP95); g.Verdict != verdictPass {
+		t.Errorf("normal p95 judged the overlap: %s %s", g.Verdict, g.Observed)
+	}
+}
+
+func TestNoOverlapSampleIsReportedAsNotTaken(t *testing.T) {
+	r := baseline()
+	r.Backup = nil
+	r.Pipelines = r.Pipelines[:1]
+	r.Completions = r.Completions[:1]
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateOverlapP95); g.Verdict != verdictNotMeasured {
+		t.Errorf("overlap gate with no overlap = %s", g.Verdict)
+	}
+	if !strings.Contains(strings.Join(rep.NotTaken, "\n"), "overlap") {
+		t.Errorf("not taken = %v, want the overlap p95 named", rep.NotTaken)
+	}
+}
+
+func TestServerErrorsAndBusyDatabaseFailTheirGates(t *testing.T) {
+	r := baseline()
+	r.Samples[10].Status = 500
+	r.Samples[11].Status = 0 // a transport failure is no answer at all
+	r.Samples[12].Busy = true
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateNo5xx); g.Verdict != verdictFail || !strings.Contains(g.Observed, "2") {
+		t.Errorf("5xx gate = %s %q", g.Verdict, g.Observed)
+	}
+	if g := gateNamed(t, rep.Gates, gateNoBusy); g.Verdict != verdictFail {
+		t.Errorf("busy gate = %s", g.Verdict)
+	}
+	r = baseline()
+	r.ServerBusyLines = 1
+	if g := gateNamed(t, evaluate(r).Gates, gateNoBusy); g.Verdict != verdictFail {
+		t.Errorf("a busy error in the server log passed: %s", g.Verdict)
+	}
+}
+
+func TestIntendedRequestsMustSucceedInBothProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		p    phase
+	}{
+		{"representative", 200 * s, phaseSoak},
+		{"resilience warm-up", 20 * s, phaseWarmup},
+		{"resilience", 720 * s, phaseResilience},
+		{"recovery", 770 * s, phaseRecovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			if tc.name == "resilience warm-up" {
+				delete(r.Phases, phaseSoak)
+			}
+			r.Samples = append(r.Samples, sample{At: tc.at, Phase: tc.p, Kind: kindQuote, Source: sourceQuoteCache, Status: 422})
+			profile := profileRepresentative
+			if tc.p != phaseSoak {
+				profile = profileResilience
+			}
+			if g := gateForProfile(t, evaluate(r).Gates, profile, gateIntendedSuccess); g.Verdict != verdictFail {
+				t.Errorf("intended Quote answered 422: %s (%s)", g.Verdict, g.Observed)
+			}
+		})
+	}
+	r := baseline()
+	r.Samples = append(r.Samples, sample{At: 725 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceIdleRecommend, Status: 429, RetryAfter: "1"})
+	if g := gateForProfile(t, evaluate(r).Gates, profileResilience, gateIntendedSuccess); g.Verdict != verdictPass {
+		t.Errorf("expected resilience Recommendation 429: %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestMemoryGatesBoundPeakAndPostWarmupGrowth(t *testing.T) {
+	r := baseline()
+	r.RSS[2].KiB = 230_000 // 15% above the first post-warm-up sample
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictFail {
+		t.Errorf("15%% growth = %s", g.Verdict)
+	}
+	r = baseline()
+	r.RSS[0].KiB = 600 * 1024 // the warm-up peak counts toward the ceiling
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryPeak); g.Verdict != verdictFail {
+		t.Errorf("600 MiB = %s", g.Verdict)
+	}
+	r = baseline()
+	r.RSS, r.RSSAvailable = nil, false
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateMemoryPeak); g.Verdict != verdictNotMeasured {
+		t.Errorf("no RSS = %s", g.Verdict)
+	}
+	if !strings.Contains(strings.Join(rep.NotTaken, "\n"), "resident memory") {
+		t.Errorf("not taken = %v", rep.NotTaken)
+	}
+}
+
+func TestSchedulerCyclesMustFinishBeforeTheNextBoundary(t *testing.T) {
+	r := baseline()
+	// The second cycle runs past its boundary, so the ticker drops one and
+	// the next completion is two intervals later.
+	r.Completions[1].CompletedAt = 660 * s
+	r.Completions[1].At = 660 * s
+	r.Completions = r.Completions[:2]
+	r.Pipelines = r.Pipelines[:2]
+	if g := gateNamed(t, evaluate(r).Gates, gateCycles); g.Verdict != verdictFail {
+		t.Errorf("a 310 s cycle = %s", g.Verdict)
+	}
+	r = baseline()
+	r.Pipelines = r.Pipelines[:1]
+	r.Completions[0].CompletedAt = 300 * s
+	r.Completions[0].At = 300 * s
+	r.Completions[1].CompletedAt = 651 * s
+	r.Completions[1].At = 651 * s
+	rep := evaluate(r)
+	if rep.CompletionGaps[0] > time.Duration(missedBoundaryAt*float64(r.TickInterval)) {
+		t.Fatalf("cache-served test gap %s already exceeds the gap allowance", rep.CompletionGaps[0])
+	}
+	if g := gateNamed(t, rep.Gates, gateCycles); g.Verdict != verdictFail {
+		t.Errorf("a cache-served 301 s cycle = %s (%s)", g.Verdict, g.Observed)
+	}
+	r = baseline()
+	r.HealthPolls = map[string]int{"ok": 300, "stalled": 2}
+	if g := gateNamed(t, evaluate(r).Gates, gateCycles); g.Verdict != verdictFail {
+		t.Errorf("a stalled scheduler = %s", g.Verdict)
+	}
+	r = baseline()
+	r.Completions, r.HealthPolls, r.HealthError = nil, nil, "no administrator session"
+	if g := gateNamed(t, evaluate(r).Gates, gateCycles); g.Verdict != verdictNotMeasured {
+		t.Errorf("no health detail = %s", g.Verdict)
+	}
+}
+
+func TestAPipelineNoSchedulerCycleExplainsIsAccountTriggered(t *testing.T) {
+	r := baseline()
+	r.Pipelines = append(r.Pipelines, pipeline{Start: 420 * s, End: 421 * s})
+	rep := evaluate(r)
+	if rep.AccountPipelines != 1 {
+		t.Fatalf("Account-triggered = %d, want the one with no completion after it", rep.AccountPipelines)
+	}
+	if g := gateNamed(t, rep.Gates, gatePipelines); g.Verdict != verdictFail {
+		t.Errorf("pipeline gate = %s", g.Verdict)
+	}
+	// A tick the wiki client's cache answered fetches nothing, which is a
+	// completion with no pipeline -- never an Account-triggered one.
+	r = baseline()
+	r.Pipelines = r.Pipelines[:1]
+	if rep := evaluate(r); rep.AccountPipelines != 0 {
+		t.Errorf("cache-served ticks counted %d Account pipelines", rep.AccountPipelines)
+	}
+}
+
+func TestResilienceRefusalsMustFollowTheDocumentedAllowance(t *testing.T) {
+	// Two requests per second drain the burst after ~24 s; from then on
+	// the limiter admits about one per second.
+	build := func(refuse func(admitted, sent int, at time.Duration) bool) results {
+		r := baseline()
+		var kept []sample
+		for _, x := range r.Samples {
+			if x.Phase != phaseResilience {
+				kept = append(kept, x)
+			}
+		}
+		r.Samples = kept
+		admitted := 0
+		for i := 0; i < 120; i++ {
+			at := 700*s + time.Duration(i)*s/2
+			status, retry := 200, ""
+			if refuse(admitted, i, at) {
+				status, retry = 429, "1"
+			} else {
+				admitted++
+			}
+			r.Samples = append(r.Samples, sample{At: at, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: status, RetryAfter: retry, Latency: ms(20)})
+		}
+		return r
+	}
+	// The allowance exactly: admit while 24 + elapsed seconds exceeds the
+	// admitted count.
+	documented := func(admitted, _ int, at time.Duration) bool {
+		return float64(admitted) >= 24+(at-700*s).Seconds()
+	}
+	rep := evaluate(build(documented))
+	if g := gateNamed(t, rep.Gates, gate429); g.Verdict != verdictPass {
+		t.Fatalf("documented limiter = %s (%s)", g.Verdict, g.Observed)
+	}
+	if rep.Resilience429 == 0 {
+		t.Fatal("the scenario never exercised a refusal")
+	}
+	if g := gateNamed(t, evaluate(build(func(int, int, time.Duration) bool { return false })).Gates, gate429); g.Verdict != verdictFail {
+		t.Errorf("a limiter that never refuses = %s", g.Verdict)
+	}
+	early := func(admitted, sent int, at time.Duration) bool { return sent == 3 || documented(admitted, sent, at) }
+	if g := gateNamed(t, evaluate(build(early)).Gates, gate429); g.Verdict != verdictFail {
+		t.Errorf("a refusal inside the burst = %s", g.Verdict)
+	}
+	noHeader := build(documented)
+	for i := range noHeader.Samples {
+		if noHeader.Samples[i].Status == 429 {
+			noHeader.Samples[i].RetryAfter = ""
+		}
+	}
+	if g := gateNamed(t, evaluate(noHeader).Gates, gate429); g.Verdict != verdictFail {
+		t.Errorf("a 429 without Retry-After = %s", g.Verdict)
+	}
+}
+
+func TestConcurrentRecommendationBurstUsesAggregateAllowance(t *testing.T) {
+	r := baseline()
+	for i := range r.Samples {
+		if r.Samples[i].Phase == phaseResilience && r.Samples[i].At == 700*s {
+			r.Samples[i].Batch = 1
+		}
+	}
+	// Completion order is nondeterministic: a refused request can return
+	// before an admitted request from the same synchronized burst.
+	for i := range r.Samples {
+		if r.Samples[i].Batch == 1 && r.Samples[i].Status == 429 {
+			r.Samples[i].At -= ms(1)
+		}
+	}
+	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
+		t.Errorf("concurrent burst = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestQuoteRefusalsFailTheQuotaGateInEitherProfile(t *testing.T) {
+	r := baseline()
+	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 429, RetryAfter: "2", Latency: ms(5)})
+	if g := gateNamed(t, evaluate(r).Gates, gateQuoteQuota); g.Verdict != verdictFail {
+		t.Errorf("a refused intended Quote = %s", g.Verdict)
+	}
+}
+
+func TestQuoteQuotaNeedsIntendedResilienceTraffic(t *testing.T) {
+	r := baseline()
+	var kept []sample
+	for _, x := range r.Samples {
+		if x.Phase != phaseResilience || x.Kind != kindQuote {
+			kept = append(kept, x)
+		}
+	}
+	r.Samples = kept
+	if g := gateNamed(t, evaluate(r).Gates, gateQuoteQuota); g.Verdict != verdictNotMeasured {
+		t.Errorf("no resilience Quotes = %s, want NOT MEASURED", g.Verdict)
+	}
+	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(5)})
+	if g := gateNamed(t, evaluate(r).Gates, gateQuoteQuota); g.Verdict != verdictPass {
+		t.Errorf("admitted resilience Quote = %s", g.Verdict)
+	}
+}
+
+func TestQuoteProbeChecksBurstAndRefillBesideIntendedTraffic(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		edit func(*quoteProbe)
+		want verdict
+	}{
+		{"burst and refill match the allowance", func(p *quoteProbe) {}, verdictPass},
+		{"in-flight refill counted at either edge", func(p *quoteProbe) { p.BurstAdmitted++; p.RefillAdmitted-- }, verdictPass},
+		// 1.5 s holds two refills, and 11.6 s seventeen.
+		{"slow burst consistent with the allowance", func(p *quoteProbe) {
+			p.BurstAdmitted, p.BurstRefusedAt, p.RefillRefusedAt = 32, ms(1_500), ms(11_600)
+		}, verdictPass},
+		{"burst too slow to isolate", func(p *quoteProbe) {
+			p.BurstAdmitted, p.BurstRefusedAt, p.RefillRefusedAt = 37, 5*time.Second, 15*time.Second
+		}, verdictNotMeasured},
+		{"burst over-admitted", func(p *quoteProbe) { p.BurstAdmitted, p.RefillAdmitted = 33, 12 }, verdictFail},
+		{"burst refused too early", func(p *quoteProbe) { p.BurstAdmitted, p.RefillAdmitted = 28, 17 }, verdictFail},
+		{"refill at 60 per minute", func(p *quoteProbe) { p.RefillAdmitted = 10 }, verdictFail},
+		{"refill never refused", func(p *quoteProbe) { p.Err = "refill: no refusal after 90 Quotes" }, verdictFail},
+		{"missing retry guidance", func(p *quoteProbe) { p.RetryAfter = "" }, verdictFail},
+		{"intended Plugin Quote refused", func(p *quoteProbe) { p.IntendedStatus = 429 }, verdictFail},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			r := baseline()
+			change.edit(r.QuoteProbe)
+			if g := gateNamed(t, evaluate(r).Gates, gateQuoteProbe); g.Verdict != change.want {
+				t.Errorf("probe = %s, want %s (%s)", g.Verdict, change.want, g.Observed)
+			}
+		})
+	}
+}
+
+func TestRecoveryAndIntegrityGates(t *testing.T) {
+	r := baseline()
+	for i := range r.Samples {
+		if r.Samples[i].Phase == phaseRecovery {
+			r.Samples[i].Latency = 400 * time.Millisecond
+		}
+	}
+	r.Integrity = "*** in database main ***"
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateRecovery); g.Verdict != verdictFail {
+		t.Errorf("400 ms recovery = %s", g.Verdict)
+	}
+	if g := gateNamed(t, rep.Gates, gateIntegrity); g.Verdict != verdictFail {
+		t.Errorf("corrupt journal = %s", g.Verdict)
+	}
+}
+
+func TestAProfileThatDidNotRunHasNoGates(t *testing.T) {
+	r := baseline()
+	delete(r.Phases, phaseResilience)
+	delete(r.Phases, phaseRecovery)
+	for _, g := range evaluate(r).Gates {
+		if g.Profile == profileResilience {
+			t.Errorf("resilience gate %s evaluated without a resilience run", g.Name)
+		}
+	}
+}

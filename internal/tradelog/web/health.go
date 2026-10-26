@@ -46,26 +46,30 @@ type healthResponse struct {
 }
 
 type healthAdmin struct {
-	Scheduler        string `json:"scheduler"`
-	Market           string `json:"market"`
-	LastScoredAtMs   *int64 `json:"last_scored_at_ms"`
-	LatestMarketAtMs *int64 `json:"latest_market_at_ms"`
-	MailConfigured   bool   `json:"mail_configured"`
+	Scheduler         string `json:"scheduler"`
+	Market            string `json:"market"`
+	LastScoredAtMs    *int64 `json:"last_scored_at_ms"`
+	TickStartedAtMs   *int64 `json:"tick_started_at_ms"`
+	TickCompletedAtMs *int64 `json:"tick_completed_at_ms"`
+	LatestMarketAtMs  *int64 `json:"latest_market_at_ms"`
+	MailConfigured    bool   `json:"mail_configured"`
 }
 
 // tickRecord is the newest completed scheduler tick. The score times survive
 // a later failed tick, so an administrator still sees when the market was
 // last scored.
 type tickRecord struct {
-	gen          uint64
-	doneAtMs     int64
-	failed       bool
-	scoredAtMs   int64
-	observedAtMs int64
+	gen           uint64
+	doneAtMs      int64
+	startedAtMs   int64
+	completedAtMs int64
+	failed        bool
+	scoredAtMs    int64
+	observedAtMs  int64
 }
 
 // recordTick notes tick gen's outcome unless a newer tick already did.
-func (s *Server) recordTick(gen uint64, snaps []*snapshot.Snapshot, err error) {
+func (s *Server) recordTick(gen uint64, startedAtMs int64, snaps []*snapshot.Snapshot, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen <= s.lastTick.gen {
@@ -73,6 +77,7 @@ func (s *Server) recordTick(gen uint64, snaps []*snapshot.Snapshot, err error) {
 	}
 	rec := s.lastTick
 	rec.gen, rec.doneAtMs, rec.failed = gen, snapshotClockMs(), err != nil
+	rec.startedAtMs, rec.completedAtMs = startedAtMs, time.Now().UnixMilli()
 	if err == nil {
 		rec.observedAtMs = 0
 	}
@@ -87,7 +92,7 @@ func (s *Server) recordTick(gen uint64, snaps []*snapshot.Snapshot, err error) {
 }
 
 // @Summary      Report server health
-// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler has not completed a tick within two Market Snapshot intervals (or its newest tick failed, or none has completed since startup), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database file. Times are Unix milliseconds, null when unknown. Any query parameter or body is 422. Every response is Cache-Control: no-store.
+// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler has not completed a tick within two Market Snapshot intervals (or its newest tick failed, or none has completed since startup), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use wall time to measure the newest completed cycle, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.
 // @Tags         health
 // @Produce      json
 // @Success      200  {object}  HealthDoc
@@ -108,11 +113,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		rec := s.lastTick
 		s.mu.Unlock()
 		resp.Admin = &healthAdmin{
-			Scheduler:        scheduler,
-			Market:           market,
-			LastScoredAtMs:   nonZeroMs(rec.scoredAtMs),
-			LatestMarketAtMs: nonZeroMs(rec.observedAtMs),
-			MailConfigured:   s.mail.Configured(),
+			Scheduler:         scheduler,
+			Market:            market,
+			LastScoredAtMs:    nonZeroMs(rec.scoredAtMs),
+			TickStartedAtMs:   nonZeroMs(rec.startedAtMs),
+			TickCompletedAtMs: nonZeroMs(rec.completedAtMs),
+			LatestMarketAtMs:  nonZeroMs(rec.observedAtMs),
+			MailConfigured:    s.mail.Configured(),
 		}
 	}
 	status := http.StatusOK

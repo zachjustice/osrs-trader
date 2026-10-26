@@ -11,6 +11,7 @@ package web
 
 import (
 	"context"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
@@ -55,6 +56,7 @@ func (s *Server) RunMarketTick(ctx context.Context) error {
 	if s.market == nil || s.cfg == nil {
 		return nil
 	}
+	startedAtMs := time.Now().UnixMilli()
 	s.mu.Lock()
 	s.tickGen++
 	gen := s.tickGen
@@ -62,13 +64,13 @@ func (s *Server) RunMarketTick(ctx context.Context) error {
 
 	// Whatever this tick installs, the on-demand Quote results evaluated
 	// against the generation it replaces are dropped with it.
-	defer s.quoteEvals.rotate(gen)
 	snaps, err := s.market.ScoreTiers(ctx, s.cfg.TradeHorizonMinutes)
-	s.recordTick(gen, snaps, err)
 	if err != nil {
 		s.snapshots.Fail(gen, err)
-		return err
+	} else {
+		s.snapshots.Publish(gen, snaps)
 	}
-	s.snapshots.Publish(gen, snaps)
-	return nil
+	s.quoteEvals.rotate(gen)
+	s.recordTick(gen, startedAtMs, snaps, err)
+	return err
 }

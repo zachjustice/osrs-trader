@@ -50,6 +50,11 @@ budgets. Scale this server up, not out.
   256 results per market generation and runs at most 2 evaluations at once,
   and browser error reports queue at most 64 before dropping.
 
+Measure this model on the release host with the [operator load
+rehearsal](../e2e/README.md#operator-load-rehearsal). Its Markdown result
+records the host and evaluates the representative and rate-limit-resilience
+gates separately; include it verbatim in the release record.
+
 ## Request path
 
 ```

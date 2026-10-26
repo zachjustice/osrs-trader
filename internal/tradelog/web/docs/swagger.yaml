@@ -274,12 +274,20 @@ definitions:
         - failing
         - stalled
         type: string
+      tick_completed_at_ms:
+        type: integer
+        x-nullable: true
+      tick_started_at_ms:
+        type: integer
+        x-nullable: true
     required:
     - last_scored_at_ms
     - latest_market_at_ms
     - mail_configured
     - market
     - scheduler
+    - tick_completed_at_ms
+    - tick_started_at_ms
     type: object
   web.HealthDoc:
     properties:
@@ -5937,8 +5945,10 @@ paths:
         startup), or when any configured tier''s Market Snapshot is unusable by the
         same rule Recommendations apply; the public body does not say which. Unconfigured
         mail never changes the status. The probe never fetches the market, scores,
-        writes or opens a database file. Times are Unix milliseconds, null when unknown.
-        Any query parameter or body is 422. Every response is Cache-Control: no-store.'
+        writes or opens a database file. Times are Unix milliseconds, null when unknown;
+        tick_started_at_ms and tick_completed_at_ms use wall time to measure the newest
+        completed cycle, including a cache-served one. Any query parameter or body
+        is 422. Every response is Cache-Control: no-store.'
       produces:
       - application/json
       responses:
