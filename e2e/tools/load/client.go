@@ -339,7 +339,7 @@ func (a *account) bearer() (string, error) {
 }
 
 // detect has the active device report its logged-in Character, which the
-// Account's purchased slot takes. The hash follows the Account, not its
+// Account's granted slot takes. The hash follows the Account, not its
 // place in this run, so a rerun finds the Character it linked before.
 func (a *account) detect() error {
 	hash := 387_000_000 + int64(crc32.ChecksumIEEE([]byte(a.userID))%1_000_000)

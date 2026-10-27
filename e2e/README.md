@@ -293,7 +293,7 @@ immediately as a wrong prefilter count and a blown golden.
 runs outside the automated suite because its latency and memory numbers depend
 on the host. Every simulated Account is a Test Account from
 `flip accounts create-test` (docs/account-administration.md §6): verified,
-with one purchased Character slot and so Paid access, as a paying person has.
+with one granted Character slot and so Paid access, as a paying person has.
 The harness signs each one in, links two devices per Account, and sends
 traffic from one active device.
 
@@ -358,8 +358,10 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
 - **Test Accounts.** With `-ssh` the harness runs `flip accounts create-test`
   on the host and keeps the printed credentials in memory, which also rotates
   out any session an earlier run left. `-accounts-file creds.json` signs in
-  with credentials made earlier instead. Either way, the run signs every Test
-  Account it signed in out everywhere when it ends.
+  with credentials made earlier instead. create-test prints every active Test
+  Account, oldest first, so either source can hold more than `-accounts`; the
+  harness takes the first ones. Either way, the run signs every Test Account
+  it signed in out everywhere when it ends.
 - **Scheduler cycles** come from the operator's own administrator sign-in in
   `FLIP_LOAD_ADMIN_EMAIL` and `FLIP_LOAD_ADMIN_PASSWORD`; the harness never
   makes a Test Account an administrator, and logs that one session out

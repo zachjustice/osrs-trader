@@ -124,6 +124,9 @@ func (r *remote) testAccounts(n int) ([]credential, error) {
 	return parseCredentials(raw, n)
 }
 
+// parseCredentials takes the first n Test Accounts. create-test prints every
+// active one, oldest first, so its output can hold more than n, and the oldest
+// are the ones earlier runs signed in as.
 func parseCredentials(raw []byte, n int) ([]credential, error) {
 	var out struct {
 		Accounts []credential `json:"accounts"`
