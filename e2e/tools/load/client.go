@@ -63,7 +63,7 @@ type recommended struct {
 
 type account struct {
 	idx       int
-	run       string
+	runID     string
 	email     string
 	source    net.IP
 	userID    string
@@ -121,7 +121,7 @@ func newAccount(idx int, source net.IP, base string, roots *x509.CertPool, runID
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	a := &account{
 		idx:     idx,
-		run:     runID,
+		runID:   runID,
 		source:  source,
 		base:    base,
 		browser: &http.Client{Timeout: 60 * time.Second, Transport: transport, Jar: jar, CheckRedirect: noRedirect},
@@ -410,7 +410,7 @@ func (a *account) pluginRequest(method, path, body string) (*http.Request, error
 func (a *account) path(suffix string) string { return "/api/characters/" + a.character + suffix }
 
 // id is name made unique to this run.
-func (a *account) id(name string) string { return "load-" + a.run + "-" + name }
+func (a *account) id(name string) string { return "load-" + a.runID + "-" + name }
 
 // request builds the Plugin request one planned event sends. What it
 // actually sent is returned as its kind: a Decision with no advice yet to

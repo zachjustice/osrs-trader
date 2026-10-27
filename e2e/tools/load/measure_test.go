@@ -541,18 +541,3 @@ func TestAFailedBackupIsNotOverlap(t *testing.T) {
 		t.Errorf("normal p95 = %s %q, want the failed backup's slow requests to fail it", g.Verdict, g.Observed)
 	}
 }
-
-func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
-	for _, c := range []struct {
-		name              string
-		seen, after, want time.Duration
-	}{
-		{"seen before the soak", -40 * s, 600 * s, 860 * s},
-		{"on a boundary", -40 * s, 560 * s, 560 * s},
-		{"seen after the soak began", 700 * s, 600 * s, 700 * s},
-	} {
-		if got := nextCycleStart(c.seen, 300*s, c.after); got != c.want {
-			t.Errorf("%s: nextCycleStart = %s, want %s", c.name, got, c.want)
-		}
-	}
-}

@@ -68,6 +68,10 @@ const (
 	adminPasswordEnv = "FLIP_LOAD_ADMIN_PASSWORD"
 )
 
+// operatorIdx marks the operator's own Account, which is not one of the
+// load's Accounts and so has no place among their indexes.
+const operatorIdx = -1
+
 // errNeedsSSH refuses a host-side measure on a remote run without -ssh.
 var errNeedsSSH = errors.New("needs -ssh to the host as root")
 
@@ -79,19 +83,23 @@ type remote struct {
 	url          string
 	accountsFile string
 	ssh          *sshHost // nil without -ssh
+	// run runs a host command over ssh, or refuses with errNeedsSSH.
+	run func(script string) (string, error)
 	// started is the host's clock when SSH opened, so reading its log never
 	// depends on this machine's clock agreeing with it.
 	started int64
 }
 
 func newRemote(url, sshDest, accountsFile string) (*remote, error) {
-	r := &remote{url: strings.TrimRight(url, "/"), accountsFile: accountsFile}
+	r := &remote{url: strings.TrimRight(url, "/"), accountsFile: accountsFile,
+		run: func(string) (string, error) { return "", errNeedsSSH }}
 	if sshDest != "" {
 		var err error
 		if r.ssh, err = openSSH(sshDest); err != nil {
 			return nil, err
 		}
-		out, err := r.ssh.run("date +%s")
+		r.run = r.ssh.run
+		out, err := r.run("date +%s")
 		if err == nil {
 			r.started, err = strconv.ParseInt(strings.TrimSpace(out), 10, 64)
 		}
@@ -125,7 +133,7 @@ func (r *remote) testAccounts(n int) ([]credential, error) {
 			return nil, err
 		}
 	} else {
-		out, err := r.ssh.run(fmt.Sprintf("cd %s && runuser -u flip -- %s accounts create-test --count %d", remoteWorkDir, remoteFlip, n))
+		out, err := r.run(fmt.Sprintf("cd %s && runuser -u flip -- %s accounts create-test --count %d", remoteWorkDir, remoteFlip, n))
 		if err != nil {
 			return nil, fmt.Errorf("flip accounts create-test over SSH: %w", err)
 		}
@@ -157,7 +165,7 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 	if email == "" || password == "" {
 		return nil, nil, fmt.Errorf("%w: set %s and %s to the operator's own", errNoAdministrator, adminEmailEnv, adminPasswordEnv)
 	}
-	admin, err := newAccount(-1, nil, r.url, nil, accounts[0].run)
+	admin, err := newAccount(operatorIdx, nil, r.url, nil, accounts[0].runID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,10 +176,7 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 }
 
 func (r *remote) residentKiB() (int64, error) {
-	if r.ssh == nil {
-		return 0, errNeedsSSH
-	}
-	out, err := r.ssh.run(fmt.Sprintf(`ps -o rss= -p "$(systemctl show -p MainPID --value %s)"`, remoteWebUnit))
+	out, err := r.run(fmt.Sprintf(`ps -o rss= -p "$(systemctl show -p MainPID --value %s)"`, remoteWebUnit))
 	if err != nil {
 		return 0, err
 	}
@@ -179,10 +184,7 @@ func (r *remote) residentKiB() (int64, error) {
 }
 
 func (r *remote) busyLines() (int, error) {
-	if r.ssh == nil {
-		return 0, errNeedsSSH
-	}
-	out, err := r.ssh.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
+	out, err := r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
 	if err != nil {
 		return 0, err
 	}
@@ -193,10 +195,7 @@ func (r *remote) busyLines() (int, error) {
 // is a real published backup. systemctl waits for the oneshot to finish and
 // fails when it does; its invocation id selects that run's lines alone.
 func (r *remote) backup() (string, error) {
-	if r.ssh == nil {
-		return "", errNeedsSSH
-	}
-	out, err := r.ssh.run(fmt.Sprintf(`systemctl start %[1]s && journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value %[1]s)"`, remoteBackupUnit))
+	out, err := r.run(fmt.Sprintf(`systemctl start %[1]s && journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value %[1]s)"`, remoteBackupUnit))
 	if err != nil {
 		return "", err
 	}
@@ -219,19 +218,11 @@ func backupLine(log string) (string, error) {
 }
 
 func (r *remote) integrity() (string, error) {
-	if r.ssh == nil {
-		return "", errNeedsSSH
-	}
-	out, err := r.ssh.run(fmt.Sprintf("sqlite3 -readonly %s 'PRAGMA integrity_check'", remoteJournal))
+	out, err := r.run(fmt.Sprintf("sqlite3 -readonly %s 'PRAGMA integrity_check'", remoteJournal))
 	return strings.Join(strings.Split(strings.TrimSpace(out), "\n"), "; "), err
 }
 
-func (r *remote) host() hostInfo {
-	if r.ssh == nil {
-		return describeHost(func(string) (string, error) { return "", errNeedsSSH }, "")
-	}
-	return describeHost(r.ssh.run, filepath.Dir(remoteJournal))
-}
+func (r *remote) host() hostInfo { return describeHost(r.run, filepath.Dir(remoteJournal)) }
 
 func (r *remote) stop(bool) {
 	if r.ssh != nil {
@@ -280,14 +271,4 @@ func (s *sshHost) run(script string) (string, error) {
 func (s *sshHost) close() {
 	_ = exec.Command("ssh", s.args("-O", "exit", s.dest)...).Run()
 	_ = os.RemoveAll(s.dir)
-}
-
-func countBusy(log string) int {
-	n := 0
-	for _, line := range strings.Split(log, "\n") {
-		if isBusy(line) {
-			n++
-		}
-	}
-	return n
 }

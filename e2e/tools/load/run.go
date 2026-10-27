@@ -453,34 +453,52 @@ func adminHealth(a *account) (healthDetail, error) {
 // configured tier's Market Snapshot, when no administrator detail is there
 // to say more.
 func waitForHealthy(ctx context.Context, a *account, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	var last string
-	for ctx.Err() == nil && time.Now().Before(deadline) {
+	err := poll(ctx, timeout, func() (bool, string) {
 		req, _ := http.NewRequest(http.MethodGet, a.base+"/health", nil)
 		r, err := a.do(a.plugin, req)
-		if err == nil && r.status == http.StatusOK {
-			return nil
-		}
-		last = fmt.Sprintf("%d %s %v", r.status, r.body, err)
-		time.Sleep(time.Second)
+		return err == nil && r.status == http.StatusOK, fmt.Sprintf("%d %s %v", r.status, r.body, err)
+	})
+	if err != nil {
+		return fmt.Errorf("public health was not ok: %w", err)
 	}
-	return fmt.Errorf("public health was not ok within %s (last: %s)", timeout, last)
+	return nil
 }
 
 // waitForSnapshot waits for the scheduler's first scored tick and returns its
 // health detail so monitoring can ignore that setup tick.
 func waitForSnapshot(ctx context.Context, admin *account, timeout time.Duration) (healthDetail, error) {
+	var h healthDetail
+	err := poll(ctx, timeout, func() (bool, string) {
+		var err error
+		h, err = adminHealth(admin)
+		return err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickStartedAtMs != nil && h.TickCompletedAtMs != nil,
+			fmt.Sprintf("health %+v %v", h, err)
+	})
+	if err != nil {
+		return healthDetail{}, fmt.Errorf("no Market Snapshot: %w", err)
+	}
+	return h, nil
+}
+
+// poll checks once a second until check is done, timeout passes or ctx is
+// cancelled; last describes the latest check for the timeout error.
+func poll(ctx context.Context, timeout time.Duration, check func() (done bool, last string)) error {
 	deadline := time.Now().Add(timeout)
 	var last string
 	for ctx.Err() == nil && time.Now().Before(deadline) {
-		h, err := adminHealth(admin)
-		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickStartedAtMs != nil && h.TickCompletedAtMs != nil {
-			return h, nil
+		var done bool
+		if done, last = check(); done {
+			return nil
 		}
-		last = fmt.Sprintf("%+v %v", h, err)
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
 	}
-	return healthDetail{}, fmt.Errorf("no Market Snapshot within %s (last health: %s)", timeout, last)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("not within %s (last: %s)", timeout, last)
 }
 
 // twice retries one monitor read, so a single network blip during a remote

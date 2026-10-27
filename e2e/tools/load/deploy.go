@@ -321,6 +321,16 @@ func isBusy(s string) bool {
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")
 }
 
+func countBusy(log string) int {
+	n := 0
+	for _, line := range strings.Split(log, "\n") {
+		if isBusy(line) {
+			n++
+		}
+	}
+	return n
+}
+
 // childPID finds the process named name whose parent is ppid, through ps,
 // which every supported host has.
 func childPID(ppid int, name string) (int, error) {

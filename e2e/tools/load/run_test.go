@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeSetupHost answers just enough of the sign-in, linking, detection and
@@ -89,5 +90,20 @@ func TestAnInterruptedRunStillSignsEveryAccountOut(t *testing.T) {
 	}
 	if got := signOuts.Load(); got != 2 {
 		t.Errorf("signed out %d Accounts, want 2", got)
+	}
+}
+
+func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		seen, after, want time.Duration
+	}{
+		{"seen before the soak", -40 * s, 600 * s, 860 * s},
+		{"on a boundary", -40 * s, 560 * s, 560 * s},
+		{"seen after the soak began", 700 * s, 600 * s, 700 * s},
+	} {
+		if got := nextCycleStart(c.seen, 300*s, c.after); got != c.want {
+			t.Errorf("%s: nextCycleStart = %s, want %s", c.name, got, c.want)
+		}
 	}
 }
