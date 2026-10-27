@@ -68,6 +68,8 @@ jobs:
               - 'ticket-afk.test.sh'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
+              - 'deploy/deploy-workflow.test.sh'
+              - '.github/workflows/deploy.yml'
               - '.github/workflows/pr-ci.yml'
 
   go:

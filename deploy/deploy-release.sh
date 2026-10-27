@@ -128,6 +128,26 @@ prune() {
   done
 }
 
+# A retry must use the predecessor from before the first symlink swap.
+# Legacy installs can only infer it when the layout has one possible answer.
+previous_release() {
+  local commit="$1" release="$2" dir previous="" candidates=0
+  if [[ -f "$release/.previous-release" ]]; then
+    cat "$release/.previous-release"
+    return
+  fi
+  for dir in "$RELEASES"/*/; do
+    [[ -d "$dir" ]] || continue
+    [[ "$(basename "$dir")" == "$commit" ]] && continue
+    previous="$(basename "$dir")"
+    candidates=$((candidates + 1))
+  done
+  if ((candidates > 1)); then
+    fail "ambiguous predecessor for $commit; record the known previous release directory name in $release/.previous-release (docs/deployment.md, Pushed deploys)"
+  fi
+  printf '%s' "$previous"
+}
+
 main() {
   [[ $# -eq 2 ]] || fail "usage: deploy-release.sh UPLOAD COMMIT"
   # Only a directory shaped like the workflow's mktemp is ever removed.
@@ -141,8 +161,17 @@ main() {
   acquire_lock
 
   [[ -L "$CURRENT" ]] || fail "$CURRENT is not a symlink; move the installed release into $RELEASES and link it (docs/deployment.md, Pushed deploys)"
-  local previous release="$RELEASES/$commit" host
-  previous="$(basename "$(readlink "$CURRENT")")"
+  local previous serving release="$RELEASES/$commit" host
+  serving="$(basename "$(readlink "$CURRENT")")"
+  previous="$serving"
+  if [[ "$serving" == "$commit" ]]; then
+    previous="$(previous_release "$commit" "$release")"
+  fi
+  if [[ -n "$previous" ]]; then
+    [[ "$previous" != */* && "$previous" != . && "$previous" != .. && "$previous" != "$commit" &&
+      -d "$RELEASES/$previous" && ! -L "$RELEASES/$previous" ]] ||
+      fail "invalid predecessor '$previous'; record a distinct release directory name in $release/.previous-release (docs/deployment.md, Pushed deploys)"
+  fi
   host="$(canonical_host)"
 
   log "unpacking $commit"
@@ -151,12 +180,16 @@ main() {
   tar -xzf "$UPLOAD/release.tar.gz" -C "$STAGING" --no-same-owner
   [[ -x "$STAGING/bin/flip" ]] || fail "the release has no executable bin/flip"
   [[ -d "$STAGING/web/dist" ]] || fail "the release has no web/dist"
+  printf '%s\n' "$previous" > "$STAGING/.previous-release"
   chmod -R u=rwX,go=rX "$STAGING"
 
   log "taking the publishing journal backup"
   systemctl start flip-backup.service || fail "backup failed; the release symlink and flip-web are unchanged"
 
-  if [[ "$previous" == "$commit" ]]; then
+  if [[ "$serving" == "$commit" ]]; then
+    if [[ ! -f "$release/.previous-release" ]]; then
+      mv "$STAGING/.previous-release" "$release/.previous-release"
+    fi
     log "$commit is already the serving release; restarting it"
   else
     if [[ -e "$release" ]]; then
@@ -173,11 +206,7 @@ main() {
   log "restarted flip-web; waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
   wait_healthy "$host"
 
-  # A redeploy of the serving commit has no new previous release to keep,
-  # and pruning would mistake the real previous release for an older one.
-  if [[ "$previous" != "$commit" ]]; then
-    prune "$commit" "$previous"
-  fi
+  prune "$commit" "$previous"
 }
 
 main "$@"

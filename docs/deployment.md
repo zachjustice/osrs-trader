@@ -245,6 +245,24 @@ and runbooks use only `/opt/flip`. A deploy:
    hand as below;
 6. keeps the serving and previous releases and removes the rest.
 
+Each release records the directory name it replaced in `.previous-release`.
+A retry of the serving commit uses this marker to keep the same predecessor,
+so a successful retry after a health timeout also prunes older releases.
+An empty marker means there was no predecessor.
+
+For a serving release without a marker, a retry infers the predecessor only
+when exactly one other release exists; with none, it records an empty marker.
+With several other releases, it stops before backup or service changes.
+Identify the known previous release from the deploy journal, then record
+its directory name as root before retrying:
+
+```sh
+printf '%s\n' PREVIOUS > /opt/flip/.previous-release
+```
+
+`PREVIOUS` must name a distinct directory under `/opt/flip-releases`, not a
+path or symlink. Do not choose it by commit ordering or modification time.
+
 It removes its temporary directory and lock on every exit. A lock whose pid
 is gone means a deploy was killed before cleaning up: read its journal,
 check what `/opt/flip` points at, then remove `/run/flip-deploy.lock`.

@@ -187,6 +187,21 @@ check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
+stage_upload
+CURL_CODES=200 run_deploy "healthy retry after health timeout"
+check "exit status" "$STATUS" 0
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "keeps exactly the new and previous releases" "$(releases)" "$CUR $NEW"
+check "records the original predecessor" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$CUR"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+stage_upload
+CURL_CODES=200 run_deploy "retry of the healthy commit"
+check "exit status" "$STATUS" 0
+check "keeps the same predecessor" "$(releases)" "$CUR $NEW"
+check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$CUR"
+
 new_host
 stage_upload
 started="$(date +%s)"
@@ -249,19 +264,63 @@ check "nothing ran" "$(calls systemctl)" ""
 check "lock kept for the operator" "$(exists "$FLIP_DEPLOY_LOCK")" "yes"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 
-# A redeploy of the serving commit, such as re-running a deploy whose health
-# check timed out, must not prune the previous release it would otherwise
-# mistake for older.
-new_host
-mv "$HOST/releases/$CUR" "$HOST/releases/$NEW"
-ln -sfn "$HOST/releases/$NEW" "$HOST/flip"
-stage_upload
-CURL_CODES=200 run_deploy "redeploy of the serving commit"
-check "exit status" "$STATUS" 0
-check "symlink unchanged" "$(target)" "$NEW"
-check "nothing pruned" "$(releases)" "$OLD $PREV $NEW"
-check "flip-web restarted" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
-check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+# A serving release without metadata must have an unambiguous predecessor.
+for count in 0 1 2; do
+  new_host
+  rm -rf "$HOST/releases/$OLD"
+  if [[ "$count" == 0 ]]; then
+    rm -rf "$HOST/releases/$PREV"
+  elif [[ "$count" == 2 ]]; then
+    mkdir -p "$HOST/releases/$OLD"
+  fi
+  stage_upload
+  CURL_CODES=200 run_deploy "legacy retry with $count possible predecessors" "$CUR"
+  check "symlink unchanged" "$(target)" "$CUR"
+  check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+  check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+  if [[ "$count" == 2 ]]; then
+    check "exit status" "$STATUS" 1
+    check_match "explains the repair" "$OUT" "ambiguous predecessor.*$CUR/.previous-release"
+    check "backup and service untouched" "$(calls systemctl)" ""
+    check "releases untouched" "$(releases)" "$OLD $PREV $CUR"
+    check "no marker written" "$(exists "$FLIP_DEPLOY_CURRENT/.previous-release")" "no"
+    # The operator can supply the known predecessor and safely retry.
+    printf '%s\n' "$PREV" > "$FLIP_DEPLOY_CURRENT/.previous-release"
+    stage_upload
+    CURL_CODES=200 run_deploy "legacy retry after recording the predecessor" "$CUR"
+    check "exit status" "$STATUS" 0
+    check "keeps only the recorded predecessor" "$(releases)" "$PREV $CUR"
+  else
+    check "exit status" "$STATUS" 0
+    expected_previous=""
+    expected_releases="$CUR"
+    if [[ "$count" == 1 ]]; then
+      expected_previous="$PREV"
+      expected_releases="$PREV $CUR"
+    fi
+    check "retains the unambiguous releases" "$(releases)" "$expected_releases"
+    check "persists the inferred predecessor" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$expected_previous"
+    check "flip-web restarted" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+  fi
+done
+
+# Recorded names cannot select the serving release or escape the layout.
+for previous in "$CUR" ../outside "$HOST/outside" missing . .. linked; do
+  new_host
+  mkdir -p "$HOST/outside"
+  ln -s "$HOST/outside" "$HOST/releases/linked"
+  printf '%s\n' "$previous" > "$FLIP_DEPLOY_CURRENT/.previous-release"
+  before="$(releases)"
+  stage_upload
+  CURL_CODES=200 run_deploy "invalid recorded predecessor $previous" "$CUR"
+  check "exit status" "$STATUS" 1
+  check_match "explains the repair" "$OUT" "invalid predecessor.*.previous-release"
+  check "backup and service untouched" "$(calls systemctl)" ""
+  check "symlink unchanged" "$(target)" "$CUR"
+  check "releases untouched" "$(releases)" "$before"
+  check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+  check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+done
 
 # Redeploying the previous release replaces its directory with the upload.
 new_host
@@ -278,6 +337,12 @@ check "exit status" "$STATUS" 0
 check "symlink is back on the retained release" "$(target)" "$CUR"
 check "its directory holds the upload" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip again"
 check "keeps the release it replaced" "$(releases)" "$CUR $NEW"
+check "records the release it replaced" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$NEW"
+stage_upload
+CURL_CODES=200 run_deploy "retry after deploying over a retained release" "$CUR"
+check "exit status" "$STATUS" 0
+check "keeps the replacement predecessor" "$(releases)" "$CUR $NEW"
+check "replacement predecessor unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$NEW"
 
 # An install from before the release layout has a real /opt/flip directory.
 # Swapping it for a symlink is a host setup step, not something to guess at.
