@@ -102,6 +102,9 @@ type quoteProbe struct {
 	RefillRefusedAt time.Duration
 	IntendedStatus  int
 	Err             string
+	// Unobserved names why the probe could not run at all, which is not a
+	// failure of the limiter.
+	Unobserved string
 }
 
 // pipeline is one full market fetch seen at the fake Wiki.
@@ -133,12 +136,20 @@ type results struct {
 	// PipelineMarkers is how many globally admitted items the run never
 	// quotes, so only a full pipeline fetches them.
 	PipelineMarkers int
-	Pipelines       []pipeline
-	WikiRequests    map[string]int
+	// PipelinesUnobserved says why the run could not see the market's
+	// upstream at all; it is empty when the fake Wiki counted.
+	PipelinesUnobserved string
+	Pipelines           []pipeline
+	WikiRequests        map[string]int
 
 	Backup          *backupRun
 	Integrity       string
 	ServerBusyLines int
+	// Each names why the target could not take that host-side measure at
+	// all; empty when it was taken or attempted.
+	BackupUnobserved    string
+	IntegrityUnobserved string
+	ServerLogUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -269,7 +280,9 @@ func evaluate(r results) report {
 			rep.AccountPipelines++
 		}
 	}
-	if r.Backup != nil {
+	// A failed backup may never have touched the journal, so its interval
+	// is not known contention.
+	if r.Backup != nil && r.Backup.Err == "" {
 		overlaps = append(overlaps, interval{r.Backup.Start, r.Backup.End})
 	}
 
@@ -329,7 +342,11 @@ func evaluate(r results) report {
 	if len(completions) == 0 {
 		rep.NotTaken = append(rep.NotTaken, "scheduler cycle completion: "+orUnknown(r.HealthError))
 	}
-	if r.PipelineMarkers == 0 {
+	pipelinesCounted := r.PipelinesUnobserved == "" && r.PipelineMarkers > 0
+	switch {
+	case r.PipelinesUnobserved != "":
+		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: "+r.PipelinesUnobserved)
+	case r.PipelineMarkers == 0:
 		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: every globally admitted item is also quoted, so the fake Wiki cannot tell a pipeline from a Quote")
 	}
 	if representative && len(overlap) == 0 {
@@ -338,8 +355,25 @@ func evaluate(r results) report {
 	if r.Backup != nil && r.Backup.Err != "" {
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: flip journal backup failed: "+r.Backup.Err)
 	}
-	if representative && r.Backup == nil {
+	switch {
+	case r.BackupUnobserved != "":
+		rep.NotTaken = append(rep.NotTaken, "backup overlap: "+r.BackupUnobserved)
+	case representative && r.Backup == nil:
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: no flip journal backup ran during the soak")
+	}
+	if r.ServerLogUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "database-busy lines in the server log: "+r.ServerLogUnobserved)
+	}
+	if resilience && r.IntegrityUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
+	}
+	if resilience && r.QuoteProbe != nil && r.QuoteProbe.Unobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "on-demand Quote probe: "+r.QuoteProbe.Unobserved)
+	}
+	logRead := r.ServerLogUnobserved == ""
+	unread := ""
+	if !logRead {
+		unread = "; server log not read"
 	}
 
 	add := func(profile, name, threshold, observed string, v verdict) {
@@ -372,7 +406,7 @@ func evaluate(r results) report {
 			measured(len(overlap) > 0, rep.SoakOverlapP95 <= overlapP95Limit))
 		fiveXX, busy := errorsIn(phaseWarmup, phaseSoak)
 		add(profileRepresentative, gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
-		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy), check(busy == 0))
+		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy)+unread, counted(logRead, busy))
 
 		rep.PeakKiB = peakIn(phaseWarmup, phaseSoak)
 		soak := r.Phases[phaseSoak]
@@ -413,7 +447,7 @@ func evaluate(r results) report {
 			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Millisecond), unhealthy),
 			measured(len(completions) > 0, cyclesOK))
 		add(profileRepresentative, gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
-			measured(r.PipelineMarkers > 0, rep.AccountPipelines == 0))
+			measured(pipelinesCounted, rep.AccountPipelines == 0))
 	}
 
 	quoteProfile := profileRepresentative
@@ -432,9 +466,12 @@ func evaluate(r results) report {
 		add(profileResilience, gateIntendedSuccess, "all 200; Recommendation 429 allowed during resilience", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
 		probe := r.QuoteProbe
 		const quoteThreshold = "90/min, burst 30; intended Quote 200"
-		if probe == nil {
+		switch {
+		case probe == nil:
 			add(profileResilience, gateQuoteProbe, quoteThreshold, "probe not run", verdictNotMeasured)
-		} else {
+		case probe.Unobserved != "":
+			add(profileResilience, gateQuoteProbe, quoteThreshold, probe.Unobserved, verdictNotMeasured)
+		default:
 			// The bucket starts full and refills continuously, so by any refusal
 			// the limiter has admitted the burst plus one per elapsed refill; a
 			// tolerance of one covers the request latency inside each time.
@@ -462,8 +499,9 @@ func evaluate(r results) report {
 		add(profileResilience, gateResMemory, "<= 512 MiB", mibString(rep.ResiliencePeakKiB),
 			measured(r.RSSAvailable && rep.ResiliencePeakKiB > 0, rep.ResiliencePeakKiB <= memoryLimitKiB))
 		fiveXX, busy := errorsIn(phaseResilience, phaseRecovery)
-		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy", fiveXX, busy), check(fiveXX == 0 && busy == 0))
-		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(r.Integrity), measured(r.Integrity != "", r.Integrity == "ok"))
+		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy%s", fiveXX, busy, unread), counted(logRead, fiveXX+busy))
+		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
+			measured(r.Integrity != "", r.Integrity == "ok"))
 		_, recovered := r.Phases[phaseRecovery]
 		add(profileResilience, gateRecovery, "<= 250 ms p95", fmt.Sprintf("%s over %d requests", msString(rep.P95[phaseRecovery]), rep.Counts[phaseRecovery]),
 			measured(recovered && rep.Counts[phaseRecovery] > 0, rep.P95[phaseRecovery] <= normalP95Limit))
@@ -549,6 +587,10 @@ func measured(taken, ok bool) verdict {
 	}
 	return check(ok)
 }
+
+// counted judges a count that must be zero. A zero from evidence missing a
+// source is not measured, but any count seen is a failure either way.
+func counted(complete bool, n int) verdict { return measured(complete || n > 0, n == 0) }
 
 func orUnknown(s string) string {
 	if s == "" {

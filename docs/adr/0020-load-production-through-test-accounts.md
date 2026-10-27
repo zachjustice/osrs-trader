@@ -32,5 +32,7 @@ Stripe never sees it, the billing sweep never selects it, and it never lapses.
   public use slows that use.
 - Test Accounts are in every production backup, and deleting one is an Account
   deletion, with its downtime.
+- A soak against the host starts its own flip-backup.service once, so a run
+  publishes one real backup and pings the heartbeat.
 - Drills that restore or replace a journal still work on copies, never on the
   live journal.

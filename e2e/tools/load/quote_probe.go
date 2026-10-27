@@ -22,7 +22,7 @@ const quoteRefillWindow = 10 * time.Second
 func runQuoteProbe(accounts []*account, onDemandPool bool) *quoteProbe {
 	p := &quoteProbe{}
 	if len(accounts) < 2 || !onDemandPool {
-		p.Err = "the Quote probe needs two Accounts and an item outside the Market Snapshot"
+		p.Unobserved = "needs two Accounts and an item outside the Market Snapshot"
 		return p
 	}
 	probe, intended := accounts[0], accounts[1]
