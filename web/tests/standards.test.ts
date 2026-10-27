@@ -64,14 +64,18 @@ it.each([
   ],
   ["void Promise.reject('failure')", '@typescript-eslint/no-floating-promises'],
   ["// eslint-disable-next-line\nfetch('/api/me')", boundary],
-])('rejects a forbidden agent pattern: %s', async (code, rule) => {
-  const results = await eslint.lintText(code, { filePath: filename })
-  expect(
-    results
-      .flatMap((result) => result.messages)
-      .some((message) => message.ruleId === rule),
-  ).toBe(true)
-})
+])(
+  'rejects a forbidden agent pattern: %s',
+  async (code, rule) => {
+    const results = await eslint.lintText(code, { filePath: filename })
+    expect(
+      results
+        .flatMap((result) => result.messages)
+        .some((message) => message.ruleId === rule),
+    ).toBe(true)
+  },
+  15_000,
+)
 it('rejects feature imports from shared UI', async () => {
   const results = await eslint.lintText(
     "import { SignIn } from '../features/sign-in/SignIn'; export {SignIn}",

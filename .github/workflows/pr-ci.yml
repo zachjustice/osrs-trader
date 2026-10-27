@@ -66,6 +66,10 @@ jobs:
               - '.github/prompts/**'
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
+              - 'deploy/deploy-release.sh'
+              - 'deploy/deploy-release.test.sh'
+              - 'deploy/deploy-workflow.test.sh'
+              - '.github/workflows/deploy.yml'
               - '.github/workflows/pr-ci.yml'
 
   go:
@@ -258,3 +262,11 @@ jobs:
       # a usage limit must never reach hand_back.
       - name: Ticket driver forced-limit rehearsal
         run: bash ticket-afk.test.sh
+
+      # The production deploy's failure paths act on a live host, so they are
+      # rehearsed against a throwaway release layout with systemctl, curl and
+      # the backup stubbed.
+      - name: Production deploy script tests
+        run: |
+          bash deploy/deploy-release.test.sh
+          bash deploy/deploy-workflow.test.sh
