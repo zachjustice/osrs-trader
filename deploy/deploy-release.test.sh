@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behavioural tests for deploy-release.sh against a throwaway release layout,
-# with systemctl and curl stubbed on PATH. The backup is `systemctl start
+# with systemctl, curl and sqlite3 stubbed on PATH. The backup is `systemctl start
 # flip-backup.service`, so the systemctl stub stands in for it too. Each stub
 # call records where the release symlink pointed at that moment, which is how
 # these tests prove ordering: the backup ran before the swap, the restart after.
@@ -34,9 +34,11 @@ exit 0
 STUB
 
 # Answers each call with the next code in CURL_CODES; the last one repeats.
+# A release named in UNHEALTHY_RELEASES answers 503 while it is linked.
 cat > "$STUB_DIR/curl" <<'STUB'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$CALLS"
+serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
 if [[ -n "${CURL_SLOW:-}" ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --max-time ]]; then
@@ -49,10 +51,31 @@ if [[ -n "${CURL_SLOW:-}" ]]; then
 fi
 n=$(( $(cat "$CURL_COUNT" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$CURL_COUNT"
+if [[ " ${UNHEALTHY_RELEASES:-} " == *" $serving "* ]]; then
+  printf '503'
+  exit 0
+fi
 set -- $CURL_CODES
 code="${!#}"
 (( n <= $# )) && code="${!n}"
 printf '%s' "$code"
+STUB
+
+# Answers each user_version read with the next value in SCHEMA_VERSIONS (the
+# last one repeats); "error" fails the read as an unreadable journal would.
+cat > "$STUB_DIR/sqlite3" <<'STUB'
+#!/usr/bin/env bash
+printf 'sqlite3 %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+n=$(( $(cat "$SQLITE_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$SQLITE_COUNT"
+set -- ${SCHEMA_VERSIONS:-36}
+version="${!#}"
+(( n <= $# )) && version="${!n}"
+if [[ "$version" == error ]]; then
+  echo 'Error: unable to open database file' >&2
+  exit 1
+fi
+printf '%s\n' "$version"
 STUB
 cat > "$STUB_DIR/mv" <<'STUB'
 #!/usr/bin/env bash
@@ -61,7 +84,7 @@ if [[ "${FAIL_SWAP:-0}" == 1 && "$*" == *'.next.'* ]]; then
 fi
 /bin/mv "$@"
 STUB
-chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/mv"
+chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/sqlite3" "$STUB_DIR/mv"
 
 PATH="$STUB_DIR:$PATH"
 export PATH
@@ -76,7 +99,8 @@ NEW=dddddddddddddddddddddddddddddddddddddddd
 # release symlink on CUR. Exports the paths the deploy script reads.
 new_host() {
   HOST="$WORK/host-$RANDOM$RANDOM"
-  mkdir -p "$HOST/releases" "$HOST/run" "$HOST/etc" "$HOST/tmp"
+  mkdir -p "$HOST/releases" "$HOST/run" "$HOST/etc" "$HOST/tmp" "$HOST/data"
+  : > "$HOST/data/journal.db"
   for r in "$OLD" "$PREV" "$CUR"; do
     mkdir -p "$HOST/releases/$r/bin" "$HOST/releases/$r/web/dist"
   done
@@ -86,10 +110,12 @@ new_host() {
   export FLIP_DEPLOY_CURRENT="$HOST/flip"
   export FLIP_DEPLOY_LOCK="$HOST/run/flip-deploy.lock"
   export FLIP_DEPLOY_WEB_ENV="$HOST/etc/web.env"
+  export FLIP_DEPLOY_JOURNAL="$HOST/data/journal.db"
   export FLIP_DEPLOY_HEALTH_TIMEOUT=5
   export FLIP_DEPLOY_HEALTH_INTERVAL=0.1
   export CALLS="$HOST/calls"
   export CURL_COUNT="$HOST/curl-count"
+  export SQLITE_COUNT="$HOST/sqlite-count"
   : > "$CALLS"
 }
 
@@ -179,10 +205,57 @@ check "upload removed" "$(exists "$UPLOAD")" "no"
 
 new_host
 stage_upload
-FLIP_DEPLOY_HEALTH_TIMEOUT=1 CURL_CODES=503 run_deploy "health never reaches 200"
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "unhealthy release, schema unchanged"
+check "exit status" "$STATUS" 1
+check_match "names the health check" "$OUT" "/health did not answer 200 within 5s"
+check_match "names the rollback" "$OUT" "$NEW failed its health check; rolled back to $CUR, which is healthy"
+check "symlink is back on the previous release" "$(target)" "$CUR"
+check "schema read before the swap and after the failure" "$(calls sqlite3)" \
+  "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
+check "flip-web restarted on the new release, then the previous" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$CUR"
+check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+check "last line reports the failure" "$(tail -n 1 "$HOST/out")" "deploy: failed with exit status 1"
+
+stage_upload
+CURL_CODES=200 run_deploy "fixed redeploy after a rollback"
+check "exit status" "$STATUS" 0
+check "symlink is on the new release" "$(target)" "$NEW"
+check "keeps the release it rolled back to" "$(releases)" "$CUR $NEW"
+
+new_host
+stage_upload
+UNHEALTHY_RELEASES="$NEW $CUR" CURL_CODES=200 run_deploy "rollback also unhealthy"
+check "exit status" "$STATUS" 1
+check_match "fails loudly" "$OUT" "the rollback to $CUR is also unhealthy; not retrying"
+check "symlink is on the previous release" "$(target)" "$CUR"
+check "one restart each, no retry" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$CUR"
+check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+# A journal that did not exist before and still does not cannot have moved.
+new_host
+rm "$FLIP_DEPLOY_JOURNAL"
+stage_upload
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "unhealthy release, no journal"
+check "exit status" "$STATUS" 1
+check_match "names the rollback" "$OUT" "rolled back to $CUR"
+check "symlink is back on the previous release" "$(target)" "$CUR"
+check "no schema read" "$(calls sqlite3)" ""
+
+new_host
+stage_upload
+FLIP_DEPLOY_HEALTH_TIMEOUT=1 SCHEMA_VERSIONS="36 37" CURL_CODES=503 run_deploy "health never reaches 200, schema advanced"
 check "exit status" "$STATUS" 1
 check_match "names the health check" "$OUT" "/health did not answer 200 within 1s"
+check_match "names the schema change" "$OUT" "from schema version 36 to 37; $CUR would refuse it, so it is not rolled back"
+check_match "names the pre-upgrade copy" "$OUT" "$FLIP_DEPLOY_JOURNAL\\.v36-pre-v37-\\*"
+check_match "points at the restore runbook" "$OUT" "docs/deployment.md, Failed deploys"
 check "symlink stays on the new release" "$(target)" "$NEW"
+check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
@@ -205,7 +278,7 @@ check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-re
 new_host
 stage_upload
 started="$(date +%s)"
-FLIP_DEPLOY_HEALTH_TIMEOUT=2 FLIP_DEPLOY_HEALTH_INTERVAL=5 CURL_SLOW=4 CURL_CODES=503 run_deploy "slow health probe"
+FLIP_DEPLOY_HEALTH_TIMEOUT=2 FLIP_DEPLOY_HEALTH_INTERVAL=5 CURL_SLOW=4 SCHEMA_VERSIONS="36 37" CURL_CODES=503 run_deploy "slow health probe"
 elapsed=$(( $(date +%s) - started ))
 check "exit status" "$STATUS" 1
 check_match "health check times out" "$OUT" "/health did not answer 200 within 2s"
@@ -218,6 +291,36 @@ if ((elapsed > 3)); then
 else
   printf 'ok   %s: elapsed %ss\n' "$CASE_NAME" "$elapsed"
 fi
+
+new_host
+stage_upload
+SCHEMA_VERSIONS="36 error" UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "schema unreadable after the failure"
+check "exit status" "$STATUS" 1
+check_match "explains why it did not roll back" "$OUT" "schema version cannot be read, so it is not rolled back"
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
+
+new_host
+stage_upload
+SCHEMA_VERSIONS=error CURL_CODES=200 run_deploy "schema unreadable before the swap"
+check "exit status" "$STATUS" 1
+check_match "names the journal" "$OUT" "cannot read the journal schema version from $FLIP_DEPLOY_JOURNAL"
+check "symlink unchanged" "$(target)" "$CUR"
+check "flip-web never restarted" "$(calls 'systemctl restart')" ""
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+# A retry of the serving commit with no predecessor recorded has nothing to
+# roll back to.
+new_host
+rm -rf "$HOST/releases/$OLD" "$HOST/releases/$PREV"
+stage_upload
+UNHEALTHY_RELEASES="$CUR" CURL_CODES=200 run_deploy "unhealthy with no previous release" "$CUR"
+check "exit status" "$STATUS" 1
+check_match "says there is nothing to roll back to" "$OUT" "there is no previous release to roll back to"
+check "symlink stays on the release" "$(target)" "$CUR"
+check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+check "no schema read after the failure" "$(grep -c '^sqlite3' "$CALLS")" 1
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
 # Two real deploys: the first is held inside its backup while the second
 # starts, so the lock is contended exactly as on the host.
