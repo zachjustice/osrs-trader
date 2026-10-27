@@ -16,7 +16,8 @@ package web
 // required or how they are checked; an operator who wants to run this
 // locally sets a real (self-signed is fine) certificate, a real origin
 // naming that address, and real random keys, the same as production. See
-// e2e's web harness for how tests do this.
+// e2e's web harness for how tests do this. The one difference a loopback
+// origin makes is that it is never sent HSTS (strictTransportSecurity).
 import (
 	"crypto/tls"
 	"encoding/hex"
@@ -279,6 +280,29 @@ func parseAddrOrCIDR(s string) (netip.Prefix, error) {
 		return netip.Prefix{}, err
 	}
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// strictTransportSecurity is the Strict-Transport-Security value for cfg's
+// origin, or "" when that origin is loopback: HSTS pins a host on every port,
+// so https://localhost:8443 sending it would force every other server on
+// localhost to HTTPS for a year. flip owns only its own host, so the value
+// never adds includeSubDomains or preload.
+func (cfg SecurityConfig) strictTransportSecurity() string {
+	if isLoopbackHost((&url.URL{Host: cfg.host}).Hostname()) {
+		return ""
+	}
+	return "max-age=31536000" // one year
+}
+
+// isLoopbackHost reports whether host names this machine: localhost or a name
+// under it, which RFC 6761 reserves for loopback, or a loopback address.
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }
 
 // isTrustedPeer reports whether addr matches one of the configured trusted

@@ -189,6 +189,43 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       expect(plugin.callbacks[0]?.searchParams.get('code')).toBeTruthy()
     })
 
+    await test.step('a request is denied from a page no other site can frame', async () => {
+      const denied = await pluginRequest(device + ' denied')
+      try {
+        const document = await page.goto(denied.entry)
+        await expect(heading(page, 'Connect RuneLite')).toBeVisible()
+        expect(new URL(document?.url() ?? '').pathname).toBe('/authorize')
+        const headers = (await document?.allHeaders()) ?? {}
+        expect(headers['content-security-policy']).toBe(
+          "frame-ancestors 'none'",
+        )
+        expect(headers['x-frame-options']).toBe('DENY')
+        expect(headers['x-content-type-options']).toBe('nosniff')
+        // The QA deployment's origin is loopback.
+        expect(headers['strict-transport-security']).toBeUndefined()
+        const decision = page.waitForRequest((request) =>
+          request.url().endsWith('/api/auth/authorize/deny'),
+        )
+        const callback = page.waitForURL(
+          /^http:\/\/127\.0\.0\.1:\d+\/callback\?/,
+        )
+        await page.getByRole('button', { name: 'Deny connection' }).click()
+        expect((await decision).headers().origin).toBe(
+          new URL(baseURL ?? '').origin,
+        )
+        await callback
+        expect(denied.callbacks).toHaveLength(1)
+        expect(denied.callbacks[0]?.searchParams.get('state')).toBe(
+          denied.state,
+        )
+        expect(denied.callbacks[0]?.searchParams.get('error')).toBe(
+          'access_denied',
+        )
+      } finally {
+        await denied.close()
+      }
+    })
+
     await test.step('a verified Account opens History', async () => {
       await page.goto('/history')
       await expect(heading(page, 'Analytics')).toBeVisible()

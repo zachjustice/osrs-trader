@@ -251,12 +251,15 @@ func (s *Server) credentialConflictMiddleware(next http.Handler) http.Handler {
 }
 
 // securityResponseHeadersMiddleware classifies the route without dispatching
-// it and applies the credential-varying response headers before any inner
-// middleware can reject the request. policyMiddleware deliberately repeats
-// this at the authorization boundary: keeping that local assertion means a
-// future change to the wrapper stack cannot silently weaken its contract.
+// it and applies the browser-hardening and credential-varying headers before
+// any inner middleware can reject the request. policyMiddleware deliberately
+// repeats the credential-varying ones at the authorization boundary: keeping
+// that local assertion means a future change to the wrapper stack cannot
+// silently weaken its contract.
 func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handler {
+	hsts := s.security.strictTransportSecurity()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyBrowserHardeningHeaders(w, hsts)
 		_, pattern := s.mux.Handler(r)
 		policy, known := s.policies[pattern]
 		if !known {
@@ -652,6 +655,23 @@ func authorizationHeader(r *http.Request) (header string, present, single bool) 
 // __Host- prefix makes the browser refuse it without Secure, Path=/ and no
 // Domain.
 const browserSessionCookieName = "__Host-flip_session"
+
+// applyBrowserHardeningHeaders sets the headers no response goes without. Nothing
+// flip serves is meant to be framed: Stripe Checkout and the Customer portal
+// are redirects, and the Plugin opens a full browser. A frame is therefore
+// only ever a hostile page overlaying flip to steer a click, worst on
+// /authorize, whose Approve POST really is same-origin and so passes CSRF.
+// X-Frame-Options covers browsers without CSP frame-ancestors. hsts is empty
+// for a loopback origin (SecurityConfig.strictTransportSecurity).
+func applyBrowserHardeningHeaders(w http.ResponseWriter, hsts string) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if hsts != "" {
+		h.Set("Strict-Transport-Security", hsts)
+	}
+}
 
 // applySecurityResponseHeaders sets Cache-Control: no-store and
 // Vary: Cookie, Authorization on any response that could vary by

@@ -667,6 +667,87 @@ func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
 	}
 }
 
+// TestSecureHandlerHardensEveryResponse covers each kind of response
+// SecureHandler writes, including the /authorize shell a signed-in visitor
+// would otherwise approve from inside a hostile frame and a rejection written
+// before any route is resolved.
+func TestSecureHandlerHardensEveryResponse(t *testing.T) {
+	s := securePageTestServer(t)
+	shell := `<!doctype html><meta name="referrer" content="no-referrer" /><div id="root"></div>`
+	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedCredential(t, s.journalPath, "45454545-4545-4545-8545-454545454545", "framing@example.com", authTestPassword, "active", true)
+	c := newAuthClient(t, s)
+	if rr := c.postCSRF("/api/auth/login", loginBody("framing@example.com", authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
+	}
+	serve := func(r *http.Request) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, r)
+		return rr
+	}
+	foreign := secureRequest(http.MethodGet, "/api/tax-config")
+	foreign.Host = "attacker.example.com"
+
+	for _, tc := range []struct {
+		name   string
+		rr     *httptest.ResponseRecorder
+		status int
+	}{
+		{"page shell", serve(secureRequest(http.MethodGet, "/login")), http.StatusOK},
+		{"/authorize shell", c.do(http.MethodGet, "/authorize?request_id=x", nil, nil), http.StatusOK},
+		{"API JSON", serve(secureRequest(http.MethodGet, "/api/tax-config")), http.StatusOK},
+		{"static asset", serve(secureRequest(http.MethodGet, "/assets/shell.js")), http.StatusOK},
+		{"unknown route", serve(secureRequest(http.MethodGet, "/api/totally-unknown-path")), http.StatusUnauthorized},
+		{"origin mismatch", serve(foreign), http.StatusBadRequest},
+	} {
+		if tc.rr.Code != tc.status {
+			t.Errorf("%s = %d, want %d: %s", tc.name, tc.rr.Code, tc.status, tc.rr.Body.String())
+		}
+		for header, want := range map[string]string{
+			"Content-Security-Policy":   "frame-ancestors 'none'",
+			"X-Frame-Options":           "DENY",
+			"X-Content-Type-Options":    "nosniff",
+			"Strict-Transport-Security": "max-age=31536000",
+		} {
+			if got := tc.rr.Header().Values(header); len(got) != 1 || got[0] != want {
+				t.Errorf("%s %s = %q, want %q", tc.name, header, got, want)
+			}
+		}
+	}
+}
+
+// TestSecureHandlerSendsHSTSOnlyForANonLoopbackOrigin: HSTS pins a host on
+// every port, so a loopback origin must never send it.
+func TestSecureHandlerSendsHSTSOnlyForANonLoopbackOrigin(t *testing.T) {
+	s := secureTestServer(t)
+	for origin, want := range map[string]string{
+		"https://flip.example.com":    "max-age=31536000",
+		"https://127.0.0.1.example":   "max-age=31536000",
+		"https://localhost:8443":      "",
+		"https://LOCALHOST.:8443":     "",
+		"https://flip.localhost:8443": "",
+		"https://127.0.0.1:8443":      "",
+		"https://127.8.9.10":          "",
+		"https://[::1]:8443":          "",
+		"https://[::ffff:127.0.0.1]":  "",
+	} {
+		host := strings.TrimPrefix(origin, "https://")
+		s.security = SecurityConfig{Origin: origin, scheme: "https", host: host, RecoveryKeys: testRecoveryKeys}
+		req := secureRequest(http.MethodGet, "/api/tax-config")
+		req.Host = host
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s GET /api/tax-config = %d, want 200: %s", origin, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Strict-Transport-Security"); got != want {
+			t.Errorf("%s Strict-Transport-Security = %q, want %q", origin, got, want)
+		}
+	}
+}
+
 func TestSecureHandlerSetsSensitiveHeadersBeforeOriginAndSessionLoading(t *testing.T) {
 	t.Run("origin rejection", func(t *testing.T) {
 		s := secureTestServer(t)

@@ -86,7 +86,8 @@ host runs nothing else.
 
 `e2e/deploy_caddy_test.go` runs the shipped `Caddyfile` under the pinned
 release in front of the compiled server and checks password recovery through
-SMTP and sign-in, the redirect, host validation, header replacement and log
+SMTP and sign-in, the redirect, host validation, header replacement, that
+`flip`'s anti-framing, `nosniff` and HSTS headers reach the client, and log
 redaction. `deploy/validate-caddy.sh`
 checks formatting and runs `caddy validate`; CI runs both on its macOS runner.
 CI cannot run the Linux release, systemd, real ACME issuance on ports 80 and
