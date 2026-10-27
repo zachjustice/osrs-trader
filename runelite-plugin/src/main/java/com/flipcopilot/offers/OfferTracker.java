@@ -52,7 +52,7 @@ import net.runelite.client.game.ItemManager;
  * (reconciliation) and {@code OfferTrackerTest} (tracker state).
  * Normal callbacks durably record every change; only finishing, cancelling,
  * collecting or replacing an Offer requests prompt delivery. Posting and
- * continuing partial fills accumulate until the next UTC five-minute upload
+ * continuing partial fills accumulate until the next scheduled upload
  * or another delivery trigger. Reconciliation delivers any discovered history
  * promptly, including fills. Unchanged callbacks request no delivery.
  *

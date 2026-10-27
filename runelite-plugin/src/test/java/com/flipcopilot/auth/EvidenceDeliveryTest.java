@@ -31,11 +31,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -81,6 +83,8 @@ public class EvidenceDeliveryTest
 	private final Gson gson = new Gson();
 	private final AuthorizationHarness.ManualScheduler scheduler = new AuthorizationHarness.ManualScheduler();
 	private final List<EvidenceDelivery.Status> statuses = new CopyOnWriteArrayList<>();
+	private final ArrayDeque<Integer> jitters = new ArrayDeque<>();
+	private final List<Integer> jitterBounds = new ArrayList<>();
 	private int consumed;
 	private boolean immediateDelivery;
 	/** No pass starts at all, not even at a login or logout. */
@@ -123,14 +127,16 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
-	public void postingAndPartialFillsWaitForTheNextUtcBoundaryWithEveryObservationIntact() throws Exception
+	public void postingAndPartialFillsWaitForTheNextOrdinaryCheckWithEveryObservationIntact() throws Exception
 	{
 		immediateDelivery = true;
 		delivery.start();
 		h.settle();
 		int cadence = scheduler.tasks.size() - 1;
-		long boundary = h.clock.now + scheduler.delays.get(cadence).toMillis();
-		assertEquals(0, boundary % EvidenceDelivery.CADENCE_MS);
+		long wait = scheduler.delays.get(cadence).toMillis();
+		assertTrue("the batching wait is five minutes plus 0–30 seconds", wait >= 300_000 && wait <= 330_000);
+		assertEquals("startup checks the connected Account immediately", Outcome.IDLE, nextStatus().outcome());
+		long due = h.clock.now + wait;
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
 		h.clock.now += 10_000;
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 1, 10));
@@ -155,7 +161,7 @@ public class EvidenceDeliveryTest
 		assertEquals("every callback has a distinct durable ID", 4, queuedIds().size());
 		JsonArray expected = new JsonArray();
 		recorded.forEach(event -> expected.add(gson.toJsonTree(event.observation)));
-		h.clock.now = boundary;
+		h.clock.now = due;
 		scheduler.forceFire(cadence);
 		EvidenceDelivery.Status status = nextStatus();
 		assertEquals(Outcome.DELIVERED, status.outcome());
@@ -164,8 +170,8 @@ public class EvidenceDeliveryTest
 		assertEquals(1, h.server.requests(PATH).size());
 		assertEquals(expected, gson.fromJson(h.server.requests(PATH).get(0).body, JsonObject.class)
 			.getAsJsonArray("observations"));
-		assertEquals(Duration.ofMillis(EvidenceDelivery.CADENCE_MS),
-			scheduler.delays.get(scheduler.delays.size() - 1));
+		long nextWait = scheduler.delays.get(scheduler.delays.size() - 1).toMillis();
+		assertTrue(nextWait >= 300_000 && nextWait <= 330_000);
 	}
 
 	@Test
@@ -1108,26 +1114,224 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
-	public void theCadenceDeliversOnEveryUtcBoundaryOutsideTheGame() throws Exception
+	public void ordinaryChecksDeliverAllCharacterQueuesWhileLoggedOut() throws Exception
 	{
-		recordOffers(1);
-		h.server.script(PATH, new Reply(500, "{\"detail\":\"no\",\"code\":\"internal\"}"));
 		tracker.characterLogout();
-		assertEquals(Outcome.RETRY, nextStatus().outcome());
-		assertEquals(2, queued().size());
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		api.clearDetectedCharacter();
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
 		h.clock.now = 1_700_000_100_000L;
-
 		delivery.start();
-		h.settle();
-		assertEquals(Duration.ofMillis(EvidenceDelivery.CADENCE_MS - 1_700_000_100_000L % EvidenceDelivery.CADENCE_MS),
-			scheduler.delays.get(scheduler.delays.size() - 1));
+		assertEquals("startup drains queued history without a game login", Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(List.of(PATH, PATH_B), uploads());
+		recordQueued(SessionHarness.CHARACTER, 1);
+		recordQueued(CHARACTER_B, 1);
+		assertNoDelivery();
+		assertEquals(Duration.ofMillis(300_000), scheduler.delays.get(scheduler.delays.size() - 1));
 		h.clock.now += scheduler.delays.get(scheduler.delays.size() - 1).toMillis();
 		scheduler.fireLast();
-
 		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
 		assertTrue(queued().isEmpty());
-		assertEquals("the next boundary is scheduled", Duration.ofMillis(EvidenceDelivery.CADENCE_MS),
+		assertEquals(List.of(PATH, PATH_B, PATH, PATH_B), uploads());
+	}
+
+	@Test
+	public void shutdownCancelsOrdinaryAndRetryTimersAndRestartDeliversTheDurableQueue() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(503, "{}"));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		int retryTimer = scheduler.tasks.size() - 1;
+		int ordinaryTimer = retryTimer - 1;
+		delivery.shutdown();
+		h.settle();
+		assertTrue(scheduler.cancelled.get(retryTimer));
+		assertTrue(scheduler.cancelled.get(ordinaryTimer));
+		scheduler.forceFire(retryTimer);
+		scheduler.forceFire(ordinaryTimer);
+		delivery.deliver();
+		delivery.start();
+		assertNoDelivery();
+		assertEquals(ids, queuedIds());
+		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
+		delivery = delivery(LIMITS);
+		tracker.setEvidenceDelivery(delivery);
+		delivery.start();
+		assertEquals("restart does not wait for the ordinary interval", Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, new HashSet<>(eventIds(h.server.requests(PATH).get(1))));
+		assertTrue(queued().isEmpty());
+	}
+
+	@Test
+	public void longRetryAfterCannotBeBypassedOrResetByOrdinaryScheduling() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(429, "{}").header("Retry-After", "600"));
+		assertEquals(Outcome.RATE_LIMITED, pass().outcome());
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			int retryTimer = scheduler.tasks.size() - 1;
+			int ordinaryTimer = retryTimer - 1;
+			assertEquals(Duration.ofMinutes(10), scheduler.delays.get(retryTimer));
+			assertEquals(Duration.ofMinutes(10), scheduler.delays.get(ordinaryTimer));
+			h.clock.now += 599_999;
+			assertNoDelivery();
+			h.clock.now++;
+			scheduler.forceFire(ordinaryTimer);
+			assertNoDelivery();
+			assertFalse("the pending retry was not replaced", scheduler.cancelled.get(retryTimer));
+			int timers = scheduler.tasks.size();
+			scheduler.forceFire(retryTimer);
+			assertEquals(Outcome.RATE_LIMITED, nextStatus().outcome());
+			if (attempt == 2)
+			{
+				assertEquals("exhaustion schedules only the request timeout and next ordinary check", 2,
+					scheduler.tasks.size() - timers);
+			}
+		}
+		assertEquals(4, h.server.requests(PATH).size());
+		assertEquals(ids, queuedIds());
+		assertEquals("exhaustion still honors Retry-After", Duration.ofMinutes(10),
 			scheduler.delays.get(scheduler.delays.size() - 1));
+	}
+
+	@Test
+	public void retryPassesRestartTheOrdinaryWaitAndExhaustionWaitsForFreshJitter() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		List<Integer> obsoleteTimers = new ArrayList<>();
+		obsoleteTimers.add(scheduler.tasks.size() - 1);
+		h.clock.now += 299_000;
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(503, "{}"));
+		jitters.addAll(List.of(1_000, 2_000, 3_000, 30_000));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		long[] backoffs = {2_000, 5_000, 15_000};
+		long[] ordinaryWaits = {301_000, 302_000, 303_000};
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			int retryTimer = scheduler.tasks.size() - 1;
+			int ordinaryTimer = retryTimer - 1;
+			assertEquals(Duration.ofMillis(backoffs[attempt]), scheduler.delays.get(retryTimer));
+			assertEquals(Duration.ofMillis(ordinaryWaits[attempt]), scheduler.delays.get(ordinaryTimer));
+			for (int oldTimer : obsoleteTimers) scheduler.forceFire(oldTimer);
+			assertNoDelivery();
+			obsoleteTimers.add(ordinaryTimer);
+			h.clock.now += backoffs[attempt];
+			scheduler.forceFire(retryTimer);
+			assertEquals(Outcome.RETRY, nextStatus().outcome());
+			assertTrue("the retry cancels its previous ordinary wait", scheduler.cancelled.get(ordinaryTimer));
+		}
+		assertEquals("initial attempt and three retries", 4, h.server.requests(PATH).size());
+		assertEquals(Duration.ofMillis(330_000), scheduler.delays.get(scheduler.delays.size() - 1));
+		assertEquals(ids, queuedIds());
+		for (int oldTimer : obsoleteTimers) scheduler.forceFire(oldTimer);
+		assertNoDelivery();
+		h.clock.now += 330_000;
+		scheduler.fireLast();
+		assertEquals(Outcome.RETRY, nextStatus().outcome());
+		assertEquals("the ordinary attempt begins a new retry budget", Duration.ofSeconds(2),
+			scheduler.delays.get(scheduler.delays.size() - 1));
+		assertEquals(5, h.server.requests(PATH).size());
+	}
+
+	@Test
+	public void immediateTriggersCoalesceAndRestartTheWaitWithoutOverlapping() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		int oldTimer = scheduler.tasks.size() - 1;
+		h.clock.now += 10_000;
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		assertNoDelivery();
+		CountDownLatch hold = holdNext();
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		h.untilRequested(PATH, 1);
+		assertTrue(scheduler.cancelled.get(oldTimer));
+		delivery.deliver();
+		delivery.deliver();
+		scheduler.forceFire(oldTimer);
+		h.settle();
+		assertEquals("no overlapping HTTP request", 1, h.server.requests(PATH).size());
+		assertEquals("the running pass has not restarted the timer", 1, jitterBounds.size());
+		jitters.addAll(List.of(7_000, 17_000));
+		h.clock.now += 3_000;
+		hold.countDown();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals("two immediate triggers coalesce into one follow-up", Outcome.IDLE, nextStatus().outcome());
+		assertEquals(3, jitterBounds.size());
+		assertEquals(Duration.ofMillis(317_000), scheduler.delays.get(scheduler.delays.size() - 1));
+		int supersededTimer = scheduler.tasks.size() - 2;
+		assertEquals(Duration.ofMillis(307_000), scheduler.delays.get(supersededTimer));
+		assertTrue(scheduler.cancelled.get(supersededTimer));
+		scheduler.forceFire(oldTimer);
+		scheduler.forceFire(supersededTimer);
+		assertNoDelivery();
+		h.clock.now += 317_000;
+		scheduler.fireLast();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+	}
+
+	@Test
+	public void ordinaryWaitStartsAfterTheLastBatchCompletes() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		recordOffers(4);
+		CountDownLatch first = holdNext();
+		h.clock.now += 300_000;
+		scheduler.fireLast();
+		h.untilRequested(PATH, 1);
+		CountDownLatch second = holdNext();
+		assertEquals("no new wait while the first batch runs", 1, jitterBounds.size());
+		h.clock.now += 4_000;
+		first.countDown();
+		h.untilRequested(PATH, 2);
+		assertEquals("the second batch belongs to the same pass", 1, jitterBounds.size());
+		h.clock.now += 5_000;
+		long completedAt = h.clock.now;
+		jitters.add(17_000);
+		second.countDown();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(Duration.ofMillis(317_000), scheduler.delays.get(scheduler.delays.size() - 1));
+		assertEquals(2, jitterBounds.size());
+
+		immediateDelivery = true;
+		change(0, offer(GrandExchangeOfferState.BUYING, 555, 0, 10));
+		h.clock.now = completedAt + 316_999;
+		assertNoDelivery();
+		h.clock.now++;
+		scheduler.fireLast();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(3, h.server.requests(PATH).size());
+	}
+
+	@Test
+	public void emptyChecksSampleFreshJitterAcrossTheEntireRangeWithoutHttp() throws Exception
+	{
+		jitters.addAll(List.of(0, 30_000, 12_345));
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		for (long wait : new long[]{300_000, 330_000, 312_345})
+		{
+			assertEquals(Duration.ofMillis(wait), scheduler.delays.get(scheduler.delays.size() - 1));
+			h.clock.now += wait;
+			scheduler.fireLast();
+			assertEquals(Outcome.IDLE, nextStatus().outcome());
+		}
+		assertEquals("a fresh sample for each completed check", List.of(30_001, 30_001, 30_001, 30_001), jitterBounds);
+		assertTrue(uploads().isEmpty());
 	}
 
 	// --- helpers ------------------------------------------------------------------
@@ -1143,7 +1347,15 @@ public class EvidenceDeliveryTest
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{
 		return new EvidenceDelivery(api, h.session, root, h.work,
-			scheduler, h.ui, h.clock, limits, statuses::add);
+			scheduler, h.ui, h.clock, limits, statuses::add, new Random()
+			{
+				@Override
+				public int nextInt(int bound)
+				{
+					jitterBounds.add(bound);
+					return jitters.isEmpty() ? 0 : jitters.remove();
+				}
+			});
 	}
 
 	/**
