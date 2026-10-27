@@ -289,7 +289,7 @@ exists() { [[ -e "$1" ]] && echo yes || echo no; }
 timer_active() { exists "$HOST/active-$1"; }
 timer_enabled() { exists "$HOST/enabled-$1"; }
 manual_rollback_script() {
-  awk '/^To go back to the previous release by hand/{found=1} found && /^```sh$/{copy=1;next} copy && /^```$/{exit} copy{print}' "$SCRIPT_DIR/../docs/deployment.md" | sed \
+  awk '/^### Manual release rollback$/{found=1} found && /^```bash$/{copy=1;next} copy && /^```$/{exit} copy{print}' "$SCRIPT_DIR/../docs/deployment-recovery.md" | sed \
     -e "s#/opt/flip-releases#$HOST/releases#g" -e "s#/opt/flip#$HOST/flip#g" \
     -e "s#/etc/systemd/system#$HOST/etc/systemd#g" -e "s#/etc/caddy/Caddyfile#$HOST/etc/caddy/Caddyfile#g" \
     -e "s#PREVIOUS#$CUR#g" -e 's#https://HOST/health#https://flip.example.com/health#g'
