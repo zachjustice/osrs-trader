@@ -286,7 +286,7 @@ outcome fails the job, so the bad commit stays visible:
 | no previous release | nothing more; `/opt/flip` stays on the new release | fixes the host or deploys a fixed commit |
 | the schema version unchanged | links the previous release, restarts `flip-web` once and checks `/health` again; the job names the rollback | deploys a fixed commit |
 | the rollback also unhealthy | stops without retrying; `/opt/flip` stays on the previous release | investigates the host: two releases failing points at Caddy, `web.env` or the machine |
-| the schema version advanced, or unreadable | no rollback: the previous binary refuses a newer journal; `/opt/flip` stays on the new release | deploys a fixed commit, or restores the journal as below |
+| the schema version advanced, or unreadable | restarts `flip-web` on the new release without rolling back: the previous binary may refuse the journal; `/opt/flip` stays on the new release | deploys a fixed commit, or restores the journal as below |
 
 A healthy fix is the shorter path when the failure is understood. Otherwise
 put the old release back on a journal from before the upgrade. The failure

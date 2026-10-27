@@ -33,6 +33,8 @@ STAGING=""
 NEXT_LINK=""
 OWN_LOCK=0
 TIMERS_STOPPED=0
+COLLECT_TIMER_WAS_ACTIVE=0
+BACKUP_TIMER_WAS_ACTIVE=0
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -43,13 +45,17 @@ fail() {
 cleanup() {
   local status=$?
   if [[ $TIMERS_STOPPED -eq 1 ]]; then
-    if ! systemctl start flip-collect.timer; then
-      log "could not restore flip-collect.timer"
-      status=1
+    if [[ $COLLECT_TIMER_WAS_ACTIVE -eq 1 ]]; then
+      if ! systemctl start flip-collect.timer; then
+        log "could not restore flip-collect.timer"
+        status=1
+      fi
     fi
-    if ! systemctl start flip-backup.timer; then
-      log "could not restore flip-backup.timer"
-      status=1
+    if [[ $BACKUP_TIMER_WAS_ACTIVE -eq 1 ]]; then
+      if ! systemctl start flip-backup.timer; then
+        log "could not restore flip-backup.timer"
+        status=1
+      fi
     fi
   fi
   [[ -n "$STAGING" ]] && rm -rf "$STAGING"
@@ -187,6 +193,22 @@ restart_web() {
 # new binary to exit before observing the final committed schema version.
 quiesce_release() {
   local unit state
+  # Capture both states before any stop, so cleanup restores only timers that
+  # the deploy interrupted.
+  for unit in flip-collect.timer flip-backup.timer; do
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    case "$state" in
+    active)
+      if [[ "$unit" == flip-collect.timer ]]; then
+        COLLECT_TIMER_WAS_ACTIVE=1
+      else
+        BACKUP_TIMER_WAS_ACTIVE=1
+      fi
+      ;;
+    inactive|failed) ;;
+    *) return 1 ;;
+    esac
+  done
   TIMERS_STOPPED=1
   for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
     systemctl stop "$unit" || return 1
@@ -196,6 +218,14 @@ quiesce_release() {
     *) return 1 ;;
     esac
   done
+}
+
+fail_after_restarting_selected_release() {
+  local commit="$1" message="$2"
+  if ! restart_web; then
+    fail "$message; could not restart flip-web on $commit after quiescence"
+  fi
+  fail "$message; restarted flip-web on $commit after quiescence"
 }
 
 # Called once the new release fails to restart or pass health, with the schema
@@ -211,9 +241,9 @@ roll_back() {
   quiesce_release ||
     fail "$commit $reason and the release services could not be stopped; the release symlink stays on $commit"
   after="$(schema_version)" ||
-    fail "$commit $reason and the journal schema version cannot be read, so it is not rolled back; the release symlink stays on $commit. Check $JOURNAL before rolling back by hand (docs/deployment.md, Failed deploys)"
+    fail_after_restarting_selected_release "$commit" "$commit $reason and the journal schema version cannot be read, so it is not rolled back; the release symlink stays on $commit. Check $JOURNAL before rolling back by hand (docs/deployment.md, Failed deploys)"
   if [[ "$after" != "$before" ]]; then
-    fail "$commit $reason after moving the journal from schema version $before to $after; $previous would refuse it, so it is not rolled back and the release symlink stays on $commit. Restore the journal from the pre-upgrade copy $JOURNAL.v$before-pre-v$after-* or the backup this deploy took (docs/deployment.md, Failed deploys)"
+    fail_after_restarting_selected_release "$commit" "$commit $reason after moving the journal from schema version $before to $after; $previous would refuse it, so it is not rolled back and the release symlink stays on $commit. Restore the journal from the pre-upgrade copy $JOURNAL.v$before-pre-v$after-* or the backup this deploy took (docs/deployment.md, Failed deploys)"
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"

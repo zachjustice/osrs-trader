@@ -36,12 +36,18 @@ if [[ "$1" == restart && "$2" == flip-web.service ]]; then
 fi
 if [[ "$1" == stop ]]; then
   [[ "${FAIL_STOP_UNIT:-}" == "$2" ]] && exit 1
+  : > "$HOST/stopped-$2"
   if [[ "$2" == flip-web.service && "${ADVANCE_SCHEMA_ON_WEB_STOP:-0}" == 1 ]]; then
     : > "$SCHEMA_ADVANCED"
   fi
 fi
 if [[ "$1" == is-active ]]; then
   if [[ "${STILL_ACTIVE_UNIT:-}" == "$2" ]]; then
+    printf 'active\n'
+    exit 0
+  fi
+  if [[ "$2" == *.timer && ! -e "$HOST/stopped-$2" &&
+    " ${INACTIVE_TIMERS:-} " != *" $2 "* ]]; then
     printf 'active\n'
     exit 0
   fi
@@ -118,6 +124,7 @@ NEW=dddddddddddddddddddddddddddddddddddddddd
 # release symlink on CUR. Exports the paths the deploy script reads.
 new_host() {
   HOST="$WORK/host-$RANDOM$RANDOM"
+  export HOST
   mkdir -p "$HOST/releases" "$HOST/run" "$HOST/etc" "$HOST/tmp" "$HOST/data"
   : > "$HOST/data/journal.db"
   for r in "$OLD" "$PREV" "$CUR"; do
@@ -166,6 +173,7 @@ calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
 exists() { [[ -e "$1" ]] && echo yes || echo no; }
 quiesce_calls() {
   local unit
+  printf '|systemctl is-active flip-collect.timer @%s|systemctl is-active flip-backup.timer @%s' "$NEW" "$NEW"
   for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
     printf '|systemctl stop %s @%s|systemctl is-active %s @%s' "$unit" "$NEW" "$unit" "$NEW"
   done
@@ -259,6 +267,25 @@ check "symlink stays on the new release" "$(target)" "$NEW"
 check "web stopped before the advanced schema was read" "$(calls sqlite3)" \
   "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "timers restored on the selected release" "$(calls 'systemctl start flip-collect.timer')" "systemctl start flip-collect.timer @$NEW"
+check "web restarted on the selected release after quiescence" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+
+new_host
+stage_upload
+SCHEMA_VERSIONS="36 37" FAIL_RESTART_RELEASES="$NEW" CURL_CODES=503 run_deploy "schema advanced, recovery restart fails"
+check "exit status" "$STATUS" 1
+check_match "reports the recovery restart failure" "$OUT" "could not restart flip-web on $NEW"
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "attempts recovery restart" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+
+new_host
+stage_upload
+INACTIVE_TIMERS=flip-backup.timer UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback with inactive backup timer"
+check "exit status" "$STATUS" 1
+check "symlink is on the previous release" "$(target)" "$CUR"
+check "active collect timer restored" "$(calls 'systemctl start flip-collect.timer')" "systemctl start flip-collect.timer @$CUR"
+check "inactive backup timer stays inactive" "$(calls 'systemctl start flip-backup.timer')" ""
 
 new_host
 stage_upload
@@ -325,7 +352,8 @@ check_match "names the schema change" "$OUT" "from schema version 36 to 37; $CUR
 check_match "names the pre-upgrade copy" "$OUT" "$FLIP_DEPLOY_JOURNAL\\.v36-pre-v37-\\*"
 check_match "points at the restore runbook" "$OUT" "docs/deployment.md, Failed deploys"
 check "symlink stays on the new release" "$(target)" "$NEW"
-check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
+check "flip-web restarted after quiescence" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
@@ -368,7 +396,8 @@ SCHEMA_VERSIONS="36 error" UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "
 check "exit status" "$STATUS" 1
 check_match "explains why it did not roll back" "$OUT" "schema version cannot be read, so it is not rolled back"
 check "symlink stays on the new release" "$(target)" "$NEW"
-check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$NEW"
+check "flip-web restarted after quiescence" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
 
 new_host
 stage_upload
