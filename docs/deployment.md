@@ -85,13 +85,21 @@ process on the host can therefore claim any client address, which is why the
 host runs nothing else.
 
 `e2e/deploy_caddy_test.go` runs the shipped `Caddyfile` under the pinned
-release in front of the compiled server and checks the redirect, host
-validation, header replacement and log redaction. `deploy/validate-caddy.sh`
+release in front of the compiled server and checks password recovery through
+SMTP and sign-in, the redirect, host validation, header replacement and log
+redaction. `deploy/validate-caddy.sh`
 checks formatting and runs `caddy validate`; CI runs both on its macOS runner.
 CI cannot run the Linux release, systemd, real ACME issuance on ports 80 and
 443, or the backup heartbeat, so the release rehearsal covers those: run
 `systemd-analyze verify` on the units, issue a real certificate, let each
 timer fire, and stop a backup to see the monitor alert.
+
+Complete password recovery from the public site with an operator-controlled
+Account before release: receive the email, follow its link, and sign in with
+the new password. CI's SMTP capture cannot prove the host can reach the real
+mail provider, and `/health` does not check email delivery. If the host cannot
+reach Postmark on port 587, verify STARTTLS and authentication on its supported
+port 2525 before setting `FLIP_MAIL_SMTP_PORT=2525`.
 
 ## Proxy trust is explicit
 

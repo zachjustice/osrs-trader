@@ -38,6 +38,9 @@
 	}
 
 	reverse_proxy https://127.0.0.1:8443 {
+		# CSRF compares the browser's Origin with Host, so preserve the
+		# public authority on the HTTPS upstream request.
+		header_up Host {hostport}
 		# Replace, never append: whatever a client sent in these headers is
 		# discarded and only what Caddy saw is forwarded. flip trusts them
 		# only from 127.0.0.1 (FLIP_WEB_TRUSTED_PROXIES).

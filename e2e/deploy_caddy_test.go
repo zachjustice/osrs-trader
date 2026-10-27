@@ -3,9 +3,11 @@ package e2e
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,15 +37,78 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 	}
 
 	w := harness.NewWorkdir(t)
+	seedLoginFixture(t, w, resetUserA, resetMailA, "active", true)
+	smtp := harness.StartMailServer(t, w.Dir)
 	// Caddy verifies flip web's certificate as the name `localhost`.
 	certFile, keyFile, caFile := writeUpstreamCertificate(t)
-	web := w.StartWeb(t, map[string]string{
+	env := smtp.MailEnv("https://" + caddyHost)
+	for key, value := range map[string]string{
 		"FLIP_WEB_ORIGIN":          "https://" + caddyHost,
 		"FLIP_WEB_TLS_CERT_FILE":   certFile,
 		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
 		"FLIP_WEB_TRUSTED_PROXIES": "127.0.0.1",
-	})
+	} {
+		env[key] = value
+	}
+	web := w.StartWeb(t, env)
 	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), caFile)
+
+	t.Run("resets a password through the proxy", func(t *testing.T) {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := *px.client
+		client.Jar = jar
+		baseURL := "https://" + caddyHost
+		post := func(path string, body []byte, origin string) *http.Response {
+			t.Helper()
+			token := e2eCSRFToken(t, &client, baseURL)
+			req, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(string(body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", token)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Referer", baseURL+"/forgot-password")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp
+		}
+		for _, origin := range []string{"https://attacker.example.com", baseURL} {
+			resp := post("/api/auth/password/reset-request", resetRequestBody(resetMailA), origin)
+			body := readAndClose(t, resp)
+			want := http.StatusAccepted
+			if origin != baseURL {
+				want = http.StatusForbidden
+			}
+			if resp.StatusCode != want {
+				t.Fatalf("reset request through Caddy with Origin %s = %d, want %d: %s", origin, resp.StatusCode, want, body)
+			}
+		}
+		messages := smtp.WaitForMessages(1)
+		links := messages[0].Links()
+		if len(links) != 1 || !strings.HasPrefix(links[0], baseURL+"/reset-password#") {
+			t.Fatal("reset mail must carry one link at the public origin")
+		}
+		const replacement = "a replacement password through Caddy"
+		resp := post("/api/auth/password/reset", resetBody(tokenFromLink(t, links[0]), replacement), baseURL)
+		if body := readAndClose(t, resp); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("reset through Caddy = %d, want 204: %s", resp.StatusCode, body)
+		}
+		credentials, err := json.Marshal(map[string]string{"email": resetMailA, "password": replacement})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The Referer fallback must also work when Origin is absent.
+		resp = post("/api/auth/login", credentials, "")
+		if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
+			t.Fatalf("new-password login through Caddy = %d, want 200: %s", resp.StatusCode, body)
+		}
+	})
 
 	t.Run("serves the canonical host over HTTPS", func(t *testing.T) {
 		resp := px.get(t, "https", caddyHost, "/api/tax-config", nil)
