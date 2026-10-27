@@ -191,11 +191,11 @@ func (d *deployment) testAccounts(n int) ([]credential, error) {
 // administrator grants the first Account the role in the disposable journal,
 // the host-side step docs/account-administration.md describes; there is no
 // route for it.
-func (d *deployment) administrator(accounts []*account) (*account, func(), error) {
+func (d *deployment) administrator(accounts []*account) (*account, func() error, error) {
 	if err := d.grantAdministrator(accounts[0].userID); err != nil {
 		return nil, nil, fmt.Errorf("grant the administrator role: %w", err)
 	}
-	return accounts[0], func() {}, nil
+	return accounts[0], func() error { return nil }, nil
 }
 
 func (d *deployment) residentKiB() (int64, error) {
@@ -312,7 +312,7 @@ func (d *deployment) flip(args ...string) (string, error) {
 }
 
 // busyLines reads the whole server log, which this run's server alone wrote.
-func (d *deployment) busyLines(time.Time) (int, error) {
+func (d *deployment) busyLines() (int, error) {
 	return countBusy(string(mustRead(d.serverLog))), nil
 }
 

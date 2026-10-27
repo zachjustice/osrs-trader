@@ -6,6 +6,7 @@ package main
 // a scheduler cycle during the soak, then gather everything evaluate needs.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -64,18 +66,33 @@ func openTarget(opts runOptions, log io.Writer) (target, error) {
 	return startDeployment(deployOptions{Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds, Keep: opts.Keep, Log: log})
 }
 
-func runRehearsal(opts runOptions) (*runOutput, error) {
-	log := opts.Log
-	if log == nil {
-		log = io.Discard
+// runRehearsal runs once against the target opts name. Cancelling ctx ends
+// the run early through the same unwind as an error, so every session it
+// opened is still signed out.
+func runRehearsal(ctx context.Context, opts runOptions) (*runOutput, error) {
+	if opts.Log == nil {
+		opts.Log = io.Discard
 	}
-	out := &runOutput{Options: opts, Started: time.Now().UTC()}
-	tg, err := openTarget(opts, log)
+	tg, err := openTarget(opts, opts.Log)
 	if err != nil {
 		return nil, err
 	}
 	defer tg.stop(opts.Keep)
+	return rehearseOn(ctx, tg, opts)
+}
+
+func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, error) {
+	log := opts.Log
+	out := &runOutput{Options: opts, Started: time.Now().UTC()}
 	out.Deployment, out.Host = tg.describe(), tg.host()
+	// interrupted replaces err once ctx is cancelled, since what failed then
+	// is only the cancellation showing through.
+	interrupted := func(err error) error {
+		if ctx.Err() != nil {
+			return fmt.Errorf("interrupted after %s", time.Since(out.Started).Round(time.Second))
+		}
+		return err
+	}
 
 	ips := make([]net.IP, opts.Accounts)
 	if tg.loopbackSources() {
@@ -120,17 +137,21 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	case errors.Is(err, errNoAdministrator):
 		r.HealthError = err.Error()
 		fmt.Fprintf(log, "scheduler cycles will not be measured: %v\n", err)
-		if err := waitForHealthy(accounts[0], 2*time.Minute); err != nil {
-			return nil, err
+		if err := waitForHealthy(ctx, accounts[0], 2*time.Minute); err != nil {
+			return nil, interrupted(err)
 		}
 	case err != nil:
 		return nil, err
 	default:
-		defer release()
+		defer func() {
+			if err := release(); err != nil {
+				fmt.Fprintf(log, "log the administrator out: %v\n", err)
+			}
+		}()
 		fmt.Fprintf(log, "waiting for the first shared Market Snapshot\n")
-		h, err := waitForSnapshot(admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
+		h, err := waitForSnapshot(ctx, admin, time.Duration(2*opts.TickSeconds)*time.Second+2*time.Minute)
 		if err != nil {
-			return nil, err
+			return nil, interrupted(err)
 		}
 		firstTick = &h
 	}
@@ -204,7 +225,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	monitors.Add(1)
 	go func() {
 		defer monitors.Done()
-		if _, err := tg.residentKiB(); err != nil {
+		if _, err := twice(tg.residentKiB); err != nil {
 			r.RSSError = err.Error()
 			return
 		}
@@ -264,6 +285,9 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 				}
 			}
 			for time.Since(t0) < startAt {
+				if ctx.Err() != nil {
+					return
+				}
 				if wiki != nil && slices.ContainsFunc(wiki.pipelines(markerSet, t0, 5*time.Second), func(p pipeline) bool { return p.Start >= soak.From }) {
 					break
 				}
@@ -279,7 +303,7 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 				return
 			}
 			if err != nil {
-				b.Err = fmt.Sprintf("%v: %s", err, line)
+				b.Err = strings.TrimSuffix(fmt.Sprintf("%v: %s", err, line), ": ")
 			}
 			fmt.Fprintf(log, "backup at %s took %s: %s\n", b.Start.Round(time.Second), (b.End - b.Start).Round(time.Millisecond), firstNonEmpty(b.Err, line))
 			r.Backup = b
@@ -295,9 +319,17 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	var requests sync.WaitGroup
 	out.Statuses = map[phase]map[kind]map[int]int{}
 	nextReport := time.Minute
+dispatch:
 	for _, e := range schedule {
+		if ctx.Err() != nil {
+			break
+		}
 		if wait := time.Until(t0.Add(e.At)); wait > 0 {
-			time.Sleep(wait)
+			select {
+			case <-ctx.Done():
+				break dispatch
+			case <-time.After(wait):
+			}
 		}
 		if e.At >= nextReport {
 			fmt.Fprintf(log, "  %s elapsed\n", nextReport)
@@ -342,13 +374,16 @@ func runRehearsal(opts runOptions) (*runOutput, error) {
 	backupDone.Wait()
 	close(stop)
 	monitors.Wait()
+	if ctx.Err() != nil {
+		return nil, interrupted(nil)
+	}
 
 	r.ObservedUntil = time.Since(t0)
 	if wiki != nil {
 		r.Pipelines = wiki.pipelines(markerSet, t0, 5*time.Second)
 		r.WikiRequests = wiki.requestCounts()
 	}
-	if r.ServerBusyLines, err = tg.busyLines(out.Started); err != nil {
+	if r.ServerBusyLines, err = tg.busyLines(); err != nil {
 		r.ServerLogUnobserved = err.Error()
 	}
 	if _, ok := r.Phases[phaseResilience]; ok {
@@ -417,10 +452,10 @@ func adminHealth(a *account) (healthDetail, error) {
 // waitForHealthy waits for public health to answer 200, which needs every
 // configured tier's Market Snapshot, when no administrator detail is there
 // to say more.
-func waitForHealthy(a *account, timeout time.Duration) error {
+func waitForHealthy(ctx context.Context, a *account, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var last string
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil && time.Now().Before(deadline) {
 		req, _ := http.NewRequest(http.MethodGet, a.base+"/health", nil)
 		r, err := a.do(a.plugin, req)
 		if err == nil && r.status == http.StatusOK {
@@ -434,10 +469,10 @@ func waitForHealthy(a *account, timeout time.Duration) error {
 
 // waitForSnapshot waits for the scheduler's first scored tick and returns its
 // health detail so monitoring can ignore that setup tick.
-func waitForSnapshot(admin *account, timeout time.Duration) (healthDetail, error) {
+func waitForSnapshot(ctx context.Context, admin *account, timeout time.Duration) (healthDetail, error) {
 	deadline := time.Now().Add(timeout)
 	var last string
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil && time.Now().Before(deadline) {
 		h, err := adminHealth(admin)
 		if err == nil && h.Scheduler == "ok" && h.LastScoredAtMs != nil && h.TickStartedAtMs != nil && h.TickCompletedAtMs != nil {
 			return h, nil

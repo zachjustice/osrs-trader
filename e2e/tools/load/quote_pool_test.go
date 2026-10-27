@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,23 +17,29 @@ import (
 // fakeAdviceHost answers Recommendations with the Snapshot's generation and
 // Quotes with that generation for held items, a later scoring time for the
 // rest, and 404 for an item the market does not list. A new Snapshot is
-// published once bumpAfter requests have been answered.
-func fakeAdviceHost(t *testing.T, held map[int]bool, bumpAfter int64) *httptest.Server {
+// published once bumpAfter requests have been answered. quoted counts the
+// Quotes each item received.
+func fakeAdviceHost(t *testing.T, held map[int]bool, bumpAfter int64) (srv *httptest.Server, quoted func() map[int]int) {
 	t.Helper()
 	var requests atomic.Int64
+	var mu sync.Mutex
+	quotes := map[int]int{}
 	generation := func() int64 {
 		if bumpAfter > 0 && requests.Load() > bumpAfter {
 			return 2_000
 		}
 		return 1_000
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/recommendations"):
 			fmt.Fprintf(w, `{"score_generated_at_ms":%d}`, generation())
 		case strings.Contains(r.URL.Path, "/quote/"):
 			item, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+			mu.Lock()
+			quotes[item]++
+			mu.Unlock()
 			switch {
 			case item == 404:
 				w.WriteHeader(http.StatusNotFound)
@@ -45,7 +53,11 @@ func fakeAdviceHost(t *testing.T, held map[int]bool, bumpAfter int64) *httptest.
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, func() map[int]int {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(quotes)
+	}
 }
 
 func signedInAccounts(t *testing.T, base string, n int) []*account {
@@ -64,7 +76,7 @@ func signedInAccounts(t *testing.T, base string, n int) []*account {
 }
 
 func TestClassifyQuoteItemsKeepsWhatTheSnapshotDoesNotHold(t *testing.T) {
-	srv := fakeAdviceHost(t, map[int]bool{1: true, 3: true}, 0)
+	srv, _ := fakeAdviceHost(t, map[int]bool{1: true, 3: true}, 0)
 	pool, onDemand, err := classifyQuoteItems(signedInAccounts(t, srv.URL, 2), []int{1, 2, 3, 404, 5}, 40)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +87,7 @@ func TestClassifyQuoteItemsKeepsWhatTheSnapshotDoesNotHold(t *testing.T) {
 }
 
 func TestClassifyQuoteItemsFallsBackToTheSnapshot(t *testing.T) {
-	srv := fakeAdviceHost(t, map[int]bool{1: true, 3: true}, 0)
+	srv, _ := fakeAdviceHost(t, map[int]bool{1: true, 3: true}, 0)
 	pool, onDemand, err := classifyQuoteItems(signedInAccounts(t, srv.URL, 1), []int{1, 3}, 40)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +100,7 @@ func TestClassifyQuoteItemsFallsBackToTheSnapshot(t *testing.T) {
 // TestClassifyQuoteItemsStopsAtTheLimit: every on-demand Quote past the
 // limit would be a real Wiki fetch the run never uses.
 func TestClassifyQuoteItemsStopsAtTheLimit(t *testing.T) {
-	srv := fakeAdviceHost(t, map[int]bool{1: true}, 0)
+	srv, _ := fakeAdviceHost(t, map[int]bool{1: true}, 0)
 	pool, _, err := classifyQuoteItems(signedInAccounts(t, srv.URL, 1), []int{1, 2, 3, 4}, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -98,16 +110,20 @@ func TestClassifyQuoteItemsStopsAtTheLimit(t *testing.T) {
 	}
 }
 
-// TestClassifyQuoteItemsRepeatsAPassATickInterrupted: a held item quoted
-// after a new Snapshot looks on demand against the older generation, so the
-// first pass, interrupted after its first Recommendation, is discarded.
-func TestClassifyQuoteItemsRepeatsAPassATickInterrupted(t *testing.T) {
-	srv := fakeAdviceHost(t, map[int]bool{1: true}, 1)
-	pool, onDemand, err := classifyQuoteItems(signedInAccounts(t, srv.URL, 1), []int{1, 2}, 40)
+// TestClassifyQuoteItemsHoldsAnItemQuotedAfterATick: a held item quoted
+// after a new Snapshot carries the newer generation, read after the pass, and
+// no item is quoted twice, since each on-demand Quote is a real Wiki fetch.
+func TestClassifyQuoteItemsHoldsAnItemQuotedAfterATick(t *testing.T) {
+	// The tick lands after the first Recommendation and the Quote of item 1.
+	srv, quoted := fakeAdviceHost(t, map[int]bool{1: true, 3: true}, 2)
+	pool, onDemand, err := classifyQuoteItems(signedInAccounts(t, srv.URL, 1), []int{1, 2, 3}, 40)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !onDemand || !slices.Equal(pool, []int{2}) {
-		t.Errorf("pool = %v on demand %v, want [2] from the uninterrupted pass", pool, onDemand)
+		t.Errorf("pool = %v on demand %v, want [2]", pool, onDemand)
+	}
+	if got, want := quoted(), map[int]int{1: 1, 2: 1, 3: 1}; !maps.Equal(got, want) {
+		t.Errorf("Quotes per item = %v, want each candidate once", got)
 	}
 }

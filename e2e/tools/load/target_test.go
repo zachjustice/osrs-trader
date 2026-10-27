@@ -21,3 +21,15 @@ func TestParseCredentialsTakesTheOldestTestAccounts(t *testing.T) {
 		t.Errorf("parseCredentials(4) = %v, want a refusal naming --count 4", err)
 	}
 }
+
+// TestBackupLineNeedsThePublishedSummary: a unit run that logged no backup
+// summary did not back up, whatever systemctl reported.
+func TestBackupLineNeedsThePublishedSummary(t *testing.T) {
+	log := "Starting flip-backup.service...\njournal backup journal-20261026T120000Z.db.age: 1048576 bytes, schema version 36, 0 deletion receipt(s)\nFinished flip-backup.service.\n"
+	if line, err := backupLine(log); err != nil || !strings.HasPrefix(line, "journal backup journal-") {
+		t.Errorf("backupLine = %q, %v, want the summary", line, err)
+	}
+	if line, err := backupLine("Starting flip-backup.service...\nFinished flip-backup.service.\n"); err == nil {
+		t.Errorf("backupLine with no summary = %q, want an error", line)
+	}
+}

@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// fakeSetupHost answers just enough of the sign-in, linking, detection and
+// seeding routes for setup to finish, and counts sign-outs everywhere.
+func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) {
+	t.Helper()
+	signOuts = &atomic.Int64{}
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/csrf":
+			fmt.Fprint(w, `{"csrf_token":"csrf"}`)
+		case "/api/auth/login":
+		case "/api/me":
+			fmt.Fprint(w, `{"user":{"user_id":"u"}}`)
+		case "/api/auth/authorize":
+			// The state doubles as the request id, so approval can echo it.
+			fmt.Fprintf(w, `{"request_id":%q}`, r.URL.Query().Get("state"))
+		case "/api/auth/authorize/approve":
+			var id string
+			fmt.Sscanf(readBody(r), `{"request_id":%q}`, &id)
+			w.Header().Set("Location", "http://127.0.0.1/callback?code=code&state="+id)
+			w.WriteHeader(http.StatusSeeOther)
+		case "/api/auth/token":
+			fmt.Fprint(w, `{"access_token":"access","refresh_token":"refresh","expires_in":3600}`)
+		case "/api/character-detections":
+			fmt.Fprint(w, `{"outcome":"assigned","character":{"character_id":"c"}}`)
+		case "/api/characters/c/offer-observations":
+		case "/api/me/sign-out-everywhere":
+			signOuts.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, signOuts
+}
+
+func readBody(r *http.Request) string {
+	b, _ := io.ReadAll(r.Body)
+	return string(b)
+}
+
+// fakeTarget is a host with Test Accounts and nothing else to observe.
+type fakeTarget struct{ url string }
+
+func (f fakeTarget) baseURL() string         { return f.url }
+func (f fakeTarget) rootCAs() *x509.CertPool { return nil }
+func (f fakeTarget) loopbackSources() bool   { return false }
+func (f fakeTarget) describe() string        { return "fake" }
+func (f fakeTarget) testAccounts(n int) ([]credential, error) {
+	return make([]credential, n), nil
+}
+func (f fakeTarget) administrator([]*account) (*account, func() error, error) {
+	return nil, nil, errNoAdministrator
+}
+func (f fakeTarget) wiki() *shiftedWiki          { return nil }
+func (f fakeTarget) residentKiB() (int64, error) { return 0, errNeedsSSH }
+func (f fakeTarget) busyLines() (int, error)     { return 0, errNeedsSSH }
+func (f fakeTarget) backup() (string, error)     { return "", errNeedsSSH }
+func (f fakeTarget) integrity() (string, error)  { return "", errNeedsSSH }
+func (f fakeTarget) host() hostInfo              { return hostInfo{} }
+func (f fakeTarget) stop(bool)                   {}
+
+// TestAnInterruptedRunStillSignsEveryAccountOut: an interrupt ends the run
+// before any load, and the Test Accounts it signed in are signed out, so a
+// rerun is not refused at the session cap.
+func TestAnInterruptedRunStillSignsEveryAccountOut(t *testing.T) {
+	srv, signOuts := fakeSetupHost(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opts := defaultOptions()
+	opts.Accounts, opts.Log = 2, io.Discard
+	_, err := rehearseOn(ctx, fakeTarget{srv.URL}, opts)
+	if err == nil || !strings.Contains(err.Error(), "interrupted after") {
+		t.Fatalf("rehearseOn = %v, want the interrupt", err)
+	}
+	if got := signOuts.Load(); got != 2 {
+		t.Errorf("signed out %d Accounts, want 2", got)
+	}
+}

@@ -361,7 +361,8 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
   with credentials made earlier instead. create-test prints every active Test
   Account, oldest first, so either source can hold more than `-accounts`; the
   harness takes the first ones. Either way, the run signs every Test Account
-  it signed in out everywhere when it ends.
+  it signed in out everywhere when it ends, Ctrl-C included; a second Ctrl-C
+  exits at once and skips that.
 - **Scheduler cycles** come from the operator's own administrator sign-in in
   `FLIP_LOAD_ADMIN_EMAIL` and `FLIP_LOAD_ADMIN_PASSWORD`; the harness never
   makes a Test Account an administrator, and logs that one session out

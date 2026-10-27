@@ -79,7 +79,11 @@ func writeReport(w io.Writer, out *runOutput) {
 		busy = "not measured: " + r.ServerLogUnobserved
 	}
 	p("| Database-busy lines in the server log | %s |\n", busy)
-	p("| Journal integrity after resilience | %s |\n\n", orUnknown(r.Integrity))
+	integrity := orUnknown(r.Integrity)
+	if r.IntegrityUnobserved != "" {
+		integrity = "not measured: " + r.IntegrityUnobserved
+	}
+	p("| Journal integrity after resilience | %s |\n\n", integrity)
 
 	p("Resident memory over time (MiB):\n\n```\n")
 	for i, m := range r.RSS {

@@ -20,11 +20,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -39,7 +42,7 @@ func main() {
 	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up")
 	flag.DurationVar(&opts.Resilience, "resilience", opts.Resilience, "rate-limit-resilience phase")
 	flag.DurationVar(&opts.Recovery, "recovery", opts.Recovery, "representative recovery after resilience")
-	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, the host's own setting")
+	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, must match the host's")
 	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
 	flag.StringVar(&opts.AccountsFile, "accounts-file", "", "with -url: flip accounts create-test output to sign in with, instead of provisioning over -ssh")
@@ -55,7 +58,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "load: %v\n", err)
 		os.Exit(2)
 	}
-	code, err := rehearse(opts, os.Stdout, outPath)
+	// The first interrupt ends the run through its normal unwind, which signs
+	// every session out; restoring the default lets a second one kill it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	code, err := rehearse(ctx, opts, os.Stdout, outPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load: %v\n", err)
 		os.Exit(1)
@@ -83,7 +93,8 @@ func defaultOptions() runOptions {
 // applySmoke shrinks every duration so the whole run, setup included, takes
 // a few minutes, keeping any value the caller set explicitly. Three Accounts
 // fit one address's per-minute sign-in budget, so setup never waits on it.
-// A remote host keeps its own scheduler interval, which the gates judge by.
+// A remote run keeps -tick-seconds, which must match the host's scheduler
+// interval because the gates judge by it.
 func applySmoke(o *runOptions, set map[string]bool) {
 	if o.RemoteURL != "" {
 		set["tick-seconds"] = true
@@ -140,8 +151,8 @@ func (o *runOptions) validate() error {
 }
 
 // rehearse runs once and writes the report, returning 1 when a gate failed.
-func rehearse(opts runOptions, stdout io.Writer, outPath string) (int, error) {
-	out, err := runRehearsal(opts)
+func rehearse(ctx context.Context, opts runOptions, stdout io.Writer, outPath string) (int, error) {
+	out, err := runRehearsal(ctx, opts)
 	if err != nil {
 		return 1, err
 	}

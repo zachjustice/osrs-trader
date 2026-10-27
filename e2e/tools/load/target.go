@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // credential is one Test Account, as `flip accounts create-test` prints it.
@@ -45,13 +44,13 @@ type target interface {
 	testAccounts(n int) ([]credential, error)
 	// administrator signs in an Account holding the administrator role and
 	// returns what ends that sign-in; errNoAdministrator says there is none.
-	administrator(accounts []*account) (*account, func(), error)
+	administrator(accounts []*account) (*account, func() error, error)
 	// wiki is the fake Wiki the local target serves, nil for a remote one.
 	wiki() *shiftedWiki
 	residentKiB() (int64, error)
-	// busyLines counts the server's log lines since a time that surface
-	// SQLite contention.
-	busyLines(since time.Time) (int, error)
+	// busyLines counts the server's log lines since the run began that
+	// surface SQLite contention.
+	busyLines() (int, error)
 	backup() (string, error)
 	integrity() (string, error)
 	host() hostInfo
@@ -80,6 +79,9 @@ type remote struct {
 	url          string
 	accountsFile string
 	ssh          *sshHost // nil without -ssh
+	// started is the host's clock when SSH opened, so reading its log never
+	// depends on this machine's clock agreeing with it.
+	started int64
 }
 
 func newRemote(url, sshDest, accountsFile string) (*remote, error) {
@@ -88,6 +90,14 @@ func newRemote(url, sshDest, accountsFile string) (*remote, error) {
 		var err error
 		if r.ssh, err = openSSH(sshDest); err != nil {
 			return nil, err
+		}
+		out, err := r.ssh.run("date +%s")
+		if err == nil {
+			r.started, err = strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+		}
+		if err != nil {
+			r.ssh.close()
+			return nil, fmt.Errorf("read the host's clock: %w", err)
 		}
 	}
 	if r.accountsFile == "" && r.ssh == nil {
@@ -142,7 +152,7 @@ func parseCredentials(raw []byte, n int) ([]credential, error) {
 
 // administrator signs in the operator's own Account from the environment.
 // Ending it logs out that one Browser session, never the operator's others.
-func (r *remote) administrator(accounts []*account) (*account, func(), error) {
+func (r *remote) administrator(accounts []*account) (*account, func() error, error) {
 	email, password := os.Getenv(adminEmailEnv), os.Getenv(adminPasswordEnv)
 	if email == "" || password == "" {
 		return nil, nil, fmt.Errorf("%w: set %s and %s to the operator's own", errNoAdministrator, adminEmailEnv, adminPasswordEnv)
@@ -154,7 +164,7 @@ func (r *remote) administrator(accounts []*account) (*account, func(), error) {
 	if err := admin.login(credential{Email: email, Password: password}); err != nil {
 		return nil, nil, fmt.Errorf("administrator sign-in: %w", err)
 	}
-	return admin, func() { _ = admin.logout() }, nil
+	return admin, admin.logout, nil
 }
 
 func (r *remote) residentKiB() (int64, error) {
@@ -168,11 +178,11 @@ func (r *remote) residentKiB() (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(out), 10, 64)
 }
 
-func (r *remote) busyLines(since time.Time) (int, error) {
+func (r *remote) busyLines() (int, error) {
 	if r.ssh == nil {
 		return 0, errNeedsSSH
 	}
-	out, err := r.journal(remoteWebUnit, since)
+	out, err := r.ssh.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
 	if err != nil {
 		return 0, err
 	}
@@ -180,31 +190,32 @@ func (r *remote) busyLines(since time.Time) (int, error) {
 }
 
 // backup runs the host's own scheduled backup unit, so the overlap measured
-// is a real published backup. systemctl waits for the oneshot to finish.
+// is a real published backup. systemctl waits for the oneshot to finish and
+// fails when it does; its invocation id selects that run's lines alone.
 func (r *remote) backup() (string, error) {
 	if r.ssh == nil {
 		return "", errNeedsSSH
 	}
-	start := time.Now().Add(-time.Second)
-	if _, err := r.ssh.run("systemctl start " + remoteBackupUnit); err != nil {
-		return "", err
-	}
-	out, err := r.journal(remoteBackupUnit, start)
+	out, err := r.ssh.run(fmt.Sprintf(`systemctl start %[1]s && journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value %[1]s)"`, remoteBackupUnit))
 	if err != nil {
 		return "", err
 	}
+	return backupLine(out)
+}
+
+// backupLine is the summary `flip journal backup` logs once it publishes;
+// without one, the unit did not run a backup.
+func backupLine(log string) (string, error) {
 	line := ""
-	for _, l := range strings.Split(out, "\n") {
+	for _, l := range strings.Split(log, "\n") {
 		if strings.HasPrefix(l, "journal backup ") {
 			line = l
 		}
 	}
+	if line == "" {
+		return "", fmt.Errorf("%s logged no journal backup line", remoteBackupUnit)
+	}
 	return line, nil
-}
-
-// journal is a unit's log lines since a time.
-func (r *remote) journal(unit string, since time.Time) (string, error) {
-	return r.ssh.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", unit, since.Unix()))
 }
 
 func (r *remote) integrity() (string, error) {

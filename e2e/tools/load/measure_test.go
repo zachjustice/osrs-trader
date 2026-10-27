@@ -475,6 +475,71 @@ func TestHostMeasuresATargetCannotTakeAreNamedNotFailed(t *testing.T) {
 	if strings.Contains(notTaken, "no flip journal backup ran") {
 		t.Errorf("not taken = %v, want the reason rather than a missing backup", rep.NotTaken)
 	}
+	// A zero from the response bodies alone is not a clean server log.
+	for _, name := range []string{gateNoBusy, gateResErrors} {
+		if g := gateNamed(t, rep.Gates, name); g.Verdict != verdictNotMeasured || !strings.Contains(g.Observed, "server log not read") {
+			t.Errorf("%s with the log unread = %s %q, want NOT MEASURED", name, g.Verdict, g.Observed)
+		}
+	}
+}
+
+// TestFailuresSeenWithoutTheServerLogStillFail: the log can only add to what
+// the responses already showed.
+func TestFailuresSeenWithoutTheServerLogStillFail(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		edit  func(*sample)
+		gates []string
+	}{
+		{"a busy response body", func(x *sample) { x.Busy = true }, []string{gateNoBusy, gateResErrors}},
+		{"a 5xx", func(x *sample) { x.Status = 503 }, []string{gateNo5xx, gateResErrors}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := baseline()
+			r.ServerLogUnobserved = "needs -ssh"
+			for _, p := range []phase{phaseSoak, phaseRecovery} {
+				for i := range r.Samples {
+					if r.Samples[i].Phase == p {
+						c.edit(&r.Samples[i])
+						break
+					}
+				}
+			}
+			rep := evaluate(r)
+			for _, name := range c.gates {
+				if g := gateNamed(t, rep.Gates, name); g.Verdict != verdictFail {
+					t.Errorf("%s = %s %q, want FAIL", name, g.Verdict, g.Observed)
+				}
+			}
+		})
+	}
+}
+
+func TestAQuoteProbeThatCouldNotRunIsNamedNotFailed(t *testing.T) {
+	r := baseline()
+	r.QuoteProbe = &quoteProbe{Unobserved: "needs two Accounts and an item outside the Market Snapshot"}
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateQuoteProbe); g.Verdict != verdictNotMeasured {
+		t.Errorf("probe gate = %s %q, want NOT MEASURED", g.Verdict, g.Observed)
+	}
+	if want := "on-demand Quote probe: needs two Accounts"; !strings.Contains(strings.Join(rep.NotTaken, "\n"), want) {
+		t.Errorf("not taken = %v, want %q", rep.NotTaken, want)
+	}
+}
+
+// TestAFailedBackupIsNotOverlap: a backup that failed may never have touched
+// the journal, so slow requests inside it are judged as normal ones.
+func TestAFailedBackupIsNotOverlap(t *testing.T) {
+	r := baseline()
+	r.Backup = &backupRun{Start: 400 * s, End: 500 * s, Err: "exit status 1"}
+	for i := range r.Samples {
+		if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
+			r.Samples[i].Latency = ms(600)
+		}
+	}
+	if g := gateNamed(t, evaluate(r).Gates, gateNormalP95); g.Verdict != verdictFail {
+		t.Errorf("normal p95 = %s %q, want the failed backup's slow requests to fail it", g.Verdict, g.Observed)
+	}
 }
 
 func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {

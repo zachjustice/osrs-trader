@@ -59,48 +59,58 @@ func capturedItemIDs(root string) ([]int, error) {
 // no one Account's on-demand allowance is spent before the load, and keeps
 // the items the Snapshot does not hold. A Snapshot item's Quote carries the
 // Snapshot's own generation time, which every Recommendation also carries;
-// an on-demand item's carries the moment it was scored alone. A tick between
-// the two Recommendations moves the generation, so the pass is repeated.
+// an on-demand item's carries the moment it was scored alone. A pass takes
+// seconds and a tick interval minutes, so at most one tick lands inside it,
+// and an item held under either generation read around the pass is held.
 // A pass stops at limit on-demand items, each of which cost the host a real
 // Wiki fetch. Without one the pool is the Snapshot's, and onDemand is false.
 func classifyQuoteItems(accounts []*account, candidates []int, limit int) (pool []int, onDemand bool, err error) {
-	for range 3 {
-		before, err := snapshotGeneratedAt(accounts[0])
-		if err != nil {
-			return nil, false, err
-		}
-		var held, scored []int
-		for i, item := range candidates {
-			if len(scored) == limit {
-				break
-			}
-			at, known, err := quoteGeneratedAt(accounts[i%len(accounts)], item)
-			switch {
-			case err != nil:
-				return nil, false, err
-			case !known:
-			case at == before:
-				held = append(held, item)
-			default:
-				scored = append(scored, item)
-			}
-		}
-		after, err := snapshotGeneratedAt(accounts[0])
-		if err != nil {
-			return nil, false, err
-		}
-		if before != after {
-			continue
-		}
-		if len(scored) > 0 {
-			return scored, true, nil
-		}
-		if len(held) > 0 {
-			return held[:min(len(held), limit)], false, nil
-		}
-		return nil, false, errors.New("no candidate item could be quoted")
+	before, err := snapshotGeneratedAt(accounts[0])
+	if err != nil {
+		return nil, false, err
 	}
-	return nil, false, errors.New("the Market Snapshot changed during every pass that classified the Quote items")
+	type quoted struct {
+		item int
+		at   int64
+	}
+	var all []quoted
+	unheld := 0
+	for i, item := range candidates {
+		if unheld == limit {
+			break
+		}
+		at, known, err := quoteGeneratedAt(accounts[i%len(accounts)], item)
+		switch {
+		case err != nil:
+			return nil, false, err
+		case !known:
+			continue
+		case at != before:
+			// Counted against the older generation alone, so a tick can only
+			// end the pass early, never quote past the limit.
+			unheld++
+		}
+		all = append(all, quoted{item, at})
+	}
+	after, err := snapshotGeneratedAt(accounts[0])
+	if err != nil {
+		return nil, false, err
+	}
+	var held, scored []int
+	for _, q := range all {
+		if q.at == before || q.at == after {
+			held = append(held, q.item)
+		} else {
+			scored = append(scored, q.item)
+		}
+	}
+	if len(scored) > 0 {
+		return scored, true, nil
+	}
+	if len(held) > 0 {
+		return held[:min(len(held), limit)], false, nil
+	}
+	return nil, false, errors.New("no candidate item could be quoted")
 }
 
 func snapshotGeneratedAt(a *account) (int64, error) {
