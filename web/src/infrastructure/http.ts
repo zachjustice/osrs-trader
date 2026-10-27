@@ -18,7 +18,7 @@ const messages: Record<Kind, string> = {
   network: 'Flip could not be reached. Check your connection and try again.',
   malformed: 'Flip sent a response this page could not read. Try again.',
   unauthorized: 'Incorrect email or password.',
-  csrf: 'Your browser session could not be confirmed. Reload the page and try again.',
+  csrf: 'This request failed a security check. Reload the page and try again.',
   forbidden: 'Your Account cannot use this page yet.',
   invalid: 'Check your details and try again.',
   'rate-limited': 'Too many attempts. Wait a little, then try again.',

@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { VerifyEmail } from './Verification'
-import { ConfirmEmailChange, ResetPassword } from './Recovery'
+import { ConfirmEmailChange, ForgotPassword, ResetPassword } from './Recovery'
 import { createSession } from '../../infrastructure/session'
 import { identitySchema } from '../../infrastructure/schemas'
 import {
@@ -66,6 +66,31 @@ function server(answers: Record<string, Fixture>, identity = 'me_anonymous') {
   }
 }
 beforeEach(() => window.localStorage.clear())
+
+it('explains a reset request security failure without implying a signed-in session', async () => {
+  const { session, sent } = server({
+    '/api/auth/password/reset-request': getFixture(
+      sessionFixtures,
+      'csrf_rejected',
+    ),
+  })
+  render(<ForgotPassword session={session} returnTo={undefined} />)
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Email address'), 'reset@example.com')
+  await user.click(screen.getByRole('button', { name: 'Send reset link' }))
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'This request failed a security check. Reload the page and try again.',
+  )
+  expect(sent).toHaveLength(2)
+  expect(screen.getByLabelText<HTMLInputElement>('Email address').value).toBe(
+    'reset@example.com',
+  )
+  expect(
+    screen
+      .getByRole('button', { name: 'Send reset link' })
+      .hasAttribute('disabled'),
+  ).toBe(false)
+})
 
 it('verifies only when asked and resumes the pending Plugin request through sign-in', async () => {
   rememberAuthorization('opaque-274')
