@@ -15,10 +15,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,14 +41,20 @@ import org.slf4j.LoggerFactory;
  * pass that is running (which may belong to an Account no longer connected):
  * at most {@link #MAX_BATCHES_PER_PASS} batches within {@link
  * #PASS_BUDGET_MS}, each bounded by {@link Limits} and by {@link
- * #REQUEST_TIMEOUT_MS}. {@link #start()} runs a pass on every UTC
- * five-minute boundary. The Offer Tracker also starts one after a durable
+ * #REQUEST_TIMEOUT_MS}. {@link #start()} checks queued evidence immediately,
+ * then ordinary checks wait five minutes plus fresh random jitter of 0–30
+ * seconds after each entire pass finishes, including an empty check. This
+ * lets observations accumulate after delivery and spreads clients' load.
+ * The Offer Tracker also starts a pass after a durable
  * completion, cancellation, collection or replacement, when an identity
  * connects, on game login and logout, and after reconciliation discovers
  * history. Posting and continuing partial fills do not start a pass, reset
  * retries or request another pass; they can join an allowed pass's normal
  * queued batch. Failures retry at most three times after 2, 5 and 15 seconds
- * (429 honors Retry-After), retaining the five-minute cadence.
+ * (429 honors Retry-After). Every completed retry or immediate pass restarts
+ * the ordinary wait; the ordinary timer yields to a pending retry and never
+ * shortens Retry-After. After retry exhaustion, evidence waits for the next
+ * ordinary check or an immediate trigger.
  *
  * <b>Fairness.</b> The batch budget is per device, shared by its Characters:
  * a pass takes one batch from each partition with work in turn, and the next
@@ -96,7 +104,7 @@ public final class EvidenceDelivery
 {
 	private static final Logger log = LoggerFactory.getLogger(EvidenceDelivery.class);
 
-	/** One pass on every UTC boundary of this length, the Offer Tracker's cadence. */
+	/** Minimum ordinary wait after a completed pass, so new observations can batch. */
 	public static final long CADENCE_MS = TimeUnit.MINUTES.toMillis(5);
 	/** A pass starts no batch after this long, and a request in flight is abandoned by then. */
 	public static final long PASS_BUDGET_MS = 20_000;
@@ -105,7 +113,7 @@ public final class EvidenceDelivery
 
 	/**
 	 * Delays before each retry of a pass that left evidence queued; its length
-	 * bounds the retries between two cadence passes. A rate-limited pass waits
+	 * bounds the retries before the next ordinary attempt. A rate-limited pass waits
 	 * for Retry-After instead, at least {@link #MIN_RATE_LIMITED_RETRY_MS}.
 	 */
 	static final long[] RETRY_DELAYS_MS = {2_000, 5_000, 15_000};
@@ -278,6 +286,7 @@ public final class EvidenceDelivery
 	private final Scheduler scheduler;
 	private final Executor ui;
 	private final Clock clock;
+	private final Random random;
 	private final Limits limits;
 	private final Listener listener;
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
@@ -291,6 +300,8 @@ public final class EvidenceDelivery
 	private long flight;
 	private Scheduler.Cancellable timeout;
 	private Scheduler.Cancellable cadence;
+	private long cadenceGeneration;
+	private boolean started;
 	private String rateLimitedIdentity;
 	private long notBeforeMs;
 	private int retryAttempts;
@@ -307,6 +318,13 @@ public final class EvidenceDelivery
 	public EvidenceDelivery(FlipApiClient api, PluginSession session, Path root, Executor work, Scheduler scheduler,
 		Executor ui, Clock clock, Limits limits, Listener listener)
 	{
+		this(api, session, root, work, scheduler, ui, clock, limits, listener, ThreadLocalRandom.current());
+	}
+
+	/** Accepts a random source so the ordinary wait can be controlled alongside time. */
+	public EvidenceDelivery(FlipApiClient api, PluginSession session, Path root, Executor work, Scheduler scheduler,
+		Executor ui, Clock clock, Limits limits, Listener listener, Random random)
+	{
 		this.api = api;
 		this.session = session;
 		this.root = root;
@@ -314,14 +332,23 @@ public final class EvidenceDelivery
 		this.scheduler = scheduler;
 		this.ui = ui;
 		this.clock = clock;
+		this.random = random;
 		this.limits = limits;
 		this.listener = listener;
 	}
 
-	/** Starts the cadence: one pass on every UTC five-minute boundary, in the game or not. */
+	/** Checks queued evidence now, then after each batching wait, in the game or not. */
 	public void start()
 	{
-		hop(this::scheduleCadence);
+		hop(() -> {
+			if (started || shutDown) return;
+			started = true;
+			if (pass == null)
+			{
+				if (retry == null) startPass();
+				else scheduleCadence();
+			}
+		});
 	}
 
 	/** Starts a bounded pass now, or once the running one ends. Returns at once. */
@@ -340,11 +367,7 @@ public final class EvidenceDelivery
 		shutDown = true;
 		hop(() -> {
 			cancelRetry();
-			if (cadence != null)
-			{
-				cadence.cancel();
-				cadence = null;
-			}
+			cancelCadence();
 			if (pass != null)
 			{
 				flight++;
@@ -357,18 +380,36 @@ public final class EvidenceDelivery
 
 	private void scheduleCadence()
 	{
-		if (shutDown || cadence != null)
+		if (shutDown || !started)
 		{
 			return;
 		}
-		long delay = CADENCE_MS - Math.floorMod(clock.millis(), CADENCE_MS);
+		cancelCadence();
+		long generation = cadenceGeneration;
+		long delay = CADENCE_MS + random.nextInt(30_001);
+		SessionAuthorization authorization = session.authorization();
+		if (authorization != null && identity(authorization).equals(rateLimitedIdentity))
+		{
+			delay = Math.max(delay, notBeforeMs - clock.millis());
+		}
 		cadence = scheduler.schedule(() -> hop(() -> {
+			if (shutDown || generation != cadenceGeneration) return;
 			cadence = null;
+			// A long Retry-After can outlive the ordinary wait. Only its retry may spend the retry budget.
+			if (retry != null) return;
 			retryAttempts = 0;
-			cancelRetry();
 			startPass();
-			scheduleCadence();
 		}), Duration.ofMillis(delay));
+	}
+
+	private void cancelCadence()
+	{
+		cadenceGeneration++;
+		if (cadence != null)
+		{
+			cadence.cancel();
+			cadence = null;
+		}
 	}
 
 	private void startPass()
@@ -382,11 +423,13 @@ public final class EvidenceDelivery
 			again = true;
 			return;
 		}
+		cancelCadence();
 		cancelRetry();
 		SessionAuthorization authorization = session.authorization();
 		if (authorization == null)
 		{
 			publish(new Status(Outcome.NOT_CONNECTED, null, 0, 0, false));
+			scheduleCadence();
 			return;
 		}
 		List<PartitionedOfferEvidence.Partition> partitions;
@@ -756,6 +799,7 @@ public final class EvidenceDelivery
 			}
 		}
 		publish(new Status(outcome, owner, pending, unresolved, ended.acceptedChanges));
+		scheduleCadence();
 		if (!shutDown && owner != null && retryable(outcome) && retryAttempts < RETRY_DELAYS_MS.length)
 		{
 			scheduleRetry(outcome, owner);
@@ -809,6 +853,10 @@ public final class EvidenceDelivery
 			if (session.isCurrent(owner))
 			{
 				startPass();
+			}
+			else
+			{
+				scheduleCadence();
 			}
 		}), Duration.ofMillis(delay));
 	}

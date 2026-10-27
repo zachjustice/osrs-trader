@@ -525,9 +525,20 @@ partition of the live credential's Account to
 `POST /api/characters/{character_id}/offer-observations`, each to the Character
 it was recorded for, never the one detected now: queues drain while another
 Character is in the game or the game is logged out, and a Character whose
-assignment ended still receives its history. It starts a pass on every UTC
-five-minute boundary, when an identity connects, and on game login and
-logout. `EvidenceDeliveryTest` drives it through `SessionHarness` with a real
+assignment ended still receives its history. Ordinary checks wait five minutes
+plus fresh random jitter of 0–30 seconds after the entire previous pass finishes,
+including all batches or an empty check. This gives new Offer Observations time
+to accumulate after delivery and spreads clients' upload load. Startup and
+connection attempt queued delivery immediately. Game login/logout, completion,
+cancellation, collection, replacement and reconciliation-discovered history also
+start prompt delivery; ordinary posting and partial fills batch. Every completed
+immediate or retry pass restarts the ordinary wait. Retries remain bounded at
+2, 5 and 15 seconds, with Retry-After taking precedence; the ordinary timer
+neither interrupts a pending retry nor resets its budget. After exhaustion,
+the next ordinary attempt waits five minutes plus fresh jitter, or longer to
+honor Retry-After. Empty checks send no HTTP request. Shutdown cancels scheduled
+delivery and leaves the durable queue for restart or reconnection.
+`EvidenceDeliveryTest` drives it through `SessionHarness` with a real
 `OfferTracker`; `EvidenceBatchTest` holds the server's real limits;
 `CrossProcessOfferEvidenceTest` runs real JVMs (`OfferEvidencePeer`) on one
 partition. Rules a change must keep:

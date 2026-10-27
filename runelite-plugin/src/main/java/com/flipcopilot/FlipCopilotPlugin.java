@@ -964,7 +964,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Delivers each partition's Offer evidence under its own Linked device:
-	 * on every UTC five-minute boundary, when an identity connects, and on
+	 * after each five-minute batching wait plus jitter, when an identity connects, and on
 	 * game login and logout, completion, cancellation, collection, replacement
 	 * and discovered reconciliation history (through the Offer Tracker).
 	 * Posting and continuing partial fills wait for the next scheduled upload
