@@ -143,6 +143,10 @@ case "$joined" in
     id="$3"
     kind="$(awk -v id="$id" '$1 == id { print $3 }' "$STATE/runs" 2>/dev/null)"
     views=$(( $(cat "$STATE/views-$id" 2>/dev/null || echo 0) + 1 )); printf '%s' "$views" > "$STATE/views-$id"
+    if [[ "$kind" == "real" && -f "$STATE/ci-view-timeout-once" && $views -eq 2 ]]; then
+      echo 'failed to get run: net/http: TLS handshake timeout' >&2
+      exit 1
+    fi
     if [[ "$kind" == "draft" ]]; then
       printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"}]}' "$id"
     elif [[ "$kind" == "real" && $views -eq 1 ]]; then
@@ -615,6 +619,7 @@ git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
 git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
 rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
+touch "$STATE/ci-view-timeout-once"
 : > "$RECORD"
 WT_PATH="$WORK/wt11/osrs-ticket-87"
 export WT_PATH
@@ -641,6 +646,9 @@ check "the second review was of the fixed head" \
 check "the fix round returns the PR to draft before it pushes" \
   test "$(record_line "$UNDO_CALL")" -gt 0 -a "$(record_line "$UNDO_CALL")" -lt "$(record_line '^push refs/heads/ticket/87 ' 2)"
 check "it merges only after the run is conclusive" in_out "CI is conclusive after"
+check "a transient CI read failure is retried" in_out "CI state unavailable"
+check "a transient CI read failure does not hand back the ticket" not_in_rec "--add-label ready-for-human"
+check "a failed state gather is not fed to the JSON parser" not_in_out "Unexpected end of JSON input"
 
 printf '\n--- scenario 12: a ready PR whose head never got a CI run ---\n'
 # ---------------------------------------------------------------------------

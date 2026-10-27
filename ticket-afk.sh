@@ -1199,16 +1199,19 @@ EOF
 CI_KICKED=" "
 
 run_wait_ci() {
-  local num="$1" pr="$2" waited=0 line status reason
+  local num="$1" pr="$2" waited=0 state_json line status reason
   banner "$num" "wait-ci" "PR #$pr, up to ${CI_WAIT_LIMIT}s"
   while :; do
-    if ! line="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
-        | node "$SCRIPTS_DIR/derive-phase.mjs" ci-status)"; then
-      PHASE_FAILURE="could not read PR #$pr's CI state"
-      return 1
+    if ! state_json="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO")"; then
+      status=unavailable
+      reason="could not read PR #$pr's CI state"
+    elif ! line="$(printf '%s' "$state_json" | node "$SCRIPTS_DIR/derive-phase.mjs" ci-status)"; then
+      status=unavailable
+      reason="could not interpret PR #$pr's CI state"
+    else
+      status="${line%%$'\t'*}"
+      reason="${line#*$'\t'}"
     fi
-    status="${line%%$'\t'*}"
-    reason="${line#*$'\t'}"
     case "$status" in
       green|failed)
         log_say "  CI is conclusive after ${waited}s: $reason"
@@ -1222,6 +1225,12 @@ run_wait_ci() {
           fi
           log_say "  no CI run after ${waited}s ($reason); returned PR #$pr to draft for the ready phase"
           return 0
+        fi ;;
+      unavailable)
+        log_say "  CI state unavailable after ${waited}s; will retry"
+        if [[ $waited -ge $CI_WAIT_LIMIT ]]; then
+          echo "Error: $reason after ${CI_WAIT_LIMIT}s; stopping without handing back ticket #$num." >&2
+          exit 1
         fi ;;
     esac
     if [[ $waited -ge $CI_WAIT_LIMIT ]]; then

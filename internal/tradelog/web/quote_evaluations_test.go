@@ -20,6 +20,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"golang.org/x/time/rate"
 )
 
 // gatedEvaluator is an EvaluateItem stand-in that holds every evaluation
@@ -778,12 +781,17 @@ func TestQuoteMissInFlightAcrossATick(t *testing.T) {
 	}
 }
 
-// One Account's sustained Quotes are limited to its own burst of ten; the
-// other Account is still served the cached fact and keeps its own allowance,
-// and Snapshot hits never spend it.
+// One Account's sustained Quotes are limited to its own burst; the other
+// Account is still served the cached fact and keeps its own allowance, and
+// Snapshot hits never spend it.
 func TestQuoteRateLimitIsPerAccount(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
+	// Hold refill still: the handler reads the wall clock, and a slow race run
+	// would otherwise earn back tokens before the requests past the burst.
+	slowQuotes := quoteLimiterConfig
+	slowQuotes.Rate = rate.Every(time.Hour)
+	f.s.limits.quotes = ratelimit.NewRegistry(slowQuotes)
 	g := gateQuotes(f)
 	g.open()
 	plugin := issuePluginBearer(t, f.s, f.a, "recommendations:read")

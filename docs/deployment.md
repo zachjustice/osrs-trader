@@ -13,6 +13,7 @@ journal backup on systemd timers. Every file it needs is under
 | `env/backup.env.example` | `/etc/flip/backup.env` |
 | `systemd/*.service`, `systemd/*.timer` | `/etc/systemd/system/` |
 | `validate-caddy.sh` | not installed; pins and checks the Caddy release |
+| `deploy-release.sh` | not installed; each deploy copies it to the host and runs it once ([Pushed deploys](#pushed-deploys)) |
 
 Other reverse proxies are unsupported operator adaptations: nothing tests
 them, and they must reproduce every Caddy property below themselves.
@@ -114,7 +115,7 @@ already point at the host.
    useradd --system --home /var/lib/caddy --shell /usr/sbin/nologin caddy
    install -d -o flip -g flip -m 700 /var/lib/flip /var/lib/flip/data /var/lib/flip/deletions
    install -d -o caddy -g caddy -m 750 /var/lib/caddy /var/log/caddy
-   install -d -m 755 /etc/flip /etc/caddy /opt/flip
+   install -d -m 755 /etc/flip /etc/caddy /opt/flip-releases
    ```
 
    The operator runbooks also need `python3`, `sqlite3` and `lsof`; install
@@ -123,9 +124,15 @@ already point at the host.
 2. **Caddy**, at the release `deploy/validate-caddy.sh` pins, verified
    against the checksum pinned there, installed as `/usr/local/bin/caddy`.
 
-3. **flip**, built from the release commit on a trusted machine: copy
-   `bin/flip` to `/opt/flip/bin/flip` and `web/dist` to `/opt/flip/web/dist`.
-   `flip web` finds the page shells beside its binary.
+3. **flip**, built from the release commit on a trusted machine for Linux
+   amd64. Install the first release by hand in the
+   [release layout](#pushed-deploys): copy `bin/flip` to
+   `/opt/flip-releases/COMMIT/bin/flip` and `web/dist` to
+   `/opt/flip-releases/COMMIT/web/dist`, then
+   `ln -s /opt/flip-releases/COMMIT /opt/flip`. `flip web` finds the page
+   shells beside its binary. The later steps need this binary before the
+   service exists to deploy to; every release after it is a
+   [pushed deploy](#pushed-deploys).
 
 4. **The loopback certificate.** On the trusted machine, create a private CA
    and use it to sign the upstream certificate for `localhost`, the name
@@ -204,12 +211,124 @@ already point at the host.
    Point an uptime monitor at `https://HOST/health`: it answers 503 exactly
    when Recommendations are unavailable.
 
+8. **Pushed deploys**: the `deploy` user and the `production` environment
+   below.
+
+## Pushed deploys
+
+The Deploy workflow (`.github/workflows/deploy.yml`) releases the commit of
+the ref it is run on. On the self-hosted runner it builds a Linux amd64
+`flip` and the website, then, over SSH as `deploy`, copies the release and
+[`deploy/deploy-release.sh`](../deploy/deploy-release.sh) into a temporary
+directory and runs the script as a transient root unit,
+`flip-deploy-RUN-ATTEMPT`. systemd owns that unit, so the deploy finishes
+even if the runner sleeps or its connection drops; after a dropped session
+the job reconnects, waits for the unit, and judges it by its log. The job
+prints the unit's journal and passes or fails with the script's exit
+status. Nothing about deploying is installed on the host.
+
+**Release layout.** `/opt/flip` is a symlink to the serving release under
+`/opt/flip-releases/COMMIT/`, each holding `bin/flip` and `web/dist`. Units
+and runbooks use only `/opt/flip`. A deploy:
+
+1. refuses to start while another holds `/run/flip-deploy.lock`;
+2. unpacks the release beside the others;
+3. runs `systemctl start flip-backup.service` and stops there if it fails,
+   so the newest backup always predates any schema upgrade the new binary
+   makes;
+4. renames a new symlink over `/opt/flip`, then restarts `flip-web`. The
+   collector and backup timers pick up the new binary on their next run;
+5. waits up to three minutes for `https://HOST/health`, with `HOST` taken
+   from `FLIP_WEB_ORIGIN` and asked of local Caddy, to answer 200. The
+   scheduler ticks at startup, so a 503 that long after a restart is a real
+   failure. A failed check leaves the symlink on the new release; recover by
+   hand as below;
+6. keeps the serving and previous releases and removes the rest.
+
+Each release records the directory name it replaced in `.previous-release`.
+A retry of the serving commit uses this marker to keep the same predecessor,
+so a successful retry after a health timeout also prunes older releases.
+An empty marker means there was no predecessor.
+
+For a serving release without a marker, a retry infers the predecessor only
+when exactly one other release exists; with none, it records an empty marker.
+With several other releases, it stops before backup or service changes.
+Identify the known previous release from the deploy journal, then record
+its directory name as root before retrying:
+
+```sh
+printf '%s\n' PREVIOUS > /opt/flip/.previous-release
+```
+
+`PREVIOUS` must name a distinct directory under `/opt/flip-releases`, not a
+path or symlink. Do not choose it by commit ordering or modification time.
+
+It removes its temporary directory and lock on every exit. A lock whose pid
+is gone means a deploy was killed before cleaning up: read its journal,
+check what `/opt/flip` points at, then remove `/run/flip-deploy.lock`.
+To go back to the previous release by hand when the journal schema did not
+change, as root: `ln -sfn /opt/flip-releases/PREVIOUS /opt/flip &&
+systemctl restart flip-web`. Across
+a schema upgrade the previous binary refuses the journal; follow
+[Restoring a journal backup](account-deletion.md#restoring-a-journal-backup).
+
+**A host installed before this layout** has a real `/opt/flip` directory,
+which a deploy refuses to touch. Move it into the layout once, as root:
+
+```sh
+install -d -m 755 /opt/flip-releases
+mv /opt/flip /opt/flip-releases/initial && ln -s /opt/flip-releases/initial /opt/flip
+```
+
+**The `deploy` user.** The deploy key is root-equivalent: whoever can run
+`systemd-run` as root can run any command as root. Keep the private key
+only in the `production` environment's secrets, never on a laptop or in a
+password manager entry used elsewhere. On a trusted machine:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C flip-deploy -f flip-deploy
+```
+
+As root on the host, with `flip-deploy.pub` copied over:
+
+```sh
+useradd --create-home --shell /bin/sh deploy
+usermod -aG systemd-journal deploy    # reads the deploy unit's log
+install -d -o deploy -g deploy -m 700 /home/deploy/.ssh
+# restrict: no port, agent or X11 forwarding and no terminal.
+echo "restrict $(cat flip-deploy.pub)" > /home/deploy/.ssh/authorized_keys
+chown deploy:deploy /home/deploy/.ssh/authorized_keys
+chmod 600 /home/deploy/.ssh/authorized_keys
+echo "deploy ALL=(root) NOPASSWD: $(command -v systemd-run)" > /etc/sudoers.d/flip-deploy
+chmod 440 /etc/sudoers.d/flip-deploy
+visudo -cf /etc/sudoers.d/flip-deploy
+rm flip-deploy.pub
+cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub    # the pinned host key
+```
+
+**The `production` environment.** In the repository's settings, create the
+`production` environment, limit its deployment branches to `main`, and set
+three secrets, then delete the local key files:
+
+| Secret | Value |
+| --- | --- |
+| `DEPLOY_SSH_KEY` | the private key, `flip-deploy` |
+| `DEPLOY_HOST` | the name or address the runner connects to |
+| `DEPLOY_HOST_KEY` | the host key line printed above, read on the host itself |
+
+The workflow trusts only `DEPLOY_HOST_KEY` and never learns a key on first
+connection. A rebuilt host has new host keys: repeat this section and update
+`DEPLOY_HOST_KEY`. To rotate the deploy key, generate a new one, replace
+`authorized_keys`, and update `DEPLOY_SSH_KEY`.
+
 ## Planned maintenance
 
-Deploying a new binary restarts `flip web`, a few seconds of downtime:
-replace `/opt/flip`, then `systemctl restart flip-web`. Run
-`systemctl start flip-backup.service` first, so the newest backup predates
-any schema upgrade the new binary makes. Change the Caddyfile only after
+Deploying a new binary restarts `flip web`, a few seconds of downtime. Run
+the Deploy workflow by hand from the Actions tab on `main` (or
+`gh workflow run deploy.yml --ref main`); it takes the backup, swaps the
+release and checks `/health` as described in
+[Pushed deploys](#pushed-deploys). A failed run names its step in the
+printed log. Change the Caddyfile only after
 `deploy/validate-caddy.sh` passes, then `systemctl reload caddy`.
 
 ## Recovery
