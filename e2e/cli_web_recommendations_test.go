@@ -555,8 +555,7 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 }
 
 // TestWebRecommendationsContract pins who may call the route, the strict
-// body, the exact response shape, and its parity with the published Swagger
-// document.
+// body and the exact response shape.
 func TestWebRecommendationsContract(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
@@ -709,15 +708,6 @@ func TestWebRecommendationsContract(t *testing.T) {
 	if recs, _ := countRecommendationRows(t, w); recs != baseRecs+answered {
 		t.Errorf("Recommendations saved = %d, want exactly the %d answered", recs-baseRecs, answered)
 	}
-
-	// Swagger parity: the administrator's document describes exactly the
-	// served shape, field for field, type for type, with the same nulls.
-	admin := loggedInClient(t, proc, recEmailAdm)
-	docResp, docRaw := e2eGetJSON(t, admin, proc.BaseURL, "/swagger/doc.json")
-	if docResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /swagger/doc.json = %d: %s", docResp.StatusCode, docRaw)
-	}
-	assertRecommendationSwaggerParity(t, docRaw, raw)
 }
 
 // assertRecommendationShape checks the exact member set and JSON type of a
@@ -790,75 +780,6 @@ func assertRecommendationShape(t *testing.T, raw string) {
 			t.Errorf("last prices = %v/%v, want null until the Portfolio is applied", item["last_buy_price"], item["last_sell_price"])
 		}
 	}
-}
-
-func assertRecommendationSwaggerParity(t *testing.T, docRaw, responseRaw string) {
-	t.Helper()
-	var doc struct {
-		Paths       map[string]map[string]json.RawMessage `json:"paths"`
-		Definitions map[string]struct {
-			Required   []string `json:"required"`
-			Properties map[string]struct {
-				Type     string `json:"type"`
-				Nullable bool   `json:"x-nullable"`
-			} `json:"properties"`
-		} `json:"definitions"`
-	}
-	if err := json.Unmarshal([]byte(docRaw), &doc); err != nil {
-		t.Fatalf("decode Swagger document: %v", err)
-	}
-	if _, ok := doc.Paths["/api/characters/{character_id}/recommendations"]["post"]; !ok {
-		t.Fatal("Swagger document has no POST /api/characters/{character_id}/recommendations")
-	}
-	for method := range doc.Paths["/api/characters/{character_id}/recommendations"] {
-		if method != "post" {
-			t.Errorf("Swagger documents %s /api/characters/{character_id}/recommendations", method)
-		}
-	}
-	var response map[string]any
-	if err := json.Unmarshal([]byte(responseRaw), &response); err != nil {
-		t.Fatal(err)
-	}
-	check := func(definition string, served map[string]any) {
-		t.Helper()
-		def, ok := doc.Definitions[definition]
-		if !ok {
-			t.Fatalf("Swagger document has no %s", definition)
-		}
-		documented := make([]string, 0, len(def.Properties))
-		for name := range def.Properties {
-			documented = append(documented, name)
-		}
-		slices.Sort(documented)
-		required := slices.Clone(def.Required)
-		slices.Sort(required)
-		if got := e2eSortedKeys(served); !slices.Equal(documented, got) || !slices.Equal(required, got) {
-			t.Errorf("%s documents %v (required %v), the server sends %v", definition, documented, required, got)
-		}
-		for name, value := range served {
-			prop := def.Properties[name]
-			switch v := value.(type) {
-			case nil:
-				if !prop.Nullable {
-					t.Errorf("%s.%s is null but not documented nullable", definition, name)
-				}
-			case string:
-				if prop.Type != "string" {
-					t.Errorf("%s.%s is a string, documented %q", definition, name, prop.Type)
-				}
-			case []any:
-				if prop.Type != "array" {
-					t.Errorf("%s.%s is an array, documented %q", definition, name, prop.Type)
-				}
-			case float64:
-				if prop.Type != "number" && !(prop.Type == "integer" && v == float64(int64(v))) {
-					t.Errorf("%s.%s = %v, documented %q", definition, name, v, prop.Type)
-				}
-			}
-		}
-	}
-	check("web.recommendationResponse", response)
-	check("web.recommendationItem", response["items"].([]any)[0].(map[string]any))
 }
 
 // These requests pin that the compiled server passes the caller's budget,

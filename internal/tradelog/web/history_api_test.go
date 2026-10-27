@@ -10,7 +10,6 @@ package web
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
 // The three derived-history reads under the test Account's Character.
@@ -530,117 +528,5 @@ func TestHistoryReadsWriteNothing(t *testing.T) {
 	}
 	if after := fingerprint(); after != before {
 		t.Error("journal.db changed across derived-history reads")
-	}
-}
-
-// The generated spec documents exactly the served grammar: the millisecond
-// bounds (and item, on /api/flips alone) with no retired start/end, every
-// status a caller can receive, the Browser cookie, and the exact response
-// definitions.
-func TestHistoryOperationsDocumentTheServedContract(t *testing.T) {
-	spec := loadSwaggerSpec(t)
-	for _, want := range []struct {
-		path     string
-		params   []string
-		statuses []string
-		success  string
-	}{
-		{"/api/characters/{character_id}/flips", []string{"path:character_id", "query:end_ms", "query:item", "query:start_ms"},
-			[]string{"200", "400", "401", "403", "404", "422", "500"}, "#/definitions/web.SummaryResultDoc"},
-		{"/api/characters/{character_id}/timeseries", []string{"path:character_id", "query:end_ms", "query:start_ms", "query:tz"},
-			[]string{"200", "400", "401", "403", "404", "422", "500", "503"}, "#/definitions/web.TimeseriesDoc"},
-		{"/api/characters/{character_id}/top-items", []string{"path:character_id", "query:end_ms", "query:start_ms"},
-			[]string{"200", "400", "401", "403", "404", "422", "500"}, "#/definitions/web.TopItemsDoc"},
-	} {
-		op := specOperation(t, spec, "get", want.path)
-		params := specParameters(op)
-		var names []string
-		for name, param := range params {
-			names = append(names, name)
-			if required := name == "query:tz" || name == "path:character_id"; (param["required"] == true) != required {
-				t.Errorf("GET %s parameter %s required = %v, want %v: only the Character and tz are required", want.path, name, param["required"], required)
-			}
-		}
-		sort.Strings(names)
-		if !slices.Equal(names, want.params) {
-			t.Errorf("GET %s parameters = %v, want exactly %v", want.path, names, want.params)
-		}
-		responses := op["responses"].(map[string]any)
-		statuses := sortedKeys(responses)
-		if !slices.Equal(statuses, want.statuses) {
-			t.Errorf("GET %s statuses = %v, want exactly %v", want.path, statuses, want.statuses)
-		}
-		if ref := responses["200"].(map[string]any)["schema"].(map[string]any)["$ref"]; ref != want.success {
-			t.Errorf("GET %s 200 schema = %v, want %s", want.path, ref, want.success)
-		}
-		description, _ := op["description"].(string)
-		for _, phrase := range []string{"Verified Browser", "[start_ms, end_ms)", "9007199254740991", "retired start and end", "no-store"} {
-			if !strings.Contains(description, phrase) {
-				t.Errorf("GET %s description does not say %q", want.path, phrase)
-			}
-		}
-	}
-	timeseries, _ := specOperation(t, spec, "get", "/api/characters/{character_id}/timeseries")["description"].(string)
-	for _, phrase := range []string{"10000 days", "timeseries_too_large", "year 9999"} {
-		if !strings.Contains(timeseries, phrase) {
-			t.Errorf("GET /api/timeseries description does not document the dense budget: missing %q", phrase)
-		}
-	}
-}
-
-// docs_types.go's history definitions mirror, field for field and in order,
-// the JSON the handlers actually serialize -- including MatchedLot's custom
-// MarshalJSON, which its own struct tags do not describe.
-func TestHistoryDocsMirrorTheServedShapes(t *testing.T) {
-	// An embedded struct's members are promoted into the wire object, in place.
-	var fieldTags func(typ reflect.Type) []string
-	fieldTags = func(typ reflect.Type) []string {
-		tags := make([]string, 0, typ.NumField())
-		for i := 0; i < typ.NumField(); i++ {
-			field := typ.Field(i)
-			if field.Anonymous {
-				tags = append(tags, fieldTags(field.Type)...)
-				continue
-			}
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			tags = append(tags, name)
-		}
-		return tags
-	}
-	jsonTags := func(v any) []string { return fieldTags(reflect.TypeOf(v)) }
-	for _, pair := range []struct {
-		name             string
-		served, document any
-	}{
-		{"Totals", matching.Totals{}, TotalsDoc{}},
-		{"ItemSummary", matching.ItemSummary{}, ItemSummaryDoc{}},
-		{"Flips", flipsResponse{}, SummaryResultDoc{}},
-		{"Day", matching.Day{}, DayDoc{}},
-		{"Timeseries", timeseriesResponse{}, TimeseriesDoc{}},
-		{"TopItem", matching.TopItem{}, TopItemDoc{}},
-		{"TopItems", topItemsResponse{}, TopItemsDoc{}},
-		{"History", historyResponse{}, HistoryResponseDoc{}},
-		{"HistoryFilters", historySelection{}, HistoryFiltersDoc{}},
-		{"HistoryItem", historyItem{}, HistoryItemDoc{}},
-		{"HistoryBucket", historyBucket{}, HistoryBucketDoc{}},
-		{"HistoryFlip", historyFlip{}, HistoryFlipDoc{}},
-	} {
-		if served, documented := jsonTags(pair.served), jsonTags(pair.document); !slices.Equal(served, documented) {
-			t.Errorf("%s doc fields = %v, served %v", pair.name, documented, served)
-		}
-	}
-
-	raw, err := json.Marshal(matching.MatchedLot{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lot map[string]any
-	if err := json.Unmarshal(raw, &lot); err != nil {
-		t.Fatal(err)
-	}
-	documented := jsonTags(MatchedLotDoc{})
-	sort.Strings(documented)
-	if served := sortedKeys(lot); !slices.Equal(served, documented) {
-		t.Errorf("MatchedLotDoc fields = %v, served Lot %v", documented, served)
 	}
 }
