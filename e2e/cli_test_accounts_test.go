@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -30,17 +31,21 @@ func createTestAccounts(t *testing.T, w *harness.Workdir, count string) (testAcc
 	return got, res.Stderr
 }
 
-// TestAccountsCreateTestProvisionsPaidAccountsAndRotatesThem: a test Account
+var testAccountAddress = regexp.MustCompile(`^flip-test-[a-z2-7]{6}@example\.com$`)
+
+// TestAccountsCreateTestProvisionsPaidAccountsAndRotatesThem: a Test Account
 // signs in with the printed password, its first Character is paid with no
-// Free allowance, and a rerun beside the running server closes every
-// credential the earlier password produced.
+// Free allowance, and a rerun beside the running server rotates every active
+// Test Account, whatever --count asks for, closing every credential the
+// earlier password produced.
 func TestAccountsCreateTestProvisionsPaidAccountsAndRotatesThem(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	first, summary := createTestAccounts(t, w, "2")
-	if len(first.Accounts) != 2 || first.Accounts[0].Email != "flip-test-01@example.com" ||
-		first.Accounts[1].Email != "flip-test-02@example.com" || !strings.Contains(summary, "2 test Accounts created, 0 rotated") {
+	if len(first.Accounts) != 2 || !testAccountAddress.MatchString(first.Accounts[0].Email) ||
+		!testAccountAddress.MatchString(first.Accounts[1].Email) || first.Accounts[0].Email == first.Accounts[1].Email ||
+		!strings.Contains(summary, "2 Test Accounts created, 0 rotated") {
 		t.Fatalf("create-test = %+v, stderr %q", first, summary)
 	}
 	if strings.Contains(summary, first.Accounts[0].Password) {
@@ -92,9 +97,10 @@ func TestAccountsCreateTestProvisionsPaidAccountsAndRotatesThem(t *testing.T) {
 	}
 
 	rotated, summary := createTestAccounts(t, w, "1")
-	if len(rotated.Accounts) != 1 || rotated.Accounts[0].UserID != account.UserID ||
-		rotated.Accounts[0].Password == account.Password || !strings.Contains(summary, "0 test Accounts created, 1 rotated") {
-		t.Fatalf("rerun = %+v, stderr %q, want %s rotated", rotated, summary, account.UserID)
+	if len(rotated.Accounts) != 2 || rotated.Accounts[0].UserID != account.UserID ||
+		rotated.Accounts[1].UserID != first.Accounts[1].UserID || rotated.Accounts[0].Password == account.Password ||
+		!strings.Contains(summary, "0 Test Accounts created, 2 rotated") {
+		t.Fatalf("rerun = %+v, stderr %q, want both Accounts rotated in their first order", rotated, summary)
 	}
 	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, account.Email, account.Password); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("login with the rotated-out password = %d, want 401", resp.StatusCode)
@@ -116,33 +122,51 @@ func TestAccountsCreateTestProvisionsPaidAccountsAndRotatesThem(t *testing.T) {
 	}
 }
 
-// TestAccountsCreateTestRefusesALiveAccountsAddress: the command never
-// replaces the credential of an Account a person registered, and prints no
-// credentials when it stops, even for the Accounts it provisioned first.
-func TestAccountsCreateTestRefusesALiveAccountsAddress(t *testing.T) {
+// TestAccountsCreateTestLeavesAPersonsAccountAlone: the command selects Test
+// Accounts by live_mode, so a person's Account, even at an address shaped like
+// a Test Account's, keeps its credential across runs and never reaches stdout.
+func TestAccountsCreateTestLeavesAPersonsAccountAlone(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	const owner = "e2000000-0000-4000-8000-0000000090f1"
-	seedLoginFixture(t, w, owner, "flip-test-02@example.com", "active", true)
+	const ownerEmail = "flip-test-01@example.com"
+	seedLoginFixture(t, w, owner, ownerEmail, "active", true)
 
-	res := w.RunRaw(t, "", 0, "accounts", "create-test", "--count", "2")
-	if res.ExitCode == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, "flip-test-02@example.com") ||
-		!strings.Contains(res.Stderr, "not a test Account") {
-		t.Fatalf("create-test over a live Account: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	for _, count := range []string{"2", "3"} {
+		got, _ := createTestAccounts(t, w, count)
+		for _, a := range got.Accounts {
+			if a.UserID == owner || a.Email == ownerEmail {
+				t.Fatalf("create-test --count %s printed the person's Account: %+v", count, got)
+			}
+		}
 	}
 	modes := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(w.MustRun(t, "", 0, "accounts", "list").Stdout), "\n") {
 		fields := strings.Fields(line)
-		modes[fields[1]] = fields[len(fields)-1]
+		modes[fields[0]] = fields[len(fields)-1]
 	}
-	if modes["flip-test-01@example.com"] != "test" || modes["flip-test-02@example.com"] != "live" {
-		t.Errorf("accounts list modes = %v, want 01 test and 02 live", modes)
+	if len(modes) != 4 || modes[owner] != "live" {
+		t.Errorf("accounts list modes = %v, want the person's Account live beside three Test Accounts", modes)
 	}
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
 	var hash string
 	if err := db.QueryRow(`SELECT password_hash FROM password_credentials WHERE user_id = ?`, owner).Scan(&hash); err != nil || hash != loginFixtureHash {
-		t.Errorf("live Account credential = %q, %v, want it unchanged", hash, err)
+		t.Errorf("person's credential = %q, %v, want it unchanged", hash, err)
+	}
+}
+
+// TestAccountsDeletePreviewShowsATestAccountsGrantedSlot: the preview names
+// the granted slot and promises no Subscription cancellation it will not make.
+func TestAccountsDeletePreviewShowsATestAccountsGrantedSlot(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	created, _ := createTestAccounts(t, w, "1")
+	got := w.MustRun(t, "", 0, "accounts", "delete", "--user", created.Accounts[0].UserID).Stdout
+	if !strings.Contains(got, "Paid access:   1 granted Character slot(s), no Subscription; deletion ends it.") ||
+		strings.Contains(got, "period ends") || strings.Contains(got, "cancels the Subscription") {
+		t.Errorf("preview = %s, want the granted slot and no Subscription to cancel", got)
 	}
 }

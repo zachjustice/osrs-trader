@@ -2,11 +2,20 @@ package journal
 
 // test_accounts.go provisions an operator's Test Accounts for load and QA
 // traffic against production. A Test Account is verified and active, has
-// users.live_mode = 0, and holds one purchased Character slot with no Stripe
-// customer behind it, so its first detected Character gets Paid access
+// users.live_mode = 0, and holds one granted Character slot (ADR 0020) with no
+// Stripe customer behind it, so its first detected Character gets Paid access
 // exactly as a paying person's does. On the free slot the Recommendation
 // allowance would soon leave it Sell guidance only, and a load measurement
 // would then describe a cheaper server than real use runs.
+//
+// live_mode, not the address, identifies a Test Account. A fixed address
+// could be held by anyone's pending sign-up and block every run; a random one
+// cannot be predicted, and selecting by live_mode keeps provisioning away from
+// every Account a person registered.
+//
+// One transaction rotates every active Test Account and creates the
+// shortfall. Committing Account by Account would leave the earlier ones, after
+// a later failure, signed out everywhere and holding passwords nobody printed.
 //
 // That capacity needs no reconciliation and never lapses: the billing sweep
 // selects only Accounts with a subscription or a pending purchase
@@ -19,10 +28,14 @@ package journal
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -36,64 +49,159 @@ const (
 	EventTypeTestAccountRotated = "operator.test_account_rotated"
 )
 
-// testAccountCapacity is one purchased slot: one paid Character, the shape
+// testAccountCapacity is one granted slot: one paid Character, the shape
 // each simulated Account in the load profiles has.
 const testAccountCapacity = 1
 
-// ErrAddressNotTestAccount refuses an address a live Account holds, pending
-// or not. Provisioning replaces a credential, so it must never reach an
-// Account a person registered.
-var ErrAddressNotTestAccount = errors.New("journal: the address belongs to an Account that is not a test Account")
+// testAccountAddressDraws bounds the redraws after an address collision. At
+// 30 random bits even one collision is unlikely, so running out means the
+// source is broken, not unlucky.
+const testAccountAddressDraws = 8
 
-// ErrTestAccountInactive refuses rotating a test Account the operator
-// disabled or deactivated: a fresh password would not make it usable, and
-// re-enabling it is a separate decision.
-var ErrTestAccountInactive = errors.New("journal: the test Account is not active")
+// ErrTestAccountsChanged refuses a batch handed fewer password hashes than
+// there are active Test Accounts. Only a concurrent provisioning run can add
+// Test Accounts between the caller's count and the transaction.
+var ErrTestAccountsChanged = errors.New("journal: the active Test Accounts changed since they were counted")
 
-// TestAccount is one provisioned test Account.
+// drawTestAccountSuffix is a variable so a test can force a collision.
+var drawTestAccountSuffix = func() (string, error) {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("journal: draw a Test Account address: %w", err)
+	}
+	return strings.ToLower(base32.StdEncoding.EncodeToString(b)[:6]), nil
+}
+
+// TestAccount is one provisioned Test Account.
 type TestAccount struct {
 	UserID auth.UserID
-	// Created is false when an existing test Account's password was replaced.
+	Email  string
+	// Created is false when an existing Test Account's password was replaced.
 	Created bool
 }
 
-// ProvisionTestAccount creates write's Account as a test Account, or, when a
-// test Account already holds the address, replaces its password and closes
-// every credential and action it had, so a leaked earlier password or token
-// stops working. write must have come from accounts.ValidatedRegistration's
-// Prepare, which hashed the password outside this transaction.
-func (a *Accounts) ProvisionTestAccount(ctx context.Context, write accounts.RegistrationWrite) (TestAccount, error) {
-	if write.UserID == "" || write.Email.Key == "" || write.Email.Display == "" ||
-		write.DisplayName == "" || write.Hash == "" {
-		return TestAccount{}, ErrRegistrationIncomplete
+// ActiveTestAccounts counts the Test Accounts ProvisionTestAccounts would
+// rotate, so the caller knows how many passwords to hash.
+func (a *Accounts) ActiveTestAccounts(ctx context.Context) (int, error) {
+	var n int
+	if err := a.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE live_mode = 0 AND status = ?`,
+		string(auth.StatusActive)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("journal: count Test Accounts: %w", err)
 	}
-	if write.NowMS < 0 {
-		return TestAccount{}, ErrActionTimeOutOfRange
+	return n, nil
+}
+
+// ProvisionTestAccounts gives every active Test Account a new password and
+// closes every credential and action it had, so a leaked earlier password or
+// token stops working, then creates Test Accounts until count are active. A
+// disabled or deactivated Test Account is left alone and not counted: a fresh
+// password would not make it usable, and re-enabling it is a separate
+// decision. Everything commits together or nothing does.
+//
+// hashes[i] becomes the password of the i-th Account returned, oldest first,
+// the order a later batch returns them in. The caller hashes outside the
+// transaction so Argon2id never holds the write lock, and needs
+// max(count, ActiveTestAccounts) hashes; any beyond that go unused.
+func (a *Accounts) ProvisionTestAccounts(ctx context.Context, count int, hashes []auth.EncodedHash, nowMs int64) ([]TestAccount, error) {
+	if nowMs < 0 {
+		return nil, ErrActionTimeOutOfRange
 	}
-	var out TestAccount
+	var out []TestAccount
 	err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		var existingID, status string
-		var liveMode bool
-		err := conn.QueryRowContext(ctx, `SELECT user_id, status, live_mode FROM users WHERE email_key = ?`,
-			write.Email.Key).Scan(&existingID, &status, &liveMode)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			out = TestAccount{UserID: write.UserID, Created: true}
-			return createTestAccount(ctx, conn, write, a.prefTemplate)
-		case err != nil:
-			return fmt.Errorf("journal: look up test Account address: %w", err)
-		case liveMode:
-			return ErrAddressNotTestAccount
-		case status != string(auth.StatusActive):
-			return ErrTestAccountInactive
+		active, err := activeTestAccounts(ctx, conn)
+		if err != nil {
+			return err
 		}
-		out = TestAccount{UserID: auth.UserID(existingID)}
-		return rotateTestAccount(ctx, conn, out.UserID, write.Hash, write.NowMS)
+		need := max(count, len(active))
+		if need > len(hashes) {
+			return ErrTestAccountsChanged
+		}
+		for i, account := range active {
+			if hashes[i] == "" {
+				return ErrRegistrationIncomplete
+			}
+			if err := rotateTestAccount(ctx, conn, account.UserID, hashes[i], nowMs); err != nil {
+				return err
+			}
+			out = append(out, account)
+		}
+		ids := make([]auth.UserID, need-len(active))
+		for i := range ids {
+			if ids[i], err = auth.NewUserID(); err != nil {
+				return err
+			}
+		}
+		// Every new Account shares created_at_ms, so user_id orders them on
+		// the next run; sorted now, they keep their places.
+		slices.Sort(ids)
+		for i, id := range ids {
+			hash := hashes[len(active)+i]
+			if hash == "" {
+				return ErrRegistrationIncomplete
+			}
+			email, err := drawTestAccountAddress(ctx, conn)
+			if err != nil {
+				return err
+			}
+			write := accounts.RegistrationWrite{UserID: id, Email: email, DisplayName: "Test Account", Hash: hash, NowMS: nowMs}
+			if err := createTestAccount(ctx, conn, write, a.prefTemplate); err != nil {
+				return err
+			}
+			out = append(out, TestAccount{UserID: id, Email: email.Display, Created: true})
+		}
+		return nil
 	})
 	if err != nil {
-		return TestAccount{}, err
+		return nil, err
 	}
 	return out, nil
+}
+
+// activeTestAccounts lists the Test Accounts a batch rotates, oldest first.
+func activeTestAccounts(ctx context.Context, conn *sql.Conn) ([]TestAccount, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT user_id, email FROM users
+		WHERE live_mode = 0 AND status = ? ORDER BY created_at_ms, user_id`, string(auth.StatusActive))
+	if err != nil {
+		return nil, fmt.Errorf("journal: list Test Accounts: %w", err)
+	}
+	defer rows.Close()
+	var out []TestAccount
+	for rows.Next() {
+		var id, email string
+		if err := rows.Scan(&id, &email); err != nil {
+			return nil, fmt.Errorf("journal: read Test Account: %w", err)
+		}
+		out = append(out, TestAccount{UserID: auth.UserID(id), Email: email})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("journal: list Test Accounts: %w", err)
+	}
+	return out, nil
+}
+
+// drawTestAccountAddress draws flip-test-<suffix>@example.com until no
+// Account holds it, a pending sign-up included. example.com is reserved, so a
+// password reset sent to one reaches nobody.
+func drawTestAccountAddress(ctx context.Context, conn *sql.Conn) (auth.NormalizedEmail, error) {
+	for range testAccountAddressDraws {
+		suffix, err := drawTestAccountSuffix()
+		if err != nil {
+			return auth.NormalizedEmail{}, err
+		}
+		email, err := auth.NormalizeEmail("flip-test-" + suffix + "@example.com")
+		if err != nil {
+			return auth.NormalizedEmail{}, err
+		}
+		var held bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE email_key = ?)`,
+			email.Key).Scan(&held); err != nil {
+			return auth.NormalizedEmail{}, fmt.Errorf("journal: look up a Test Account address: %w", err)
+		}
+		if !held {
+			return email, nil
+		}
+	}
+	return auth.NormalizedEmail{}, fmt.Errorf("journal: %d drawn Test Account addresses were all taken", testAccountAddressDraws)
 }
 
 func createTestAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite, template preferences.Preferences) error {

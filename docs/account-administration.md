@@ -320,11 +320,11 @@ sqlite3 -readonly -header -column "$FLIP_ADMIN_DB" \
 
 ## 6. Test Accounts
 
-Load and QA runs against production sign in as test Accounts, never as a
-person's Account. A test Account is verified, has `live_mode = 0`, and holds one
-purchased Character slot with no Stripe customer, so its Character gets Paid
-access and the billing sweep never selects it. Creating and rotating them
-writes what registration writes, so flip web keeps running.
+Load and QA runs against production sign in as Test Accounts, never as a
+person's Account. A Test Account is verified, has `live_mode = 0`, and holds one
+granted Character slot (ADR 0020) with no Stripe customer, so its Character
+gets Paid access and the billing sweep never selects it. Creating and rotating
+them writes what registration writes, so flip web keeps running.
 
 Run this from your workstation, replacing `HOST` with the droplet's SSH address.
 The credentials reach only your disk:
@@ -333,15 +333,19 @@ The credentials reach only your disk:
 (umask 077; ssh root@HOST 'cd /var/lib/flip && runuser -u flip -- /opt/flip/bin/flip accounts create-test --count 25' > creds.json)
 ```
 
-The addresses are `flip-test-01@example.com` upward; `example.com` is reserved,
-so a password reset sent to one reaches nobody. Rerunning gives every test
-Account it names a new password and signs it out everywhere, which retires a
-leaked `creds.json`. The command refuses an address a person's Account holds
-and a disabled test Account, and prints no credentials when it stops; a rerun
-after the fix provisions them all again.
+Every run gives each active Test Account a new password and signs it out
+everywhere, which retires a leaked `creds.json`, then creates Test Accounts
+until `--count` are active, and prints all of them, oldest first. `--count` is a
+minimum; a load run takes the first N it needs. The command finds Test Accounts
+by `live_mode`, never by address, so it cannot reach a person's Account, and it
+leaves disabled Test Accounts alone without counting them. New addresses are
+random, `flip-test-<6 characters>@example.com`, so nobody can claim one in
+advance; `example.com` is reserved, so a password reset sent to one reaches
+nobody. The whole run is one transaction: on any error nothing changes and
+nothing is printed, and earlier credentials keep working.
 Each creation and rotation records an `operator.test_account_created` or
 `operator.test_account_rotated` event, readable through section 5.
 
-`flip accounts list` marks test Accounts `test`. Remove one with
+`flip accounts list` marks Test Accounts `test`. Remove one with
 `flip accounts delete` per [`account-deletion.md`](account-deletion.md), which
 stops flip web.

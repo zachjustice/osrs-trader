@@ -195,9 +195,8 @@ const MaxSafeInteger int64 = 9007199254740991
 // register two accounts.
 //
 // live_mode is 1 for every Account a person registered and 0 for an
-// operator's test Account (ProvisionTestAccount), so load and QA traffic in
-// production stays distinguishable from real use and the provisioning
-// command can never rewrite a real Account's credential.
+// operator's Test Account. ProvisionTestAccounts selects the Accounts it
+// rotates by it, never by address, and `flip accounts list` shows it.
 //
 // security_events.metadata_json is allowlisted structured context a caller
 // chooses to record (never raw request bodies, email addresses, credential

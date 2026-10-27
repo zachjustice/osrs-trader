@@ -115,6 +115,9 @@ func previewAccountDeletion(ctx context.Context, out io.Writer, cfg *config.Conf
 	switch b := p.Billing; {
 	case b == nil || (!b.HasSubscription && b.Capacity == 0):
 		fmt.Fprintln(out, "  Paid access:   none")
+	case !b.HasSubscription:
+		// Only a Test Account holds capacity no Subscription paid for (ADR 0020).
+		fmt.Fprintf(out, "  Paid access:   %d granted Character slot(s), no Subscription; deletion ends it.\n", b.Capacity)
 	default:
 		fmt.Fprintf(out, "  Paid access:   %d paid Character slot(s), Subscription %s, period ends %s.\n", b.Capacity, b.SubscriptionStatus, formatMs(b.PeriodEndMs))
 		fmt.Fprintln(out, "                Deletion ends it immediately and cancels the Subscription, with no refund or proration.")
