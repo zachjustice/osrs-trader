@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,7 +21,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/mail"
 	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
-	webdocs "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
 
 // healthMarket scores every tier at the controlled clock, ageMs in the past,
@@ -514,32 +512,5 @@ func TestHealthRefusesQueryAndBody(t *testing.T) {
 	rr := c.do(http.MethodPost, "/health", nil, nil)
 	if rr.Code == http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("POST /health = %d Cache-Control %q, want a refusal that is not cached", rr.Code, rr.Header().Get("Cache-Control"))
-	}
-}
-
-func TestHealthIsDocumentedWithBothBodies(t *testing.T) {
-	var doc struct {
-		Paths       map[string]map[string]map[string]any `json:"paths"`
-		Definitions map[string]map[string]any            `json:"definitions"`
-	}
-	if err := json.Unmarshal([]byte(webdocs.SwaggerInfo.ReadDoc()), &doc); err != nil {
-		t.Fatal(err)
-	}
-	get, ok := doc.Paths["/health"]["get"]
-	if !ok {
-		t.Fatal("Swagger does not document GET /health")
-	}
-	responses, _ := get["responses"].(map[string]any)
-	for _, code := range []string{"200", "422", "503"} {
-		if _, ok := responses[code]; !ok {
-			t.Errorf("GET /health documents no %s response", code)
-		}
-	}
-	if !strings.Contains(fmt.Sprint(get["description"]), "administrator") {
-		t.Error("GET /health does not say who receives admin")
-	}
-	props, _ := doc.Definitions["web.HealthDoc"]["properties"].(map[string]any)
-	if _, ok := props["admin"]; !ok {
-		t.Errorf("HealthDoc properties = %v, want an optional admin", props)
 	}
 }

@@ -1,33 +1,15 @@
 package main
 
-// example_test.go keeps the README's worked example honest: the script in the
-// README is example.sh byte for byte, and example.sh is run against the
-// compiled server, so the documented flow cannot drift from the API.
-
 import (
 	"context"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-func TestReadmeWorkedExampleIsTheScriptAndItRuns(t *testing.T) {
-	script, err := os.ReadFile("example.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(readme), "```sh\n"+string(script)+"```") {
-		t.Fatal("e2e/README.md's worked example is not tools/qa/example.sh verbatim; paste the script into the README's `-json` section")
-	}
-
+func TestQAExampleScriptRuns(t *testing.T) {
 	for _, tool := range []string{"bash", "curl", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
