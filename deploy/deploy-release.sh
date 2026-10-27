@@ -48,6 +48,9 @@ OWN_LOCK=0
 TIMERS_STOPPED=0
 COLLECT_TIMER_WAS_ACTIVE=0
 BACKUP_TIMER_WAS_ACTIVE=0
+REMOVED_TIMERS=()
+REMOVED_TIMER_ACTIVE=()
+REMOVED_TIMER_ENABLED=()
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -241,13 +244,25 @@ snapshot_legacy_host_files() {
 # Reconcile the names owned by the selected and displaced releases. Removing a
 # name from a release removes its host file as surely as changing its contents.
 install_host_files() {
-  local src="$1" displaced="${2:-}" file name units_changed=0 caddyfile_changed=0 status=0
+  local src="$1" displaced="${2:-}" file name state enabled units_changed=0 caddyfile_changed=0 status=0
   if [[ -n "$displaced" && -d "$displaced/systemd" ]]; then
     for file in "$displaced"/systemd/*.service "$displaced"/systemd/*.timer; do
       [[ -f "$file" ]] || continue
       name="$(basename "$file")"
       [[ -e "$src/systemd/$name" || ! -e "$UNIT_DIR/$name" ]] && continue
       log "removing $name"
+      if [[ "$name" == *.timer ]]; then
+        state="$(systemctl is-active "$name" 2>/dev/null || true)"
+        enabled="$(systemctl is-enabled "$name" 2>/dev/null || true)"
+        case "$state" in active|inactive|failed) ;; *) status=1; continue ;; esac
+        case "$enabled" in enabled|disabled) ;; *) status=1; continue ;; esac
+        log "$name was $state and $enabled before removal"
+        REMOVED_TIMERS+=("$name")
+        REMOVED_TIMER_ACTIVE+=("$state")
+        REMOVED_TIMER_ENABLED+=("$enabled")
+        if [[ "$state" == active ]] && ! systemctl stop "$name"; then status=1; continue; fi
+        if [[ "$enabled" == enabled ]] && ! systemctl disable "$name"; then status=1; continue; fi
+      fi
       if rm -f "$UNIT_DIR/$name"; then units_changed=1; else status=1; fi
     done
   fi
@@ -268,6 +283,23 @@ install_host_files() {
   if [[ $caddyfile_changed -eq 1 ]]; then
     systemctl reload caddy.service || status=1
   fi
+  return "$status"
+}
+
+# Puts back the run state of the first COUNT removed timers: the ones the failed
+# release removed, not the ones its rollback removes.
+restore_removed_timers() {
+  local count="$1" i name status=0
+  for ((i=0; i<count; i++)); do
+    name="${REMOVED_TIMERS[i]}"
+    [[ -e "$UNIT_DIR/$name" ]] || { status=1; continue; }
+    if [[ "${REMOVED_TIMER_ENABLED[i]}" == enabled ]]; then
+      systemctl enable "$name" || status=1
+    fi
+    if [[ "${REMOVED_TIMER_ACTIVE[i]}" == active ]]; then
+      systemctl start "$name" || status=1
+    fi
+  done
   return "$status"
 }
 
@@ -337,11 +369,13 @@ quiesce_release() {
       fi
       ;;
     inactive|failed) ;;
+    unknown) [[ ! -e "$UNIT_DIR/$unit" ]] || return 1 ;;
     *) return 1 ;;
     esac
   done
   TIMERS_STOPPED=1
   for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
+    [[ "$unit" == *.timer && ! -e "$UNIT_DIR/$unit" ]] && continue
     systemctl stop "$unit" || return 1
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     case "$state" in
@@ -375,7 +409,7 @@ fail_after_restarting_selected_release() {
 # a previous release that is also unhealthy points at the host, not the
 # release, and another restart would only hide that.
 roll_back() {
-  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after restore_failed=0
+  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after restore_failed=0 removed
   if [[ -z "$previous" ]]; then
     fail "$commit $reason and there is no previous release to roll back to; the release symlink stays on $commit"
   fi
@@ -388,7 +422,9 @@ roll_back() {
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"
+  removed=${#REMOVED_TIMERS[@]}
   restore_host_files "$previous" "$commit" || restore_failed=1
+  restore_removed_timers "$removed" || restore_failed=1
   if ! restart_web; then
     if [[ $restore_failed -eq 1 ]]; then
       fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile and could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"

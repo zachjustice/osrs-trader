@@ -47,23 +47,57 @@ if [[ "$1" == restart && "$2" == flip-web.service ]]; then
 fi
 if [[ "$1" == stop ]]; then
   [[ "${FAIL_STOP_UNIT:-}" == "$2" ]] && exit 1
+  [[ "$2" == *.timer && ! -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] && exit 5
   : > "$HOST/stopped-$2"
+  [[ "$2" == *.timer ]] && rm -f "$HOST/active-$2"
   if [[ "$2" == flip-web.service && "${ADVANCE_SCHEMA_ON_WEB_STOP:-0}" == 1 ]]; then
     : > "$SCHEMA_ADVANCED"
   fi
 fi
+if [[ "$1" == start && "$2" == *.timer ]]; then
+  [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
+  : > "$HOST/active-$2"
+fi
+if [[ "$1" == disable && "$2" == *.timer ]]; then
+  [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
+  rm -f "$HOST/enabled-$2"
+fi
+if [[ "$1" == enable && "$2" == *.timer ]]; then
+  [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
+  : > "$HOST/enabled-$2"
+fi
 if [[ "$1" == is-active ]]; then
-  if [[ "${STILL_ACTIVE_UNIT:-}" == "$2" ]]; then
-    printf 'active\n'
+  unit="$2"
+  [[ "$unit" == --quiet ]] && unit="$3"
+  if [[ "${STILL_ACTIVE_UNIT:-}" == "$unit" ]]; then
+    [[ "$2" == --quiet ]] || printf 'active\n'
     exit 0
   fi
-  if [[ "$2" == *.timer && ! -e "$HOST/stopped-$2" &&
-    " ${INACTIVE_TIMERS:-} " != *" $2 "* ]]; then
-    printf 'active\n'
+  if [[ "$unit" == *.timer && ! -e "$FLIP_DEPLOY_UNIT_DIR/$unit" ]]; then
+    [[ "$2" == --quiet ]] || printf 'unknown\n'
+    exit 4
+  fi
+  if [[ "$unit" == *.timer && -e "$HOST/active-$unit" &&
+    " ${INACTIVE_TIMERS:-} " != *" $unit "* ]]; then
+    [[ "$2" == --quiet ]] || printf 'active\n'
     exit 0
   fi
-  printf 'inactive\n'
+  [[ "$2" == --quiet ]] || printf 'inactive\n'
   exit 3
+fi
+if [[ "$1" == is-enabled ]]; then
+  unit="$2"
+  [[ "$unit" == --quiet ]] && unit="$3"
+  if [[ ! -e "$FLIP_DEPLOY_UNIT_DIR/$unit" ]]; then
+    [[ "$2" == --quiet ]] || printf 'not-found\n'
+    exit 4
+  fi
+  if [[ -e "$HOST/enabled-$unit" ]]; then
+    [[ "$2" == --quiet ]] || printf 'enabled\n'
+    exit 0
+  fi
+  [[ "$2" == --quiet ]] || printf 'disabled\n'
+  exit 1
 fi
 exit 0
 STUB
@@ -190,6 +224,10 @@ new_host() {
   mkdir -p "$HOST/etc/caddy" "$HOST/etc/systemd"
   cp "$SCRIPT_DIR/Caddyfile" "$HOST/etc/caddy/Caddyfile"
   cp "$SCRIPT_DIR"/systemd/* "$HOST/etc/systemd/"
+  for timer in flip-collect.timer flip-backup.timer; do
+    : > "$HOST/active-$timer"
+    : > "$HOST/enabled-$timer"
+  done
   printf '# the canonical host\nFLIP_HOST=flip.example.com\nACME_EMAIL="ops@example.com"\nFLIP_UPSTREAM_CA=/etc/caddy/ca.pem\n' > "$HOST/etc/caddy/caddy.env"
   ln -s "$HOST/releases/$CUR" "$HOST/flip"
   printf 'FLIP_WEB_ADDR=127.0.0.1:8443\nFLIP_WEB_ORIGIN=https://flip.example.com\n' > "$HOST/etc/web.env"
@@ -248,6 +286,14 @@ target() { basename "$(readlink "$FLIP_DEPLOY_CURRENT")"; }
 releases() { (cd "$FLIP_DEPLOY_RELEASES" && ls -A | sort | tr '\n' ' ' | sed 's/ $//'); }
 calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
 exists() { [[ -e "$1" ]] && echo yes || echo no; }
+timer_active() { exists "$HOST/active-$1"; }
+timer_enabled() { exists "$HOST/enabled-$1"; }
+manual_rollback_script() {
+  awk '/^To go back to the previous release by hand/{found=1} found && /^```sh$/{copy=1;next} copy && /^```$/{exit} copy{print}' "$SCRIPT_DIR/../docs/deployment.md" | sed \
+    -e "s#/opt/flip-releases#$HOST/releases#g" -e "s#/opt/flip#$HOST/flip#g" \
+    -e "s#/etc/systemd/system#$HOST/etc/systemd#g" -e "s#/etc/caddy/Caddyfile#$HOST/etc/caddy/Caddyfile#g" \
+    -e "s#PREVIOUS#$CUR#g" -e 's#https://HOST/health#https://flip.example.com/health#g'
+}
 quiesce_calls() {
   local unit
   printf '|systemctl is-active flip-collect.timer @%s|systemctl is-active flip-backup.timer @%s' "$NEW" "$NEW"
@@ -761,7 +807,75 @@ edit_release 'rm deploy/systemd/flip-collect.timer'
 CURL_CODES=200 run_deploy "forward removal of a unit"
 check "exit status" "$STATUS" 0
 check "obsolete host unit removed" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-collect.timer")" "no"
+check "removed timer stopped" "$(timer_active flip-collect.timer)" "no"
+check "removed timer disabled" "$(timer_enabled flip-collect.timer)" "no"
+check "stop and disable precede reload" "$(calls 'systemctl \(stop\|disable\|daemon-reload\)')" \
+  "systemctl stop flip-collect.timer @$NEW|systemctl disable flip-collect.timer @$NEW|systemctl daemon-reload @$NEW"
 check "systemd reloaded for the removed unit" "$(calls 'systemctl daemon-reload')" "systemctl daemon-reload @$NEW"
+
+new_host
+stage_upload
+edit_release 'rm deploy/systemd/flip-collect.timer'
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of a removed timer"
+check "exit status" "$STATUS" 1
+check_match "rolled back after removing a timer" "$OUT" "rolled back to $CUR, which is healthy"
+check "removed timer unit restored" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-collect.timer")" "yes"
+check "removed timer active again" "$(timer_active flip-collect.timer)" "yes"
+check "removed timer enabled again" "$(timer_enabled flip-collect.timer)" "yes"
+check "timer enabled and started after rollback reload" "$(calls 'systemctl \(daemon-reload\|enable flip-collect.timer\|start flip-collect.timer\)')" \
+  "systemctl daemon-reload @$NEW|systemctl daemon-reload @$CUR|systemctl enable flip-collect.timer @$CUR|systemctl start flip-collect.timer @$CUR"
+
+new_host
+rm -f "$HOST/active-flip-collect.timer" "$HOST/enabled-flip-collect.timer"
+stage_upload
+edit_release 'rm deploy/systemd/flip-collect.timer'
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of an inactive disabled timer"
+check "exit status" "$STATUS" 1
+check "inactive removed timer remains inactive" "$(timer_active flip-collect.timer)" "no"
+check "disabled removed timer remains disabled" "$(timer_enabled flip-collect.timer)" "no"
+check "inactive removed timer was not started" "$(calls 'systemctl start flip-collect.timer')" ""
+
+new_host
+stage_upload
+edit_release 'rm deploy/systemd/flip-collect.timer'
+CURL_CODES=200 run_deploy "manual rollback setup with a missing timer"
+manual_script="$(manual_rollback_script)"
+: > "$CALLS"
+CASE_NAME="manual rollback with a missing timer"
+CURL_CODES=200 bash -c "$manual_script" > "$HOST/manual-out" 2>&1
+check "exit status" "$?" 0
+check "previous release selected" "$(target)" "$CUR"
+check "missing timer restored" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-collect.timer")" "yes"
+check "missing timer never stopped" "$(calls 'systemctl stop flip-collect.timer')" ""
+check "disabled timer stays inactive" "$(timer_active flip-collect.timer)" "no"
+check "enabled backup timer restarted" "$(calls 'systemctl start flip-backup.timer')" "systemctl start flip-backup.timer @$CUR"
+
+# The journal restore stops both timers before the release rollback runs.
+new_host
+stage_upload
+CURL_CODES=200 run_deploy "manual rollback setup after the journal restore"
+rm -f "$HOST/active-flip-collect.timer" "$HOST/active-flip-backup.timer"
+: > "$CALLS"
+CASE_NAME="manual rollback after the journal restore stopped the timers"
+CURL_CODES=200 bash -c "$(manual_rollback_script)" > "$HOST/manual-out" 2>&1
+check "exit status" "$?" 0
+check "collector timer started" "$(timer_active flip-collect.timer)" "yes"
+check "backup timer started" "$(timer_active flip-backup.timer)" "yes"
+
+new_host
+stage_upload
+edit_release 'rm deploy/systemd/flip-collect.timer'
+CURL_CODES=200 run_deploy "manual rollback setup with recorded timer state"
+manual_script="$(manual_rollback_script)"
+manual_script="$(printf '%s\n' "$manual_script" |
+  sed 's/^removed_enabled_timers=()$/removed_enabled_timers=(flip-collect.timer)/')"
+: > "$CALLS"
+CASE_NAME="manual rollback restores a removed timer's recorded state"
+CURL_CODES=200 bash -c "$manual_script" > "$HOST/manual-out" 2>&1
+check "exit status" "$?" 0
+check "removed timer re-enabled" "$(timer_enabled flip-collect.timer)" "yes"
+check "removed timer restarted" "$(timer_active flip-collect.timer)" "yes"
+check "missing timer was not stopped" "$(calls 'systemctl stop flip-collect.timer')" ""
 
 new_host
 stage_upload
@@ -771,6 +885,15 @@ check "exit status" "$STATUS" 1
 check "added host unit removed on rollback" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-extra.service")" "no"
 check "systemd reloaded on install and rollback" "$(calls 'systemctl daemon-reload')" \
   "systemctl daemon-reload @$NEW|systemctl daemon-reload @$CUR"
+
+new_host
+stage_upload
+edit_release 'cp deploy/systemd/flip-collect.timer deploy/systemd/flip-extra.timer'
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of an added timer"
+check "exit status" "$STATUS" 1
+check_match "the rollback is clean" "$OUT" "rolled back to $CUR, which is healthy"
+check "added timer removed on rollback" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-extra.timer")" "no"
+check "added timer never started" "$(calls 'systemctl \(start\|enable\) flip-extra.timer')" ""
 
 # A rollback puts back what the previous release ran with, and reloads only
 # what the failed release had changed.

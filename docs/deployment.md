@@ -341,15 +341,23 @@ remove them once the restored host is healthy, as
 To go back to the previous release by hand when the journal schema did not
 change, run this same procedure as root. `PREVIOUS` is the recorded predecessor
 from the deploy log or `.previous-release`. A legacy predecessor's `deploy/`
-contains the host snapshot taken before its first release-bound deploy.
+contains the host snapshot taken before its first release-bound deploy. Timers
+start again only where the previous release ships them and they are enabled,
+so the procedure also works after the journal restore above has stopped them.
+A deploy disables the timers a release removes, so list in
+`removed_enabled_timers` each timer whose "TIMER was STATE and enabled before
+removal" line appears in the failed deploy's log.
 
 ```sh
 set -e
-systemctl stop flip-collect.timer flip-backup.timer
-systemctl stop flip-web.service flip-collect.service flip-backup.service
 failed=$(readlink -f /opt/flip)
 previous=/opt/flip-releases/PREVIOUS
 test -d "$previous/deploy/systemd" && test -f "$previous/deploy/Caddyfile"
+removed_enabled_timers=()
+for timer in flip-collect.timer flip-backup.timer; do
+  if systemctl is-active --quiet "$timer"; then systemctl stop "$timer"; fi
+done
+systemctl stop flip-web.service flip-collect.service flip-backup.service
 units_changed=0
 for file in "$failed"/deploy/systemd/*.service "$failed"/deploy/systemd/*.timer \
             "$previous"/deploy/systemd/*.service "$previous"/deploy/systemd/*.timer; do
@@ -368,12 +376,19 @@ for file in "$failed"/deploy/systemd/*.service "$failed"/deploy/systemd/*.timer 
   fi
 done
 if test "$units_changed" -eq 1; then systemctl daemon-reload; fi
+for timer in "${removed_enabled_timers[@]}"; do
+  if test -f "$previous/deploy/systemd/$timer"; then systemctl enable "$timer"; fi
+done
 if ! cmp -s "$previous/deploy/Caddyfile" /etc/caddy/Caddyfile; then
   install -m 644 "$previous/deploy/Caddyfile" /etc/caddy/Caddyfile
   systemctl reload caddy.service
 fi
 ln -sfn "$previous" /opt/flip
-systemctl start flip-web.service flip-collect.timer flip-backup.timer
+systemctl start flip-web.service
+for file in "$previous"/deploy/systemd/*.timer; do
+  test -f "$file" || continue
+  if systemctl is-enabled --quiet "${file##*/}"; then systemctl start "${file##*/}"; fi
+done
 curl -fsS https://HOST/health
 ```
 
