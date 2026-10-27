@@ -472,8 +472,9 @@ connection. A rebuilt host has new host keys: repeat this section and update
 ### Rehearse before enabling automatic deploys
 
 Run these checks in a quiet period: restarting the web service interrupts
-requests, and the failed-release check can keep it unavailable for the full
-three-minute health timeout. Keep an independent root SSH session available
+requests. The failed-release check waits up to three minutes before rollback;
+the restored process then rebuilds its market snapshot before advice and
+`/health` recover. Keep an independent root SSH session available
 for recovery. A host using `ufw limit ssh` can reject the workflow's connections
 when concurrent operator connections spend the same per-address budget. Reuse
 one operator connection with SSH's `ControlMaster` and `ControlPersist` rather
@@ -498,13 +499,22 @@ than repeatedly opening new connections while the workflow runs.
    Dispatch Deploy on the branch. Require a failed job whose host journal
    reports the unchanged schema and a healthy rollback to `main`. Check the
    symlink, restored unit and Caddyfile, both active timers, and public health.
-4. Delete the disposable branch and its environment policy. Dispatch `main`
-   once more to prune the failed release, and confirm the environment permits
-   only `main`. Record the run links and host outcomes in the release record.
+4. After the rollback is healthy, delete the disposable branch and its
+   environment policy. Confirm the environment permits only `main`. Remove the
+   failed release directory after checking it is neither the serving symlink's
+   target nor its recorded `.previous-release`; retain those two releases.
+   Record the run links and host outcomes in the release record.
+
+To check the backup timer without waiting for the next hour, add a temporary
+runtime drop-in to `flip-backup.timer` containing `[Timer]` and
+`OnActiveSec=5s`. Reload systemd and restart that timer, then wait for the
+triggered backup to finish. Remove only that drop-in, reload systemd and
+restart the timer again to restore its hourly schedule.
 
 ## Planned maintenance
 
-Deploying a new binary restarts `flip web`, a few seconds of downtime. Run
+Deploying a new binary restarts `flip web`; startup and the first market
+snapshot must complete before advice and `/health` recover. Run
 the Deploy workflow by hand from the Actions tab on `main` (or
 `gh workflow run deploy.yml --ref main`); it takes the backup, swaps the
 release and checks `/health` as described in
