@@ -7,12 +7,12 @@ journal backup on systemd timers. Every file it needs is under
 
 | File | Installed as |
 | --- | --- |
-| `Caddyfile` | `/etc/caddy/Caddyfile` |
+| `Caddyfile` | `/etc/caddy/Caddyfile`; later changes ship with each [pushed deploy](#pushed-deploys) |
 | `env/caddy.env.example` | `/etc/caddy/caddy.env` |
 | `env/web.env.example` | `/etc/flip/web.env` |
 | `env/backup.env.example` | `/etc/flip/backup.env` |
-| `systemd/*.service`, `systemd/*.timer` | `/etc/systemd/system/` |
-| `validate-caddy.sh` | not installed; pins and checks the Caddy release |
+| `systemd/*.service`, `systemd/*.timer` | `/etc/systemd/system/`; later changes ship with each pushed deploy |
+| `validate-caddy.sh` | not installed; pins and checks the Caddy release, and each deploy reads the pin from the release's copy |
 | `deploy-release.sh` | not installed; each deploy copies it to the host and runs it once ([Pushed deploys](#pushed-deploys)) |
 
 Other reverse proxies are unsupported operator adaptations: nothing tests
@@ -228,24 +228,35 @@ prints the unit's journal and passes or fails with the script's exit
 status. Nothing about deploying is installed on the host.
 
 **Release layout.** `/opt/flip` is a symlink to the serving release under
-`/opt/flip-releases/COMMIT/`, each holding `bin/flip` and `web/dist`. Units
-and runbooks use only `/opt/flip`. A deploy:
+`/opt/flip-releases/COMMIT/`, each holding `bin/flip`, `web/dist` and
+`deploy/` (the `Caddyfile`, `validate-caddy.sh` and `systemd/` the release was
+built with). Units and runbooks use only `/opt/flip`. A deploy:
 
 1. refuses to start while another holds `/run/flip-deploy.lock`;
 2. unpacks the release beside the others;
-3. runs `systemctl start flip-backup.service` and stops there if it fails,
+3. checks the release's configuration, and stops with the host unchanged if
+   any check fails: the installed Caddy is the release pinned in
+   `validate-caddy.sh` (a mismatch names both versions; upgrading Caddy stays
+   a manual step), the `Caddyfile` passes `caddy validate` under the
+   installed Caddy and the host's `/etc/caddy/caddy.env`, and the units pass
+   `systemd-analyze verify`;
+4. runs `systemctl start flip-backup.service` and stops there if it fails,
    so the newest backup always predates any schema upgrade the new binary
    makes;
-4. reads the journal's schema version (`PRAGMA user_version` through
-   `sqlite3`), renames a new symlink over `/opt/flip`, then restarts
-   `flip-web`. The collector and backup timers pick up the new binary on
-   their next run;
-5. waits up to three minutes for `https://HOST/health`, with `HOST` taken
+5. reads the journal's schema version (`PRAGMA user_version` through
+   `sqlite3`) and renames a new symlink over `/opt/flip`;
+6. installs each unit and the `Caddyfile` that differs from the host's copy,
+   runs `systemctl daemon-reload` if a unit changed and
+   `systemctl reload caddy` if the `Caddyfile` did, then restarts
+   `flip-web`. Unchanged files cause no reload, and env files are never
+   touched. The collector and backup timers pick up the new binary on their
+   next run;
+7. waits up to three minutes for `https://HOST/health`, with `HOST` taken
    from `FLIP_WEB_ORIGIN` and asked of local Caddy, to answer 200. The
    scheduler ticks at startup, so a 503 that long after a restart is a real
    failure. A failed check rolls back when it is safe; see
    [Failed deploys](#failed-deploys);
-6. keeps the serving and previous releases and removes the rest.
+8. keeps the serving and previous releases and removes the rest.
 
 Each release records the directory name it replaced in `.previous-release`.
 A retry of the serving commit uses this marker to keep the same predecessor,
@@ -273,7 +284,16 @@ check what `/opt/flip` points at, then remove `/run/flip-deploy.lock`.
 `/etc/flip/web.env` when `flip-web` starts, and one missing a required key
 refuses to start and fails its health check. Add a new required setting to
 the host before merging the change that requires it; flip ignores keys it
-does not know, so the serving release keeps running with it in place.
+does not know, so the serving release keeps running with it in place. The
+same holds for a `Caddyfile` that uses a new `caddy.env` variable: the
+deploy validates it against the host's file and stops if the variable is
+missing.
+
+**A changed `caddy.service` is installed, not applied.** The deploy reloads
+systemd, which does not restart a running Caddy; after a deploy that changed
+`caddy.service`, run `systemctl restart caddy` in a quiet moment. Upgrading
+Caddy is likewise manual: install the release `validate-caddy.sh` pins, then
+deploy.
 
 ### Failed deploys
 
@@ -284,7 +304,7 @@ outcome fails the job, so the bad commit stays visible:
 | The deploy finds | It does | The operator |
 | --- | --- | --- |
 | no previous release | nothing more; `/opt/flip` stays on the new release | fixes the host or deploys a fixed commit |
-| the schema version unchanged | links the previous release, restarts `flip-web` once and checks `/health` again; the job names the rollback | deploys a fixed commit |
+| the schema version unchanged | links the previous release, reinstalls the units and `Caddyfile` it ran with (reloading systemd or Caddy for whatever differs), restarts `flip-web` once and checks `/health` again; the job names the rollback. A previous release deployed before units shipped with it leaves the host's copies as they are | deploys a fixed commit |
 | the rollback also unhealthy | stops without retrying; `/opt/flip` stays on the previous release | investigates the host: two releases failing points at Caddy, `web.env` or the machine |
 | the schema version advanced, or unreadable | restarts `flip-web` on the new release without rolling back: the previous binary may refuse the journal; `/opt/flip` stays on the new release | deploys a fixed commit, or restores the journal as below |
 
@@ -377,8 +397,9 @@ the Deploy workflow by hand from the Actions tab on `main` (or
 `gh workflow run deploy.yml --ref main`); it takes the backup, swaps the
 release and checks `/health` as described in
 [Pushed deploys](#pushed-deploys). A failed run names its step in the
-printed log. Change the Caddyfile only after
-`deploy/validate-caddy.sh` passes, then `systemctl reload caddy`.
+printed log. A change to the Caddyfile or a unit goes out in that same deploy;
+run `deploy/validate-caddy.sh` before merging it, since the deploy refuses a
+Caddyfile the installed Caddy rejects.
 
 ## Recovery
 

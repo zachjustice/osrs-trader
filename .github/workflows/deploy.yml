@@ -55,6 +55,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release/web"
           cp -R dist "$RUNNER_TEMP/release/web/dist"
 
+      # The units and Caddyfile ride in the release so one deploy changes the
+      # binary and its configuration together.
+      - name: Add the units and Caddyfile
+        run: |
+          mkdir -p "$RUNNER_TEMP/release/deploy"
+          cp deploy/Caddyfile deploy/validate-caddy.sh "$RUNNER_TEMP/release/deploy/"
+          cp -R deploy/systemd "$RUNNER_TEMP/release/deploy/systemd"
+
       # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
       # an archive the host's tar unpacks.
       - name: Package the release
@@ -62,7 +70,7 @@ jobs:
           COPYFILE_DISABLE: '1'
         run: |
           tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 -czf "$RUNNER_TEMP/release.tar.gz" \
-            -C "$RUNNER_TEMP/release" bin web
+            -C "$RUNNER_TEMP/release" bin web deploy
 
       - name: Deploy
         shell: bash

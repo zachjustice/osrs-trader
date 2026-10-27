@@ -5,11 +5,16 @@
 # call records where the release symlink pointed at that moment, which is how
 # these tests prove ordering: the backup ran before the swap, the restart after.
 #
+# caddy and systemd-analyze are stubbed too. The release carries the repository's
+# real Caddyfile, units and pinned Caddy version; each host starts with those
+# installed, so a case sees a reload only when it changes a file.
+#
 # Run: bash deploy/deploy-release.test.sh
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY="$SCRIPT_DIR/deploy-release.sh"
+PINNED_CADDY="$(sed -n 's/^CADDY_VERSION=//p' "$SCRIPT_DIR/validate-caddy.sh")"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -29,6 +34,12 @@ if [[ "$*" == "start flip-backup.service" ]]; then
     done
   fi
   exit "${BACKUP_STATUS:-0}"
+fi
+if [[ "$1" == reload && "${FAIL_RELOAD:-}" == "$2" ]]; then
+  exit 1
+fi
+if [[ "$1" == daemon-reload && "${FAIL_RELOAD:-}" == daemon-reload ]]; then
+  exit 1
 fi
 if [[ "$1" == restart && "$2" == flip-web.service ]]; then
   serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
@@ -109,7 +120,40 @@ if [[ "${FAIL_SWAP:-0}" == 1 && "$*" == *'.next.'* ]]; then
 fi
 /bin/mv "$@"
 STUB
-chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/sqlite3" "$STUB_DIR/mv"
+# `caddy validate` fails like the real one without the host's settings, so a
+# pass proves caddy.env reached it. It must not be pointed at the real log.
+cat > "$STUB_DIR/caddy" <<'STUB'
+#!/usr/bin/env bash
+printf 'caddy %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+case "$1" in
+version)
+  printf 'v%s h1:stub\n' "${CADDY_INSTALLED:?}"
+  ;;
+validate)
+  [[ -n "${FLIP_HOST:-}" && "${FLIP_ACCESS_LOG:-}" != /var/log/* && "$FLIP_ACCESS_LOG" != "" ]] || {
+    echo 'caddy: environment from caddy.env missing' >&2
+    exit 1
+  }
+  [[ "${FLIP_HOST}" == flip.example.com && "${ACME_EMAIL:-}" == ops@example.com ]] || {
+    echo 'caddy: caddy.env was not read as systemd reads it' >&2
+    exit 1
+  }
+  if [[ "${INVALID_CADDYFILE:-0}" == 1 ]]; then
+    echo 'Error: adapting config using caddyfile: unrecognized directive' >&2
+    exit 1
+  fi
+  ;;
+esac
+STUB
+cat > "$STUB_DIR/systemd-analyze" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemd-analyze %s\n' "$1" >> "$CALLS"
+if [[ "${INVALID_UNIT:-0}" == 1 ]]; then
+  echo 'flip-web.service: Unknown key name in section Service' >&2
+  exit 1
+fi
+STUB
+chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/sqlite3" "$STUB_DIR/mv" "$STUB_DIR/caddy" "$STUB_DIR/systemd-analyze"
 
 PATH="$STUB_DIR:$PATH"
 export PATH
@@ -120,6 +164,14 @@ PREV=bbbbbbb
 CUR=ccccccc
 NEW=dddddddddddddddddddddddddddddddddddddddd
 
+# copy_deploy_files DIR -- the repository's Caddyfile, units and Caddy pin, in
+# the layout the release tarball carries.
+copy_deploy_files() {
+  mkdir -p "$1/systemd"
+  cp "$SCRIPT_DIR/Caddyfile" "$SCRIPT_DIR/validate-caddy.sh" "$1/"
+  cp "$SCRIPT_DIR"/systemd/* "$1/systemd/"
+}
+
 # new_host -- a fresh host: releases OLD (oldest), PREV and CUR, with the
 # release symlink on CUR. Exports the paths the deploy script reads.
 new_host() {
@@ -129,7 +181,13 @@ new_host() {
   : > "$HOST/data/journal.db"
   for r in "$OLD" "$PREV" "$CUR"; do
     mkdir -p "$HOST/releases/$r/bin" "$HOST/releases/$r/web/dist"
+    copy_deploy_files "$HOST/releases/$r/deploy"
   done
+  # The host runs what CUR shipped: nothing differs until a case changes it.
+  mkdir -p "$HOST/etc/caddy" "$HOST/etc/systemd"
+  cp "$SCRIPT_DIR/Caddyfile" "$HOST/etc/caddy/Caddyfile"
+  cp "$SCRIPT_DIR"/systemd/* "$HOST/etc/systemd/"
+  printf '# the canonical host\nFLIP_HOST=flip.example.com\nACME_EMAIL="ops@example.com"\nFLIP_UPSTREAM_CA=/etc/caddy/ca.pem\n' > "$HOST/etc/caddy/caddy.env"
   ln -s "$HOST/releases/$CUR" "$HOST/flip"
   printf 'FLIP_WEB_ADDR=127.0.0.1:8443\nFLIP_WEB_ORIGIN=https://flip.example.com\n' > "$HOST/etc/web.env"
   export FLIP_DEPLOY_RELEASES="$HOST/releases"
@@ -137,6 +195,11 @@ new_host() {
   export FLIP_DEPLOY_LOCK="$HOST/run/flip-deploy.lock"
   export FLIP_DEPLOY_WEB_ENV="$HOST/etc/web.env"
   export FLIP_DEPLOY_JOURNAL="$HOST/data/journal.db"
+  export FLIP_DEPLOY_CADDY="$STUB_DIR/caddy"
+  export FLIP_DEPLOY_CADDY_ENV="$HOST/etc/caddy/caddy.env"
+  export FLIP_DEPLOY_CADDYFILE="$HOST/etc/caddy/Caddyfile"
+  export FLIP_DEPLOY_UNIT_DIR="$HOST/etc/systemd"
+  export CADDY_INSTALLED="$PINNED_CADDY"
   export FLIP_DEPLOY_HEALTH_TIMEOUT=5
   export FLIP_DEPLOY_HEALTH_INTERVAL=0.1
   export CALLS="$HOST/calls"
@@ -151,12 +214,23 @@ new_host() {
 stage_upload() {
   local src="$WORK/src-$RANDOM$RANDOM"
   mkdir -p "$src/bin" "$src/web/dist"
+  copy_deploy_files "$src/deploy"
   printf '#!/bin/sh\necho flip\n' > "$src/bin/flip"
   chmod +x "$src/bin/flip"
   printf '<!doctype html>\n' > "$src/web/dist/index.html"
   UPLOAD="$(mktemp -d "$HOST/tmp/flip-deploy.XXXXXX")"
-  tar -czf "$UPLOAD/release.tar.gz" -C "$src" bin web
+  tar -czf "$UPLOAD/release.tar.gz" -C "$src" bin web deploy
   cp "$DEPLOY" "$UPLOAD/deploy-release.sh"
+}
+
+# edit_release COMMAND -- runs COMMAND inside the staged release before it
+# deploys, to change a unit or the Caddyfile the way a commit would.
+edit_release() {
+  local dir="$WORK/edit-$RANDOM$RANDOM"
+  mkdir -p "$dir"
+  tar -xzf "$UPLOAD/release.tar.gz" -C "$dir"
+  (cd "$dir" && eval "$1")
+  tar -czf "$UPLOAD/release.tar.gz" -C "$dir" $(cd "$dir" && ls -d bin web deploy 2>/dev/null)
 }
 
 # run_deploy <name> [commit] -- runs the uploaded script as the unit would.
@@ -533,7 +607,8 @@ printf '#!/bin/sh\necho flip again\n' > "$WORK/flip-again"
 mkdir -p "$WORK/again/bin" "$WORK/again/web/dist"
 cp "$WORK/flip-again" "$WORK/again/bin/flip"
 chmod +x "$WORK/again/bin/flip"
-tar -czf "$UPLOAD/release.tar.gz" -C "$WORK/again" bin web
+copy_deploy_files "$WORK/again/deploy"
+tar -czf "$UPLOAD/release.tar.gz" -C "$WORK/again" bin web deploy
 CURL_CODES=200 run_deploy "deploy over a retained release" $CUR
 check "exit status" "$STATUS" 0
 check "symlink is back on the retained release" "$(target)" "$CUR"
@@ -578,6 +653,161 @@ check_match "names the missing binary" "$OUT" "bin/flip"
 check "nothing ran" "$(calls systemctl)" ""
 check "nothing unpacked" "$(releases)" "$OLD $PREV $CUR"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+# --- systemd units and the Caddyfile ship with the release -----------------
+
+# host_sum -- every file the host serves from, so a case can prove it unchanged.
+host_sum() { (cd "$HOST/etc" && find . -type f | sort | xargs cat | cksum); }
+change_unit() { edit_release 'printf "# changed\n" >> deploy/systemd/flip-web.service'; }
+change_caddyfile() { edit_release 'printf "# changed\n" >> deploy/Caddyfile'; }
+original_units() { cat "$SCRIPT_DIR"/systemd/* | cksum; }
+host_units() { (cd "$FLIP_DEPLOY_UNIT_DIR" && cat $(ls | sort)) | cksum; }
+
+new_host
+stage_upload
+CURL_CODES=200 run_deploy "preflight order"
+check_match "version, Caddyfile and units are checked before the backup" "$(tr '\n' '|' < "$CALLS")" \
+  "caddy version @$CUR\|caddy validate --config $WORK/.* --adapter caddyfile @$CUR\|systemd-analyze verify\|systemctl start flip-backup.service"
+check "the release keeps its units for a later rollback" "$(exists "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-web.service")" "yes"
+
+new_host
+stage_upload
+before="$(host_sum)"
+INVALID_CADDYFILE=1 CURL_CODES=200 run_deploy "invalid Caddyfile"
+check "exit status" "$STATUS" 1
+check_match "names the Caddyfile and that nothing changed" "$OUT" "Caddyfile does not validate.*the host is unchanged"
+check "no systemctl call, so no backup" "$(calls systemctl)" ""
+check "symlink unchanged" "$(target)" "$CUR"
+check "releases untouched" "$(releases)" "$OLD $PREV $CUR"
+check "host files untouched" "$(host_sum)" "$before"
+check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+new_host
+stage_upload
+change_unit
+before="$(host_sum)"
+INVALID_UNIT=1 CURL_CODES=200 run_deploy "invalid unit"
+check "exit status" "$STATUS" 1
+check_match "names the units and that nothing changed" "$OUT" "systemd units do not verify.*the host is unchanged"
+check "no systemctl call, so no backup" "$(calls systemctl)" ""
+check "symlink unchanged" "$(target)" "$CUR"
+check "releases untouched" "$(releases)" "$OLD $PREV $CUR"
+check "host files untouched" "$(host_sum)" "$before"
+
+new_host
+stage_upload
+before="$(host_sum)"
+CADDY_INSTALLED=2.10.0 CURL_CODES=200 run_deploy "installed Caddy is not the pinned release"
+check "exit status" "$STATUS" 1
+check_match "names both versions" "$OUT" "installed Caddy 2\\.10\\.0 differs from the pinned release $PINNED_CADDY"
+check "no systemctl call, so no backup" "$(calls systemctl)" ""
+check "symlink unchanged" "$(target)" "$CUR"
+check "releases untouched" "$(releases)" "$OLD $PREV $CUR"
+check "host files untouched" "$(host_sum)" "$before"
+
+new_host
+stage_upload
+edit_release 'rm -rf deploy'
+CURL_CODES=200 run_deploy "release without its units and Caddyfile"
+check "exit status" "$STATUS" 1
+check_match "names the missing files" "$OUT" "the release has no deploy/Caddyfile"
+check "no systemctl call" "$(calls systemctl)" ""
+
+new_host
+stage_upload
+change_unit
+env_before="$(cat "$HOST/etc/caddy/caddy.env" "$FLIP_DEPLOY_WEB_ENV" | cksum)"
+CURL_CODES=200 run_deploy "changed unit"
+check "exit status" "$STATUS" 0
+check "the unit is installed" "$(tail -n 1 "$FLIP_DEPLOY_UNIT_DIR/flip-web.service")" "# changed"
+check "other units are as shipped" "$(cmp -s "$SCRIPT_DIR/systemd/caddy.service" "$FLIP_DEPLOY_UNIT_DIR/caddy.service" && echo same)" "same"
+check "the Caddyfile is untouched" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
+check "systemd reloads before the restart, Caddy not at all" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl restart flip-web.service @$NEW"
+check "no temporary files left beside the unit" "$(ls "$FLIP_DEPLOY_UNIT_DIR" | grep -c flip-deploy)" 0
+check "env files untouched" "$(cat "$HOST/etc/caddy/caddy.env" "$FLIP_DEPLOY_WEB_ENV" | cksum)" "$env_before"
+
+new_host
+stage_upload
+change_caddyfile
+CURL_CODES=200 run_deploy "changed Caddyfile"
+check "exit status" "$STATUS" 0
+check "the Caddyfile is installed" "$(tail -n 1 "$FLIP_DEPLOY_CADDYFILE")" "# changed"
+check "units are as shipped" "$(host_units)" "$(original_units)"
+check "Caddy reloads before the restart, systemd not at all" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl reload caddy.service @$NEW|systemctl restart flip-web.service @$NEW"
+
+# A rollback puts back what the previous release ran with, and reloads only
+# what the failed release had changed.
+new_host
+stage_upload
+change_unit
+change_caddyfile
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback after a changed unit and Caddyfile"
+check "exit status" "$STATUS" 1
+check_match "names the rollback" "$OUT" "rolled back to $CUR, which is healthy"
+check "units are the previous release's" "$(host_units)" "$(original_units)"
+check "Caddyfile is the previous release's" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
+check "both reload before each restart" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl reload caddy.service @$NEW|systemctl restart flip-web.service @$NEW$(quiesce_calls)|systemctl daemon-reload @$CUR|systemctl reload caddy.service @$CUR|systemctl restart flip-web.service @$CUR$(restore_timer_calls "$CUR")"
+
+new_host
+stage_upload
+change_caddyfile
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback after a changed Caddyfile only"
+check "exit status" "$STATUS" 1
+check "Caddyfile is the previous release's" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
+check "systemd never reloads" "$(calls 'systemctl daemon-reload')" ""
+check "Caddy reloads for the change and for the rollback" "$(calls 'systemctl reload')" \
+  "systemctl reload caddy.service @$NEW|systemctl reload caddy.service @$CUR"
+
+new_host
+stage_upload
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback with nothing changed"
+check "exit status" "$STATUS" 1
+check "no reload of systemd or Caddy" "$(calls 'systemctl .*reload')" ""
+
+# A previous release deployed before units shipped with it has nothing to put back.
+new_host
+rm -rf "$HOST/releases/$CUR/deploy"
+stage_upload
+change_unit
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback to a release that recorded no units"
+check "exit status" "$STATUS" 1
+check_match "still rolls back" "$OUT" "rolled back to $CUR, which is healthy"
+check_match "says what it left" "$OUT" "$CUR recorded no units or Caddyfile; leaving the host's copies"
+check "the host keeps the installed unit" "$(tail -n 1 "$FLIP_DEPLOY_UNIT_DIR/flip-web.service")" "# changed"
+
+# A retry of a serving release that predates shipped units records them.
+new_host
+rm -rf "$HOST/releases/$CUR/deploy"
+printf '%s\n' "$PREV" > "$HOST/releases/$CUR/.previous-release"
+stage_upload
+CURL_CODES=200 run_deploy "retry of a serving release without recorded units" "$CUR"
+check "exit status" "$STATUS" 0
+check "the release now holds its units" "$(exists "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-web.service")" "yes"
+check "no reload, since nothing differs" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$CUR"
+
+new_host
+stage_upload
+change_caddyfile
+FAIL_RELOAD=caddy.service CURL_CODES=200 run_deploy "Caddy reload fails"
+check "exit status" "$STATUS" 1
+check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
+check_match "says the rollback could not reinstall" "$OUT" "rollback to $CUR could not reinstall its units and Caddyfile"
+check "symlink is on the previous release" "$(target)" "$CUR"
+check "flip-web never restarted on the new release" "$(calls 'systemctl restart')" ""
+check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
+
+new_host
+stage_upload
+change_unit
+FAIL_RELOAD=daemon-reload CURL_CODES=200 run_deploy "systemd reload fails"
+check "exit status" "$STATUS" 1
+check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
+check "flip-web never restarted on the new release" "$(calls 'systemctl restart')" ""
 
 echo
 if [[ $FAILURES -gt 0 ]]; then

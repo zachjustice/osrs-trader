@@ -9,6 +9,15 @@
 # its output is the unit's journal. Nothing here is installed on the host, and
 # UPLOAD is removed on every exit.
 #
+# The release also carries the systemd units and Caddyfile it was built with
+# (deploy/ in the tarball). Before the backup, three checks must pass: the
+# Caddyfile validates with the installed Caddy under the host's caddy.env, the
+# units verify, and the installed Caddy is the release pinned in
+# deploy/validate-caddy.sh. Caddy upgrades stay a manual operator step. After
+# the swap, only files that differ from the host's copies are installed, and
+# systemd or Caddy reloads only when its files changed; a rollback reinstalls
+# what the previous release ran with. Env files are never touched.
+#
 # The publishing backup runs before anything changes, so the newest backup
 # always predates any schema upgrade the new binary makes. A release that
 # fails its health check is rolled back only while the journal's schema
@@ -23,6 +32,10 @@ CURRENT="${FLIP_DEPLOY_CURRENT:-/opt/flip}"
 LOCK="${FLIP_DEPLOY_LOCK:-/run/flip-deploy.lock}"
 WEB_ENV="${FLIP_DEPLOY_WEB_ENV:-/etc/flip/web.env}"
 JOURNAL="${FLIP_DEPLOY_JOURNAL:-/var/lib/flip/data/journal.db}"
+CADDY="${FLIP_DEPLOY_CADDY:-/usr/local/bin/caddy}"
+CADDY_ENV="${FLIP_DEPLOY_CADDY_ENV:-/etc/caddy/caddy.env}"
+CADDYFILE="${FLIP_DEPLOY_CADDYFILE:-/etc/caddy/Caddyfile}"
+UNIT_DIR="${FLIP_DEPLOY_UNIT_DIR:-/etc/systemd/system}"
 # flip web's scheduler ticks at startup, so a 503 this long after a restart is
 # a real failure rather than a market that has not loaded yet.
 HEALTH_TIMEOUT="${FLIP_DEPLOY_HEALTH_TIMEOUT:-180}"
@@ -140,6 +153,93 @@ wait_healthy() {
   done
 }
 
+# Prints the Caddy release pinned in the release's validate-caddy.sh, the one
+# place the repository names it.
+pinned_caddy_version() {
+  sed -n 's/^CADDY_VERSION=//p' "$1/validate-caddy.sh" | head -n 1
+}
+
+# `caddy validate` provisions every module, so it opens the access log and
+# touches Caddy's storage. Pointing both at a scratch directory keeps a root
+# validation from creating a root-owned log the caddy user cannot append to.
+# The host's settings come from caddy.env, read the way systemd reads it for
+# caddy.service: KEY=VALUE lines, optionally quoted.
+validate_caddyfile() {
+  local caddyfile="$1" scratch status=0
+  [[ -r "$CADDY_ENV" ]] || { log "cannot read $CADDY_ENV"; return 1; }
+  scratch="$(mktemp -d)"
+  (
+    local line key value pattern='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ $pattern ]] || continue
+      key="${BASH_REMATCH[1]}"
+      value="${BASH_REMATCH[2]}"
+      case "$value" in
+      \"*\" | \'*\') value="${value:1:${#value}-2}" ;;
+      esac
+      export "$key=$value"
+    done < "$CADDY_ENV"
+    export FLIP_ACCESS_LOG="$scratch/access.log"
+    export HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_CONFIG_HOME="$scratch"
+    "$CADDY" validate --config "$caddyfile" --adapter caddyfile
+  ) || status=$?
+  rm -rf "$scratch"
+  return "$status"
+}
+
+# Everything that can be checked without touching the host. Any failure stops
+# the deploy before the backup, so a bad Caddyfile or unit never reaches it.
+preflight() {
+  local dir="$1" pinned installed
+  pinned="$(pinned_caddy_version "$dir")"
+  [[ -n "$pinned" ]] || fail "the release's deploy/validate-caddy.sh pins no CADDY_VERSION"
+  installed="$("$CADDY" version 2>/dev/null | awk 'NR == 1 { print $1 }' || true)"
+  installed="${installed#v}"
+  [[ -n "$installed" ]] || fail "cannot read the installed Caddy version from $CADDY"
+  [[ "$installed" == "$pinned" ]] ||
+    fail "installed Caddy $installed differs from the pinned release $pinned; upgrade Caddy by hand first (docs/deployment.md, Planned maintenance). The host is unchanged"
+  validate_caddyfile "$dir/Caddyfile" ||
+    fail "the release's Caddyfile does not validate with Caddy $installed and $CADDY_ENV; the host is unchanged"
+  systemd-analyze verify "$dir"/systemd/*.service "$dir"/systemd/*.timer ||
+    fail "the release's systemd units do not verify; the host is unchanged"
+}
+
+# Copies SRC over DST through a temporary name in DST's directory, so a reader
+# never sees half a file.
+place_file() {
+  local src="$1" dst="$2" tmp="$2.flip-deploy.$$"
+  cp "$src" "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$dst" || {
+    rm -f "$tmp"
+    return 1
+  }
+}
+
+# Installs the units and Caddyfile of one release's deploy/ directory where
+# they differ from the host's copies, then reloads systemd if a unit changed
+# and Caddy if its file did. Files that match cause no reload.
+install_host_files() {
+  local src="$1" file name units_changed=0 caddyfile_changed=0
+  for file in "$src"/systemd/*.service "$src"/systemd/*.timer; do
+    [[ -e "$file" ]] || continue
+    name="$(basename "$file")"
+    cmp -s "$file" "$UNIT_DIR/$name" && continue
+    log "installing $name"
+    place_file "$file" "$UNIT_DIR/$name" || return 1
+    units_changed=1
+  done
+  if ! cmp -s "$src/Caddyfile" "$CADDYFILE"; then
+    log "installing $CADDYFILE"
+    place_file "$src/Caddyfile" "$CADDYFILE" || return 1
+    caddyfile_changed=1
+  fi
+  if [[ $units_changed -eq 1 ]]; then
+    systemctl daemon-reload || return 1
+  fi
+  if [[ $caddyfile_changed -eq 1 ]]; then
+    systemctl reload caddy.service || return 1
+  fi
+}
+
 # rename(2) replaces the symlink in one step, so /opt/flip never disappears
 # under a timer that starts mid-deploy. GNU mv spells "replace the link, do not
 # descend into it" -T; BSD mv, where the tests run, spells it -h.
@@ -220,6 +320,18 @@ quiesce_release() {
   done
 }
 
+# A release deployed before units shipped with it has nothing to restore, and
+# the host keeps the copies the failed release installed.
+restore_host_files() {
+  local previous="$1"
+  if [[ ! -d "$RELEASES/$previous/deploy" ]]; then
+    log "$previous recorded no units or Caddyfile; leaving the host's copies"
+    return
+  fi
+  log "reinstalling the units and Caddyfile $previous ran with"
+  install_host_files "$RELEASES/$previous/deploy"
+}
+
 fail_after_restarting_selected_release() {
   local commit="$1" message="$2"
   if ! restart_web; then
@@ -247,6 +359,8 @@ roll_back() {
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"
+  restore_host_files "$previous" ||
+    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   if ! restart_web; then
     fail "$commit $reason; the rollback to $previous could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
@@ -288,8 +402,15 @@ main() {
   tar -xzf "$UPLOAD/release.tar.gz" -C "$STAGING" --no-same-owner
   [[ -x "$STAGING/bin/flip" ]] || fail "the release has no executable bin/flip"
   [[ -d "$STAGING/web/dist" ]] || fail "the release has no web/dist"
+  [[ -f "$STAGING/deploy/Caddyfile" && -f "$STAGING/deploy/validate-caddy.sh" ]] ||
+    fail "the release has no deploy/Caddyfile and deploy/validate-caddy.sh"
+  compgen -G "$STAGING/deploy/systemd/*.service" >/dev/null ||
+    fail "the release has no deploy/systemd units"
   printf '%s\n' "$previous" > "$STAGING/.previous-release"
   chmod -R u=rwX,go=rX "$STAGING"
+
+  log "checking the release's Caddyfile and units"
+  preflight "$STAGING/deploy"
 
   log "taking the publishing journal backup"
   systemctl start flip-backup.service || fail "backup failed; the release symlink and flip-web are unchanged"
@@ -306,6 +427,11 @@ main() {
     if [[ ! -f "$release/.previous-release" ]]; then
       mv "$STAGING/.previous-release" "$release/.previous-release"
     fi
+    # A release first deployed without its units still needs them on disk to
+    # be a rollback target later.
+    if [[ ! -d "$release/deploy" ]]; then
+      mv "$STAGING/deploy" "$release/deploy"
+    fi
     log "$commit is already the serving release; restarting it"
   else
     if [[ -e "$release" ]]; then
@@ -318,6 +444,9 @@ main() {
     log "release symlink now on $commit (previous: $previous)"
   fi
 
+  # Units land before the restart so flip-web starts under the release's own.
+  install_host_files "$release/deploy" ||
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not install its units and Caddyfile"
   if ! restart_web; then
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart flip-web"
   fi
