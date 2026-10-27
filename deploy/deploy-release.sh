@@ -32,6 +32,7 @@ UPLOAD=""
 STAGING=""
 NEXT_LINK=""
 OWN_LOCK=0
+TIMERS_STOPPED=0
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -41,6 +42,16 @@ fail() {
 
 cleanup() {
   local status=$?
+  if [[ $TIMERS_STOPPED -eq 1 ]]; then
+    if ! systemctl start flip-collect.timer; then
+      log "could not restore flip-collect.timer"
+      status=1
+    fi
+    if ! systemctl start flip-backup.timer; then
+      log "could not restore flip-backup.timer"
+      status=1
+    fi
+  fi
   [[ -n "$STAGING" ]] && rm -rf "$STAGING"
   [[ -n "$NEXT_LINK" ]] && rm -f "$NEXT_LINK"
   [[ -n "$UPLOAD" ]] && rm -rf "$UPLOAD"
@@ -168,34 +179,51 @@ previous_release() {
   printf '%s' "$previous"
 }
 
-# Restarting can report failure for a unit that is merely crash-looping; the
-# health check is what decides, so a failed restart must not skip it.
 restart_web() {
-  systemctl restart flip-web.service || log "systemctl restart flip-web.service failed"
+  systemctl restart flip-web.service
 }
 
-# Called once the new release has failed its health check, with the schema
+# Stop timer activations first, then wait for every process that can run the
+# new binary to exit before observing the final committed schema version.
+quiesce_release() {
+  local unit state
+  TIMERS_STOPPED=1
+  for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
+    systemctl stop "$unit" || return 1
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    case "$state" in
+    inactive|failed) ;;
+    *) return 1 ;;
+    esac
+  done
+}
+
+# Called once the new release fails to restart or pass health, with the schema
 # version read before it started. Always exits non-zero, so the bad commit
 # fails its job even when the rollback succeeds. The rollback is tried once:
 # a previous release that is also unhealthy points at the host, not the
 # release, and another restart would only hide that.
 roll_back() {
-  local commit="$1" previous="$2" before="$3" host="$4" after
+  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after
   if [[ -z "$previous" ]]; then
-    fail "$commit failed its health check and there is no previous release to roll back to; the release symlink stays on $commit"
+    fail "$commit $reason and there is no previous release to roll back to; the release symlink stays on $commit"
   fi
+  quiesce_release ||
+    fail "$commit $reason and the release services could not be stopped; the release symlink stays on $commit"
   after="$(schema_version)" ||
-    fail "$commit failed its health check and the journal schema version cannot be read, so it is not rolled back; the release symlink stays on $commit. Check $JOURNAL before rolling back by hand (docs/deployment.md, Failed deploys)"
+    fail "$commit $reason and the journal schema version cannot be read, so it is not rolled back; the release symlink stays on $commit. Check $JOURNAL before rolling back by hand (docs/deployment.md, Failed deploys)"
   if [[ "$after" != "$before" ]]; then
-    fail "$commit failed its health check after moving the journal from schema version $before to $after; $previous would refuse it, so it is not rolled back and the release symlink stays on $commit. Restore the journal from the pre-upgrade copy $JOURNAL.v$before-pre-v$after-* or the backup this deploy took (docs/deployment.md, Failed deploys)"
+    fail "$commit $reason after moving the journal from schema version $before to $after; $previous would refuse it, so it is not rolled back and the release symlink stays on $commit. Restore the journal from the pre-upgrade copy $JOURNAL.v$before-pre-v$after-* or the backup this deploy took (docs/deployment.md, Failed deploys)"
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"
-  restart_web
-  if ! wait_healthy "$host"; then
-    fail "$commit failed its health check and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  if ! restart_web; then
+    fail "$commit $reason; the rollback to $previous could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
-  fail "$commit failed its health check; rolled back to $previous, which is healthy"
+  if ! wait_healthy "$host"; then
+    fail "$commit $reason and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  fi
+  fail "$commit $reason; rolled back to $previous, which is healthy"
 }
 
 main() {
@@ -260,9 +288,11 @@ main() {
     log "release symlink now on $commit (previous: $previous)"
   fi
 
-  restart_web
+  if ! restart_web; then
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart flip-web"
+  fi
   log "restarted flip-web; waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
-  wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host"
+  wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host" "failed its health check"
 
   prune "$commit" "$previous"
 }

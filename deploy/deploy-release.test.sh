@@ -30,6 +30,24 @@ if [[ "$*" == "start flip-backup.service" ]]; then
   fi
   exit "${BACKUP_STATUS:-0}"
 fi
+if [[ "$1" == restart && "$2" == flip-web.service ]]; then
+  serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
+  [[ " ${FAIL_RESTART_RELEASES:-} " == *" $serving "* ]] && exit 1
+fi
+if [[ "$1" == stop ]]; then
+  [[ "${FAIL_STOP_UNIT:-}" == "$2" ]] && exit 1
+  if [[ "$2" == flip-web.service && "${ADVANCE_SCHEMA_ON_WEB_STOP:-0}" == 1 ]]; then
+    : > "$SCHEMA_ADVANCED"
+  fi
+fi
+if [[ "$1" == is-active ]]; then
+  if [[ "${STILL_ACTIVE_UNIT:-}" == "$2" ]]; then
+    printf 'active\n'
+    exit 0
+  fi
+  printf 'inactive\n'
+  exit 3
+fi
 exit 0
 STUB
 
@@ -71,6 +89,7 @@ echo "$n" > "$SQLITE_COUNT"
 set -- ${SCHEMA_VERSIONS:-36}
 version="${!#}"
 (( n <= $# )) && version="${!n}"
+[[ -e "$SCHEMA_ADVANCED" ]] && version=37
 if [[ "$version" == error ]]; then
   echo 'Error: unable to open database file' >&2
   exit 1
@@ -116,6 +135,7 @@ new_host() {
   export CALLS="$HOST/calls"
   export CURL_COUNT="$HOST/curl-count"
   export SQLITE_COUNT="$HOST/sqlite-count"
+  export SCHEMA_ADVANCED="$HOST/schema-advanced"
   : > "$CALLS"
 }
 
@@ -144,6 +164,15 @@ target() { basename "$(readlink "$FLIP_DEPLOY_CURRENT")"; }
 releases() { (cd "$FLIP_DEPLOY_RELEASES" && ls -A | sort | tr '\n' ' ' | sed 's/ $//'); }
 calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
 exists() { [[ -e "$1" ]] && echo yes || echo no; }
+quiesce_calls() {
+  local unit
+  for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
+    printf '|systemctl stop %s @%s|systemctl is-active %s @%s' "$unit" "$NEW" "$unit" "$NEW"
+  done
+}
+restore_timer_calls() {
+  printf '|systemctl start flip-collect.timer @%s|systemctl start flip-backup.timer @%s' "$1" "$1"
+}
 
 check() {
   local what="$1" got="$2" want="$3"
@@ -213,11 +242,52 @@ check "symlink is back on the previous release" "$(target)" "$CUR"
 check "schema read before the swap and after the failure" "$(calls sqlite3)" \
   "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "flip-web restarted on the new release, then the previous" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$CUR"
+  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW$(quiesce_calls)|systemctl restart flip-web.service @$CUR$(restore_timer_calls "$CUR")"
+check_match "web stops before the final schema read" "$(tr '\n' '|' < "$CALLS")" \
+  "systemctl stop flip-web.service @$NEW.*sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 check "last line reports the failure" "$(tail -n 1 "$HOST/out")" "deploy: failed with exit status 1"
+
+new_host
+stage_upload
+ADVANCE_SCHEMA_ON_WEB_STOP=1 UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "schema advances while web stops"
+check "exit status" "$STATUS" 1
+check_match "refuses rollback after the final schema commit" "$OUT" "from schema version 36 to 37; $CUR would refuse it, so it is not rolled back"
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "web stopped before the advanced schema was read" "$(calls sqlite3)" \
+  "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
+check "timers restored on the selected release" "$(calls 'systemctl start flip-collect.timer')" "systemctl start flip-collect.timer @$NEW"
+
+new_host
+stage_upload
+FAIL_STOP_UNIT=flip-web.service UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "web cannot be quiesced"
+check "exit status" "$STATUS" 1
+check_match "reports the stop failure" "$OUT" "release services could not be stopped"
+check "symlink stays on the new release" "$(target)" "$NEW"
+check "no final schema read" "$(grep -c '^sqlite3' "$CALLS")" 1
+check "timers restored" "$(calls 'systemctl start flip-collect.timer')" "systemctl start flip-collect.timer @$NEW"
+
+for mode in stale-old-process refuses-to-start; do
+  new_host
+  stage_upload
+  unhealthy=""
+  [[ "$mode" == refuses-to-start ]] && unhealthy="$NEW"
+  FAIL_RESTART_RELEASES="$NEW" UNHEALTHY_RELEASES="$unhealthy" CURL_CODES=200 run_deploy "new release restart fails: $mode"
+  check "exit status" "$STATUS" 1
+  check_match "reports the restart failure" "$OUT" "$NEW could not restart flip-web; rolled back to $CUR, which is healthy"
+  check "symlink is back on the previous release" "$(target)" "$CUR"
+  check "never probes the failed new restart" "$(grep -c '^curl' "$CALLS")" 1
+done
+
+new_host
+stage_upload
+FAIL_RESTART_RELEASES="$NEW $CUR" CURL_CODES=200 run_deploy "rollback restart also fails"
+check "exit status" "$STATUS" 1
+check_match "reports the rollback restart failure" "$OUT" "rollback to $CUR could not restart flip-web"
+check "symlink is on the previous release" "$(target)" "$CUR"
+check "never claims a healthy rollback" "$(grep -c '^curl' "$CALLS")" 0
 
 stage_upload
 CURL_CODES=200 run_deploy "fixed redeploy after a rollback"
