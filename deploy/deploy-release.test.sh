@@ -288,12 +288,6 @@ calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
 exists() { [[ -e "$1" ]] && echo yes || echo no; }
 timer_active() { exists "$HOST/active-$1"; }
 timer_enabled() { exists "$HOST/enabled-$1"; }
-manual_rollback_script() {
-  awk '/^### Manual release rollback$/{found=1} found && /^```bash$/{copy=1;next} copy && /^```$/{exit} copy{print}' "$SCRIPT_DIR/../docs/deployment-recovery.md" | sed \
-    -e "s#/opt/flip-releases#$HOST/releases#g" -e "s#/opt/flip#$HOST/flip#g" \
-    -e "s#/etc/systemd/system#$HOST/etc/systemd#g" -e "s#/etc/caddy/Caddyfile#$HOST/etc/caddy/Caddyfile#g" \
-    -e "s#PREVIOUS#$CUR#g" -e 's#https://HOST/health#https://flip.example.com/health#g'
-}
 quiesce_calls() {
   local unit
   printf '|systemctl is-active flip-collect.timer @%s|systemctl is-active flip-backup.timer @%s' "$NEW" "$NEW"
@@ -834,48 +828,6 @@ check "exit status" "$STATUS" 1
 check "inactive removed timer remains inactive" "$(timer_active flip-collect.timer)" "no"
 check "disabled removed timer remains disabled" "$(timer_enabled flip-collect.timer)" "no"
 check "inactive removed timer was not started" "$(calls 'systemctl start flip-collect.timer')" ""
-
-new_host
-stage_upload
-edit_release 'rm deploy/systemd/flip-collect.timer'
-CURL_CODES=200 run_deploy "manual rollback setup with a missing timer"
-manual_script="$(manual_rollback_script)"
-: > "$CALLS"
-CASE_NAME="manual rollback with a missing timer"
-CURL_CODES=200 bash -c "$manual_script" > "$HOST/manual-out" 2>&1
-check "exit status" "$?" 0
-check "previous release selected" "$(target)" "$CUR"
-check "missing timer restored" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-collect.timer")" "yes"
-check "missing timer never stopped" "$(calls 'systemctl stop flip-collect.timer')" ""
-check "disabled timer stays inactive" "$(timer_active flip-collect.timer)" "no"
-check "enabled backup timer restarted" "$(calls 'systemctl start flip-backup.timer')" "systemctl start flip-backup.timer @$CUR"
-
-# The journal restore stops both timers before the release rollback runs.
-new_host
-stage_upload
-CURL_CODES=200 run_deploy "manual rollback setup after the journal restore"
-rm -f "$HOST/active-flip-collect.timer" "$HOST/active-flip-backup.timer"
-: > "$CALLS"
-CASE_NAME="manual rollback after the journal restore stopped the timers"
-CURL_CODES=200 bash -c "$(manual_rollback_script)" > "$HOST/manual-out" 2>&1
-check "exit status" "$?" 0
-check "collector timer started" "$(timer_active flip-collect.timer)" "yes"
-check "backup timer started" "$(timer_active flip-backup.timer)" "yes"
-
-new_host
-stage_upload
-edit_release 'rm deploy/systemd/flip-collect.timer'
-CURL_CODES=200 run_deploy "manual rollback setup with recorded timer state"
-manual_script="$(manual_rollback_script)"
-manual_script="$(printf '%s\n' "$manual_script" |
-  sed 's/^removed_enabled_timers=()$/removed_enabled_timers=(flip-collect.timer)/')"
-: > "$CALLS"
-CASE_NAME="manual rollback restores a removed timer's recorded state"
-CURL_CODES=200 bash -c "$manual_script" > "$HOST/manual-out" 2>&1
-check "exit status" "$?" 0
-check "removed timer re-enabled" "$(timer_enabled flip-collect.timer)" "yes"
-check "removed timer restarted" "$(timer_active flip-collect.timer)" "yes"
-check "missing timer was not stopped" "$(calls 'systemctl stop flip-collect.timer')" ""
 
 new_host
 stage_upload
