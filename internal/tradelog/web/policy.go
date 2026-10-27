@@ -656,23 +656,6 @@ func authorizationHeader(r *http.Request) (header string, present, single bool) 
 // Domain.
 const browserSessionCookieName = "__Host-flip_session"
 
-// applyBrowserHardeningHeaders sets the headers no response goes without. Nothing
-// flip serves is meant to be framed: Stripe Checkout and the Customer portal
-// are redirects, and the Plugin opens a full browser. A frame is therefore
-// only ever a hostile page overlaying flip to steer a click, worst on
-// /authorize, whose Approve POST really is same-origin and so passes CSRF.
-// X-Frame-Options covers browsers without CSP frame-ancestors. hsts is empty
-// for a loopback origin (SecurityConfig.strictTransportSecurity).
-func applyBrowserHardeningHeaders(w http.ResponseWriter, hsts string) {
-	h := w.Header()
-	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("X-Content-Type-Options", "nosniff")
-	if hsts != "" {
-		h.Set("Strict-Transport-Security", hsts)
-	}
-}
-
 // applySecurityResponseHeaders sets Cache-Control: no-store and
 // Vary: Cookie, Authorization on any response that could vary by
 // credentials (every non-Public route, and the Public auth entry points).

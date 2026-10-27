@@ -121,6 +121,7 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 	t.Run("passes flip's framing, sniffing and HSTS headers through", func(t *testing.T) {
 		for path, status := range map[string]int{
 			"/login":                    http.StatusOK,
+			"/authorize?request_id=x":   http.StatusSeeOther,
 			"/api/tax-config":           http.StatusOK,
 			"/favicon.svg":              http.StatusOK,
 			"/api/totally-unknown-path": http.StatusUnauthorized,

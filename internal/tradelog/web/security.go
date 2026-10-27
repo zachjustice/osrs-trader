@@ -17,7 +17,7 @@ package web
 // locally sets a real (self-signed is fine) certificate, a real origin
 // naming that address, and real random keys, the same as production. See
 // e2e's web harness for how tests do this. The one difference a loopback
-// origin makes is that it is never sent HSTS (strictTransportSecurity).
+// origin (IsLoopbackOrigin) makes here is that it is never sent HSTS.
 import (
 	"crypto/tls"
 	"encoding/hex"
@@ -288,16 +288,39 @@ func parseAddrOrCIDR(s string) (netip.Prefix, error) {
 // localhost to HTTPS for a year. flip owns only its own host, so the value
 // never adds includeSubDomains or preload.
 func (cfg SecurityConfig) strictTransportSecurity() string {
-	if isLoopbackHost((&url.URL{Host: cfg.host}).Hostname()) {
+	if IsLoopbackOrigin(cfg.Origin) {
 		return ""
 	}
 	return "max-age=31536000" // one year
 }
 
-// isLoopbackHost reports whether host names this machine: localhost or a name
-// under it, which RFC 6761 reserves for loopback, or a loopback address.
-func isLoopbackHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+// applyBrowserHardeningHeaders sets the headers no response goes without. Nothing
+// flip serves is meant to be framed: Stripe Checkout and the Customer portal
+// are redirects, and the Plugin opens a full browser. A frame is therefore
+// only ever a hostile page overlaying flip to steer a click, worst on
+// /authorize, whose Approve POST really is same-origin and so passes CSRF.
+// X-Frame-Options covers browsers without CSP frame-ancestors. hsts is empty
+// for a loopback origin (SecurityConfig.strictTransportSecurity).
+func applyBrowserHardeningHeaders(w http.ResponseWriter, hsts string) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if hsts != "" {
+		h.Set("Strict-Transport-Security", hsts)
+	}
+}
+
+// IsLoopbackOrigin reports whether origin's host names this machine: localhost
+// or a name under it, which RFC 6761 reserves for loopback, or a loopback
+// address. It is the one loopback rule for FLIP_WEB_ORIGIN: it decides HSTS
+// here and which Stripe key mode billing.LoadOptionalConfig accepts.
+func IsLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}

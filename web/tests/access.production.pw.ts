@@ -27,6 +27,28 @@ async function signOut(page: Page) {
   await nav(page).getByRole('button', { name: 'Sign out' }).click()
   await expect(heading(page, 'Sign in')).toBeVisible()
 }
+// decide clicks one of /authorize's decisions, then checks its same-origin
+// POST kept the Origin the CSRF check needs and the Plugin received exactly
+// one callback for its own request.
+async function decide(
+  page: Page,
+  button: string,
+  path: string,
+  plugin: Awaited<ReturnType<typeof pluginRequest>>,
+) {
+  const origin = new URL(page.url()).origin
+  const decision = page.waitForRequest((request) =>
+    request.url().endsWith(path),
+  )
+  const callback = page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?/)
+  await page.getByRole('button', { name: button }).click()
+  const posted = await decision
+  expect(posted.headers().origin).toBe(origin)
+  await callback
+  expect(plugin.callbacks).toHaveLength(1)
+  expect(plugin.callbacks[0]?.searchParams.get('state')).toBe(plugin.state)
+  return { posted, callback: plugin.callbacks[0] }
+}
 async function fits(page: Page) {
   for (const scale of ['200%', '100%']) {
     await page.addStyleTag({ content: `html { font-size: ${scale} }` })
@@ -173,54 +195,30 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       expect(
         await page.locator('meta[name=referrer]').getAttribute('content'),
       ).toBe('same-origin')
-      const decision = page.waitForRequest((request) =>
-        request.url().endsWith('/api/auth/authorize/approve'),
+      const { posted, callback } = await decide(
+        page,
+        'Approve connection',
+        '/api/auth/authorize/approve',
+        plugin,
       )
-      const callback = page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?/)
-      await page.getByRole('button', { name: 'Approve connection' }).click()
-      const posted = await decision
-      expect(posted.headers().origin).toBe(new URL(baseURL ?? '').origin)
       expect(
         new URLSearchParams(posted.postData() ?? '').get('request_id'),
       ).toBe(handle)
-      await callback
-      expect(plugin.callbacks).toHaveLength(1)
-      expect(plugin.callbacks[0]?.searchParams.get('state')).toBe(plugin.state)
-      expect(plugin.callbacks[0]?.searchParams.get('code')).toBeTruthy()
+      expect(callback?.searchParams.get('code')).toBeTruthy()
     })
 
-    await test.step('a request is denied from a page no other site can frame', async () => {
+    await test.step('a second request is denied', async () => {
       const denied = await pluginRequest(device + ' denied')
       try {
-        const document = await page.goto(denied.entry)
+        await page.goto(denied.entry)
         await expect(heading(page, 'Connect RuneLite')).toBeVisible()
-        expect(new URL(document?.url() ?? '').pathname).toBe('/authorize')
-        const headers = (await document?.allHeaders()) ?? {}
-        expect(headers['content-security-policy']).toBe(
-          "frame-ancestors 'none'",
+        const { callback } = await decide(
+          page,
+          'Deny connection',
+          '/api/auth/authorize/deny',
+          denied,
         )
-        expect(headers['x-frame-options']).toBe('DENY')
-        expect(headers['x-content-type-options']).toBe('nosniff')
-        // The QA deployment's origin is loopback.
-        expect(headers['strict-transport-security']).toBeUndefined()
-        const decision = page.waitForRequest((request) =>
-          request.url().endsWith('/api/auth/authorize/deny'),
-        )
-        const callback = page.waitForURL(
-          /^http:\/\/127\.0\.0\.1:\d+\/callback\?/,
-        )
-        await page.getByRole('button', { name: 'Deny connection' }).click()
-        expect((await decision).headers().origin).toBe(
-          new URL(baseURL ?? '').origin,
-        )
-        await callback
-        expect(denied.callbacks).toHaveLength(1)
-        expect(denied.callbacks[0]?.searchParams.get('state')).toBe(
-          denied.state,
-        )
-        expect(denied.callbacks[0]?.searchParams.get('error')).toBe(
-          'access_denied',
-        )
+        expect(callback?.searchParams.get('error')).toBe('access_denied')
       } finally {
         await denied.close()
       }

@@ -132,6 +132,9 @@ func parseEndpoint(raw string) (*url.URL, error) {
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
+// isLoopback is narrower than web.IsLoopbackOrigin: flip dials this host
+// itself, and whether a *.localhost name resolves to this machine depends on
+// the system resolver.
 func isLoopback(host string) bool {
 	if host == "localhost" {
 		return true

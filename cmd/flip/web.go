@@ -212,10 +212,10 @@ func marketTickSeam() time.Duration {
 
 // loadBillingClient is the deployment's Stripe client from FLIP_STRIPE_*, or
 // nil when billing is not configured. origin decides which key mode is
-// allowed, so a command acting for the deployment must pass the same
-// FLIP_WEB_ORIGIN flip web runs with.
+// allowed (tlweb.IsLoopbackOrigin), so a command acting for the deployment
+// must pass the same FLIP_WEB_ORIGIN flip web runs with.
 func loadBillingClient(origin string) (*billing.Client, error) {
-	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv, origin)
+	billingCfg, billingConfigured, err := billing.LoadOptionalConfig(os.Getenv, tlweb.IsLoopbackOrigin(origin))
 	if err != nil || !billingConfigured {
 		return nil, err
 	}

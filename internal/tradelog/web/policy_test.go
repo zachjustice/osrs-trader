@@ -47,6 +47,10 @@ func secureRequest(method, target string) *http.Request {
 	return r
 }
 
+// testShell states its referrer policy first, as web/index.html does, so
+// /authorize can serve it.
+const testShell = `<!doctype html><meta name="referrer" content="no-referrer" /><title>flip shell</title><div id="root"></div>`
+
 // securePageTestServer gives page-policy tests a deliberately tiny built
 // frontend. Production points at web/dist; these tests care about the HTTP
 // boundary, not Vite's output formatting.
@@ -56,7 +60,7 @@ func securePageTestServer(t *testing.T) *Server {
 	if err := os.Mkdir(filepath.Join(dist, "assets"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte(`<!doctype html><title>flip shell</title><div id="root"></div>`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte(testShell), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "assets", "shell.js"), []byte(`document.title = "flip shell"`), 0o644); err != nil {
@@ -673,10 +677,6 @@ func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
 // before any route is resolved.
 func TestSecureHandlerHardensEveryResponse(t *testing.T) {
 	s := securePageTestServer(t)
-	shell := `<!doctype html><meta name="referrer" content="no-referrer" /><div id="root"></div>`
-	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	seedCredential(t, s.journalPath, "45454545-4545-4545-8545-454545454545", "framing@example.com", authTestPassword, "active", true)
 	c := newAuthClient(t, s)
 	if rr := c.postCSRF("/api/auth/login", loginBody("framing@example.com", authTestPassword)); rr.Code != http.StatusOK {
@@ -723,15 +723,17 @@ func TestSecureHandlerHardensEveryResponse(t *testing.T) {
 func TestSecureHandlerSendsHSTSOnlyForANonLoopbackOrigin(t *testing.T) {
 	s := secureTestServer(t)
 	for origin, want := range map[string]string{
-		"https://flip.example.com":    "max-age=31536000",
-		"https://127.0.0.1.example":   "max-age=31536000",
-		"https://localhost:8443":      "",
-		"https://LOCALHOST.:8443":     "",
-		"https://flip.localhost:8443": "",
-		"https://127.0.0.1:8443":      "",
-		"https://127.8.9.10":          "",
-		"https://[::1]:8443":          "",
-		"https://[::ffff:127.0.0.1]":  "",
+		"https://flip.example.com":      "max-age=31536000",
+		"https://127.0.0.1.example":     "max-age=31536000",
+		"https://localhost.example.com": "max-age=31536000",
+		"https://192.168.1.20:8443":     "max-age=31536000",
+		"https://localhost:8443":        "",
+		"https://LOCALHOST.:8443":       "",
+		"https://flip.localhost:8443":   "",
+		"https://127.0.0.1:8443":        "",
+		"https://127.8.9.10":            "",
+		"https://[::1]:8443":            "",
+		"https://[::ffff:127.0.0.1]":    "",
 	} {
 		host := strings.TrimPrefix(origin, "https://")
 		s.security = SecurityConfig{Origin: origin, scheme: "https", host: host, RecoveryKeys: testRecoveryKeys}
@@ -839,16 +841,12 @@ func TestAuthorizeShellKeepsSameOriginReferrer(t *testing.T) {
 // no-referrer in its header as well as its unchanged meta tag.
 func TestOrdinaryPageShellsKeepNoReferrer(t *testing.T) {
 	s := securePageTestServer(t)
-	shell := `<!doctype html><meta name="referrer" content="no-referrer" /><div id="root"></div>`
-	if err := os.WriteFile(filepath.Join(s.webDist, "index.html"), []byte(shell), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	for _, path := range []string{"/", "/history", "/settings", "/billing", "/account", "/account/sessions", "/account/devices",
 		"/account/profile", "/account/password", "/account/email", "/login", "/register", "/verify-email",
 		"/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate"} {
 		rr := httptest.NewRecorder()
 		s.handlePageShell(rr, secureRequest(http.MethodGet, path))
-		if rr.Code != http.StatusOK || rr.Body.String() != shell {
+		if rr.Code != http.StatusOK || rr.Body.String() != testShell {
 			t.Errorf("GET %s = %d %s, want the shell unchanged", path, rr.Code, rr.Body.String())
 		}
 		if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {

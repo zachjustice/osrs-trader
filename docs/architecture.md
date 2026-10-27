@@ -152,8 +152,8 @@ verifying; personal data needs `VerifiedBrowser`.
 - **Never framed or sniffed.** Every response, errors included, refuses
   framing and MIME sniffing, so no other site can overlay `/authorize` to steer
   an Approve. A non-loopback origin also gets HSTS, never with
-  `includeSubDomains` or `preload`, because flip owns only its own host.
-  `SecureHandler()` sets these, not the proxy.
+  `includeSubDomains` or `preload`. `SecureHandler()` sets these, not the
+  proxy.
 - **The caller never sizes a transaction.** A route that writes without a
   credential validates first, spends a per-address budget, and cleans up in
   bounded batches.
