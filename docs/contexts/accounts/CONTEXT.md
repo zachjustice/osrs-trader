@@ -11,6 +11,12 @@ The website identity through which a person manages their Characters, trading
 records, and Subscription.
 _Avoid_: OSRS account, character, portfolio
 
+**Test Account**:
+An Account the operator provisions for load and QA traffic against a running
+deployment, never one a person registered. It holds one granted Character slot
+and no Subscription.
+_Avoid_: fake account, demo account, administrator
+
 **Character**:
 An individual OSRS identity with its own Portfolio, unchanged by a display-name
 change.
@@ -23,8 +29,8 @@ the first automatic connection or a confirmed additional connection.
 _Avoid_: device connection, subscription
 
 **Character slot**:
-One unit of app capacity assignable to one Character, included by the Free
-tier or purchased through a Subscription.
+One unit of app capacity assignable to one Character: included by the Free
+tier, purchased through a Subscription, or granted to a Test Account.
 _Avoid_: slot, Grand Exchange slot, linked device
 
 **Additional character pack**:
@@ -90,8 +96,8 @@ against the allowance, in any later window, until those units are sold.
 _Avoid_: free advice, sell recommendation
 
 **Paid access**:
-Unlimited recommendations for a Character assigned to a purchased Character
-slot.
+Unlimited recommendations for a Character assigned to a purchased or granted
+Character slot.
 _Avoid_: OSRS membership, trial
 
 **OSRS membership**:

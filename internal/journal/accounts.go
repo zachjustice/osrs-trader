@@ -29,6 +29,8 @@ type User struct {
 	// the login/`/api/me`) only ever needs the boolean "may this
 	// Account reach Verified-Browser routes", never the moment it happened.
 	EmailVerified bool
+	// LiveMode is false only for an operator's test Account.
+	LiveMode bool
 }
 
 // Accounts owns every query against the identity tables: users,
@@ -67,7 +69,7 @@ func (j *Journal) Accounts() *Accounts {
 // explicit owner from, not a login-eligibility view.
 func (a *Accounts) AllUsers() ([]User, error) {
 	rows, err := a.db.Query(
-		"SELECT user_id, email, display_name, status, role, email_verified_at_ms FROM users ORDER BY created_at_ms ASC, user_id ASC",
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users ORDER BY created_at_ms ASC, user_id ASC",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("journal: all_users: %w", err)
@@ -79,7 +81,7 @@ func (a *Accounts) AllUsers() ([]User, error) {
 		var u User
 		var userID, status, role string
 		var verifiedAtMs sql.NullInt64
-		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs); err != nil {
+		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode); err != nil {
 			return nil, fmt.Errorf("journal: scan user row: %w", err)
 		}
 		u.UserID = auth.UserID(userID)
@@ -111,9 +113,9 @@ func (a *Accounts) LookupUserContext(ctx context.Context, userID auth.UserID) (*
 	var id, status, role string
 	var verifiedAtMs sql.NullInt64
 	err := a.db.QueryRowContext(ctx,
-		"SELECT user_id, email, display_name, status, role, email_verified_at_ms FROM users WHERE user_id = ?",
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users WHERE user_id = ?",
 		string(userID),
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs)
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -157,11 +159,11 @@ func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error)
 	var verifiedAtMs sql.NullInt64
 	var hash sql.NullString
 	err := a.db.QueryRow(
-		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, p.password_hash
+		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, u.live_mode, p.password_hash
 		 FROM users u LEFT JOIN password_credentials p ON p.user_id = u.user_id
 		 WHERE u.email_key = ?`,
 		emailKey,
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &hash)
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -203,11 +205,11 @@ func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, er
 	var verifiedAtMs sql.NullInt64
 	var hash sql.NullString
 	err := a.db.QueryRow(
-		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, p.password_hash
+		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, u.live_mode, p.password_hash
 		 FROM users u LEFT JOIN password_credentials p ON p.user_id = u.user_id
 		 WHERE u.user_id = ?`,
 		string(userID),
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &hash)
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

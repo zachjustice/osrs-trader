@@ -12,15 +12,16 @@ import (
 )
 
 // jsonAccount is one `flip accounts list --json` entry: exactly user_id,
-// email, display_name, status, and role -- see internal/journal's User type
-// for why nothing else from `users` (and nothing at all from
-// password_credentials/security_events) is exposed here.
+// email, display_name, status, role, and live_mode (false for a test Account)
+// -- see internal/journal's User type for why nothing else from `users` (and
+// nothing at all from password_credentials/security_events) is exposed here.
 type jsonAccount struct {
 	UserID      string `json:"user_id"`
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
 	Status      string `json:"status"`
 	Role        string `json:"role"`
+	LiveMode    bool   `json:"live_mode"`
 }
 
 // jsonAccountsOut is `flip accounts list --json`'s top-level shape:
@@ -37,7 +38,7 @@ func newAccountsCmd() *cobra.Command {
 		Use:   "accounts",
 		Short: "Operator-only account administration",
 	}
-	cmd.AddCommand(newAccountsListCmd(), newAccountsDeleteCmd(), newDeletionLedgerCmd(), newAccountsRestoreCheckCmd())
+	cmd.AddCommand(newAccountsListCmd(), newAccountsCreateTestCmd(), newAccountsDeleteCmd(), newDeletionLedgerCmd(), newAccountsRestoreCheckCmd())
 	return cmd
 }
 
@@ -95,6 +96,7 @@ func newAccountsListCmd() *cobra.Command {
 				DisplayName: u.DisplayName,
 				Status:      string(u.Status),
 				Role:        string(u.Role),
+				LiveMode:    u.LiveMode,
 			})
 		}
 
@@ -108,7 +110,11 @@ func newAccountsListCmd() *cobra.Command {
 			return nil
 		}
 		for _, u := range out.Users {
-			fmt.Printf("%s  %-30s %-20s %-11s %s\n", u.UserID, u.Email, u.DisplayName, u.Status, u.Role)
+			mode := "live"
+			if !u.LiveMode {
+				mode = "test"
+			}
+			fmt.Printf("%s  %-30s %-20s %-11s %-5s %s\n", u.UserID, u.Email, u.DisplayName, u.Status, u.Role, mode)
 		}
 		return nil
 	}

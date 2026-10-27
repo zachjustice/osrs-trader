@@ -473,6 +473,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	33: seedV33Rows,
 	34: seedV34Rows,
 	35: seedV35Rows,
+	36: seedV36Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1140,7 +1141,8 @@ func TestStepMayRebuildAParentTableWithoutCascadingToChildren(t *testing.T) {
 				display_name TEXT NOT NULL,
 				status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
 				role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
-				email_verified_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)`,
+				email_verified_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+				live_mode INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1)))`,
 			`INSERT INTO users_new SELECT * FROM users`,
 			`DROP TABLE users`,
 			`ALTER TABLE users_new RENAME TO users`,
@@ -1308,6 +1310,15 @@ func seedV35Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV34Rows(t, db)
 	if _, err := db.Exec(`INSERT INTO billing_cancellations(customer_id,subscription_id,retained_at_ms,keep_until_ms,next_attempt_at_ms) VALUES('cus_deleted','sub_deleted',4000,4000,4000)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedV36Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV35Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms, live_mode)
+		VALUES ('u-test', 'test@example.com', 'test@example.com', 'Test', 'active', 'user', 4000, 4000, 4000, 0)`); err != nil {
 		t.Fatal(err)
 	}
 }
