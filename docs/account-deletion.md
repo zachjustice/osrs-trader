@@ -164,7 +164,11 @@ anywhere a server could open it. Never hand-write SQL for this.
 
 Do steps 1–3 on the trusted machine that holds the backup identity, never on
 the host, from a checkout of this repository built with
-`go build -o bin/flip ./cmd/flip` at the deployment's commit or later.
+`go build -o bin/flip ./cmd/flip` at the release that will serve the restored
+journal. Restore tools upgrade the copy to their own schema; verify that it
+matches the target release before promotion. If that release cannot read the
+backup or receipts format, use a compatible repair at its schema or a forward
+fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
 
 1. **Download two artifacts** with the bucket's read credential (see
    [Restore from the bucket](journal-backup.md#restore-from-the-bucket)): the
@@ -262,5 +266,7 @@ the host, from a checkout of this repository built with
 
 `flip accounts deletion-ledger apply --ledger … --journal …` is for a
 plaintext copy already on the host, such as a journal upgrade backup or a
-maintenance backup: it applies the local ledger in place and also asks Stripe
-for each receipt Account's Customer.
+maintenance backup: it applies the current local ledger, retires restored
+credentials and asks Stripe for each receipt Account's Customer. Use an
+isolated copy and tools matching the target release
+([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
