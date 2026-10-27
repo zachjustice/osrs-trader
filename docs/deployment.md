@@ -246,11 +246,11 @@ built with). Units and runbooks use only `/opt/flip`. A deploy:
 5. reads the journal's schema version (`PRAGMA user_version` through
    `sqlite3`) and renames a new symlink over `/opt/flip`;
 6. installs each unit and the `Caddyfile` that differs from the host's copy,
-   runs `systemctl daemon-reload` if a unit changed and
-   `systemctl reload caddy` if the `Caddyfile` did, then restarts
-   `flip-web`. Unchanged files cause no reload, and env files are never
-   touched. The collector and backup timers pick up the new binary on their
-   next run;
+   removes unit names dropped by the new release, runs
+   `systemctl daemon-reload` if the unit file set changed, and
+   `systemctl reload caddy` if the `Caddyfile` did, then restarts `flip-web`.
+   Unchanged files cause no reload, and env files are never touched. The
+   collector and backup timers pick up the new binary on their next run;
 7. waits up to three minutes for `https://HOST/health`, with `HOST` taken
    from `FLIP_WEB_ORIGIN` and asked of local Caddy, to answer 200. The
    scheduler ticks at startup, so a 503 that long after a restart is a real
@@ -304,7 +304,8 @@ outcome fails the job, so the bad commit stays visible:
 | The deploy finds | It does | The operator |
 | --- | --- | --- |
 | no previous release | nothing more; `/opt/flip` stays on the new release | fixes the host or deploys a fixed commit |
-| the schema version unchanged | links the previous release, reinstalls the units and `Caddyfile` it ran with (reloading systemd or Caddy for whatever differs), restarts `flip-web` once and checks `/health` again; the job names the rollback. A previous release deployed before units shipped with it leaves the host's copies as they are | deploys a fixed commit |
+| the schema version unchanged | links the previous release, restores its recorded units and `Caddyfile` (reloading systemd or Caddy for whatever differs), restarts `flip-web` once and checks `/health` again; the job names the rollback. For a predecessor without `deploy/`, the deploy records the host's files there before making changes | deploys a fixed commit |
+| file restoration or a reload fails during rollback | still attempts to restart `flip-web` on the previous release and, if it starts, checks `/health`; the job reports both the file and service outcomes | repairs the host files and reloads the affected component before relying on the service |
 | the rollback also unhealthy | stops without retrying; `/opt/flip` stays on the previous release | investigates the host: two releases failing points at Caddy, `web.env` or the machine |
 | the schema version advanced, or unreadable | restarts `flip-web` on the new release without rolling back: the previous binary may refuse the journal; `/opt/flip` stays on the new release | deploys a fixed commit, or restores the journal as below |
 
@@ -328,18 +329,53 @@ for f in journal.db journal.db-wal journal.db-shm; do
   [ -e "$f" ] && mv "$f" "$f.failed-deploy"
 done
 install -o flip -g flip -m 600 journal.db.vOLD-pre-vNEW-TIMESTAMP journal.db
-ln -sfn /opt/flip-releases/PREVIOUS /opt/flip
-systemctl start flip-web.service flip-collect.timer flip-backup.timer
-curl -fsS https://HOST/health
 ```
+
+Then run the manual release rollback below. It restores the previous
+release's recorded units and `Caddyfile` before starting `flip-web`.
 
 The `.failed-deploy` files and the pre-upgrade copy are plaintext journals;
 remove them once the restored host is healthy, as
 [Account deletion](account-deletion.md) requires of every such copy.
 
 To go back to the previous release by hand when the journal schema did not
-change, as root: `ln -sfn /opt/flip-releases/PREVIOUS /opt/flip &&
-systemctl restart flip-web`.
+change, run this same procedure as root. `PREVIOUS` is the recorded predecessor
+from the deploy log or `.previous-release`. A legacy predecessor's `deploy/`
+contains the host snapshot taken before its first release-bound deploy.
+
+```sh
+set -e
+systemctl stop flip-collect.timer flip-backup.timer
+systemctl stop flip-web.service flip-collect.service flip-backup.service
+failed=$(readlink -f /opt/flip)
+previous=/opt/flip-releases/PREVIOUS
+test -d "$previous/deploy/systemd" && test -f "$previous/deploy/Caddyfile"
+units_changed=0
+for file in "$failed"/deploy/systemd/*.service "$failed"/deploy/systemd/*.timer \
+            "$previous"/deploy/systemd/*.service "$previous"/deploy/systemd/*.timer; do
+  test -f "$file" || continue
+  name=${file##*/}
+  installed=/etc/systemd/system/$name
+  desired=$previous/deploy/systemd/$name
+  if test -f "$desired"; then
+    if ! cmp -s "$desired" "$installed"; then
+      install -m 644 "$desired" "$installed"
+      units_changed=1
+    fi
+  elif test -e "$installed"; then
+    rm "$installed"
+    units_changed=1
+  fi
+done
+if test "$units_changed" -eq 1; then systemctl daemon-reload; fi
+if ! cmp -s "$previous/deploy/Caddyfile" /etc/caddy/Caddyfile; then
+  install -m 644 "$previous/deploy/Caddyfile" /etc/caddy/Caddyfile
+  systemctl reload caddy.service
+fi
+ln -sfn "$previous" /opt/flip
+systemctl start flip-web.service flip-collect.timer flip-backup.timer
+curl -fsS https://HOST/health
+```
 
 **A host installed before this layout** has a real `/opt/flip` directory,
 which a deploy refuses to touch. Move it into the layout once, as root:

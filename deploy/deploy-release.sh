@@ -200,7 +200,7 @@ preflight() {
     fail "installed Caddy $installed differs from the pinned release $pinned; upgrade Caddy by hand first (docs/deployment.md, Planned maintenance). The host is unchanged"
   validate_caddyfile "$dir/Caddyfile" ||
     fail "the release's Caddyfile does not validate with Caddy $installed and $CADDY_ENV; the host is unchanged"
-  systemd-analyze verify "$dir"/systemd/*.service "$dir"/systemd/*.timer ||
+  systemd-analyze --recursive-errors=no verify "$dir"/systemd/*.service "$dir"/systemd/*.timer ||
     fail "the release's systemd units do not verify; the host is unchanged"
 }
 
@@ -214,30 +214,61 @@ place_file() {
   }
 }
 
-# Installs the units and Caddyfile of one release's deploy/ directory where
-# they differ from the host's copies, then reloads systemd if a unit changed
-# and Caddy if its file did. Files that match cause no reload.
+# Keep the host's configuration for a predecessor that predates release-bound
+# deploy files. Recording it in that release also makes manual recovery possible.
+snapshot_legacy_host_files() {
+  local previous="$1" target="$2" scratch file name
+  scratch="$(mktemp -d "$RELEASES/$previous/.deploy-snapshot.XXXXXX")" || return 1
+  mkdir "$scratch/systemd" || { rm -rf "$scratch"; return 1; }
+  cp -p "$CADDYFILE" "$scratch/Caddyfile" &&
+    cp "$target/validate-caddy.sh" "$scratch/validate-caddy.sh" || {
+      rm -rf "$scratch"
+      return 1
+    }
+  for file in "$UNIT_DIR"/flip-*.service "$UNIT_DIR"/flip-*.timer "$UNIT_DIR"/caddy.service \
+    "$target"/systemd/*.service "$target"/systemd/*.timer; do
+    name="$(basename "$file")"
+    [[ -f "$UNIT_DIR/$name" ]] || continue
+    cp -p "$UNIT_DIR/$name" "$scratch/systemd/$name" || {
+      rm -rf "$scratch"
+      return 1
+    }
+  done
+  mv "$scratch" "$RELEASES/$previous/deploy" || { rm -rf "$scratch"; return 1; }
+  log "recorded the host's units and Caddyfile in $previous"
+}
+
+# Reconcile the names owned by the selected and displaced releases. Removing a
+# name from a release removes its host file as surely as changing its contents.
 install_host_files() {
-  local src="$1" file name units_changed=0 caddyfile_changed=0
+  local src="$1" displaced="${2:-}" file name units_changed=0 caddyfile_changed=0 status=0
+  if [[ -n "$displaced" && -d "$displaced/systemd" ]]; then
+    for file in "$displaced"/systemd/*.service "$displaced"/systemd/*.timer; do
+      [[ -f "$file" ]] || continue
+      name="$(basename "$file")"
+      [[ -e "$src/systemd/$name" || ! -e "$UNIT_DIR/$name" ]] && continue
+      log "removing $name"
+      if rm -f "$UNIT_DIR/$name"; then units_changed=1; else status=1; fi
+    done
+  fi
   for file in "$src"/systemd/*.service "$src"/systemd/*.timer; do
     [[ -e "$file" ]] || continue
     name="$(basename "$file")"
     cmp -s "$file" "$UNIT_DIR/$name" && continue
     log "installing $name"
-    place_file "$file" "$UNIT_DIR/$name" || return 1
-    units_changed=1
+    if place_file "$file" "$UNIT_DIR/$name"; then units_changed=1; else status=1; fi
   done
   if ! cmp -s "$src/Caddyfile" "$CADDYFILE"; then
     log "installing $CADDYFILE"
-    place_file "$src/Caddyfile" "$CADDYFILE" || return 1
-    caddyfile_changed=1
+    if place_file "$src/Caddyfile" "$CADDYFILE"; then caddyfile_changed=1; else status=1; fi
   fi
   if [[ $units_changed -eq 1 ]]; then
-    systemctl daemon-reload || return 1
+    systemctl daemon-reload || status=1
   fi
   if [[ $caddyfile_changed -eq 1 ]]; then
-    systemctl reload caddy.service || return 1
+    systemctl reload caddy.service || status=1
   fi
+  return "$status"
 }
 
 # rename(2) replaces the symlink in one step, so /opt/flip never disappears
@@ -320,16 +351,14 @@ quiesce_release() {
   done
 }
 
-# A release deployed before units shipped with it has nothing to restore, and
-# the host keeps the copies the failed release installed.
 restore_host_files() {
-  local previous="$1"
+  local previous="$1" failed="$2"
   if [[ ! -d "$RELEASES/$previous/deploy" ]]; then
-    log "$previous recorded no units or Caddyfile; leaving the host's copies"
-    return
+    log "$previous has no recorded units or Caddyfile"
+    return 1
   fi
   log "reinstalling the units and Caddyfile $previous ran with"
-  install_host_files "$RELEASES/$previous/deploy"
+  install_host_files "$RELEASES/$previous/deploy" "$RELEASES/$failed/deploy"
 }
 
 fail_after_restarting_selected_release() {
@@ -346,7 +375,7 @@ fail_after_restarting_selected_release() {
 # a previous release that is also unhealthy points at the host, not the
 # release, and another restart would only hide that.
 roll_back() {
-  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after
+  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after restore_failed=0
   if [[ -z "$previous" ]]; then
     fail "$commit $reason and there is no previous release to roll back to; the release symlink stays on $commit"
   fi
@@ -359,13 +388,21 @@ roll_back() {
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"
-  restore_host_files "$previous" ||
-    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  restore_host_files "$previous" "$commit" || restore_failed=1
   if ! restart_web; then
+    if [[ $restore_failed -eq 1 ]]; then
+      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile and could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+    fi
     fail "$commit $reason; the rollback to $previous could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   if ! wait_healthy "$host"; then
+    if [[ $restore_failed -eq 1 ]]; then
+      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; flip-web restarted but /health is unhealthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+    fi
     fail "$commit $reason and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  fi
+  if [[ $restore_failed -eq 1 ]]; then
+    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; flip-web restarted and /health is healthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   fail "$commit $reason; rolled back to $previous, which is healthy"
 }
@@ -423,6 +460,13 @@ main() {
     fail "cannot read the journal schema version from $JOURNAL; the release symlink and flip-web are unchanged"
   log "journal schema version before the deploy: $schema_before"
 
+  if [[ -n "$previous" && ! -d "$RELEASES/$previous/deploy" ]]; then
+    [[ "$serving" == "$previous" ]] ||
+      fail "cannot record the host's files for $previous because $serving is serving; the host is unchanged"
+    snapshot_legacy_host_files "$previous" "$STAGING/deploy" ||
+      fail "could not record the host's units and Caddyfile for $previous; the host is unchanged"
+  fi
+
   if [[ "$serving" == "$commit" ]]; then
     if [[ ! -f "$release/.previous-release" ]]; then
       mv "$STAGING/.previous-release" "$release/.previous-release"
@@ -445,7 +489,7 @@ main() {
   fi
 
   # Units land before the restart so flip-web starts under the release's own.
-  install_host_files "$release/deploy" ||
+  install_host_files "$release/deploy" "${previous:+$RELEASES/$previous/deploy}" ||
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not install its units and Caddyfile"
   if ! restart_web; then
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart flip-web"
