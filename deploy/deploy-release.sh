@@ -10,14 +10,19 @@
 # UPLOAD is removed on every exit.
 #
 # The publishing backup runs before anything changes, so the newest backup
-# always predates any schema upgrade the new binary makes. The FLIP_DEPLOY_*
-# overrides exist for deploy-release.test.sh; the unit passes none.
+# always predates any schema upgrade the new binary makes. A release that
+# fails its health check is rolled back only while the journal's schema
+# version is unchanged: an older binary refuses an upgraded journal, so
+# rolling back across an upgrade would trade one outage for another. The
+# FLIP_DEPLOY_* overrides exist for deploy-release.test.sh; the unit passes
+# none.
 set -euo pipefail
 
 RELEASES="${FLIP_DEPLOY_RELEASES:-/opt/flip-releases}"
 CURRENT="${FLIP_DEPLOY_CURRENT:-/opt/flip}"
 LOCK="${FLIP_DEPLOY_LOCK:-/run/flip-deploy.lock}"
 WEB_ENV="${FLIP_DEPLOY_WEB_ENV:-/etc/flip/web.env}"
+JOURNAL="${FLIP_DEPLOY_JOURNAL:-/var/lib/flip/data/journal.db}"
 # flip web's scheduler ticks at startup, so a 503 this long after a restart is
 # a real failure rather than a market that has not loaded yet.
 HEALTH_TIMEOUT="${FLIP_DEPLOY_HEALTH_TIMEOUT:-180}"
@@ -27,6 +32,9 @@ UPLOAD=""
 STAGING=""
 NEXT_LINK=""
 OWN_LOCK=0
+TIMERS_STOPPED=0
+COLLECT_TIMER_WAS_ACTIVE=0
+BACKUP_TIMER_WAS_ACTIVE=0
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -36,6 +44,20 @@ fail() {
 
 cleanup() {
   local status=$?
+  if [[ $TIMERS_STOPPED -eq 1 ]]; then
+    if [[ $COLLECT_TIMER_WAS_ACTIVE -eq 1 ]]; then
+      if ! systemctl start flip-collect.timer; then
+        log "could not restore flip-collect.timer"
+        status=1
+      fi
+    fi
+    if [[ $BACKUP_TIMER_WAS_ACTIVE -eq 1 ]]; then
+      if ! systemctl start flip-backup.timer; then
+        log "could not restore flip-backup.timer"
+        status=1
+      fi
+    fi
+  fi
   [[ -n "$STAGING" ]] && rm -rf "$STAGING"
   [[ -n "$NEXT_LINK" ]] && rm -f "$NEXT_LINK"
   [[ -n "$UPLOAD" ]] && rm -rf "$UPLOAD"
@@ -80,14 +102,29 @@ canonical_host() {
   printf '%s' "$origin"
 }
 
+# "none" when there is no journal yet. Read-only, so it never takes a lock
+# the running flip web would wait on.
+schema_version() {
+  if [[ ! -e "$JOURNAL" ]]; then
+    printf 'none'
+    return
+  fi
+  local version
+  version="$(sqlite3 -readonly "$JOURNAL" 'PRAGMA user_version;')" || return 1
+  [[ "$version" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$version"
+}
+
 # Asks local Caddy under the canonical name, so the check covers Caddy and
 # flip web without depending on the host reaching its own public address.
+# Returns non-zero once the deadline passes; the caller decides what follows.
 wait_healthy() {
   local host="$1" code remaining probe_timeout deadline=$((SECONDS + HEALTH_TIMEOUT))
   while :; do
     remaining=$((deadline - SECONDS))
     if ((remaining <= 0)); then
-      fail "/health did not answer 200 within ${HEALTH_TIMEOUT}s (last: ${code:-none}); the release symlink stays on the new release"
+      log "/health did not answer 200 within ${HEALTH_TIMEOUT}s (last: ${code:-none})"
+      return 1
     fi
     probe_timeout=$remaining
     ((probe_timeout > 10)) && probe_timeout=10
@@ -148,6 +185,77 @@ previous_release() {
   printf '%s' "$previous"
 }
 
+restart_web() {
+  systemctl restart flip-web.service
+}
+
+# Stop timer activations first, then wait for every process that can run the
+# new binary to exit before observing the final committed schema version.
+quiesce_release() {
+  local unit state
+  # Capture both states before any stop, so cleanup restores only timers that
+  # the deploy interrupted.
+  for unit in flip-collect.timer flip-backup.timer; do
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    case "$state" in
+    active)
+      if [[ "$unit" == flip-collect.timer ]]; then
+        COLLECT_TIMER_WAS_ACTIVE=1
+      else
+        BACKUP_TIMER_WAS_ACTIVE=1
+      fi
+      ;;
+    inactive|failed) ;;
+    *) return 1 ;;
+    esac
+  done
+  TIMERS_STOPPED=1
+  for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
+    systemctl stop "$unit" || return 1
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    case "$state" in
+    inactive|failed) ;;
+    *) return 1 ;;
+    esac
+  done
+}
+
+fail_after_restarting_selected_release() {
+  local commit="$1" message="$2"
+  if ! restart_web; then
+    fail "$message; could not restart flip-web on $commit after quiescence"
+  fi
+  fail "$message; restarted flip-web on $commit after quiescence"
+}
+
+# Called once the new release fails to restart or pass health, with the schema
+# version read before it started. Always exits non-zero, so the bad commit
+# fails its job even when the rollback succeeds. The rollback is tried once:
+# a previous release that is also unhealthy points at the host, not the
+# release, and another restart would only hide that.
+roll_back() {
+  local commit="$1" previous="$2" before="$3" host="$4" reason="$5" after
+  if [[ -z "$previous" ]]; then
+    fail "$commit $reason and there is no previous release to roll back to; the release symlink stays on $commit"
+  fi
+  quiesce_release ||
+    fail "$commit $reason and the release services could not be stopped; the release symlink stays on $commit"
+  after="$(schema_version)" ||
+    fail_after_restarting_selected_release "$commit" "$commit $reason and the journal schema version cannot be read, so it is not rolled back; the release symlink stays on $commit. Check $JOURNAL before rolling back by hand (docs/deployment.md, Failed deploys)"
+  if [[ "$after" != "$before" ]]; then
+    fail_after_restarting_selected_release "$commit" "$commit $reason after moving the journal from schema version $before to $after; $previous would refuse it, so it is not rolled back and the release symlink stays on $commit. Restore the journal from the pre-upgrade copy $JOURNAL.v$before-pre-v$after-* or the backup this deploy took (docs/deployment.md, Failed deploys)"
+  fi
+  log "journal schema version $before unchanged; rolling back to $previous"
+  swap_symlink "$RELEASES/$previous"
+  if ! restart_web; then
+    fail "$commit $reason; the rollback to $previous could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  fi
+  if ! wait_healthy "$host"; then
+    fail "$commit $reason and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+  fi
+  fail "$commit $reason; rolled back to $previous, which is healthy"
+}
+
 main() {
   [[ $# -eq 2 ]] || fail "usage: deploy-release.sh UPLOAD COMMIT"
   # Only a directory shaped like the workflow's mktemp is ever removed.
@@ -186,6 +294,14 @@ main() {
   log "taking the publishing journal backup"
   systemctl start flip-backup.service || fail "backup failed; the release symlink and flip-web are unchanged"
 
+  # Read before the swap: the collector and backup timers run whatever
+  # /opt/flip points at, so the new binary can upgrade the journal before
+  # flip-web restarts.
+  local schema_before
+  schema_before="$(schema_version)" ||
+    fail "cannot read the journal schema version from $JOURNAL; the release symlink and flip-web are unchanged"
+  log "journal schema version before the deploy: $schema_before"
+
   if [[ "$serving" == "$commit" ]]; then
     if [[ ! -f "$release/.previous-release" ]]; then
       mv "$STAGING/.previous-release" "$release/.previous-release"
@@ -202,9 +318,11 @@ main() {
     log "release symlink now on $commit (previous: $previous)"
   fi
 
-  systemctl restart flip-web.service
+  if ! restart_web; then
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart flip-web"
+  fi
   log "restarted flip-web; waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
-  wait_healthy "$host"
+  wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host" "failed its health check"
 
   prune "$commit" "$previous"
 }

@@ -236,13 +236,15 @@ and runbooks use only `/opt/flip`. A deploy:
 3. runs `systemctl start flip-backup.service` and stops there if it fails,
    so the newest backup always predates any schema upgrade the new binary
    makes;
-4. renames a new symlink over `/opt/flip`, then restarts `flip-web`. The
-   collector and backup timers pick up the new binary on their next run;
+4. reads the journal's schema version (`PRAGMA user_version` through
+   `sqlite3`), renames a new symlink over `/opt/flip`, then restarts
+   `flip-web`. The collector and backup timers pick up the new binary on
+   their next run;
 5. waits up to three minutes for `https://HOST/health`, with `HOST` taken
    from `FLIP_WEB_ORIGIN` and asked of local Caddy, to answer 200. The
    scheduler ticks at startup, so a 503 that long after a restart is a real
-   failure. A failed check leaves the symlink on the new release; recover by
-   hand as below;
+   failure. A failed check rolls back when it is safe; see
+   [Failed deploys](#failed-deploys);
 6. keeps the serving and previous releases and removes the rest.
 
 Each release records the directory name it replaced in `.previous-release`.
@@ -266,11 +268,58 @@ path or symlink. Do not choose it by commit ordering or modification time.
 It removes its temporary directory and lock on every exit. A lock whose pid
 is gone means a deploy was killed before cleaning up: read its journal,
 check what `/opt/flip` points at, then remove `/run/flip-deploy.lock`.
+
+**Settings land before the change that needs them.** A release reads
+`/etc/flip/web.env` when `flip-web` starts, and one missing a required key
+refuses to start and fails its health check. Add a new required setting to
+the host before merging the change that requires it; flip ignores keys it
+does not know, so the serving release keeps running with it in place.
+
+### Failed deploys
+
+When the new release does not answer 200 in time, the deploy compares the
+journal's schema version with the one it read before the swap. Every
+outcome fails the job, so the bad commit stays visible:
+
+| The deploy finds | It does | The operator |
+| --- | --- | --- |
+| no previous release | nothing more; `/opt/flip` stays on the new release | fixes the host or deploys a fixed commit |
+| the schema version unchanged | links the previous release, restarts `flip-web` once and checks `/health` again; the job names the rollback | deploys a fixed commit |
+| the rollback also unhealthy | stops without retrying; `/opt/flip` stays on the previous release | investigates the host: two releases failing points at Caddy, `web.env` or the machine |
+| the schema version advanced, or unreadable | restarts `flip-web` on the new release without rolling back: the previous binary may refuse the journal; `/opt/flip` stays on the new release | deploys a fixed commit, or restores the journal as below |
+
+A healthy fix is the shorter path when the failure is understood. Otherwise
+put the old release back on a journal from before the upgrade. The failure
+message names both versions and the pre-upgrade copy the upgrade wrote,
+`/var/lib/flip/data/journal.db.vOLD-pre-vNEW-TIMESTAMP`. That copy holds
+everything up to the upgrade; anything the failed release wrote after it is
+lost. If the deletion ledger gained a receipt since the deploy started (the
+failed release deleted an Account), do not use the copy: restore the backup
+the deploy took first, through
+[Restoring a journal backup](account-deletion.md#restoring-a-journal-backup),
+which reapplies deletions. Otherwise, as root:
+
+```sh
+systemctl stop flip-collect.timer flip-backup.timer
+systemctl stop flip-web.service flip-collect.service flip-backup.service
+cd /var/lib/flip/data
+# The upgraded journal's WAL must not be replayed into the restored copy.
+for f in journal.db journal.db-wal journal.db-shm; do
+  [ -e "$f" ] && mv "$f" "$f.failed-deploy"
+done
+install -o flip -g flip -m 600 journal.db.vOLD-pre-vNEW-TIMESTAMP journal.db
+ln -sfn /opt/flip-releases/PREVIOUS /opt/flip
+systemctl start flip-web.service flip-collect.timer flip-backup.timer
+curl -fsS https://HOST/health
+```
+
+The `.failed-deploy` files and the pre-upgrade copy are plaintext journals;
+remove them once the restored host is healthy, as
+[Account deletion](account-deletion.md) requires of every such copy.
+
 To go back to the previous release by hand when the journal schema did not
 change, as root: `ln -sfn /opt/flip-releases/PREVIOUS /opt/flip &&
-systemctl restart flip-web`. Across
-a schema upgrade the previous binary refuses the journal; follow
-[Restoring a journal backup](account-deletion.md#restoring-a-journal-backup).
+systemctl restart flip-web`.
 
 **A host installed before this layout** has a real `/opt/flip` directory,
 which a deploy refuses to touch. Move it into the layout once, as root:
