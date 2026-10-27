@@ -408,6 +408,26 @@ install -d -m 755 /opt/flip-releases
 mv /opt/flip /opt/flip-releases/initial && ln -s /opt/flip-releases/initial /opt/flip
 ```
 
+Check `/health` after the move. The running process keeps its executable open,
+and subsequent timer runs resolve the new symlink.
+
+**Repair a failing backup before the first deploy.** The deploy deliberately
+runs the installed backup before selecting the new release. A fix in the
+incoming binary cannot repair that prerequisite. Build a trusted revision
+that includes the fix and still supports the installed journal's schema;
+`journal backup` requires its snapshot's schema to match the binary. A newer
+binary can therefore refuse the backup even when it could upgrade the journal
+on startup. Do not upgrade the journal to get past the backup gate.
+
+Install that repair binary outside the release directories, then temporarily
+override only `flip-backup.service`'s `ExecStart` with a drop-in under
+`/run/systemd/system/flip-backup.service.d/`. Clear `ExecStart` before replacing
+it and preserve the installed command's arguments, user, environment and
+heartbeat. Run `systemctl daemon-reload`, then retry the deploy. After the new
+release is healthy, remove that specific drop-in, reload systemd, and run
+`systemctl start flip-backup.service` again to prove the serving binary backs
+up the upgraded journal. Remove the repair binary after that succeeds.
+
 **The `deploy` user.** The deploy key is root-equivalent: whoever can run
 `systemd-run` as root can run any command as root. Keep the private key
 only in the `production` environment's secrets, never on a laptop or in a
@@ -448,6 +468,39 @@ The workflow trusts only `DEPLOY_HOST_KEY` and never learns a key on first
 connection. A rebuilt host has new host keys: repeat this section and update
 `DEPLOY_HOST_KEY`. To rotate the deploy key, generate a new one, replace
 `authorized_keys`, and update `DEPLOY_SSH_KEY`.
+
+### Rehearse before enabling automatic deploys
+
+Run these checks in a quiet period: restarting the web service interrupts
+requests, and the failed-release check can keep it unavailable for the full
+three-minute health timeout. Keep an independent root SSH session available
+for recovery. A host using `ufw limit ssh` can reject the workflow's connections
+when concurrent operator connections spend the same per-address budget. Reuse
+one operator connection with SSH's `ControlMaster` and `ControlPersist` rather
+than repeatedly opening new connections while the workflow runs.
+
+1. Run `gh workflow run deploy.yml --ref main`. Record the run ID, attempt and
+   commit. The host unit is `flip-deploy-RUN-ATTEMPT`; read it with
+   `journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager`. Require a
+   successful job, `deploy: finished`, `/opt/flip` pointing at that commit,
+   and public `/health` answering 200. Let both timers fire and check their
+   journals and `ExecStart` paths to confirm they use the serving binary.
+2. Dispatch `main` again. Wait until the host journal says
+   `taking the publishing journal backup`, then cancel that Actions run with
+   `gh run cancel RUN`. The host must continue through `deploy: finished` and
+   answer 200 even though Actions reports the cancellation. Do not cancel
+   before the transient unit starts: that tests only runner cancellation.
+3. Create a disposable branch from the successfully deployed `main`. In its
+   `deploy/systemd/flip-web.service`, append an unknown flag to the
+   `flip web` command, leaving the journal schema unchanged. Temporarily add
+   that exact branch to the `production` environment's deployment branch
+   policies; the normal `main`-only policy otherwise rejects the rehearsal.
+   Dispatch Deploy on the branch. Require a failed job whose host journal
+   reports the unchanged schema and a healthy rollback to `main`. Check the
+   symlink, restored unit and Caddyfile, both active timers, and public health.
+4. Delete the disposable branch and its environment policy. Dispatch `main`
+   once more to prune the failed release, and confirm the environment permits
+   only `main`. Record the run links and host outcomes in the release record.
 
 ## Planned maintenance
 
