@@ -17,6 +17,46 @@ snapshot ([journal backup](journal-backup.md)). The collector rebuilds
 `market.db`. Monitor public `/health` for journal, scheduler and market readiness,
 and the backup heartbeat for publication failures.
 
+## Memory
+
+`flip-web.service` sets `GOMEMLIMIT=430MiB`, a soft limit on the Go runtime's
+memory. The host has 1 GiB and the load rehearsal's memory gate is 512 MiB.
+Each sign-in's Argon2id hash allocates a 64 MiB buffer that is garbage once the
+hash returns. Without a limit the runtime keeps the heap those buffers inflated
+until a later collection and returns it only gradually: the 2026-10-27
+production smoke run measured 544 MiB just after setup, against about 142 MiB
+under load.
+
+The value is that load figure, about 140 MiB, plus headroom for four
+simultaneous sign-ins, about 290 MiB. As the runtime nears the limit it
+collects sooner, so a burst's buffers are reclaimed instead of lingering.
+The limit is soft: if live memory ever exceeds it, the collector caps its own
+CPU use and the process grows past it rather than failing. Password-hash
+concurrency and cost are separate security decisions; this limit does not
+change them. `web.env` can override the value, since systemd lets
+`EnvironmentFile` settings win over `Environment`.
+
+A local smoke rehearsal on macOS (24 GiB) on 2026-10-28 measured, with
+resident memory of the `flip web` process. Run both commands from `e2e` to
+reproduce the comparison; the second applies the same runtime limit as the
+production service:
+
+```sh
+e2e/setup.sh
+cd e2e
+env -u GOMEMLIMIT FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-unlimited.md
+GOMEMLIMIT=430MiB FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-limited.md
+```
+
+| Run | Setup peak | Load peak | Soak first -> last |
+|---|---|---|---|
+| No limit | 281.5 MiB | 460.8 MiB | 440.5 -> 454.9 MiB |
+| `GOMEMLIMIT=430MiB` | 281.7 MiB | 443.2 MiB | 433.8 -> 436.9 MiB |
+
+Both stay under 512 MiB locally, where the smoke run's three Accounts sign in
+without the production burst. Confirm the production setup peak with the next
+`-url` rehearsal against the host.
+
 ## Pushed deploys
 
 Run the [Deploy workflow](../.github/workflows/deploy.yml) from `main`:
