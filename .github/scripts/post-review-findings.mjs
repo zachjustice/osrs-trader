@@ -147,6 +147,12 @@ function main() {
     );
   }
   const payload = JSON.parse(readFileSync(findingsPath, "utf8"));
+  // A review that never saw the code has nothing to record. Its reviewed marker
+  // would pass the head as clean, so refuse before posting anything; the head
+  // stays unreviewed and the driver retries it.
+  if (payload.abortReason) {
+    throw new Error(`the review could not be carried out (${payload.abortReason}); nothing to post`);
+  }
   for (const finding of payload.findings) {
     postFinding(prNumber, commitSha, finding);
   }

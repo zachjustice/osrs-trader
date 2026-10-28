@@ -24,6 +24,15 @@
 #      agent-limit-<engine>.txt (and both to agent-limit.txt). That is what lets ticket-afk.sh wait in process instead
 #      of handing a ticket back over a transient quota.
 #
+# A review that says it could not be carried out (a non-null abortReason: the
+# engine's tools never reached the diff) swaps engines the same way, because it
+# is the engine failing, not the code. The reviewer reports that itself rather
+# than this script matching error text, so the signal is the same on either
+# engine whatever the failure's wording. When every engine that ran aborted,
+# this exits EXIT_REVIEW_ABORTED (76) and leaves one "<engine> <model>: <reason>"
+# line per engine in review-aborted.txt. An abort beside a usage limit is still
+# EX_TEMPFAIL: the limited engine never got to try.
+#
 # usage:
 #   run-agent.sh <mode> <model> <effort> <prompt-file> <out-file> [engine]
 #
@@ -42,6 +51,9 @@ set -uo pipefail
 # EX_TEMPFAIL. Deliberately not 1 and not any status a CLI returns for a real
 # error: the caller branches on it.
 EXIT_USAGE_LIMIT=75
+# Every engine that ran said it could not carry out the review. Distinct from a
+# real failure and from a limit, so the caller can name the engines' reasons.
+EXIT_REVIEW_ABORTED=76
 
 usage() {
   cat <<'EOF' >&2
@@ -86,6 +98,8 @@ PROVIDER_FILE="$RUNNER_TEMP/agent-provider.txt"
 LIMIT_FILE="$RUNNER_TEMP/agent-limit.txt"
 limit_file_for() { echo "$RUNNER_TEMP/agent-limit-$1.txt"; }
 rm -f "$LIMIT_FILE" "$(limit_file_for codex)" "$(limit_file_for claude)"
+ABORT_FILE="$RUNNER_TEMP/review-aborted.txt"
+rm -f "$ABORT_FILE"
 
 # ---------------------------------------------------------------------------
 # Tiers
@@ -268,16 +282,19 @@ validate_if_review() {
 }
 
 # Runs one engine. Returns its effective status, and sets RUN_ONE_LIMIT=1 when
-# the engine reported its own usage limit. Not called in a command substitution:
-# the agent's output has to reach the terminal live, and a subshell would lose
-# RUN_ONE_LIMIT with it.
+# the engine reported its own usage limit, or RUN_ONE_ABORTED=1 when its review
+# says it could not be carried out. Not called in a command substitution: the
+# agent's output has to reach the terminal live, and a subshell would lose both
+# flags with it.
 RUN_ONE_LIMIT=0
+RUN_ONE_ABORTED=0
 
 run_one() {
   local engine="$1" model="$2" log="$RUNNER_TEMP/$1-agent.log"
-  local status
+  local status reason
 
   RUN_ONE_LIMIT=0
+  RUN_ONE_ABORTED=0
   : > "$log"
   if [[ "$engine" == "codex" ]]; then
     run_codex "$model" "$log"
@@ -309,6 +326,13 @@ run_one() {
   # driver on a review that had already finished.
   if [[ $status -eq 0 ]]; then
     if [[ "$MODE" == "review" ]]; then
+      # Validated above, so a non-null abortReason is a non-empty string.
+      reason="$(jq -r '.abortReason // empty' "$OUT_FILE")"
+      if [[ -n "$reason" ]]; then
+        printf '%s %s: %s\n' "$engine" "$model" "$(printf '%s' "$reason" | tr '\n' ' ')" >> "$ABORT_FILE"
+        RUN_ONE_ABORTED=1
+        return 1
+      fi
       return 0
     fi
     if ! is_usage_limit "$log" "$LIMIT_FATAL_LINES"; then
@@ -337,35 +361,59 @@ SECOND_MODEL="$(model_for "$SECOND_ENGINE" "$TIER")"
 
 run_one "$ENGINE" "$FIRST_MODEL"
 first_status=$?
-if [[ $RUN_ONE_LIMIT -eq 0 ]]; then
+first_limit=$RUN_ONE_LIMIT
+if [[ $first_limit -eq 0 && $RUN_ONE_ABORTED -eq 0 ]]; then
   exit "$first_status"
+fi
+
+if [[ $first_limit -eq 1 ]]; then
+  first_failure="reported a usage limit"
+else
+  first_failure="could not carry out the review"
 fi
 
 # A missing second engine is still a usage limit, not a failure: exiting 127 here
 # would reach ticket-afk.sh's hand_back and burn the ticket over a transient
 # quota, which is precisely what invariant 2 forbids. Report the limit and let
-# the caller wait for the window to reset.
+# the caller wait for the window to reset. An aborted review with nowhere to go
+# is every engine aborting.
 if ! command -v "$SECOND_ENGINE" >/dev/null 2>&1; then
+  if [[ $first_limit -eq 0 ]]; then
+    echo "run-agent.sh: $ENGINE $first_failure with $FIRST_MODEL and" \
+         "$SECOND_ENGINE is not installed." >&2
+    exit "$EXIT_REVIEW_ABORTED"
+  fi
   cp "$(limit_file_for "$ENGINE")" "$LIMIT_FILE"
   echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL and" \
        "$SECOND_ENGINE is not installed; reporting a limit to wait on." >&2
   exit "$EXIT_USAGE_LIMIT"
 fi
 
-echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL;" \
+echo "run-agent.sh: $ENGINE $first_failure with $FIRST_MODEL;" \
      "retrying the same prompt on $SECOND_ENGINE ($SECOND_MODEL)." >&2
 
 run_one "$SECOND_ENGINE" "$SECOND_MODEL"
 second_status=$?
-if [[ $RUN_ONE_LIMIT -eq 0 ]]; then
+if [[ $RUN_ONE_LIMIT -eq 0 && $RUN_ONE_ABORTED -eq 0 ]]; then
   exit "$second_status"
 fi
 
+if [[ $first_limit -eq 0 && $RUN_ONE_LIMIT -eq 0 ]]; then
+  echo "run-agent.sh: neither engine could carry out the review." >&2
+  exit "$EXIT_REVIEW_ABORTED"
+fi
+
 {
-  echo "== $ENGINE =="
-  cat "$(limit_file_for "$ENGINE")"
-  echo "== $SECOND_ENGINE =="
-  cat "$(limit_file_for "$SECOND_ENGINE")"
+  for engine in "$ENGINE" "$SECOND_ENGINE"; do
+    [[ -s "$(limit_file_for "$engine")" ]] || continue
+    echo "== $engine =="
+    cat "$(limit_file_for "$engine")"
+  done
 } > "$LIMIT_FILE"
-echo "run-agent.sh: both engines reported a usage limit for the $TIER tier." >&2
+if [[ $first_limit -eq 1 && $RUN_ONE_LIMIT -eq 1 ]]; then
+  echo "run-agent.sh: both engines reported a usage limit for the $TIER tier." >&2
+else
+  echo "run-agent.sh: one engine could not carry out the review and the other" \
+       "reported a usage limit; reporting a limit to wait on." >&2
+fi
 exit "$EXIT_USAGE_LIMIT"

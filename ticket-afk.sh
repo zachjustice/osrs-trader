@@ -90,7 +90,10 @@ ticket instead), on a non-limit agent failure, on --no-merge once a ticket is
 mergeable, and loudly on a GitHub error that outlives the retry wrapper. A
 usage limit is never a hand-back: when both engines report one -- or when the
 second engine is not installed at all -- the driver waits in process and
-retries, showing a spinner and the time left when it is on a terminal.
+retries, showing a spinner and the time left when it is on a terminal. A
+review that says it could not read the code posts nothing to the PR and is
+retried on the other engine; only when every engine says so is the ticket
+handed back, naming why.
 EOF
 }
 
@@ -155,6 +158,8 @@ CONFLICT_POLL_INTERVAL="${CONFLICT_POLL_INTERVAL:-5}"
 LIMIT_RETRY_INTERVAL="${LIMIT_RETRY_INTERVAL:-600}"
 # run-agent.sh's EX_TEMPFAIL: both engines reported a usage limit.
 EXIT_USAGE_LIMIT=75
+# run-agent.sh's: every engine said it could not carry out the review.
+EXIT_REVIEW_ABORTED=76
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1018,6 +1023,12 @@ EOF
     "$prompt_file" "$findings" "$REVIEW_ENGINE"
   status=$?
   if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
+  # run-agent.sh already retried on the other engine. Nothing reaches the PR, so
+  # its head still reads as unreviewed once the engines recover.
+  if [[ $status -eq $EXIT_REVIEW_ABORTED ]]; then
+    PHASE_FAILURE="no engine could carry out the review of PR #$pr: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$RUNNER_TEMP/review-aborted.txt" 2>/dev/null)"
+    return 1
+  fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="review agent failed or produced output that failed schema validation ($status)"
     return 1

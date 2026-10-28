@@ -279,6 +279,20 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
   exit 1
 fi
+# FLOW_ABORT_REVIEW=1: every review reports it could not be carried out, the
+# way #439's did when codex's tool host timed out on every call. Claude prints
+# its payload as structured output; codex writes it to its -o file.
+if [[ "$phase" == "review" && -n "${FLOW_ABORT_REVIEW:-}" ]]; then
+  printf '%s\n' "$engine" >> "$STATE/aborted-reviews"
+  payload='{"ciAssessment":"CI was not checked.","abortReason":"'"$engine"' tool calls timed out before the diff was read.","findings":[]}'
+  if [[ "$engine" == "claude" ]]; then
+    printf '{"structured_output":%s}' "$payload"
+    exit 0
+  fi
+  prev=""
+  for arg in "$@"; do [[ "$prev" == "-o" ]] && printf '%s' "$payload" > "$arg"; prev="$arg"; done
+  exit 0
+fi
 if [[ "$engine" == "claude" ]]; then
   git commit --quiet --allow-empty -m "stub implement" && touch "$STATE/committed"
   printf 'Implemented the ticket.\n\nOUTCOME: complete\n'
@@ -795,6 +809,36 @@ check "the posted finding was kept in the ticket log" grep -q "Rename the helper
 check "...and its echo stays off the terminal" not_in_out "Rename the helper."
 check "the wait draws a spinner on a terminal" in_out "waiting out the usage limit"
 
+printf '\n--- scenario 16: no engine can carry out the review ---\n'
+# ---------------------------------------------------------------------------
+# #439: the reviewer never saw the code, and the only way it could say so was a
+# needs-human finding, posted beside a reviewed marker for the head. A review
+# that reports it could not be carried out is retried on the other engine, and
+# when that one cannot either, the ticket goes back naming why -- with nothing
+# on the PR, so its head still reads as unreviewed.
+# ---------------------------------------------------------------------------
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt14/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
+: > "$RECORD"
+WT_PATH="$WORK/wt16/osrs-ticket-87"
+export WT_PATH
+AGENT_REPLY_MODE=flow FLOW_ABORT_REVIEW=1 PHASE_CAP=6 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt16" > "$WORK/aborted-out.txt" 2>&1
+ABORTED_STATUS=$?
+
+OUT="$WORK/aborted-out.txt"
+check "the ticket is handed back" test "$ABORTED_STATUS" -ne 0
+check "the review was retried on the other engine" \
+  test "$(paste -sd, - < "$STATE/aborted-reviews")" = "codex,claude"
+check "the head is not marked reviewed" not_in_rec "reviewed sha="
+check "no finding is posted" test "$(jq -s length "$STATE/comments.jsonl")" -eq 0
+check "the hand-back names the engine failure" \
+  grep -q "no engine could carry out the review.*codex tool calls timed out.*claude tool calls timed out" "$OUT"
+
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
@@ -818,6 +862,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/conflict-out.txt" 2>/dev/null
   printf '\n--- scenario 14 driver output ---\n'
   cat -v "$WORK/limited-out.txt" 2>/dev/null
+  printf '\n--- scenario 16 driver output ---\n'
+  cat "$WORK/aborted-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

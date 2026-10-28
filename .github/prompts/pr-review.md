@@ -20,6 +20,16 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   computed from the PR CI run, not from this field — it exists so a broken
   branch is never reported as reviewed-and-fine.
 
+## When you cannot review
+
+`abortReason` is `null` for every review you actually carry out, whatever it
+finds. If you cannot read the diff or the repository — your shell or file tools
+time out or fail, `git diff` will not run, the checkout is missing — you have
+not reviewed the PR. Set `abortReason` to one sentence on what failed, leave
+`findings` empty, and stop. Never raise a finding for it, `needs-human` or
+otherwise: a finding is about the code, and the workflow retries an aborted
+review on another engine instead of posting anything to the PR.
+
 ## Scope
 
 The **first review** covers the whole diff. The fixer addresses comments found in this review, and the next review looks only at what changed. So for the first review, provide a comprehesive review and ideally, name every site in the PR where a defect occurs.
