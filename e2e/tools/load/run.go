@@ -347,9 +347,9 @@ dispatch:
 			}
 			req, k, err := a.request(e)
 			x.Kind = k
-			x.At = time.Since(t0)
+			start := time.Now()
+			x.At = start.Sub(t0)
 			if err == nil {
-				start := time.Now()
 				var resp response
 				resp, err = a.do(a.plugin, req)
 				x.Latency = time.Since(start)

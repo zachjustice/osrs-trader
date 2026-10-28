@@ -321,10 +321,10 @@ func TestResilienceRefusalsMustFollowTheDocumentedAllowance(t *testing.T) {
 		}
 		return r
 	}
-	// The allowance exactly: admit while 24 + elapsed seconds exceeds the
-	// admitted count.
+	// The allowance exactly: admit while a whole token remains of 24 plus
+	// one per elapsed second.
 	documented := func(admitted, _ int, at time.Duration) bool {
-		return float64(admitted) >= 24+(at-700*s).Seconds()
+		return float64(admitted+1) > 24+(at-700*s).Seconds()
 	}
 	rep := evaluate(build(documented))
 	if g := gateNamed(t, rep.Gates, gate429); g.Verdict != verdictPass {
@@ -367,6 +367,90 @@ func TestConcurrentRecommendationBurstUsesAggregateAllowance(t *testing.T) {
 	}
 	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
 		t.Errorf("concurrent burst = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// burst replaces the resilience Recommendations with one synchronized
+// 30-request burst at 700 s; answer gives each request's status and latency.
+func burst(answer func(i int) (status int, latency time.Duration)) results {
+	r := baseline()
+	var kept []sample
+	for _, x := range r.Samples {
+		if x.Phase != phaseResilience || x.Kind != kindRecommend {
+			kept = append(kept, x)
+		}
+	}
+	r.Samples = kept
+	for i := 0; i < 30; i++ {
+		status, latency := answer(i)
+		retry := ""
+		if status == 429 {
+			retry = "1"
+		}
+		r.Samples = append(r.Samples, sample{At: 700*s + time.Duration(i)*time.Microsecond, Phase: phaseResilience, Kind: kindRecommend,
+			Source: sourceAbusive, Batch: 1, Status: status, RetryAfter: retry, Latency: latency})
+	}
+	return r
+}
+
+func TestQueuedAdmissionsMayUseTheRefillEarnedWhileQueued(t *testing.T) {
+	// The server charges each request only once it holds the journal lock,
+	// so the burst reaches the limiter over seconds: three admissions past
+	// the burst arrive after the three refills they need.
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 24:
+			return 200, ms(100 + 50*i)
+		case i < 27:
+			return 200, time.Duration(i-23)*s + ms(100)
+		}
+		return 429, ms(3500)
+	})
+	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
+		t.Errorf("queued burst = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestAWholeFastBurstIsAdmittedPastTheAllowance(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) { return 200, ms(100 + 20*i) })
+	// A later refusal keeps the gate from failing only for having none.
+	r.Samples = append(r.Samples, sample{At: 701 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 429, RetryAfter: "1", Latency: ms(20)})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "6 admitted past it") {
+		t.Errorf("whole fast burst = %s (%s), want 6 admitted past it", g.Verdict, g.Observed)
+	}
+}
+
+func TestARefusalInsideTheBurstAllowanceFails(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		if i < 20 {
+			return 200, ms(50)
+		}
+		return 429, ms(3000)
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "10 refused within the allowance") {
+		t.Errorf("refusals with 4 tokens left = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestARefusalWithOneRefilledTokenFails(t *testing.T) {
+	r := baseline()
+	var kept []sample
+	for _, x := range r.Samples {
+		if x.Phase != phaseResilience || x.Kind != kindRecommend {
+			kept = append(kept, x)
+		}
+	}
+	r.Samples = kept
+	for i := 0; i < 24; i++ {
+		r.Samples = append(r.Samples, sample{At: 700*s + time.Duration(i)*ms(10), Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 200, Latency: ms(5)})
+	}
+	r.Samples = append(r.Samples, sample{At: 701 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 429, RetryAfter: "1", Latency: ms(5)})
+
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "1 refused within the allowance") {
+		t.Errorf("refusal with one refilled token = %s (%s)", g.Verdict, g.Observed)
 	}
 }
 
