@@ -205,9 +205,8 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 
 	var schedule []event
 	at := time.Duration(0)
-	t0 := time.Now()
+	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
-	memory.beginLoad(t0)
 	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {
@@ -444,29 +443,48 @@ func (m *memoryLog) setStep(next string) {
 // endStep samples the current setup step as it ends; a failed read is left
 // to the periodic sampler to report.
 func (m *memoryLog) endStep() {
-	m.mu.Lock()
-	step := m.step
-	m.mu.Unlock()
-	if step == "" {
+	taken := m.capture()
+	if taken.step == "" {
 		return
 	}
 	if kib, err := m.read(); err == nil {
-		m.record(kib)
+		m.record(taken, kib)
 	}
 }
 
-// beginLoad follows the last endStep, so every setup-labelled sample is
-// taken before t0 and falls in no load phase.
-func (m *memoryLog) beginLoad(t0 time.Time) {
+// beginLoad follows the last endStep and establishes the load boundary with
+// the same lock used to timestamp samples.
+func (m *memoryLog) beginLoad() time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.loadStarted, m.step = t0, ""
+	m.loadStarted, m.step = m.now(), ""
+	return m.loadStarted
 }
 
-func (m *memoryLog) record(kib int64) {
+func (m *memoryLog) capture() takenRSS {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.taken = append(m.taken, takenRSS{at: m.now(), kib: kib, step: m.step})
+	return takenRSS{at: m.now(), step: m.step}
+}
+
+func (m *memoryLog) record(taken takenRSS, kib int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken.kib = kib
+	m.taken = append(m.taken, taken)
+}
+
+func (m *memoryLog) sampleOnce() error {
+	taken, err := twice(func() (takenRSS, error) {
+		taken := m.capture()
+		var err error
+		taken.kib, err = m.read()
+		return taken, err
+	})
+	if err == nil {
+		m.record(taken, taken.kib)
+	}
+	return err
 }
 
 // sample reads resident memory every period until stop. One failed read
@@ -482,14 +500,11 @@ func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
 	m.available = true
 	m.mu.Unlock()
 	every(period, stop, func() {
-		kib, err := twice(m.read)
-		if err != nil {
+		if err := m.sampleOnce(); err != nil {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.available, m.err = false, "could not read the server's resident set: "+err.Error()
-			return
 		}
-		m.record(kib)
 	})
 }
 

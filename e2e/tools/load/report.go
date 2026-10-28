@@ -72,7 +72,13 @@ func writeReport(w io.Writer, out *runOutput) {
 		setupPeak = fmt.Sprintf("%s (%s)", mibString(rep.SetupPeakKiB), rep.SetupPeakStep)
 	}
 	p("| Peak resident memory during setup | %s |\n", setupPeak)
-	p("| Peak resident memory under load | %s |\n", mibString(max(rep.PeakKiB, rep.ResiliencePeakKiB)))
+	loadPeak := int64(0)
+	for _, m := range r.RSS {
+		if m.At >= 0 {
+			loadPeak = max(loadPeak, m.KiB)
+		}
+	}
+	p("| Peak resident memory under load | %s |\n", mibString(loadPeak))
 	p("| Soak resident memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
 	if local {

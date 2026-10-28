@@ -75,3 +75,23 @@ func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteReportResilienceOnlyIncludesWarmupInDisplayedLoadPeak(t *testing.T) {
+	r := baseline()
+	delete(r.Phases, phaseSoak)
+	r.RSS = []rssSample{
+		{At: -s, KiB: 600_000, Step: setupSignIn},
+		{At: 50 * s, KiB: 400_000},
+		{At: 720 * s, KiB: 220_000},
+		{At: 770 * s, KiB: 210_000},
+	}
+	rep := evaluate(r)
+	if rep.ResiliencePeakKiB != 220_000 {
+		t.Fatalf("resilience gate peak = %d KiB, want 220000", rep.ResiliencePeakKiB)
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: rep})
+	if want := "| Peak resident memory under load | 390.6 MiB |"; !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
