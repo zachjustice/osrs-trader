@@ -34,7 +34,6 @@ const (
 	overlapP95Limit  = time.Second
 	memoryLimitKiB   = 512 * 1024
 	memoryGrowthMax  = 0.10
-	refusalSlack     = 2.0 // tokens of clock skew between send and arrival
 	recommendRate    = 1.0 // per second: 60 per minute
 	recommendBurst   = 24.0
 	missedBoundaryAt = 1.5 // completion gap, in intervals, that means a dropped tick
@@ -520,65 +519,125 @@ func probeError(err string) string {
 // the documented token bucket, charging only what the server admitted, and
 // judges every resilience answer against it: malformed is anything but 200
 // or a 429 with Retry-After; unexpected is a refusal while the Account still
-// had allowance; unenforced is an admission well past it.
+// had allowance; unenforced is an admission past it.
+//
+// The server charges a request at some unobserved moment between sending it
+// and answering it, often seconds into a burst because the charge waits on
+// the journal lock. Each verdict therefore takes the reading most favourable
+// to the server: an admission is charged as early as a token allows but no
+// later than its answer, which never leaves the bucket emptier than any
+// other order would; a refusal is judged when it was sent, after every
+// admission from its burst.
 func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int) {
 	byAccount := map[int][]sample{}
 	for _, x := range samples {
-		if x.Kind == kindRecommend {
-			byAccount[x.Account] = append(byAccount[x.Account], x)
+		if x.Kind != kindRecommend {
+			continue
+		}
+		byAccount[x.Account] = append(byAccount[x.Account], x)
+		if x.Phase != phaseResilience || x.Status == 200 {
+			continue
+		}
+		if n, err := strconv.Atoi(x.RetryAfter); x.Status != 429 || err != nil || n < 1 {
+			malformed++
 		}
 	}
 	for _, xs := range byAccount {
-		batchAt := map[int]time.Duration{}
-		for _, x := range xs {
+		u, e := replayAllowance(xs)
+		unenforced, unexpected = unenforced+u, unexpected+e
+	}
+	return malformed, unexpected, unenforced
+}
+
+// tokenRounding absorbs float error in the replayed refill, so a token that
+// arrives exactly as a charge or refusal is judged is counted; request
+// timing needs no tolerance because each request's own window covers it.
+const tokenRounding = 1e-6
+
+// replayAllowance runs one Account's admissions and refusals, in send order,
+// through a bucket that starts full at the first request.
+func replayAllowance(xs []sample) (unenforced, unexpected int) {
+	var admits, refusals []sample
+	unsent := map[int]int{} // admissions per burst not yet sent
+	for _, x := range xs {
+		switch x.Status {
+		case 200:
+			admits = append(admits, x)
 			if x.Batch > 0 {
-				if at, ok := batchAt[x.Batch]; !ok || x.At < at {
-					batchAt[x.Batch] = x.At
-				}
+				unsent[x.Batch]++
+			}
+		case 429:
+			refusals = append(refusals, x)
+		}
+	}
+	if len(admits)+len(refusals) == 0 {
+		return 0, 0
+	}
+	bySend := func(ys []sample) {
+		sort.SliceStable(ys, func(i, j int) bool { return ys[i].At < ys[j].At })
+	}
+	bySend(admits)
+	bySend(refusals)
+
+	// pending holds admissions sent but not yet charged, earliest answer first.
+	var pending []sample
+	tokens, now := recommendBurst, time.Duration(math.MaxInt64)
+	if len(admits) > 0 {
+		now = admits[0].At
+	}
+	if len(refusals) > 0 {
+		now = min(now, refusals[0].At)
+	}
+	for len(admits) > 0 || len(refusals) > 0 || len(pending) > 0 {
+		next := time.Duration(math.MaxInt64)
+		if len(admits) > 0 {
+			next = admits[0].At
+		}
+		if len(refusals) > 0 {
+			next = min(next, refusals[0].At)
+		}
+		if len(pending) > 0 {
+			next = min(next, pending[0].At+pending[0].Latency)
+			if tokens < 1-tokenRounding {
+				next = min(next, now+time.Duration(math.Ceil((1-tokens)/recommendRate*float64(time.Second))))
 			}
 		}
-		at := func(x sample) time.Duration {
-			if x.Batch > 0 {
-				return batchAt[x.Batch]
-			}
-			return x.At
+		if next > now {
+			tokens = math.Min(recommendBurst, tokens+(next-now).Seconds()*recommendRate)
+			now = next
 		}
-		// Concurrent requests can finish in any order. Judge each burst by
-		// its aggregate allowance, applying admitted requests before refusals.
-		sort.SliceStable(xs, func(i, j int) bool {
-			if at(xs[i]) != at(xs[j]) {
-				return at(xs[i]) < at(xs[j])
+		for len(admits) > 0 && admits[0].At <= now {
+			x := admits[0]
+			admits = admits[1:]
+			if x.Batch > 0 {
+				unsent[x.Batch]--
 			}
-			return xs[i].Status == 200 && xs[j].Status != 200
-		})
-		tokens, last := recommendBurst, at(xs[0])
-		for _, x := range xs {
-			now := at(x)
-			tokens = math.Min(recommendBurst, tokens+(now-last).Seconds()*recommendRate)
-			last = now
-			if x.Phase == phaseResilience {
-				switch x.Status {
-				case 200:
-					if tokens < 1-refusalSlack {
-						unenforced++
-					}
-				case 429:
-					if n, err := strconv.Atoi(x.RetryAfter); err != nil || n < 1 {
-						malformed++
-					}
-					if tokens >= refusalSlack {
-						unexpected++
-					}
-				default:
-					malformed++
-				}
+			i := sort.Search(len(pending), func(i int) bool { return pending[i].At+pending[i].Latency > x.At+x.Latency })
+			pending = append(pending[:i], append([]sample{x}, pending[i:]...)...)
+		}
+		for len(pending) > 0 && tokens >= 1-tokenRounding {
+			pending, tokens = pending[1:], tokens-1
+		}
+		// Still uncharged at its answer: the server admitted it without a token.
+		for len(pending) > 0 && pending[0].At+pending[0].Latency <= now {
+			if pending[0].Phase == phaseResilience {
+				unenforced++
 			}
-			if x.Status == 200 {
-				tokens--
+			pending, tokens = pending[1:], tokens-1
+		}
+		for len(refusals) > 0 && refusals[0].At <= now {
+			x := refusals[0]
+			refusals = refusals[1:]
+			left := tokens
+			if x.Batch > 0 {
+				left -= float64(unsent[x.Batch])
+			}
+			if x.Phase == phaseResilience && len(pending) == 0 && left >= 1+tokenRounding {
+				unexpected++
 			}
 		}
 	}
-	return malformed, unexpected, unenforced
+	return unenforced, unexpected
 }
 
 func measured(taken, ok bool) verdict {
