@@ -45,6 +45,8 @@ sibling order is preserved within each assignment group.
   ./ticket-afk.sh --max-tickets 1        # just the next ticket
   ./ticket-afk.sh --model opus --effort high      # override each ticket's choice
   ./ticket-afk.sh --dry-run              # print the frontier, touch nothing
+  ./ticket-afk.sh --requeue 434          # ready a handed-back ticket again
+  ./ticket-afk.sh --requeue 434 --dry-run         # report its holds, change nothing
 
 Options:
   --tool claude|codex   Engine to try FIRST for the implement phase
@@ -66,6 +68,8 @@ Options:
                         instead of the unattended default
   --no-merge            Run every phase but stop short of merging
   --dry-run             Show what would run; make no writes of any kind
+  --requeue ISSUE       Instead of working the frontier, get one handed-back
+                        ticket ready for the next run (see below)
 
 The implement agent runs without permission prompts by default (claude's
 --dangerously-skip-permissions, codex's -s danger-full-access), because a run
@@ -98,6 +102,20 @@ retries, showing a spinner and the time left when it is on a terminal. A
 review that says it could not read the code posts nothing to the PR and is
 retried on the other engine; only when every engine says so is the ticket
 handed back, naming why.
+
+--requeue ISSUE is for after the operator has dealt with whatever made the
+driver hand ISSUE back. It reports everything holding the ticket: the labels on
+the issue and its PR, the PR's unresolved needs-human findings, the head the
+last review saw, fix attempts used against the cap, ci-fix rounds and the PR's
+CI state. It then resolves each needs-human finding the way a fix round does
+(a review thread is resolved, a general comment's marker is spent), removes
+ready-for-human from the PR and the issue, adds ready-for-agent to the issue,
+and prints the phase the next run starts in. Agent-fixable findings and the
+attempt count are left alone. When a hold remains that requeuing does not
+clear -- the attempt cap, red CI with its ci-fix rounds spent, a conflict with
+the base, a closed PR -- it names the hold, changes nothing and exits 1. A
+ticket that is not handed back is left untouched. With --dry-run it prints what
+it would change and writes nothing.
 EOF
 }
 
@@ -127,6 +145,7 @@ KEEP_GOING=0
 YOLO=1
 NO_MERGE=0
 DRY_RUN=0
+REQUEUE=""
 POSITIONAL=()
 
 # The review phase is pinned so that a model default changing elsewhere never
@@ -195,6 +214,9 @@ while [[ $# -gt 0 ]]; do
     --yolo)       YOLO=1; shift ;;   # now the default; kept so it still parses
     --no-merge)   NO_MERGE=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
+    --requeue)
+      [[ $# -ge 2 ]] || { echo "Error: --requeue requires an issue number." >&2; exit 1; }
+      REQUEUE="$2"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
     --*)
       echo "Error: unknown option: $1" >&2
@@ -217,6 +239,10 @@ done
   echo "Error: epic must be an issue number." >&2
   exit 1
 }
+[[ -z "$REQUEUE" || "$REQUEUE" =~ ^[1-9][0-9]*$ ]] || {
+  echo "Error: --requeue must be an issue number." >&2
+  exit 1
+}
 [[ "$TOOL" == "claude" || "$TOOL" == "codex" ]] || {
   echo "Error: --tool must be one of: claude, codex" >&2
   exit 1
@@ -231,24 +257,28 @@ for cmd in gh git node jq; do
     exit 1
   }
 done
-command -v "$TOOL" >/dev/null 2>&1 || {
-  echo "Error: $TOOL is not installed or is not on PATH." >&2
-  exit 1
-}
-# The review engine is required, not optional: the review, fix and ci-fix phases
-# all run on it, and a missing CLI exits 127 -- which is a hand-back, not a wait.
-command -v "$REVIEW_ENGINE" >/dev/null 2>&1 || {
-  echo "Error: $REVIEW_ENGINE is not installed or is not on PATH; the review," \
-       "fix and ci-fix phases need it." >&2
-  exit 1
-}
-# The swap target genuinely is optional: run-agent.sh reports EX_TEMPFAIL when it
-# cannot reach a second engine, so a usage limit waits instead of swapping.
 OTHER_TOOL="claude"; [[ "$TOOL" == "claude" ]] && OTHER_TOOL="codex"
-command -v "$OTHER_TOOL" >/dev/null 2>&1 || {
-  echo "Warning: $OTHER_TOOL is not on PATH; a usage limit on $TOOL will wait" \
-       "for the window to reset rather than swap engines." >&2
-}
+# A requeue runs no agent, so it needs neither engine.
+if [[ -z "$REQUEUE" ]]; then
+  command -v "$TOOL" >/dev/null 2>&1 || {
+    echo "Error: $TOOL is not installed or is not on PATH." >&2
+    exit 1
+  }
+  # The review engine is required, not optional: the review, fix and ci-fix
+  # phases all run on it, and a missing CLI exits 127 -- which is a hand-back,
+  # not a wait.
+  command -v "$REVIEW_ENGINE" >/dev/null 2>&1 || {
+    echo "Error: $REVIEW_ENGINE is not installed or is not on PATH; the review," \
+         "fix and ci-fix phases need it." >&2
+    exit 1
+  }
+  # The swap target genuinely is optional: run-agent.sh reports EX_TEMPFAIL when
+  # it cannot reach a second engine, so a usage limit waits instead of swapping.
+  command -v "$OTHER_TOOL" >/dev/null 2>&1 || {
+    echo "Warning: $OTHER_TOOL is not on PATH; a usage limit on $TOOL will wait" \
+         "for the window to reset rather than swap engines." >&2
+  }
+fi
 
 RUN_AGENT_SAFE=0
 [[ $YOLO -eq 0 ]] && RUN_AGENT_SAFE=1
@@ -560,8 +590,10 @@ pr_for_branch() {
     --limit 1 --json number,state,headRefOid
 }
 
-# Gathers the observations derive-phase.mjs decides from, then sets PHASE,
-# PHASE_REASON, PR_NUMBER and STATE_FILE. Called directly (never in a command
+OBSERVED=""
+
+# Gathers the observations derive-phase.mjs decides from into OBSERVED, and sets
+# PR_NUMBER, STATE_FILE and CI_FIX_ROUNDS. Called directly (never in a command
 # substitution) so those assignments survive.
 #
 # The decision itself is deliberately not here: .github/scripts/derive-phase.mjs
@@ -569,12 +601,15 @@ pr_for_branch() {
 # derive-phase.test.mjs. This function's only job is turning git and gh output
 # into that input -- if a branch condition starts appearing in this bash, it
 # belongs in the module instead.
-derive_phase() {
-  local num="$1" wt="$2"
+#
+# With a third argument of "any-open-pr", PR state is gathered for any open PR,
+# not only one at the local head: --requeue has to see a handed-back PR's labels
+# and findings even when the local branch is ahead of it, or has no worktree.
+observe_ticket() {
+  local num="$1" wt="$2" scope="${3:-}"
   local branch="ticket/$num"
-  local pr_json="null" state_json="null" head_sha="" observed line
-  PHASE=""
-  PHASE_REASON=""
+  local pr_json="null" state_json="null" head_sha=""
+  OBSERVED=""
   PR_NUMBER=""
   STATE_FILE="$LOG_DIR/state-$num.json"
 
@@ -595,7 +630,7 @@ derive_phase() {
     fi
   fi
 
-  if [[ "$has_commits" == "true" ]]; then
+  if [[ "$has_commits" == "true" || "$scope" == "any-open-pr" ]]; then
     local prs
     if ! prs="$(pr_for_branch "$num")"; then
       echo "Error: could not list PRs for $branch." >&2
@@ -607,7 +642,8 @@ derive_phase() {
       # Only worth gathering for a PR still open at this head; derive-phase
       # short-circuits every other case before it looks at PR state.
       if [[ "$(printf '%s' "$pr_json" | jq -r '.state')" == "OPEN" \
-            && "$(printf '%s' "$pr_json" | jq -r '.headRefOid')" == "$head_sha" ]]; then
+            && ( "$scope" == "any-open-pr" \
+                 || "$(printf '%s' "$pr_json" | jq -r '.headRefOid')" == "$head_sha" ) ]]; then
         if ! state_json="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$PR_NUMBER" "$REPO")"; then
           echo "Error: could not gather PR #$PR_NUMBER's state." >&2
           exit 1
@@ -618,7 +654,7 @@ derive_phase() {
     fi
   fi
 
-  observed="$(jq -n \
+  OBSERVED="$(jq -n \
     --argjson hasBranch "$has_branch" \
     --argjson hasWorktree "$has_worktree" \
     --argjson hasCommits "$has_commits" \
@@ -631,8 +667,15 @@ derive_phase() {
       mergeInProgress: $mergeInProgress,
       headSha: $headSha, pr: $pr, state: $state,
       ciFixCap: $ciFixCap}')"
+}
 
-  if ! line="$(printf '%s' "$observed" | node "$SCRIPTS_DIR/derive-phase.mjs")"; then
+# Sets PHASE, PHASE_REASON, PR_NUMBER and STATE_FILE from observe_ticket.
+derive_phase() {
+  local num="$1" wt="$2" line
+  PHASE=""
+  PHASE_REASON=""
+  observe_ticket "$num" "$wt"
+  if ! line="$(printf '%s' "$OBSERVED" | node "$SCRIPTS_DIR/derive-phase.mjs")"; then
     echo "Error: could not derive a phase for #$num." >&2
     exit 1
   fi
@@ -1369,6 +1412,49 @@ hand_back() {
 }
 
 # ---------------------------------------------------------------------------
+# Requeue
+#
+# The operator's way back from hand_back. requeue.mjs decides what holds the
+# ticket and what a requeue may clear; this only gathers, prints and, unless
+# --dry-run, executes and re-derives.
+# ---------------------------------------------------------------------------
+requeue_ticket() {
+  local num="$1" wt="$WORKTREE_PARENT/osrs-ticket-$1" labels flag=""
+  local plan="$LOG_DIR/requeue-$1.json"
+  [[ $DRY_RUN -eq 1 ]] && flag="--dry-run"
+
+  if ! labels="$(gh_retry issue view "$num" --repo "$REPO" --json labels --jq '[.labels[].name]')"; then
+    echo "Error: could not read #$num's labels." >&2
+    return 1
+  fi
+  observe_ticket "$num" "$wt" any-open-pr
+  # The planner prints the report on stderr and the plan on stdout.
+  if ! jq -n --argjson issueLabels "$labels" --argjson observed "$OBSERVED" \
+      '{issueLabels: $issueLabels, observed: $observed}' \
+      | node "$SCRIPTS_DIR/requeue.mjs" plan "$num" $flag > "$plan"; then
+    echo "Error: could not plan a requeue for #$num." >&2
+    return 1
+  fi
+
+  if [[ "$(jq -r '.handedBack' "$plan")" != "true" ]]; then return 0; fi
+  if [[ "$(jq -r '.ready' "$plan")" != "true" ]]; then return 1; fi
+  if [[ $DRY_RUN -eq 1 ]]; then return 0; fi
+
+  if ! node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO" < "$plan"; then
+    echo "Error: the requeue of #$num stopped partway; rerun it to finish." >&2
+    return 1
+  fi
+  derive_phase "$num" "$wt"
+  say ""
+  if [[ "$PHASE" == "skip" ]]; then
+    say "Requeued #$num, but the next run would still hand it back: $PHASE_REASON"
+    return 1
+  fi
+  say "Requeued #$num. Next run starts in: $PHASE ($PHASE_REASON)"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # One ticket, all the way to merged
 #
 # Returns 0 merged, 1 handed back, 2 stopped without a hand-back (--no-merge).
@@ -1441,6 +1527,11 @@ work_ticket() {
 # Main loop
 # ---------------------------------------------------------------------------
 git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
+
+if [[ -n "$REQUEUE" ]]; then
+  requeue_ticket "$REQUEUE"
+  exit $?
+fi
 
 if [[ -n "$MAX_TICKETS" ]]; then
   say "Working epic #$EPIC for up to $MAX_TICKETS ticket(s) against $BASE_BRANCH."
