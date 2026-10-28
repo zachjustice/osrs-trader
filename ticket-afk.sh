@@ -1236,9 +1236,11 @@ run_wait_ci() {
       PHASE_FAILURE="PR CI gave no verdict within ${CI_WAIT_LIMIT}s: $reason"
       return 1
     fi
-    sleep "$CI_POLL_INTERVAL"
+    # The terminal gets one redrawn spinner line; the log keeps a line per poll.
+    "$SCRIPTS_DIR/wait-spinner.sh" "$CI_POLL_INTERVAL" \
+      "waiting on CI ($status): ${waited}s / ${CI_WAIT_LIMIT}s"
     waited=$((waited + CI_POLL_INTERVAL))
-    printf '  ... waiting on CI (%s): %ss / %ss\n' "$status" "$waited" "$CI_WAIT_LIMIT" | tee -a "$LOG"
+    printf '  ... waiting on CI (%s): %ss / %ss\n' "$status" "$waited" "$CI_WAIT_LIMIT" >> "$LOG"
   done
 }
 
