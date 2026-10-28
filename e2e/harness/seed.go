@@ -165,7 +165,7 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 //
 // The harness keeps no copy of internal/journal's schema. This is a separate
 // module that must exercise the real binary and never link the package (see
-// CLAUDE.md), so it builds a journal by executing the checked-in golden file
+// AGENTS.md), so it builds a journal by executing the checked-in golden file
 // internal/journal/testdata/schema_v{N}.sql -- the executable dump of a fresh
 // journal that internal/journal's own test pins to the real schema. A schema
 // change therefore reaches every e2e journal with no edit here.

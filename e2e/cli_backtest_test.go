@@ -490,7 +490,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	}
 }
 
-// TestBacktestPlainInvocationUsesShippedDefault covers the command CLAUDE.md
+// TestBacktestPlainInvocationUsesShippedDefault covers the command AGENTS.md
 // actually documents: plain `flip backtest`, with no config file and no
 // --horizon override. Omitting WriteConfig is what exercises
 // internal/config.Default rather than any tier a test authored --

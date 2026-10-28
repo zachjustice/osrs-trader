@@ -24,7 +24,7 @@ import (
 // the handful of output numbers that actually moved in a diff nobody can
 // read — which would defeat the entire purpose of regenerating visibly.
 //
-// Root CLAUDE.md: these fixtures are frozen contracts, and a deliberate
+// Root AGENTS.md: these fixtures are frozen contracts, and a deliberate
 // behaviour change regenerates them so the change lands as a visible diff.
 // Run this ONLY alongside an intentional change, and read the resulting
 // git diff before committing it — that diff is the evidence for what the

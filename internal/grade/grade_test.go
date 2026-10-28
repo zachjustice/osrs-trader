@@ -633,7 +633,7 @@ func copyFixture(t *testing.T, src string) string {
 
 // journalFixtureNote records what testdata/journal_fixture.db is, because a
 // committed binary database is the one kind of fixture a reader cannot check
-// by reading it, and CLAUDE.md treats a frozen fixture as a contract that may
+// by reading it, and AGENTS.md treats a frozen fixture as a contract that may
 // only be regenerated from deliberately validated behavior.
 //
 // It is a v14 (SchemaVersion) owned journal holding exactly ONE account --

@@ -10,7 +10,7 @@ import (
 // assigned the average of the ranks they span (the standard tie-handling;
 // without it, an arbitrary tie-break order would silently perturb the
 // result). Hand-written rather than pulled from a dependency -- root
-// CLAUDE.md is explicit that this repo hand-writes its own small numeric
+// AGENTS.md is explicit that this repo hand-writes its own small numeric
 // routines (Hampel filter, Theil-Sen, weighted quantiles) rather than
 // adding a Go module for them, and rank correlation belongs in that same
 // bucket.

@@ -1,4 +1,4 @@
-# CLAUDE.md (runelite-plugin/)
+# AGENTS.md (runelite-plugin/)
 
 ## What this is
 
@@ -183,7 +183,7 @@ bearer's data applies. `GET /api/tax-config` stays public: it carries no
 credential, even while connected. With no Server address set, nothing is read
 and the rules cache stays empty.
 
-**Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin asks
+**Recommendations.** See root `AGENTS.md` and `CONTEXT.md`. The plugin asks
 the server for a Recommendation on the events that can change one (the panel
 opening, a skip, an offer placed, filled or cancelled, a login) and, as a
 catch-all, every ten minutes.
@@ -518,7 +518,7 @@ no-login mode, and the plugin ignores any an earlier install left behind
 Observation times are client observation times, not exact game-server fill
 times. Only a server acknowledgement removes a partition's queued event; a
 permanent rejection is written in full to the partition's dead letter first.
-See the root `CLAUDE.md` for the observation ledger.
+See the root `AGENTS.md` for the observation ledger.
 
 **Evidence delivery.** `offers/EvidenceDelivery` drains every Character
 partition of the live credential's Account to

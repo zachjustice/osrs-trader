@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+Labels and triage rules: [`triage-labels.md`](triage-labels.md).
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
@@ -39,6 +41,10 @@ blockers using the relationship commands below when assessing scope or readiness
 GitHub sub-issues define parent membership. Native dependency edges define
 prerequisites, including closed prerequisites.
 
+`ticket-afk.sh` uses these relationships to order work. Keep parent membership
+and dependency edges accurate so automation selects prerequisites before
+dependent tickets.
+
 Use the REST API for relationships:
 ```sh
 repo=zachjustice/osrs-trader
@@ -62,6 +68,11 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
 
 API reference: [sub-issues](https://docs.github.com/en/rest/issues/sub-issues)
 and [issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies).
+
+## Branch protection
+
+Protection on `main` is applied manually and requires status checks. Approvals
+are not required because every PR shares one author.
 
 ## Wayfinding operations
 
