@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,5 +106,91 @@ func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
 		if got := nextCycleStart(c.seen, 300*s, c.after); got != c.want {
 			t.Errorf("%s: nextCycleStart = %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+func TestMemoryLogMarksSetupSamplesBeforeLoad(t *testing.T) {
+	clock := time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
+	rss := int64(100)
+	m := newMemoryLog(func() (int64, error) { rss += 100; return rss, nil })
+	m.now = func() time.Time { return clock }
+
+	m.setStep(setupSignIn)
+	m.record(m.capture(), 150)
+	clock = clock.Add(20 * s)
+	m.setStep(setupQuotePool) // ends sign-in with a sample: 200
+	clock = clock.Add(300 * time.Millisecond)
+	m.endStep() // ends quoting with a sample: 300
+	clock = clock.Add(100 * time.Millisecond)
+	m.beginLoad()
+	clock = clock.Add(10 * s)
+	m.record(m.capture(), 250)
+
+	want := []rssSample{
+		{At: -20400 * time.Millisecond, KiB: 150, Step: setupSignIn},
+		{At: -400 * time.Millisecond, KiB: 200, Step: setupSignIn},
+		{At: -100 * time.Millisecond, KiB: 300, Step: setupQuotePool},
+		{At: 10 * s, KiB: 250},
+	}
+	if got, _, _ := m.result(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("samples = %v, want %v", got, want)
+	}
+}
+
+func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		boundary   func(*memoryLog)
+		loadOffset time.Duration
+	}{
+		{"setup step", func(m *memoryLog) { m.setStep(setupQuotePool) }, 20 * s},
+		{"load start", func(m *memoryLog) { m.beginLoad() }, 10 * s},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
+			var clock atomic.Int64
+			clock.Store(start.UnixNano())
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			m := newMemoryLog(func() (int64, error) {
+				blocked := false
+				once.Do(func() { blocked = true; close(entered) })
+				if blocked {
+					<-release
+				}
+				return 600_000, nil
+			})
+			m.now = func() time.Time { return time.Unix(0, clock.Load()) }
+			m.setStep(setupSignIn)
+			done := make(chan error, 1)
+			go func() { done <- m.sampleOnce() }()
+			<-entered
+			clock.Store(start.Add(10 * s).UnixNano())
+			tc.boundary(m)
+			if tc.name == "setup step" {
+				clock.Store(start.Add(tc.loadOffset).UnixNano())
+				m.beginLoad()
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			samples, _, _ := m.result()
+			var captured rssSample
+			for _, sample := range samples {
+				if sample.KiB == 600_000 {
+					captured = sample
+					break
+				}
+			}
+			if captured.Step != setupSignIn || captured.At != -tc.loadOffset {
+				t.Errorf("blocked read = %+v, want %s at -%s", captured, setupSignIn, tc.loadOffset)
+			}
+			r := baseline()
+			r.RSS = []rssSample{captured, {At: s, KiB: 100_000}}
+			if peak := evaluate(r).PeakKiB; peak != 100_000 {
+				t.Errorf("load gate peak = %d KiB, want 100000", peak)
+			}
+		})
 	}
 }
