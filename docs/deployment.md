@@ -42,6 +42,7 @@ reproduce the comparison; the second applies the same runtime limit as the
 production service:
 
 ```sh
+e2e/setup.sh
 cd e2e
 env -u GOMEMLIMIT FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-unlimited.md
 GOMEMLIMIT=430MiB FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-limited.md
