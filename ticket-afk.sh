@@ -745,7 +745,7 @@ ticket_text() {
   if ! out="$(gh_retry issue view "$1" --repo "$REPO" --json body,comments --jq \
     '.body, (.comments[] | "\n---\nComment by \(.author.login):\n\n\(.body)")')"; then
     echo "Error: could not fetch #$1 from GitHub." >&2
-    exit 1
+    return 1
   fi
   printf '%s' "$out"
 }
@@ -800,13 +800,23 @@ EOF
 }
 
 run_implement() {
-  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision
+  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision ticket
   local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
-  implement_prompt "$num" "$title" "$(ticket_text "$num")" > "$prompt_file"
+  # Do not let command substitution turn a failed GitHub read into an empty
+  # ticket section: the implement agent must only start with the real issue.
+  if ! ticket="$(ticket_text "$num")"; then
+    PHASE_FAILURE="could not fetch ticket #$num from GitHub"
+    return 1
+  fi
+  if [[ -z "$ticket" ]]; then
+    PHASE_FAILURE="ticket #$num from GitHub was empty; refusing to start the implement agent"
+    return 1
+  fi
+  implement_prompt "$num" "$title" "$ticket" > "$prompt_file"
   rm -f "$out_file"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
