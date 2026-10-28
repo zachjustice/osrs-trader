@@ -31,19 +31,20 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./ticket-afk.sh <iterations> [epic-number] [options]
+Usage: ./ticket-afk.sh [epic-number] [options]
 
-Work the unblocked frontier of an epic, one ticket per iteration, each carried
-to a merged PR. The epic defaults to 36. A ticket is on the frontier when it is
-a direct native sub-issue in this repository, open, labelled ready-for-agent,
-unassigned or assigned to the authenticated operator, and has zero native open
-blockers. Operator-assigned tickets come first; GitHub sibling order is preserved
-within each assignment group.
+Work the unblocked frontier of an epic until it is empty, one ticket at a time,
+each carried to a merged PR. The epic defaults to 36. A ticket is on the
+frontier when it is a direct native sub-issue in this repository, open,
+labelled ready-for-agent, unassigned or assigned to the authenticated operator,
+and has zero native open blockers. Operator-assigned tickets come first; GitHub
+sibling order is preserved within each assignment group.
 
-  ./ticket-afk.sh 1                      # one ticket, model read from the ticket
-  ./ticket-afk.sh 11 6 --base-branch user-login   # an epic's worth, unattended
-  ./ticket-afk.sh 1 --model opus --effort high    # override the ticket's choice
-  ./ticket-afk.sh 1 --dry-run            # print the frontier, touch nothing
+  ./ticket-afk.sh                        # epic 36, model read from each ticket
+  ./ticket-afk.sh 6 --base-branch user-login      # another epic, unattended
+  ./ticket-afk.sh --max-tickets 1        # just the next ticket
+  ./ticket-afk.sh --model opus --effort high      # override each ticket's choice
+  ./ticket-afk.sh --dry-run              # print the frontier, touch nothing
 
 Options:
   --tool claude|codex   Engine to try FIRST for the implement phase
@@ -54,6 +55,8 @@ Options:
   --effort LEVEL        Override the per-ticket effort from its body
                         (default when the ticket names none: medium)
   --epic N              Epic issue number (same as the positional form)
+  --max-tickets N       Stop after N tickets (default: until the frontier
+                        is empty)
   --base-branch BRANCH  Branch tickets are cut from and PR'd into
                         (default: main)
   --worktree-dir DIR    Parent directory for per-ticket worktrees
@@ -85,9 +88,10 @@ ticket branch, asks an agent to resolve any conflicted files, and reviews the
 new head before CI. An interrupted local merge resumes on relaunch.
 
 The loop stops when the frontier is empty, when everything left is blocked,
-when a ticket is handed back to a human (pass --keep-going to move to the next
-ticket instead), on a non-limit agent failure, on --no-merge once a ticket is
-mergeable, and loudly on a GitHub error that outlives the retry wrapper. A
+after --max-tickets tickets, when a ticket is handed back to a human (pass
+--keep-going to move to the next ticket instead), on a non-limit agent failure,
+on --no-merge once a ticket is mergeable, and loudly on a GitHub error that
+outlives the retry wrapper. A
 usage limit is never a hand-back: when both engines report one -- or when the
 second engine is not installed at all -- the driver waits in process and
 retries, showing a spinner and the time left when it is on a terminal.
@@ -112,6 +116,7 @@ EFFORT=""
 DEFAULT_MODEL="opus"
 DEFAULT_EFFORT="medium"
 EPIC="36"
+MAX_TICKETS=""
 BASE_BRANCH="main"
 WORKTREE_PARENT="$(dirname "$ROOT_DIR")"
 PARALLEL=0
@@ -170,6 +175,9 @@ while [[ $# -gt 0 ]]; do
     --epic)
       [[ $# -ge 2 ]] || { echo "Error: --epic requires a value." >&2; exit 1; }
       EPIC="$2"; shift 2 ;;
+    --max-tickets)
+      [[ $# -ge 2 ]] || { echo "Error: --max-tickets requires a value." >&2; exit 1; }
+      MAX_TICKETS="$2"; shift 2 ;;
     --base-branch)
       [[ $# -ge 2 ]] || { echo "Error: --base-branch requires a value." >&2; exit 1; }
       BASE_BRANCH="$2"; shift 2 ;;
@@ -192,13 +200,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ ${#POSITIONAL[@]} -ge 1 && ${#POSITIONAL[@]} -le 2 ]] || { usage >&2; exit 1; }
+[[ ${#POSITIONAL[@]} -le 1 ]] || { usage >&2; exit 1; }
 
-ITERATIONS="${POSITIONAL[0]}"
-[[ ${#POSITIONAL[@]} -eq 2 ]] && EPIC="${POSITIONAL[1]}"
+[[ ${#POSITIONAL[@]} -eq 1 ]] && EPIC="${POSITIONAL[0]}"
 
-[[ "$ITERATIONS" =~ ^[1-9][0-9]*$ ]] || {
-  echo "Error: iterations must be a positive integer." >&2
+[[ -z "$MAX_TICKETS" || "$MAX_TICKETS" =~ ^[1-9][0-9]*$ ]] || {
+  echo "Error: --max-tickets must be a positive integer." >&2
   exit 1
 }
 [[ "$EPIC" =~ ^[1-9][0-9]*$ ]] || {
@@ -408,7 +415,11 @@ open_blockers() {
   return 0
 }
 
-DRY_SEEN=" "
+# Tickets this run has already taken. The loop runs until the frontier is empty,
+# so it must never take one twice: a dry run claims nothing, and a merged ticket
+# can still read as open and ready -- GitHub closes it only when the PR merges
+# into the default branch, and the sub-issue list can lag the close.
+TAKEN=" "
 BLOCKED_SEEN=0
 NEXT_TICKET=""
 
@@ -427,9 +438,7 @@ next_ticket() {
   fi
   while read -r n; do
     [[ -z "$n" ]] && continue
-    # A dry run claims nothing, so without this a multi-iteration preview would
-    # print the same ticket every time instead of the sequence.
-    if [[ $DRY_RUN -eq 1 && "$DRY_SEEN" == *" $n "* ]]; then continue; fi
+    if [[ "$TAKEN" == *" $n "* ]]; then continue; fi
     ticket_labels_now "$n"
     # The sub-issue response may still contain a ticket just handed back in this
     # process. Never reselect it solely because that index has not caught up.
@@ -1395,7 +1404,11 @@ work_ticket() {
 # ---------------------------------------------------------------------------
 git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
 
-say "Working epic #$EPIC for up to $ITERATIONS iteration(s) against $BASE_BRANCH."
+if [[ -n "$MAX_TICKETS" ]]; then
+  say "Working epic #$EPIC for up to $MAX_TICKETS ticket(s) against $BASE_BRANCH."
+else
+  say "Working epic #$EPIC against $BASE_BRANCH until its frontier is empty."
+fi
 say "Implement: $TOOL (swaps to $OTHER_TOOL on a usage limit)."
 say "Review:    $REVIEW_ENGINE $REVIEW_MODEL at $REVIEW_EFFORT effort."
 
@@ -1406,9 +1419,11 @@ else
   say "Permissions: prompts enabled; this run is not unattended."
 fi
 
-for ((i = 1; i <= ITERATIONS; i++)); do
+i=0
+while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
+  i=$((i + 1))
   say ""
-  say "=== Iteration $i / $ITERATIONS ==="
+  say "=== Ticket $i${MAX_TICKETS:+ / $MAX_TICKETS} ==="
 
   # The driver merges, so nothing it finished is in flight. What CAN be in
   # flight is a ticket a previous run was killed partway through -- and picking
@@ -1451,10 +1466,11 @@ for ((i = 1; i <= ITERATIONS; i++)); do
     else
       say "Frontier is empty: no eligible ready-for-agent ticket under #$EPIC."
     fi
-    say "Stopping after $((i - 1)) iteration(s)."
+    say "Stopping after $((i - 1)) ticket(s)."
     exit 0
   fi
   NUM="$NEXT_TICKET"
+  TAKEN="$TAKEN$NUM "
 
   BODY="$(ticket_field "$NUM" body)"
   TITLE="$(ticket_field "$NUM" title)"
@@ -1483,7 +1499,6 @@ for ((i = 1; i <= ITERATIONS; i++)); do
     derive_phase "$NUM" "$WT"
     say "  phase:    $PHASE ($PHASE_REASON)"
     say "  (dry run: no claim, no worktree, no agent, no PR, no merge)"
-    DRY_SEEN="$DRY_SEEN$NUM "
     continue
   fi
 
@@ -1511,4 +1526,4 @@ for ((i = 1; i <= ITERATIONS; i++)); do
 done
 
 say ""
-say "Completed all $ITERATIONS iteration(s)."
+say "Stopping after --max-tickets $MAX_TICKETS ticket(s)."
