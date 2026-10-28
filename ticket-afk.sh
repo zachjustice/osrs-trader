@@ -285,7 +285,7 @@ RUN_AGENT_SAFE=0
 export RUN_AGENT_SAFE
 
 LOG_DIR="$ROOT_DIR/.scratch/afk-logs"
-mkdir -p "$LOG_DIR"
+if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then mkdir -p "$LOG_DIR"; fi
 
 say() { printf '%s\n' "$*"; }
 
@@ -606,7 +606,7 @@ OBSERVED=""
 # not only one at the local head: --requeue has to see a handed-back PR's labels
 # and findings even when the local branch is ahead of it, or has no worktree.
 observe_ticket() {
-  local num="$1" wt="$2" scope="${3:-}"
+  local num="$1" wt="$2" scope="${3:-}" persist_state="${4:-true}"
   local branch="ticket/$num"
   local pr_json="null" state_json="null" head_sha=""
   OBSERVED=""
@@ -648,8 +648,10 @@ observe_ticket() {
           echo "Error: could not gather PR #$PR_NUMBER's state." >&2
           exit 1
         fi
-        printf '%s\n' "$state_json" > "$STATE_FILE"
-        CI_FIX_ROUNDS="$(jq -r '.ciFixRounds // 0' "$STATE_FILE")"
+        if [[ "$persist_state" == "true" ]]; then
+          printf '%s\n' "$state_json" > "$STATE_FILE"
+        fi
+        CI_FIX_ROUNDS="$(printf '%s' "$state_json" | jq -r '.ciFixRounds // 0')"
       fi
     fi
   fi
@@ -1419,28 +1421,28 @@ hand_back() {
 # --dry-run, executes and re-derives.
 # ---------------------------------------------------------------------------
 requeue_ticket() {
-  local num="$1" wt="$WORKTREE_PARENT/osrs-ticket-$1" labels flag=""
-  local plan="$LOG_DIR/requeue-$1.json"
-  [[ $DRY_RUN -eq 1 ]] && flag="--dry-run"
+  local num="$1" wt="$WORKTREE_PARENT/osrs-ticket-$1" labels flag="" persist_state=true
+  local plan
+  if [[ $DRY_RUN -eq 1 ]]; then flag="--dry-run"; persist_state=false; fi
 
   if ! labels="$(gh_retry issue view "$num" --repo "$REPO" --json labels --jq '[.labels[].name]')"; then
     echo "Error: could not read #$num's labels." >&2
     return 1
   fi
-  observe_ticket "$num" "$wt" any-open-pr
+  observe_ticket "$num" "$wt" any-open-pr "$persist_state"
   # The planner prints the report on stderr and the plan on stdout.
-  if ! jq -n --argjson issueLabels "$labels" --argjson observed "$OBSERVED" \
+  if ! plan="$(jq -n --argjson issueLabels "$labels" --argjson observed "$OBSERVED" \
       '{issueLabels: $issueLabels, observed: $observed}' \
-      | node "$SCRIPTS_DIR/requeue.mjs" plan "$num" $flag > "$plan"; then
+      | node "$SCRIPTS_DIR/requeue.mjs" plan "$num" $flag)"; then
     echo "Error: could not plan a requeue for #$num." >&2
     return 1
   fi
 
-  if [[ "$(jq -r '.handedBack' "$plan")" != "true" ]]; then return 0; fi
-  if [[ "$(jq -r '.ready' "$plan")" != "true" ]]; then return 1; fi
+  if [[ "$(printf '%s' "$plan" | jq -r '.handedBack')" != "true" ]]; then return 0; fi
+  if [[ "$(printf '%s' "$plan" | jq -r '.ready')" != "true" ]]; then return 1; fi
   if [[ $DRY_RUN -eq 1 ]]; then return 0; fi
 
-  if ! node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO" < "$plan"; then
+  if ! printf '%s' "$plan" | node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO"; then
     echo "Error: the requeue of #$num stopped partway; rerun it to finish." >&2
     return 1
   fi
@@ -1526,7 +1528,9 @@ work_ticket() {
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
-git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
+if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then
+  git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
+fi
 
 if [[ -n "$REQUEUE" ]]; then
   requeue_ticket "$REQUEUE"

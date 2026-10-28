@@ -29,6 +29,7 @@ import {
   LABEL_READY_FOR_HUMAN,
   MARKER_AGENT_FIXABLE,
   MARKER_NEEDS_HUMAN,
+  humanHold,
 } from "./pr-automation.mjs";
 
 export const LABEL_READY_FOR_AGENT = "ready-for-agent";
@@ -113,7 +114,16 @@ export function planRequeue({ issueLabels = [], observed = {} } = {}) {
   const phase = derivePhase({ ...observed, state: open ? after : observed.state });
 
   const holds = [];
+  if (pr && !open) {
+    holds.push(
+      pr.state === "CLOSED"
+        ? `PR #${pr.number} was closed without merging`
+        : `PR #${pr.number} is ${pr.state.toLowerCase()}`,
+    );
+  }
   if (state) {
+    const routingHold = humanHold({ isFork: state.isFork, canPush: state.canPush });
+    if (routingHold) holds.push(`PR #${pr.number}: ${routingHold}`);
     if (report.attempts >= ATTEMPT_CAP) {
       holds.push(`fix attempts are at the cap (${report.attempts}/${ATTEMPT_CAP})`);
     }
@@ -205,11 +215,11 @@ export function renderRequeue(issue, plan, { dryRun = false } = {}) {
       : "resolve needs-human thread";
     lines.push(`  - ${how} ${finding.id}`);
   }
+  for (const label of actions.addIssueLabels) lines.push(`  - add ${label} to #${issue}`);
   if (actions.removePrLabels.length) {
     lines.push(`  - remove ${actions.removePrLabels.join(", ")} from PR #${report.pr.number}`);
   }
   for (const label of actions.removeIssueLabels) lines.push(`  - remove ${label} from #${issue}`);
-  for (const label of actions.addIssueLabels) lines.push(`  - add ${label} to #${issue}`);
   if (Object.values(actions).every((entries) => entries.length === 0)) lines.push("  (nothing)");
   // A real requeue re-derives the phase from GitHub once its writes land.
   if (dryRun) lines.push("", `Next run would start in: ${plan.phase.phase} (${plan.phase.reason})`);
@@ -221,10 +231,9 @@ function gh(args) {
 }
 
 /**
- * Executes a ready plan. The issue's labels go last: ready-for-agent is what
- * puts the ticket back on the frontier, so it must not appear before the PR
- * stops reading as handed back. A failure partway leaves ready-for-human on the
- * issue and rerunning picks up whatever is left.
+ * Executes a ready plan. Add ready-for-agent before removing either human
+ * label. The frontier excludes tickets with both labels, and a failed add
+ * must leave a hand-back for a retry to find.
  *
  * Labels go through the REST issues endpoints, as apply-pr-decision.mjs's do,
  * for the same fine-grained-PAT reason.
@@ -252,9 +261,9 @@ export function applyRequeue({ issue, prNumber, ownerRepo, plan }, deps = {}) {
       resolve_(finding.id);
     }
   }
+  if (actions.addIssueLabels.length) addLabels(issue, actions.addIssueLabels);
   for (const label of actions.removePrLabels) removeLabel(prNumber, label);
   for (const label of actions.removeIssueLabels) removeLabel(issue, label);
-  if (actions.addIssueLabels.length) addLabels(issue, actions.addIssueLabels);
 }
 
 // node requeue.mjs plan <issue> [--dry-run] < input.json

@@ -199,6 +199,7 @@ case "$joined" in
       # instead of trying to open a real PR.
       printf '[{"number":1,"state":"MERGED","headRefOid":"deadbeef"}]'
     fi ;;
+  *"pr list"*"--head ticket/94"*) printf '[{"number":1,"state":"OPEN","headRefOid":"unknown"}]' ;;
   *"pr list"*"--head ticket/"*) printf '[]' ;;
   # The inflight guard, which reads ticket NUMBERS rather than a count. Empty
   # unless a scenario names some in $STATE/inflight.
@@ -229,6 +230,8 @@ case "$joined" in
   *"issue view "*"--json body"*) printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json title"*) printf 'A stub ticket' ;;
   *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
+  *"issue view 94"*"--json labels"*)
+    if [[ -f "$STATE/requeue-dry" ]]; then printf '["ready-for-human"]'; else printf 'ready-for-agent'; fi ;;
   *"issue view "*"--json labels"*)
     if [[ -f "$STATE/human" ]]; then
       printf 'ready-for-human'
@@ -849,6 +852,28 @@ check "no finding is posted" test "$(jq -s length "$STATE/comments.jsonl")" -eq 
 check "the hand-back names the engine failure" \
   grep -q "no engine could carry out the review.*codex tool calls timed out.*claude tool calls timed out" "$OUT"
 
+printf '\n--- scenario 17: requeue dry run has no repository writes ---\n'
+rm -rf "$REPO_DIR/.scratch"
+: > "$RECORD"
+touch "$STATE/requeue-dry"
+REAL_GIT_PATH="$(command -v git)"
+export REAL_GIT_PATH
+cat > "$STUBS/git" <<'STUB'
+#!/usr/bin/env bash
+[[ " $* " == *" fetch "* ]] && printf '%s\n' "$*" >> "$STATE/git-fetches"
+exec "$REAL_GIT_PATH" "$@"
+STUB
+chmod +x "$STUBS/git"
+"$REPO_DIR/ticket-afk.sh" --requeue 94 --dry-run --base-branch main \
+  --worktree-dir "$WORK/wt17" > "$WORK/requeue-dry-out.txt" 2>&1
+DRY_REQUEUE_STATUS=$?
+OUT="$WORK/requeue-dry-out.txt"
+check "dry requeue reports its plan" in_out "Requeue #94"
+check "dry requeue exits successfully" test "$DRY_REQUEUE_STATUS" -eq 0
+check "dry requeue creates no log directory or state file" test ! -e "$REPO_DIR/.scratch"
+check "dry requeue does not fetch" test ! -e "$STATE/git-fetches"
+check "dry requeue gathers open PR state" in_rec "pr view 1"
+
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
@@ -874,6 +899,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat -v "$WORK/limited-out.txt" 2>/dev/null
   printf '\n--- scenario 16 driver output ---\n'
   cat "$WORK/aborted-out.txt" 2>/dev/null
+  printf '\n--- scenario 17 driver output ---\n'
+  cat "$WORK/requeue-dry-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

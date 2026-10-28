@@ -105,6 +105,34 @@ test("a closed PR is a hold the requeue names", () => {
   assert.match(plan.holds[0], /closed without merging/);
 });
 
+test("a merged PR with no worktree cannot be requeued", () => {
+  const plan = planRequeue(input({ pr: { state: "MERGED" }, hasWorktree: false, headSha: "" }));
+  assert.equal(plan.ready, false);
+  assert.match(plan.holds.join("\n"), /PR #41 is merged/);
+});
+
+for (const [name, observed] of [
+  ["no worktree", { hasWorktree: false, headSha: "" }],
+  ["local head ahead", { headSha: "new-local-head" }],
+]) {
+  test(`a closed PR remains a hold with ${name}`, () => {
+    const plan = planRequeue(input({ pr: { state: "CLOSED" }, ...observed }));
+    assert.equal(plan.ready, false);
+    assert.match(plan.holds.join("\n"), /closed without merging/);
+  });
+  for (const [reason, state, pattern] of [
+    ["fork", { isFork: true }, /fork/],
+    ["unpushable branch", { canPush: false }, /cannot push/],
+  ]) {
+    test(`${reason} remains a hold with ${name}`, () => {
+      const plan = planRequeue(input({ state, ...observed }));
+      assert.equal(plan.ready, false);
+      assert.match(plan.holds.join("\n"), pattern);
+      assert.deepEqual(plan.actions.addIssueLabels, []);
+    });
+  }
+}
+
 test("a ticket that is not handed back changes nothing and says so", () => {
   const plan = planRequeue(input({ issueLabels: ["ready-for-agent"], state: { labels: [], threads: [] } }));
   assert.equal(plan.handedBack, false);
@@ -123,7 +151,7 @@ test("a hand-back before any PR only moves the issue's labels", () => {
   assert.equal(plan.phase.phase, PHASES.IMPLEMENT);
 });
 
-test("applying spends findings, then the PR's label, then the issue's", () => {
+test("applying spends findings, adds the issue's agent label, then removes human labels", () => {
   const calls = [];
   const plan = planRequeue(input({ state: { threads: [needsHuman, generalNeedsHuman] } }));
   applyRequeue(
@@ -138,11 +166,42 @@ test("applying spends findings, then the PR's label, then the issue's", () => {
   assert.deepEqual(calls, [
     ["resolve", "PRRT_1"],
     ["spend", "IC_7", true],
+    ["add", 441, ["ready-for-agent"]],
     ["remove", 41, "ready-for-human"],
     ["remove", 441, "ready-for-human"],
-    ["add", 441, ["ready-for-agent"]],
   ]);
 });
+
+for (const issueLabels of [["ready-for-human"], []]) {
+  test(`failed agent-label add can be retried with issue labels ${JSON.stringify(issueLabels)}`, () => {
+    const calls = [];
+    let currentIssueLabels = [...issueLabels];
+    let currentPrLabels = ["ready-for-human"];
+    const deps = {
+      resolveThread: () => {},
+      addLabels: (_number, labels) => {
+        calls.push("add issue");
+        if (calls.filter((call) => call === "add issue").length === 1) throw new Error("add failed");
+        currentIssueLabels.push(...labels);
+      },
+      removeLabel: (number, label) => {
+        calls.push(number === 41 ? "remove PR" : "remove issue");
+        if (number === 41) currentPrLabels = currentPrLabels.filter((value) => value !== label);
+        else currentIssueLabels = currentIssueLabels.filter((value) => value !== label);
+      },
+    };
+    const makePlan = () => planRequeue(input({ issueLabels: currentIssueLabels, state: { labels: currentPrLabels, threads: [] } }));
+    assert.throws(() => applyRequeue({ issue: 441, prNumber: 41, ownerRepo: "o/r", plan: makePlan() }, deps), /add failed/);
+    assert.deepEqual(calls, ["add issue"]);
+    const retry = makePlan();
+    assert.equal(retry.handedBack, true);
+    assert.equal(retry.ready, true);
+    applyRequeue({ issue: 441, prNumber: 41, ownerRepo: "o/r", plan: retry }, deps);
+    assert.deepEqual(calls, ["add issue", "add issue", "remove PR", ...(issueLabels.length ? ["remove issue"] : [])]);
+    assert.deepEqual(currentIssueLabels, ["ready-for-agent"]);
+    assert.deepEqual(currentPrLabels, []);
+  });
+}
 
 test("a plan that is not ready applies nothing", () => {
   const calls = [];
