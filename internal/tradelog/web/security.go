@@ -314,9 +314,11 @@ func applyBrowserHardeningHeaders(w http.ResponseWriter, hsts string) {
 // IsLoopbackOrigin reports whether origin's host names this machine: localhost
 // or a name under it, which RFC 6761 reserves for loopback, or a loopback
 // address. It is the one loopback rule for FLIP_WEB_ORIGIN: it decides HSTS
-// here and which Stripe key mode billing.LoadOptionalConfig accepts.
+// here and which Stripe key mode billing.LoadOptionalConfig accepts. It trims
+// origin itself because some callers pass the raw environment value, which
+// LoadSecurityConfig would have trimmed.
 func IsLoopbackOrigin(origin string) bool {
-	u, err := url.Parse(origin)
+	u, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil {
 		return false
 	}

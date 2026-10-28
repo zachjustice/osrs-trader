@@ -28,15 +28,15 @@ async function signOut(page: Page) {
   await expect(heading(page, 'Sign in')).toBeVisible()
 }
 // decide clicks one of /authorize's decisions, then checks its same-origin
-// POST kept the Origin the CSRF check needs and the Plugin received exactly
-// one callback for its own request.
+// POST carried origin, the configured one the CSRF check needs, and the Plugin
+// received exactly one callback for its own request.
 async function decide(
   page: Page,
   button: string,
   path: string,
   plugin: Awaited<ReturnType<typeof pluginRequest>>,
+  origin: string,
 ) {
-  const origin = new URL(page.url()).origin
   const decision = page.waitForRequest((request) =>
     request.url().endsWith(path),
   )
@@ -200,6 +200,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
         'Approve connection',
         '/api/auth/authorize/approve',
         plugin,
+        new URL(baseURL ?? '').origin,
       )
       expect(
         new URLSearchParams(posted.postData() ?? '').get('request_id'),
@@ -217,6 +218,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
           'Deny connection',
           '/api/auth/authorize/deny',
           denied,
+          new URL(baseURL ?? '').origin,
         )
         expect(callback?.searchParams.get('error')).toBe('access_denied')
       } finally {

@@ -52,8 +52,8 @@ func TestLoadOptionalConfigMatchesKeyModeToLoopback(t *testing.T) {
 }
 
 // A deployment that has not gone live sets no FLIP_STRIPE_* at all and
-// starts without billing, at any origin.
-func TestLoadOptionalConfigWithNoSettingsIsUnconfiguredAtAnyOrigin(t *testing.T) {
+// starts without billing, loopback or not.
+func TestLoadOptionalConfigWithNoSettingsIsUnconfiguredInEitherMode(t *testing.T) {
 	for _, loopback := range []bool{false, true} {
 		_, configured, err := LoadOptionalConfig(func(string) string { return "" }, loopback)
 		if err != nil || configured {
