@@ -78,9 +78,6 @@ worlds. World type restricts eligible items, not a member Character's Slots.
 - Issues: before creating or updating tickets read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)
   or GitHub native relationships and scheduling.
 - Labels: [`triage-labels.md`](docs/agents/triage-labels.md).
-- Plans: work to do goes in an issue, a lasting decision in an ADR, and lasting
-  how-it-works knowledge in `docs/`. Agent handoffs and drafts go in `.scratch/`
-  (gitignored). There is no `plans/` directory.
 - Branch naming convention: `ticket/<issue-number>` if there's a github issue or `<feature|bug>/<descriptive-name>` otherwise
 - PR template: .github/pull_request_template.md
 - Ticket automation: The script `ticket-afk.sh` will use native github dependency edges and parent relationships to determine
