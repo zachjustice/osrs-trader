@@ -1,6 +1,7 @@
 ---
 name: misses
 description: Find consistent, liquid, profitable Grand Exchange items the flip algorithm never recommended, and attribute each to the prefilter gate that drops it. Use for retrospective "strategic misses" analysis, when asked why good items are missing from the shortlist, or to audit the recommender against collected market data.
+disable-model-invocation: true
 ---
 
 # misses — retrospective strategic-miss finder

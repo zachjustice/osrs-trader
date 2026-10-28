@@ -1,6 +1,7 @@
 ---
 name: profile
 description: Print a research card for one Grand Exchange item — robust margin, volume, consistency, buy-limit-aware gp/hr per slot, and prefilter pass-rate over a recent window. Use to decide whether an item is a good flip, to investigate one item, or to sanity-check an item before or after a strategy change.
+disable-model-invocation: true
 ---
 
 # profile — single-item research card
