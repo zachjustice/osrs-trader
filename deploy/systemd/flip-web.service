@@ -16,6 +16,9 @@ WorkingDirectory=/var/lib/flip
 # FLIP_WEB_*, and FLIP_MAIL_*, FLIP_STRIPE_* and FLIP_ERROR_REPORTING_* where
 # used. Root-owned and private; systemd reads it before dropping to flip.
 EnvironmentFile=/etc/flip/web.env
+# A soft Go heap limit, so garbage from bursts of sign-ins goes back to the
+# host promptly (docs/deployment.md#memory).
+Environment=GOMEMLIMIT=430MiB
 # The release layout puts web/dist beside bin/, where flip web looks for it.
 ExecStart=/opt/flip/bin/flip web
 Restart=on-failure
