@@ -836,7 +836,7 @@ touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
 WT_PATH="$WORK/wt16/osrs-ticket-87"
 export WT_PATH
 AGENT_REPLY_MODE=flow FLOW_ABORT_REVIEW=1 PHASE_CAP=6 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt16" > "$WORK/aborted-out.txt" 2>&1
 ABORTED_STATUS=$?
 
