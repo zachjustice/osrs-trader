@@ -623,7 +623,7 @@ git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || tru
 rm -rf "$WORK/wt-fetch" "$STATE"; mkdir -p "$STATE"
 touch "$STATE/fail-ticket"
 : > "$RECORD"
-"$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+"$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt-fetch" > "$WORK/ticket-fetch-out.txt" 2>&1
 ticket_fetch_status=$?
 OUT="$WORK/ticket-fetch-out.txt"
