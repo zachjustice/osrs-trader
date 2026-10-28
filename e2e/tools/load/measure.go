@@ -632,7 +632,7 @@ func replayAllowance(xs []sample) (unenforced, unexpected int) {
 			if x.Batch > 0 {
 				left -= float64(unsent[x.Batch])
 			}
-			if x.Phase == phaseResilience && len(pending) == 0 && left >= 1+tokenRounding {
+			if x.Phase == phaseResilience && len(pending) == 0 && left >= 1-tokenRounding {
 				unexpected++
 			}
 		}

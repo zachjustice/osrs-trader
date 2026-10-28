@@ -434,6 +434,26 @@ func TestARefusalInsideTheBurstAllowanceFails(t *testing.T) {
 	}
 }
 
+func TestARefusalWithOneRefilledTokenFails(t *testing.T) {
+	r := baseline()
+	var kept []sample
+	for _, x := range r.Samples {
+		if x.Phase != phaseResilience || x.Kind != kindRecommend {
+			kept = append(kept, x)
+		}
+	}
+	r.Samples = kept
+	for i := 0; i < 24; i++ {
+		r.Samples = append(r.Samples, sample{At: 700*s + time.Duration(i)*ms(10), Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 200, Latency: ms(5)})
+	}
+	r.Samples = append(r.Samples, sample{At: 701 * s, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 429, RetryAfter: "1", Latency: ms(5)})
+
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "1 refused within the allowance") {
+		t.Errorf("refusal with one refilled token = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 func TestQuoteRefusalsFailTheQuotaGateInEitherProfile(t *testing.T) {
 	r := baseline()
 	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 429, RetryAfter: "2", Latency: ms(5)})
