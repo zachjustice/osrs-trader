@@ -601,11 +601,16 @@ func probeError(err string) string {
 //
 // The server charges a request at some unobserved moment between sending it
 // and answering it, often seconds into a burst because the charge waits on
-// the journal lock. Each verdict therefore takes the reading most favourable
-// to the server: an admission is charged as early as a token allows but no
-// later than its answer, which never leaves the bucket emptier than any
-// other order would; a refusal is judged when it was sent, after every
-// admission from its burst.
+// the journal lock, which passes to waiters in no fixed order. Each verdict
+// therefore takes the reading most favourable to the server. An admission is
+// charged at its answer, or earlier only when the bucket is full, earliest
+// answer first: waiting loses no refill until the bucket caps it, so this
+// leaves the most tokens for every admission whatever order the server
+// charged them in. Charging in send order instead would spend tokens on
+// long-queued requests that the server gave to ones answered sooner. A
+// refusal is judged when it was sent, after every admission from its burst,
+// with admissions charged as early as a token allows: the emptiest bucket
+// the evidence permits.
 func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int) {
 	byAccount := map[int][]sample{}
 	for _, x := range samples {
@@ -621,7 +626,9 @@ func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int)
 		}
 	}
 	for _, xs := range byAccount {
-		u, e := replayAllowance(xs)
+		// Each reading is trusted only for the verdicts it favours.
+		u, _ := replayAllowance(xs, recommendBurst) // lazy: admissions
+		_, e := replayAllowance(xs, 1)              // eager: refusals
 		unenforced, unexpected = unenforced+u, unexpected+e
 	}
 	return malformed, unexpected, unenforced
@@ -633,8 +640,10 @@ func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int)
 const tokenRounding = 1e-6
 
 // replayAllowance runs one Account's admissions and refusals, in send order,
-// through a bucket that starts full at the first request.
-func replayAllowance(xs []sample) (unenforced, unexpected int) {
+// through a bucket that starts full at the first request. Sent admissions
+// are charged, earliest answer first, whenever the bucket holds chargeAt
+// tokens, and each one still pending is charged at its answer.
+func replayAllowance(xs []sample, chargeAt float64) (unenforced, unexpected int) {
 	var admits, refusals []sample
 	unsent := map[int]int{} // admissions per burst not yet sent
 	for _, x := range xs {
@@ -676,8 +685,8 @@ func replayAllowance(xs []sample) (unenforced, unexpected int) {
 		}
 		if len(pending) > 0 {
 			next = min(next, pending[0].At+pending[0].Latency)
-			if tokens < 1-tokenRounding {
-				next = min(next, now+time.Duration(math.Ceil((1-tokens)/recommendRate*float64(time.Second))))
+			if tokens < chargeAt-tokenRounding {
+				next = min(next, now+time.Duration(math.Ceil((chargeAt-tokens)/recommendRate*float64(time.Second))))
 			}
 		}
 		if next > now {
@@ -693,12 +702,13 @@ func replayAllowance(xs []sample) (unenforced, unexpected int) {
 			i := sort.Search(len(pending), func(i int) bool { return pending[i].At+pending[i].Latency > x.At+x.Latency })
 			pending = append(pending[:i], append([]sample{x}, pending[i:]...)...)
 		}
-		for len(pending) > 0 && tokens >= 1-tokenRounding {
+		for len(pending) > 0 && tokens >= chargeAt-tokenRounding {
 			pending, tokens = pending[1:], tokens-1
 		}
-		// Still uncharged at its answer: the server admitted it without a token.
+		// Charged at its answer; without a whole token, the server admitted it
+		// past the allowance.
 		for len(pending) > 0 && pending[0].At+pending[0].Latency <= now {
-			if pending[0].Phase == phaseResilience {
+			if pending[0].Phase == phaseResilience && tokens < 1-tokenRounding {
 				unenforced++
 			}
 			pending, tokens = pending[1:], tokens-1

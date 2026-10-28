@@ -1,6 +1,9 @@
 package main
 
 import (
+	"cmp"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -394,9 +397,9 @@ func TestConcurrentRecommendationBurstUsesAggregateAllowance(t *testing.T) {
 	}
 }
 
-// burst replaces the resilience Recommendations with one synchronized
-// 30-request burst at 700 s; answer gives each request's status and latency.
-func burst(answer func(i int) (status int, latency time.Duration)) results {
+// withoutResilienceRecommendations is the baseline with its resilience
+// Recommendations removed, for a test to supply its own.
+func withoutResilienceRecommendations() results {
 	r := baseline()
 	var kept []sample
 	for _, x := range r.Samples {
@@ -405,14 +408,33 @@ func burst(answer func(i int) (status int, latency time.Duration)) results {
 		}
 	}
 	r.Samples = kept
-	for i := 0; i < 30; i++ {
+	return r
+}
+
+// abusiveRecommendation is a resilience Recommendation answered with status;
+// a refusal carries the Retry-After the limiter documents.
+func abusiveRecommendation(at time.Duration, status int, latency time.Duration) sample {
+	retry := ""
+	if status == 429 {
+		retry = "1"
+	}
+	return sample{At: at, Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: status, RetryAfter: retry, Latency: latency}
+}
+
+const burstSize = 30
+
+// burstSent is when the synchronized burst sends request i.
+func burstSent(i int) time.Duration { return 700*s + time.Duration(i)*time.Microsecond }
+
+// burst replaces the resilience Recommendations with one synchronized
+// burst at 700 s; answer gives each request's status and latency.
+func burst(answer func(i int) (status int, latency time.Duration)) results {
+	r := withoutResilienceRecommendations()
+	for i := range burstSize {
 		status, latency := answer(i)
-		retry := ""
-		if status == 429 {
-			retry = "1"
-		}
-		r.Samples = append(r.Samples, sample{At: 700*s + time.Duration(i)*time.Microsecond, Phase: phaseResilience, Kind: kindRecommend,
-			Source: sourceAbusive, Batch: 1, Status: status, RetryAfter: retry, Latency: latency})
+		x := abusiveRecommendation(burstSent(i), status, latency)
+		x.Batch = 1
+		r.Samples = append(r.Samples, x)
 	}
 	return r
 }
@@ -432,6 +454,108 @@ func TestQueuedAdmissionsMayUseTheRefillEarnedWhileQueued(t *testing.T) {
 	})
 	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
 		t.Errorf("queued burst = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestAdmissionsChargedOutOfSendOrderMayShareTheLastToken(t *testing.T) {
+	// 23 quick admissions leave one token. A is sent next and answered at
+	// 10 s; B is sent after it and answered at 0.5 s. The server can charge
+	// B with the last token and A once the bucket has refilled.
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 23:
+			return 200, ms(50)
+		case i == 23:
+			return 200, 10 * s
+		case i == 24:
+			return 200, ms(500)
+		}
+		return 429, ms(300)
+	})
+	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
+		t.Errorf("out-of-order burst = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// lockedServer answers one burst as a correct server does: each request
+// reaches it after a random share of the round trip and waits for the
+// journal lock, which pick hands to one of the waiters, listed in arrival
+// order; it is charged against the documented bucket once it holds the lock.
+func lockedServer(rng *rand.Rand, pick func(rng *rand.Rand, waiting int) int) results {
+	const trip, admitHold, refuseHold = 27 * time.Millisecond, 130 * time.Millisecond, 5 * time.Millisecond
+	arrive, outbound := make([]time.Duration, burstSize), make([]time.Duration, burstSize)
+	for i := range burstSize {
+		outbound[i] = time.Duration(rng.Int64N(int64(trip)))
+		arrive[i] = burstSent(i) + outbound[i]
+	}
+	status, latency := make([]int, burstSize), make([]time.Duration, burstSize)
+	served := make([]bool, burstSize)
+	tokens, last, now := recommendBurst, burstSent(0), burstSent(0)
+	for range burstSize {
+		var waiting []int
+		for len(waiting) == 0 {
+			for i := range burstSize {
+				if !served[i] && arrive[i] <= now {
+					waiting = append(waiting, i)
+				}
+			}
+			if len(waiting) == 0 {
+				now += time.Millisecond
+			}
+		}
+		slices.SortFunc(waiting, func(a, b int) int { return cmp.Compare(arrive[a], arrive[b]) })
+		i := waiting[pick(rng, len(waiting))]
+		served[i] = true
+		tokens = min(recommendBurst, tokens+(now-last).Seconds()*recommendRate)
+		last = now
+		if tokens >= 1 {
+			tokens--
+			status[i], now = 200, now+admitHold
+		} else {
+			status[i], now = 429, now+refuseHold
+		}
+		latency[i] = now + trip - outbound[i] - burstSent(i)
+	}
+	return burst(func(i int) (int, time.Duration) { return status[i], latency[i] })
+}
+
+func TestACorrectServerPassesWhateverOrderItsLockTakesTheBurstIn(t *testing.T) {
+	cases := []struct {
+		name string
+		pick func(rng *rand.Rand, waiting int) int
+	}{
+		{"arrival", func(*rand.Rand, int) int { return 0 }},
+		{"random", func(rng *rand.Rand, waiting int) int { return rng.IntN(waiting) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(1, 2))
+			for n := range 300 {
+				if g := gateNamed(t, evaluate(lockedServer(rng, tc.pick)).Gates, gate429); g.Verdict != verdictPass {
+					t.Fatalf("burst %d = %s (%s)", n, g.Verdict, g.Observed)
+				}
+			}
+		})
+	}
+}
+
+func TestAQueuedAdmissionMayHaveBeenChargedWhileTheBucketWasFull(t *testing.T) {
+	// X waits 40 s for its answer. The bucket refills by 24 s, so the server
+	// can charge X then and still admit a whole fresh burst at 40 s.
+	r := withoutResilienceRecommendations()
+	add := func(at time.Duration, status int, latency time.Duration) {
+		r.Samples = append(r.Samples, abusiveRecommendation(at, status, latency))
+	}
+	for range 24 {
+		add(700*s, 200, ms(50))
+	}
+	add(700*s+time.Microsecond, 200, ms(40_100))
+	for range 24 {
+		add(740*s, 200, ms(50))
+	}
+	add(740*s+ms(60), 429, ms(20))
+	if g := gateNamed(t, evaluate(r).Gates, gate429); g.Verdict != verdictPass {
+		t.Errorf("admission queued through a full bucket = %s (%s)", g.Verdict, g.Observed)
 	}
 }
 
@@ -459,14 +583,7 @@ func TestARefusalInsideTheBurstAllowanceFails(t *testing.T) {
 }
 
 func TestARefusalWithOneRefilledTokenFails(t *testing.T) {
-	r := baseline()
-	var kept []sample
-	for _, x := range r.Samples {
-		if x.Phase != phaseResilience || x.Kind != kindRecommend {
-			kept = append(kept, x)
-		}
-	}
-	r.Samples = kept
+	r := withoutResilienceRecommendations()
 	for i := 0; i < 24; i++ {
 		r.Samples = append(r.Samples, sample{At: 700*s + time.Duration(i)*ms(10), Phase: phaseResilience, Kind: kindRecommend, Source: sourceAbusive, Status: 200, Latency: ms(5)})
 	}
