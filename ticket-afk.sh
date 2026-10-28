@@ -1290,7 +1290,7 @@ hand_back() {
     return 0
   fi
 
-  # CLAUDE.md names ready-for-human as canonical; create the label on first use
+  # docs/agents/triage-labels.md names ready-for-human as canonical; create the label on first use
   # rather than failing here.
   gh label create ready-for-human --repo "$REPO" --color "D93F0B" \
     --description "Agent attempted and stopped; needs a human" 2>/dev/null || true

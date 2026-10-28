@@ -5,7 +5,7 @@ package mail
 // doc comment): SMTP credentials, the canonical link origin, the abuse-limiter
 // hash key, and the concurrency bound are deployment facts, not trading
 // strategy knobs, so none of them belongs in config.OperatorKeys (root
-// CLAUDE.md's fixed operator YAML surface). They are sourced from
+// AGENTS.md's fixed operator YAML surface). They are sourced from
 // FLIP_MAIL_* environment variables instead, validated once, fail-closed,
 // before a caller can construct an SMTPTransport -- there is no
 // partially-valid Config and no zero-value default for any field, because

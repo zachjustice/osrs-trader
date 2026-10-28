@@ -67,7 +67,7 @@ func i64p(v int64) *int64 { return &v }
 // -- JSON contract, redeclared locally --------------------------------------
 //
 // e2e is a separate Go module that never imports repo packages (root
-// CLAUDE.md, "Test suites") -- these mirror cmd/flip/calibrate.go's
+// AGENTS.md, "Test suites") -- these mirror cmd/flip/calibrate.go's
 // the command's fields used by these contract tests rather than importing
 // them, exactly like gradeJSONOut mirrors grade.go's json* types in
 // cli_grade_test.go.
