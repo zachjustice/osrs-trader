@@ -1,6 +1,7 @@
 ---
 name: ab-compare
 description: Measure the before/after effect of a flip strategy change — diff the shortlist, the prefilter admit-set, and backtest fill-rate. Use when validating a /tune change or a change from an issue, before writing a CHANGELOG entry, or when asked whether a change actually moved the numbers.
+disable-model-invocation: true
 ---
 
 # ab-compare — before/after change validator
