@@ -99,6 +99,25 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		ips, out.DistinctAddrs = sourceAddresses(opts.Accounts)
 	}
 	setupStart := time.Now()
+	// Memory is sampled from here, so the report can show what setup's
+	// password hashing and item quoting cost the server apart from the load.
+	memory := newMemoryLog(tg.residentKiB)
+	memory.setStep(setupProvision)
+	stop := make(chan struct{})
+	var monitors sync.WaitGroup
+	defer func() {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+			monitors.Wait()
+		}
+	}()
+	monitors.Add(1)
+	go func() {
+		defer monitors.Done()
+		memory.sample(opts.MemoryEvery, stop)
+	}()
 	creds, err := tg.testAccounts(opts.Accounts)
 	if err != nil {
 		return nil, err
@@ -111,6 +130,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		}
 	}
 	defer signOut(accounts, log)
+	memory.setStep(setupSignIn)
 	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
 	// The per-address sign-in and authorize budgets pace setup, not this.
 	if err := parallel(accounts, 4, func(a *account) error {
@@ -131,7 +151,9 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 
 	r := results{TickInterval: time.Duration(opts.TickSeconds) * time.Second, Phases: map[phase]interval{}, HealthPolls: map[string]int{}}
+	memory.setStep(setupAdmin)
 	admin, release, err := tg.administrator(accounts)
+	memory.setStep(setupSnapshot)
 	var firstTick *healthDetail
 	switch {
 	case errors.Is(err, errNoAdministrator):
@@ -156,6 +178,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		firstTick = &h
 	}
 
+	memory.setStep(setupQuotePool)
 	wiki := tg.wiki()
 	var pool []int
 	markerSet := map[int]bool{}
@@ -173,6 +196,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		}
 	}
 	r.PipelineMarkers = len(markerSet)
+	memory.endStep()
 	out.SetupTook = time.Since(setupStart)
 	out.QuotePool = len(pool)
 	for _, a := range accounts {
@@ -181,7 +205,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 
 	var schedule []event
 	at := time.Duration(0)
-	t0 := time.Now()
+	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
 	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
@@ -221,27 +245,6 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 
 	var mu sync.Mutex
-	stop := make(chan struct{})
-	var monitors sync.WaitGroup
-	monitors.Add(1)
-	go func() {
-		defer monitors.Done()
-		if _, err := twice(tg.residentKiB); err != nil {
-			r.RSSError = err.Error()
-			return
-		}
-		r.RSSAvailable = true
-		every(opts.MemoryEvery, stop, func() {
-			kib, err := twice(tg.residentKiB)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				r.RSSAvailable, r.RSSError = false, "could not read the server's resident set: "+err.Error()
-				return
-			}
-			r.RSS = append(r.RSS, rssSample{At: time.Since(t0), KiB: kib})
-		})
-	}()
 	if firstTick != nil {
 		monitors.Add(1)
 		go func() {
@@ -378,6 +381,7 @@ dispatch:
 	if ctx.Err() != nil {
 		return nil, interrupted(nil)
 	}
+	r.RSS, r.RSSAvailable, r.RSSError = memory.result()
 
 	r.ObservedUntil = time.Since(t0)
 	if wiki != nil {
@@ -399,6 +403,120 @@ dispatch:
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
 	out.Results, out.Report = r, evaluate(r)
 	return out, nil
+}
+
+// memoryLog records the server's resident memory from the start of setup.
+// Samples taken before load begins carry the setup step they fell in and a
+// negative offset from load start, so no load phase, and no memory gate,
+// sees them. Each setup step also ends with a sample, so a setup shorter
+// than the sampling period still shows every step.
+type memoryLog struct {
+	read func() (int64, error)
+	now  func() time.Time
+
+	mu          sync.Mutex
+	step        string
+	loadStarted time.Time
+	taken       []takenRSS
+	available   bool
+	err         string
+}
+
+type takenRSS struct {
+	at   time.Time
+	kib  int64
+	step string
+}
+
+func newMemoryLog(read func() (int64, error)) *memoryLog {
+	return &memoryLog{read: read, now: time.Now}
+}
+
+// setStep ends the current setup step, if any, and starts the next.
+func (m *memoryLog) setStep(next string) {
+	m.endStep()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.step = next
+}
+
+// endStep samples the current setup step as it ends; a failed read is left
+// to the periodic sampler to report.
+func (m *memoryLog) endStep() {
+	taken := m.capture()
+	if taken.step == "" {
+		return
+	}
+	if kib, err := m.read(); err == nil {
+		m.record(taken, kib)
+	}
+}
+
+// beginLoad follows the last endStep and establishes the load boundary with
+// the same lock used to timestamp samples.
+func (m *memoryLog) beginLoad() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadStarted, m.step = m.now(), ""
+	return m.loadStarted
+}
+
+func (m *memoryLog) capture() takenRSS {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return takenRSS{at: m.now(), step: m.step}
+}
+
+func (m *memoryLog) record(taken takenRSS, kib int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken.kib = kib
+	m.taken = append(m.taken, taken)
+}
+
+func (m *memoryLog) sampleOnce() error {
+	taken, err := twice(func() (takenRSS, error) {
+		taken := m.capture()
+		var err error
+		taken.kib, err = m.read()
+		return taken, err
+	})
+	if err == nil {
+		m.record(taken, taken.kib)
+	}
+	return err
+}
+
+// sample reads resident memory every period until stop. One failed read
+// leaves the record unavailable, since the gap could have held the peak.
+func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
+	if _, err := twice(m.read); err != nil {
+		m.mu.Lock()
+		m.err = err.Error()
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Lock()
+	m.available = true
+	m.mu.Unlock()
+	every(period, stop, func() {
+		if err := m.sampleOnce(); err != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.available, m.err = false, "could not read the server's resident set: "+err.Error()
+		}
+	})
+}
+
+// result counts each sample from load start, in the order taken.
+func (m *memoryLog) result() (samples []rssSample, available bool, err string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken := slices.SortedStableFunc(slices.Values(m.taken), func(a, b takenRSS) int { return a.at.Compare(b.at) })
+	for _, t := range taken {
+		samples = append(samples, rssSample{At: t.at.Sub(m.loadStarted), KiB: t.kib, Step: t.step})
+	}
+	return samples, m.available, m.err
 }
 
 // nextCycleStart is when the scheduler starts its first cycle at or after

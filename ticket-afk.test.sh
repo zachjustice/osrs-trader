@@ -220,6 +220,12 @@ case "$joined" in
       printf '{"issue_dependencies_summary":{"blocked_by":0}}' | jq -r "$query"
     fi
     exit $? ;;
+  *"issue view "*"--json body,comments"*)
+    if [[ -f "$STATE/fail-ticket" ]]; then
+      echo "GitHub unavailable" >&2
+      exit 23
+    fi
+    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json body"*) printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json title"*) printf 'A stub ticket' ;;
   *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
@@ -610,6 +616,24 @@ wrapper="$(sed -n '/^gh_retry() {/,/^}/p' "$REPO_DIR/ticket-afk.sh")"
   gh_retry api "repos/zachjustice/osrs-trader/issues/6/sub_issues?per_page=100" >/dev/null 2>&1 )
 check "retry wrapper preserves the command's exit status" test "$?" -eq 23
 
+printf '\n--- scenario 11: ticket fetch failure never starts an agent ---\n'
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt5/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$WORK/wt-fetch" "$STATE"; mkdir -p "$STATE"
+touch "$STATE/fail-ticket"
+: > "$RECORD"
+"$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt-fetch" > "$WORK/ticket-fetch-out.txt" 2>&1
+ticket_fetch_status=$?
+OUT="$WORK/ticket-fetch-out.txt"
+check "an exhausted ticket fetch fails the driver" test "$ticket_fetch_status" -ne 0
+check "ticket fetch failure is reported" in_out "could not fetch ticket #87 from GitHub"
+check "all four ticket fetch attempts ran" test "$(grep -c 'issue view 87.*--json body,comments' "$RECORD")" -eq 4
+check "ticket fetch failure never invokes an agent" test ! -f "$STATE/order"
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt-fetch/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+
 # Line numbers in the gh call record, so the next two scenarios can assert on
 # the ORDER of what the driver did. A missing line reads as 0.
 record_line() { local n; n="$(grep -n "$1" "$RECORD" | sed -n "${2:-1}p" | cut -d: -f1)"; printf '%s' "${n:-0}"; }
@@ -617,16 +641,13 @@ phase_sequence() { sed -n 's/^  pass [0-9]*: phase=\([a-z-]*\) .*/\1/p' "$OUT" |
 READY_CALL='^pr ready 1 --repo zachjustice/osrs-trader$'
 UNDO_CALL='^pr ready 1 --repo zachjustice/osrs-trader --undo$'
 
-printf '\n--- scenario 11: a ticket from draft to merge on one CI run ---\n'
+printf '\n--- scenario 12: a ticket from draft to merge on one CI run ---\n'
 # ---------------------------------------------------------------------------
 # The whole new flow through the real driver: open as a draft, review, fix,
 # re-review, mark ready, wait out the one CI run (which first shows `changes`
 # alone and green), merge. The stub's runs follow pr-ci.yml's draft gate, so the
 # run list at the end is what the loop would have cost.
 # ---------------------------------------------------------------------------
-git -C "$REPO_DIR" worktree remove --force "$WORK/wt5/osrs-ticket-87" >/dev/null 2>&1 || true
-git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
-git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
 rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
 touch "$STATE/ci-view-timeout-once"
@@ -660,7 +681,7 @@ check "a transient CI read failure is retried" in_out "CI state unavailable"
 check "a transient CI read failure does not hand back the ticket" not_in_rec "--add-label ready-for-human"
 check "a failed state gather is not fed to the JSON parser" not_in_out "Unexpected end of JSON input"
 
-printf '\n--- scenario 12: a ready PR whose head never got a CI run ---\n'
+printf '\n--- scenario 13: a ready PR whose head never got a CI run ---\n'
 # ---------------------------------------------------------------------------
 # A PR left ready at a reviewed head with no run on it -- the ready_for_review
 # run never came. Waiting would spend CI_WAIT_LIMIT and hand back; instead the
@@ -695,7 +716,7 @@ check "asking again started exactly one CI run" test "$(cut -d' ' -f3 "$STATE/ru
 check "the return to draft precedes marking it ready" \
   test "$(record_line "$UNDO_CALL")" -gt 0 -a "$(record_line "$UNDO_CALL")" -lt "$(record_line "$READY_CALL")"
 
-printf '\n--- scenario 13: a PR conflicting with its base ---\n'
+printf '\n--- scenario 14: a PR conflicting with its base ---\n'
 git -C "$REPO_DIR" worktree remove --force "$WORK/wt12/osrs-ticket-87" >/dev/null 2>&1 || true
 git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
 git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
@@ -732,7 +753,7 @@ check "the conflict phase pushed the resolved merge" \
   test "$(grep -c '^push refs/heads/ticket/87 ' "$RECORD")" -ge 2
 check "no hand-back was posted for a resolvable conflict" not_in_rec "--add-label ready-for-human"
 
-printf '\n--- scenario 14: both engines limited during review and fix, on a terminal ---\n'
+printf '\n--- scenario 15: both engines limited during review and fix, on a terminal ---\n'
 # ---------------------------------------------------------------------------
 # The review, fix and ci-fix phases run their agents quietly: the engines' own
 # transcripts and the runner's swap notices belong in the ticket log, and the

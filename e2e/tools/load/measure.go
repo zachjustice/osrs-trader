@@ -83,10 +83,22 @@ type interval struct{ From, To time.Duration }
 
 func (i interval) contains(at time.Duration) bool { return at >= i.From && at <= i.To }
 
+// rssSample.At counts from load start, so a setup sample's is negative and
+// falls in no phase; Step names the setup step it was taken in.
 type rssSample struct {
-	At  time.Duration
-	KiB int64
+	At   time.Duration
+	KiB  int64
+	Step string
 }
+
+// The setup steps a resident memory sample can fall in, in run order.
+const (
+	setupProvision = "creating Test Accounts"
+	setupSignIn    = "signing in Test Accounts and linking devices"
+	setupAdmin     = "signing in the administrator"
+	setupSnapshot  = "waiting for the first Market Snapshot"
+	setupQuotePool = "finding the items the Market Snapshot holds"
+)
 
 // completion is one finished scheduler tick observed in administrator health.
 type completion struct {
@@ -208,6 +220,8 @@ type report struct {
 	SoakNormalN, SoakOverlapN     int
 
 	PeakKiB, ResiliencePeakKiB int64
+	SetupPeakKiB               int64
+	SetupPeakStep              string
 	BaselineKiB, FinalKiB      int64
 	Growth                     float64
 
@@ -394,6 +408,11 @@ func evaluate(r results) report {
 		return peak
 	}
 
+	for _, m := range r.RSS {
+		if m.Step != "" && m.KiB > rep.SetupPeakKiB {
+			rep.SetupPeakKiB, rep.SetupPeakStep = m.KiB, m.Step
+		}
+	}
 	if !r.RSSAvailable {
 		rep.NotTaken = append(rep.NotTaken, "resident memory over time: "+orUnknown(r.RSSError))
 	}
