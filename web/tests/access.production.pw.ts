@@ -27,6 +27,28 @@ async function signOut(page: Page) {
   await nav(page).getByRole('button', { name: 'Sign out' }).click()
   await expect(heading(page, 'Sign in')).toBeVisible()
 }
+// decide clicks one of /authorize's decisions, then checks its same-origin
+// POST carried origin, the configured one the CSRF check needs, and the Plugin
+// received exactly one callback for its own request.
+async function decide(
+  page: Page,
+  button: string,
+  path: string,
+  plugin: Awaited<ReturnType<typeof pluginRequest>>,
+  origin: string,
+) {
+  const decision = page.waitForRequest((request) =>
+    request.url().endsWith(path),
+  )
+  const callback = page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?/)
+  await page.getByRole('button', { name: button }).click()
+  const posted = await decision
+  expect(posted.headers().origin).toBe(origin)
+  await callback
+  expect(plugin.callbacks).toHaveLength(1)
+  expect(plugin.callbacks[0]?.searchParams.get('state')).toBe(plugin.state)
+  return { posted, callback: plugin.callbacks[0] }
+}
 async function fits(page: Page) {
   for (const scale of ['200%', '100%']) {
     await page.addStyleTag({ content: `html { font-size: ${scale} }` })
@@ -173,20 +195,35 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       expect(
         await page.locator('meta[name=referrer]').getAttribute('content'),
       ).toBe('same-origin')
-      const decision = page.waitForRequest((request) =>
-        request.url().endsWith('/api/auth/authorize/approve'),
+      const { posted, callback } = await decide(
+        page,
+        'Approve connection',
+        '/api/auth/authorize/approve',
+        plugin,
+        new URL(baseURL ?? '').origin,
       )
-      const callback = page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?/)
-      await page.getByRole('button', { name: 'Approve connection' }).click()
-      const posted = await decision
-      expect(posted.headers().origin).toBe(new URL(baseURL ?? '').origin)
       expect(
         new URLSearchParams(posted.postData() ?? '').get('request_id'),
       ).toBe(handle)
-      await callback
-      expect(plugin.callbacks).toHaveLength(1)
-      expect(plugin.callbacks[0]?.searchParams.get('state')).toBe(plugin.state)
-      expect(plugin.callbacks[0]?.searchParams.get('code')).toBeTruthy()
+      expect(callback?.searchParams.get('code')).toBeTruthy()
+    })
+
+    await test.step('a second request is denied', async () => {
+      const denied = await pluginRequest(device + ' denied')
+      try {
+        await page.goto(denied.entry)
+        await expect(heading(page, 'Connect RuneLite')).toBeVisible()
+        const { callback } = await decide(
+          page,
+          'Deny connection',
+          '/api/auth/authorize/deny',
+          denied,
+          new URL(baseURL ?? '').origin,
+        )
+        expect(callback?.searchParams.get('error')).toBe('access_denied')
+      } finally {
+        await denied.close()
+      }
     })
 
     await test.step('a verified Account opens History', async () => {

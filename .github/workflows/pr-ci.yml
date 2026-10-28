@@ -136,12 +136,13 @@ jobs:
       # SQLite driver and checks no unsafe code of ours. An explicit
       # `shell: bash` adds -o pipefail, so a failing test fails the step
       # through tee. warm-ci-caches.yml compiles with these same flags so this
-      # step starts from a warm build cache.
+      # step starts from a warm build cache. Allow ten minutes per package:
+      # the journal and web race suites can exceed five on the shared runners.
       - name: Unit tests (race)
         id: race
         if: needs.changes.outputs.go_src == 'true'
         shell: bash
-        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 5m ./internal/... ./cmd/... | tee race.json
+        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'

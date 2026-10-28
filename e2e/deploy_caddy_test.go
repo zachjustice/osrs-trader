@@ -118,6 +118,33 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 		}
 	})
 
+	t.Run("passes flip's framing, sniffing and HSTS headers through", func(t *testing.T) {
+		for path, status := range map[string]int{
+			"/login":                    http.StatusOK,
+			"/authorize?request_id=x":   http.StatusSeeOther,
+			"/api/tax-config":           http.StatusOK,
+			"/favicon.svg":              http.StatusOK,
+			"/api/totally-unknown-path": http.StatusUnauthorized,
+		} {
+			resp := px.get(t, "https", caddyHost, path, nil)
+			readAndClose(t, resp)
+			if resp.StatusCode != status {
+				t.Errorf("GET %s through Caddy = %d, want %d", path, resp.StatusCode, status)
+			}
+			for header, want := range map[string]string{
+				"Content-Security-Policy": "frame-ancestors 'none'",
+				"X-Frame-Options":         "DENY",
+				"X-Content-Type-Options":  "nosniff",
+				// The proxied origin is not loopback.
+				"Strict-Transport-Security": "max-age=31536000",
+			} {
+				if got := resp.Header.Values(header); len(got) != 1 || got[0] != want {
+					t.Errorf("GET %s through Caddy %s = %q, want %q", path, header, got, want)
+				}
+			}
+		}
+	})
+
 	t.Run("redirects HTTP to HTTPS", func(t *testing.T) {
 		resp := px.get(t, "http", caddyHost, "/login?x=1", nil)
 		readAndClose(t, resp)

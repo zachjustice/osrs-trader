@@ -17,6 +17,10 @@
 //     never Config.OperatorKeys or YAML. A partial or malformed setting fails
 //     closed naming the variable, never its value, and no error, String or
 //     GoString carries the credentials or a provider's response body.
+//   - Plain http is accepted only for localhost or a loopback address. This is
+//     narrower than web.IsLoopbackOrigin: flip dials this host itself, and
+//     whether a *.localhost name resolves to this machine depends on the
+//     system resolver.
 package artifactstore
 
 import (
@@ -132,6 +136,7 @@ func parseEndpoint(raw string) (*url.URL, error) {
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
+// isLoopback reports whether host is localhost or a loopback address.
 func isLoopback(host string) bool {
 	if host == "localhost" {
 		return true

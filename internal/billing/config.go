@@ -2,8 +2,6 @@ package billing
 
 import (
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 )
 
@@ -71,12 +69,12 @@ var requiredEnv = []string{envSecretKey, envWebhookSecret, envProductID, envPric
 // billing, whose billing routes answer 503; some set is a misconfiguration
 // and fails like a malformed value, before the server opens anything.
 //
-// The key's mode must match origin, the deployment's validated canonical
-// origin: a loopback host takes only test-mode keys and any other host only
-// live-mode keys. A public deployment on a test key would grant capacity for
-// Stripe's test cards, and a developer's machine on a live key would charge
-// real ones.
-func LoadOptionalConfig(get func(string) string, origin string) (Config, bool, error) {
+// The key's mode must match loopback, whether the deployment's canonical
+// origin names this machine (web.IsLoopbackOrigin): a loopback deployment
+// takes only test-mode keys and any other only live-mode keys. A public
+// deployment on a test key would grant capacity for Stripe's test cards, and
+// a developer's machine on a live key would charge real ones.
+func LoadOptionalConfig(get func(string) string, loopback bool) (Config, bool, error) {
 	set := false
 	for _, name := range requiredEnv {
 		if strings.TrimSpace(get(name)) != "" {
@@ -109,7 +107,6 @@ func LoadOptionalConfig(get func(string) string, origin string) (Config, bool, e
 	default:
 		return Config{}, false, &ConfigError{envSecretKey, `must be a secret ("sk_test_", "sk_live_") or restricted ("rk_test_", "rk_live_") key`}
 	}
-	loopback := isLoopbackOrigin(origin)
 	if live && loopback {
 		return Config{}, false, &ConfigError{envSecretKey, "must be a test-mode key for a loopback FLIP_WEB_ORIGIN"}
 	}
@@ -132,17 +129,4 @@ func LoadOptionalConfig(get func(string) string, origin string) (Config, bool, e
 		return Config{}, false, &ConfigError{envPriceAnnual, "must differ from " + envPriceMonthly}
 	}
 	return cfg, true, nil
-}
-
-func isLoopbackOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

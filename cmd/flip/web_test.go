@@ -306,6 +306,23 @@ func TestWebRefusesARecoveryKeyBesideTheJournal(t *testing.T) {
 	}
 }
 
+// Account deletion and the restore check pass FLIP_WEB_ORIGIN untrimmed, so a
+// stray newline in the env file must not turn a loopback origin public and
+// refuse the test key flip web starts on.
+func TestLoadBillingClientAcceptsATestKeyOnAPaddedLoopbackOrigin(t *testing.T) {
+	t.Setenv("FLIP_WEB_ORIGIN", "https://localhost:8443\n")
+	t.Setenv("FLIP_STRIPE_SECRET_KEY", "sk_test_flip")
+	t.Setenv("FLIP_STRIPE_WEBHOOK_SECRET", "whsec_test_flip")
+	t.Setenv("FLIP_STRIPE_PRODUCT_ID", "prod_test_flip")
+	t.Setenv("FLIP_STRIPE_PRICE_MONTHLY", "price_test_monthly")
+	t.Setenv("FLIP_STRIPE_PRICE_ANNUAL", "price_test_annual")
+	t.Setenv("FLIP_STRIPE_API_BASE", "")
+	client, err := loadBillingClient(os.Getenv("FLIP_WEB_ORIGIN"))
+	if err != nil || client == nil {
+		t.Fatalf("loadBillingClient = (%v, %v), want a client", client, err)
+	}
+}
+
 func TestMarketTickSeam(t *testing.T) {
 	for value, want := range map[string]time.Duration{
 		"":    0,

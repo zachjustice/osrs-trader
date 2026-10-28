@@ -251,12 +251,15 @@ func (s *Server) credentialConflictMiddleware(next http.Handler) http.Handler {
 }
 
 // securityResponseHeadersMiddleware classifies the route without dispatching
-// it and applies the credential-varying response headers before any inner
-// middleware can reject the request. policyMiddleware deliberately repeats
-// this at the authorization boundary: keeping that local assertion means a
-// future change to the wrapper stack cannot silently weaken its contract.
+// it and applies the browser-hardening and credential-varying headers before
+// any inner middleware can reject the request. policyMiddleware deliberately
+// repeats the credential-varying ones at the authorization boundary: keeping
+// that local assertion means a future change to the wrapper stack cannot
+// silently weaken its contract.
 func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handler {
+	hsts := s.security.strictTransportSecurity()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyBrowserHardeningHeaders(w, hsts)
 		_, pattern := s.mux.Handler(r)
 		policy, known := s.policies[pattern]
 		if !known {

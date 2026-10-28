@@ -174,8 +174,9 @@ func TestWebFailsClosedOnAnUnsafeRecoveryKeyFile(t *testing.T) {
 func TestWebRefusesAStripeKeyForTheWrongDeployment(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ key, origin string }{
-		"live key on loopback": {key: "sk_live_e2eflipkey"},
-		"test key on public":   {key: "sk_test_e2eflipkey", origin: "https://flip.example.com"},
+		"live key on loopback":          {key: "sk_live_e2eflipkey"},
+		"live key on a .localhost name": {key: "sk_live_e2eflipkey", origin: "https://flip.localhost:8443"},
+		"test key on public":            {key: "sk_test_e2eflipkey", origin: "https://flip.example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
