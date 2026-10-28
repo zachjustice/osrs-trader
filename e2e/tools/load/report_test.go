@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T) {
+	r := baseline()
+	r.LoadStarted = time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		r.Samples = append(r.Samples, sample{
+			At:      523*s + time.Duration(i)*s,
+			Phase:   phaseSoak,
+			Kind:    kindRecommend,
+			Source:  sourceTopUp,
+			Status:  200,
+			Latency: ms(800),
+		})
+	}
+
+	out := &runOutput{
+		Results: r,
+		Report:  evaluate(r),
+		Statuses: map[phase]map[kind]map[int]int{
+			phaseSoak: {
+				kindLastBuy:   {200: 600},
+				kindRecommend: {200: 5},
+			},
+			phaseResilience: {
+				kindQuote:     {200: 1},
+				kindRecommend: {200: 83, 429: 6},
+			},
+			phaseRecovery: {
+				kindQuote: {200: 40},
+			},
+		},
+	}
+	var got bytes.Buffer
+	writeReport(&got, out)
+
+	for _, want := range []string{
+		"| soak | last-buy | 600 | 40.0 ms | 200 x600 |",
+		"| soak | recommendation | 5 | 800.0 ms | 200 x5 |",
+		"| resilience | recommendation | 89 | 50.0 ms | 200 x83, 429 x6 |",
+		"| recovery | quote | 40 | 30.0 ms | 200 x40 |",
+		"Slowest 10s soak window: 8m40s - 8m50s into the load, from 2026-10-27T14:08:40Z; p95 800.0 ms over 15 requests (0 during a scheduler cycle or backup); last-buy 10, recommendation 5",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+}

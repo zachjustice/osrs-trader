@@ -182,6 +182,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	var schedule []event
 	at := time.Duration(0)
 	t0 := time.Now()
+	r.LoadStarted = t0.UTC()
 	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {

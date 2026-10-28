@@ -6,7 +6,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -41,6 +43,9 @@ const (
 	quoteBurst       = 30
 	quoteRefill      = time.Minute / 90
 	quoteSlowBurst   = 3 * quoteRefill // a burst slower than this was not isolated
+	// latencyWindow is short enough to point at a moment in the host's logs
+	// and long enough to hold a request mix.
+	latencyWindow = 10 * time.Second
 )
 
 const (
@@ -120,6 +125,8 @@ type backupRun struct {
 }
 
 type results struct {
+	// LoadStarted is the wall-clock instant every sample's At counts from.
+	LoadStarted  time.Time
 	TickInterval time.Duration
 	Phases       map[phase]interval
 	Samples      []sample
@@ -170,6 +177,23 @@ type gate struct {
 	Verdict   verdict
 }
 
+// latencyStat is a p95 and the request count it was taken over.
+type latencyStat struct {
+	P95 time.Duration
+	N   int
+}
+
+// window is the soak's slowest fixed window, from the soak's start, so a
+// latency failure can be lined up with the host's logs.
+type window struct {
+	From, To time.Duration
+	Wall     time.Time // UTC wall clock at From
+	P95      time.Duration
+	N        int
+	Mix      map[kind]int
+	Overlap  int // requests during a scheduler cycle or backup
+}
+
 type report struct {
 	Gates    []gate
 	NotTaken []string
@@ -177,6 +201,9 @@ type report struct {
 	Status map[phase]map[int]int
 	P95    map[phase]time.Duration
 	Counts map[phase]int
+	ByKind map[phase]map[kind]latencyStat
+
+	SlowestWindow *window
 
 	SoakNormalP95, SoakOverlapP95 time.Duration
 	SoakNormalN, SoakOverlapN     int
@@ -212,7 +239,7 @@ func check(ok bool) verdict {
 }
 
 func evaluate(r results) report {
-	rep := report{Status: map[phase]map[int]int{}, P95: map[phase]time.Duration{}, Counts: map[phase]int{}}
+	rep := report{Status: map[phase]map[int]int{}, P95: map[phase]time.Duration{}, Counts: map[phase]int{}, ByKind: map[phase]map[kind]latencyStat{}}
 	_, representative := r.Phases[phaseSoak]
 	_, resilience := r.Phases[phaseResilience]
 	observedUntil := r.ObservedUntil
@@ -221,13 +248,16 @@ func evaluate(r results) report {
 	}
 
 	byPhase := map[phase][]time.Duration{}
+	byKind := map[phase]map[kind][]time.Duration{}
 	quoteCount := 0
 	for _, x := range r.Samples {
 		if rep.Status[x.Phase] == nil {
 			rep.Status[x.Phase] = map[int]int{}
+			byKind[x.Phase] = map[kind][]time.Duration{}
 		}
 		rep.Status[x.Phase][x.Status]++
 		byPhase[x.Phase] = append(byPhase[x.Phase], x.Latency)
+		byKind[x.Phase][x.Kind] = append(byKind[x.Phase][x.Kind], x.Latency)
 		if x.Kind == kindQuote && ((resilience && x.Phase == phaseResilience) || (!resilience && (x.Phase == phaseWarmup || x.Phase == phaseSoak))) {
 			quoteCount++
 			if x.Status == 429 {
@@ -240,6 +270,12 @@ func evaluate(r results) report {
 	}
 	for p, l := range byPhase {
 		rep.P95[p], rep.Counts[p] = percentile(l, 0.95), len(l)
+	}
+	for p, kinds := range byKind {
+		rep.ByKind[p] = map[kind]latencyStat{}
+		for k, l := range kinds {
+			rep.ByKind[p][k] = latencyStat{P95: percentile(l, 0.95), N: len(l)}
+		}
 	}
 
 	// Each completion is the cycle of the newest pipeline before it; any
@@ -288,6 +324,8 @@ func evaluate(r results) report {
 
 	var normal, overlap []time.Duration
 	if soak, ok := r.Phases[phaseSoak]; ok {
+		windows := map[int]*window{}
+		windowLatencies := map[int][]time.Duration{}
 		for _, x := range r.Samples {
 			if x.Phase != phaseSoak || !soak.contains(x.At) {
 				continue
@@ -303,6 +341,27 @@ func evaluate(r results) report {
 				overlap = append(overlap, x.Latency)
 			} else {
 				normal = append(normal, x.Latency)
+			}
+			i := int((x.At - soak.From) / latencyWindow)
+			w := windows[i]
+			if w == nil {
+				from := soak.From + time.Duration(i)*latencyWindow
+				w = &window{From: from, To: from + latencyWindow, Wall: r.LoadStarted.Add(from).UTC(), Mix: map[kind]int{}}
+				windows[i] = w
+			}
+			w.N++
+			w.Mix[x.Kind]++
+			if inOverlap {
+				w.Overlap++
+			}
+			windowLatencies[i] = append(windowLatencies[i], x.Latency)
+		}
+		// Ties go to the earliest window, the first moment to look at.
+		for _, i := range slices.Sorted(maps.Keys(windows)) {
+			w := windows[i]
+			w.P95 = percentile(windowLatencies[i], 0.95)
+			if rep.SlowestWindow == nil || w.P95 > rep.SlowestWindow.P95 {
+				rep.SlowestWindow = w
 			}
 		}
 	}

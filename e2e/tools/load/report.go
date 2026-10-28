@@ -96,14 +96,20 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("```\n\n")
 
-	p("Status codes by phase and request (0 is no response):\n\n| Phase | Request | Statuses |\n|---|---|---|\n")
+	p("Latency and status codes by phase and request (0 is no response):\n\n| Phase | Request | Requests | p95 latency | Statuses |\n|---|---|---|---|---|\n")
 	for _, ph := range phaseOrder {
 		byKind := out.Statuses[ph]
 		for _, k := range slices.Sorted(maps.Keys(byKind)) {
-			p("| %s | %s | %s |\n", ph, k, statusList(byKind[k]))
+			l := rep.ByKind[ph][k]
+			p("| %s | %s | %d | %s | %s |\n", ph, k, l.N, msString(l.P95), statusList(byKind[k]))
 		}
 	}
 	p("\n")
+
+	if w := rep.SlowestWindow; w != nil {
+		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup); %s\n\n",
+			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, mixList(w.Mix))
+	}
 
 	for _, profile := range []string{profileRepresentative, profileResilience} {
 		title := "Representative gates (the latency benchmark)"
@@ -167,6 +173,14 @@ func statusList(m map[int]int) string {
 	var s []string
 	for _, code := range slices.Sorted(maps.Keys(m)) {
 		s = append(s, fmt.Sprintf("%d x%d", code, m[code]))
+	}
+	return strings.Join(s, ", ")
+}
+
+func mixList(m map[kind]int) string {
+	var s []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		s = append(s, fmt.Sprintf("%s %d", k, m[k]))
 	}
 	return strings.Join(s, ", ")
 }

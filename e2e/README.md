@@ -311,7 +311,8 @@ The default run warms for 10 minutes, soaks for 30 minutes across scheduler
 cycles and a journal backup, then sends the 60 Recommendation requests per
 minute per Account for five minutes and measures five minutes of recovery. The
 Markdown output includes the server host's CPU, memory, disk and OS, traffic,
-latency, status codes, memory samples, scheduler completions, fake Wiki
+latency, p95 and status codes per request type in each phase, the soak's
+slowest 10-second window with its UTC time and request mix, memory samples, scheduler completions, fake Wiki
 pipeline counts, gates and any measure it could not take. Include that output
 verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
 needs operator review. `-keep` retains the disposable workdir for inspection.

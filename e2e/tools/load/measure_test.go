@@ -541,3 +541,102 @@ func TestAFailedBackupIsNotOverlap(t *testing.T) {
 		t.Errorf("normal p95 = %s %q, want the failed backup's slow requests to fail it", g.Verdict, g.Observed)
 	}
 }
+
+func TestLatencyIsReportedPerRequestTypeInEachPhase(t *testing.T) {
+	r := baseline()
+	for at := 100 * s; at < 700*s; at += 10 * s {
+		r.Samples = append(r.Samples, sample{At: at, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(900)})
+	}
+	rep := evaluate(r)
+	soak := rep.ByKind[phaseSoak]
+	if got := soak[kindQuote]; got.P95 != ms(900) || got.N != 60 {
+		t.Errorf("soak quote = %+v, want 900ms over 60", got)
+	}
+	// The one slow kind does not drag the fast kind's p95, though it moves
+	// the phase's.
+	if got := soak[kindLastBuy]; got.P95 != ms(40) || got.N != 600 {
+		t.Errorf("soak last-buy = %+v, want 40ms over 600", got)
+	}
+	if rep.P95[phaseSoak] < ms(600) {
+		t.Errorf("soak p95 = %v, want the slow kind to show", rep.P95[phaseSoak])
+	}
+	if got := rep.ByKind[phaseRecovery][kindQuote]; got.P95 != ms(30) || got.N != 40 {
+		t.Errorf("recovery quote = %+v, want 30ms over 40", got)
+	}
+	if _, ok := rep.ByKind[phaseRecovery][kindLastBuy]; ok {
+		t.Errorf("recovery reports a kind it never sent: %+v", rep.ByKind[phaseRecovery])
+	}
+}
+
+func TestSlowestSoakWindowNamesTheMomentAndItsMix(t *testing.T) {
+	r := baseline()
+	r.LoadStarted = time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
+	// Drop the overlap contention so one burst outside it is the slowest.
+	for i := range r.Samples {
+		if r.Samples[i].Phase == phaseSoak {
+			r.Samples[i].Latency = ms(40)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		r.Samples = append(r.Samples, sample{At: 523*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindRecommend, Source: sourceTopUp, Status: 200, Latency: ms(800)})
+	}
+	// A warm-up spike is not the soak's.
+	r.Samples = append(r.Samples, sample{At: 50 * s, Phase: phaseWarmup, Kind: kindQuote, Status: 200, Latency: 5 * s})
+	rep := evaluate(r)
+	w := rep.SlowestWindow
+	if w == nil {
+		t.Fatal("no slowest window")
+	}
+	if w.From != 520*s || w.To != 530*s {
+		t.Errorf("window = %v-%v, want 520s-530s", w.From, w.To)
+	}
+	if want := time.Date(2026, 10, 27, 14, 8, 40, 0, time.UTC); !w.Wall.Equal(want) {
+		t.Errorf("wall = %v, want %v", w.Wall, want)
+	}
+	if w.P95 != ms(800) || w.N != 15 {
+		t.Errorf("window p95 = %v over %d, want 800ms over 15", w.P95, w.N)
+	}
+	if w.Mix[kindRecommend] != 5 || w.Mix[kindLastBuy] != 10 || len(w.Mix) != 2 {
+		t.Errorf("mix = %v", w.Mix)
+	}
+	if w.Overlap != 0 {
+		t.Errorf("overlap = %d outside any cycle or backup", w.Overlap)
+	}
+}
+
+func TestSlowestSoakWindowCountsItsOverlapRequests(t *testing.T) {
+	rep := evaluate(baseline())
+	w := rep.SlowestWindow
+	if w == nil || w.From != 350*s || w.P95 != ms(600) {
+		t.Fatalf("window = %+v, want the cycle and backup at 350s", w)
+	}
+	if w.Overlap != w.N {
+		t.Errorf("overlap = %d of %d, want every request inside the cycle and backup", w.Overlap, w.N)
+	}
+}
+
+func TestLatencyBreakdownLeavesGateVerdictsAlone(t *testing.T) {
+	r := baseline()
+	// A slow kind confined to one window fails the normal gate as before.
+	for at := 500 * s; at < 510*s; at += s {
+		r.Samples = append(r.Samples, sample{At: at, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(700)})
+	}
+	for i := 0; i < 30; i++ {
+		r.Samples = append(r.Samples, sample{At: 505 * s, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(700)})
+	}
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateNormalP95); g.Verdict != verdictFail {
+		t.Errorf("normal p95 = %s (%s), want FAIL", g.Verdict, g.Observed)
+	}
+	if w := rep.SlowestWindow; w == nil || w.From != 500*s || w.Mix[kindQuote] != 40 {
+		t.Errorf("window = %+v, want the slow Quotes at 500s", w)
+	}
+}
+
+func TestNoSoakHasNoSlowestWindow(t *testing.T) {
+	r := baseline()
+	delete(r.Phases, phaseSoak)
+	if w := evaluate(r).SlowestWindow; w != nil {
+		t.Errorf("window = %+v without a soak", w)
+	}
+}
