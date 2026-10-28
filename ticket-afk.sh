@@ -737,12 +737,29 @@ run_phase_agent() {
   return $?
 }
 
+# The ticket as markdown: body, then every comment. Fetched as JSON because
+# `gh issue view --comments` prints only the comments when piped, so a ticket
+# without any would come back empty.
+ticket_text() {
+  local out
+  if ! out="$(gh_retry issue view "$1" --repo "$REPO" --json body,comments --jq \
+    '.body, (.comments[] | "\n---\nComment by \(.author.login):\n\n\(.body)")')"; then
+    echo "Error: could not fetch #$1 from GitHub." >&2
+    return 1
+  fi
+  printf '%s' "$out"
+}
+
 implement_prompt() {
-  local num="$1" title="$2"
+  local num="$1" title="$2" ticket="$3"
   cat <<EOF
 Implement GitHub issue #$num in $REPO: "$title"
 
-Read the ticket first: \`gh issue view $num --repo $REPO --comments\`.
+The ticket follows; you do not need to fetch it.
+
+--- TICKET #$num ---
+$ticket
+--- END TICKET ---
 
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
@@ -783,13 +800,23 @@ EOF
 }
 
 run_implement() {
-  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision
+  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision ticket
   local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
-  implement_prompt "$num" "$title" > "$prompt_file"
+  # Do not let command substitution turn a failed GitHub read into an empty
+  # ticket section: the implement agent must only start with the real issue.
+  if ! ticket="$(ticket_text "$num")"; then
+    PHASE_FAILURE="could not fetch ticket #$num from GitHub"
+    return 1
+  fi
+  if [[ -z "$ticket" ]]; then
+    PHASE_FAILURE="ticket #$num from GitHub was empty; refusing to start the implement agent"
+    return 1
+  fi
+  implement_prompt "$num" "$title" "$ticket" > "$prompt_file"
   rm -f "$out_file"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
