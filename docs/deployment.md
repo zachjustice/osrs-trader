@@ -36,8 +36,16 @@ concurrency and cost are separate security decisions; this limit does not
 change them. `web.env` can override the value, since systemd lets
 `EnvironmentFile` settings win over `Environment`.
 
-A local smoke rehearsal (`go run ./tools/load -smoke`, macOS, 24 GiB) on
-2026-10-28 measured, with resident memory of the `flip web` process:
+A local smoke rehearsal on macOS (24 GiB) on 2026-10-28 measured, with
+resident memory of the `flip web` process. Run both commands from `e2e` to
+reproduce the comparison; the second applies the same runtime limit as the
+production service:
+
+```sh
+cd e2e
+env -u GOMEMLIMIT FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-unlimited.md
+GOMEMLIMIT=430MiB FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-limited.md
+```
 
 | Run | Setup peak | Load peak | Soak first -> last |
 |---|---|---|---|
