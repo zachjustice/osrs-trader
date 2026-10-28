@@ -55,6 +55,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
 - **Avoid tautological tests**: prefer tests that exercise logic and edge cases
   and avoid tests that write the code twice. For example: asserting constants exist,
   config values exist, or the text in a SQL query.
+- Test code, not docs.
 - **Contracts:** frozen numeric fixtures, the Plugin DTO goldens, and the
   authorize page fixtures change only deliberately (regenerate with `-update`).
   CLI output or filter changes need e2e coverage; API changes need regenerated
