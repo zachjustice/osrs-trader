@@ -1,5 +1,4 @@
-// Usage-limit detection and reset-time parsing for ticket-afk.sh's phase loop
-// (plans/2026_09_26-ticket-afk-phase-loop.md, step 5).
+// Usage-limit detection and reset-time parsing for ticket-afk.sh's phase loop.
 //
 // Two invariants live here, and they are why this is a tested module rather
 // than a grep in bash:

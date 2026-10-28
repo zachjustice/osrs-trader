@@ -1,5 +1,4 @@
-// Pure phase derivation for ticket-afk.sh's unattended loop
-// (plans/2026_09_26-ticket-afk-phase-loop.md, step 1).
+// Pure phase derivation for ticket-afk.sh's unattended loop.
 //
 // The driver keeps no state file. At every pass it observes git and GitHub, and
 // this module turns those observations into the one phase to run next. Same

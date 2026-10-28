@@ -1,8 +1,8 @@
 // Turns one batched fix round's agent transcript into the per-finding results
 // finish-fix.mjs's runBatch needs.
 //
-// ticket-afk.sh's fix phase answers a whole review round in one agent run
-// (plans/2026_09_26-ticket-afk-phase-loop.md, step 4), so the run has to report
+// ticket-afk.sh's fix phase answers a whole review round in one agent run, so
+// the run has to report
 // an outcome per finding. The prompt that asks for it is
 // .github/prompts/pr-fix-round.md.
 //

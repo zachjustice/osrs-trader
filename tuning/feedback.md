@@ -4,7 +4,8 @@ Append-only. Each entry records a real-world observation about the algorithm's
 suggestions — either a rejection ("this won't work because X") or an outcome
 the grader can't see (e.g. "filled instantly, price was way too conservative").
 `/tune` reads this file, so be concrete: name the item, the run date, and the
-reason.
+reason. Entries citing `plans/done/` name files that are no longer in the tree;
+`git show 5ea6ad25^:<path>` prints one.
 
 Entry format:
 
