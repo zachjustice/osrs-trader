@@ -31,9 +31,21 @@ export function validate(schema, payload) {
     return "payload is not a JSON object";
   }
   for (const key of schema.required) {
+    if (isNullable(schema.properties[key])) continue;
     if (!(key in payload)) return `missing required top-level field "${key}"`;
   }
   if (!Array.isArray(payload.findings)) return `"findings" is not an array`;
+
+  // An aborted review is its own result, not a review with findings: a finding
+  // beside it would be posted by nothing and read by no one, so the payload is
+  // malformed rather than half of each.
+  const abortReason = payload.abortReason ?? null;
+  if (abortReason !== null) {
+    if (typeof abortReason !== "string" || abortReason.trim() === "") {
+      return `"abortReason" must be null or a non-empty reason`;
+    }
+    if (payload.findings.length > 0) return `an aborted review ("abortReason" set) cannot carry findings`;
+  }
 
   const findingSchema = schema.definitions.finding;
   const dispositionEnum = findingSchema.properties.disposition.enum;

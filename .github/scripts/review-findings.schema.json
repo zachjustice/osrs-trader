@@ -6,12 +6,20 @@
   "additionalProperties": false,
   "required": [
     "ciAssessment",
+    "abortReason",
     "findings"
   ],
   "properties": {
     "ciAssessment": {
       "type": "string",
       "description": "One sentence on PR CI. A draft runs no CI, so this normally says CI has not run yet; a red run must be named here rather than silently ignored. The merge/label decision itself is computed from the PR CI run, not from this field."
+    },
+    "abortReason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Null for a review that was carried out, whatever it found. Set only when the review could not be carried out at all -- the diff, the repository or the tools to read them were unreachable -- to one sentence on what failed; findings must then be empty. The driver posts nothing for such a review and retries it on the other engine, so an inability to review is never reported as a finding."
     },
     "findings": {
       "type": "array",
