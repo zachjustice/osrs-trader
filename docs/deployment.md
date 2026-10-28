@@ -150,6 +150,32 @@ journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 Cancellation or a lost runner connection does not stop a unit that has
 started. Check its journal and public `/health` before retrying.
 
+Each attempt owns one SSH master in a private, short directory under `/tmp`
+so its control socket fits macOS's path limit. Directory creation, SCP upload,
+deployment, recovery probes, log collection and remote cleanup reuse that
+transport while it is healthy. Every connection uses the pinned host key and
+dedicated deploy identity, with the runner's SSH configuration excluded. This
+reduces new connections against the host's per-address SSH rate budget, which
+operator sessions also consume.
+
+After a disconnect, the next SSH call reconnects to observe the same
+`flip-deploy-RUN-ATTEMPT` unit; it never submits another deployment. Recovery
+waits for the unit, including a pending `systemd-run` that could still create
+it. Uploads stay on the host while it may need them. Once recovery establishes
+that the unit has stopped or cannot start, runner cleanup may remove them.
+For a lost session, the last `deploy: ` log line must be `deploy: finished`
+for the workflow to report success. On ordinary exit, cleanup first applies
+these upload rules, then closes the SSH master before deleting its local key,
+known-hosts file and socket directory. A dead master does not block local
+cleanup; an abandoned idle master expires after 60 seconds.
+
+The SSH rehearsal uses real SSH and SCP against a disposable loopback sshd,
+with only the host's systemd commands simulated. Run it with
+`python3 deploy/deploy-workflow-ssh.test.py`; it needs Python 3 and OpenSSH's
+server and clients, available on the macOS runner. The separate
+`bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
+and delayed starts without waiting for a real deployment.
+
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. A deploy validates the pinned Caddy version,
 Caddyfile and units, takes a publishing backup, swaps the release, installs

@@ -69,6 +69,7 @@ jobs:
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
               - 'deploy/deploy-workflow.test.sh'
+              - 'deploy/deploy-workflow-ssh.test.py'
               - '.github/workflows/deploy.yml'
               - '.github/workflows/pr-ci.yml'
 
@@ -270,3 +271,4 @@ jobs:
         run: |
           bash deploy/deploy-release.test.sh
           bash deploy/deploy-workflow.test.sh
+          python3 deploy/deploy-workflow-ssh.test.py

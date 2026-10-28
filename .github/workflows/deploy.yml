@@ -82,8 +82,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          ssh_dir="$RUNNER_TEMP/deploy-ssh"
-          mkdir -p "$ssh_dir"
+          # macOS limits Unix socket paths; RUNNER_TEMP may be too long.
+          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
           upload=""
           keep_upload=0
           # The host script removes the upload itself. After an SSH disconnect,
@@ -91,6 +91,9 @@ jobs:
           cleanup() {
             if [[ -n "$upload" && $keep_upload -eq 0 ]]; then
               remote rm -rf "$upload" || true
+            fi
+            if [[ -S "$ssh_dir/control" ]]; then
+              ssh "${ssh_opts[@]}" -O exit "deploy@$DEPLOY_HOST" >/dev/null 2>&1 || true
             fi
             rm -rf "$ssh_dir"
           }
@@ -101,7 +104,8 @@ jobs:
           # -F none keeps the runner's own ssh configuration out of the deploy.
           ssh_opts=(-F none -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
-            -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+            -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o ControlMaster=auto -o ControlPersist=60 -o ControlPath="$ssh_dir/control")
           remote() { ssh "${ssh_opts[@]}" "deploy@$DEPLOY_HOST" "$@"; }
 
           upload="$(remote mktemp -d /tmp/flip-deploy.XXXXXXXX)"
