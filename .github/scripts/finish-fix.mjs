@@ -27,7 +27,7 @@ function ghGraphql(args) {
   execFileSync("gh", ["api", "graphql", ...args], { stdio: "inherit" });
 }
 
-function resolveThread(threadId) {
+export function resolveThread(threadId) {
   execFileSync(
     "gh",
     [
@@ -52,7 +52,7 @@ export function spendMarker(body) {
   return body.replace(MARKER_RE, "<!-- pr-automation: fixed -->");
 }
 
-function markGeneralCommentSpent(commentGraphqlId, body) {
+export function markGeneralCommentSpent(commentGraphqlId, body) {
   ghGraphql([
     "-f",
     "query=mutation($id: ID!, $body: String!) { updateIssueComment(input: { id: $id, body: $body }) { clientMutationId } }",
