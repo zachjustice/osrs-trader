@@ -1,5 +1,5 @@
-// Finishes one batched fix round for ticket-afk.sh's local phase loop
-// (plans/2026_09_26-ticket-afk-phase-loop.md): the ROUND is the unit, so one call
+// Finishes one batched fix round for ticket-afk.sh's local phase loop: the
+// ROUND is the unit, so one call
 // replies to every finding a single agent run answered, resolves fixed ones,
 // bumps the attempt counter once, and updates labels/draft from decideReview.
 // It never merges and never removes ready-for-human -- the driver runs the next

@@ -68,7 +68,7 @@ function finding(overrides = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// The table, row by row (plans/2026_09_26-ticket-afk-phase-loop.md, step 1).
+// Observed state -> phase, one case per test.
 // ---------------------------------------------------------------------------
 
 test("no ticket branch -> implement", () => {

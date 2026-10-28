@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Work GitHub tickets to merged, unattended, one phase at a time.
 #
-# Companion to code-afk.sh. Where that script reads its work from plans/, this
-# one reads it from the issue tracker: it computes the unblocked frontier of an
-# epic from GitHub's native dependency edges, picks the next ticket, and then
-# drives that ticket all the way to a merged PR -- implement, open PR, review,
-# fix, resolve base conflicts, ready, CI-fix, merge -- before moving to the next one.
+# It computes the unblocked frontier of an epic from GitHub's native dependency
+# edges, picks the next ticket, and then drives that ticket all the way to a
+# merged PR -- implement, open PR, review, fix, resolve base conflicts, ready,
+# CI-fix, merge -- before moving to the next one.
 #
 # The PR is a draft for the whole review/fix loop, and pr-ci.yml runs nothing on
 # a draft, so the loop costs no CI minutes. Only a head the review passed is

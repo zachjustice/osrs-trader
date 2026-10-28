@@ -6,6 +6,9 @@ before making a new change — if a parameter has oscillated (raised in one
 entry, lowered in another), that's a sign the feedback is noise or the real
 problem is structural, not a threshold.
 
+Entries citing `plans/done/` name files that are no longer in the tree;
+`git show 5ea6ad25^:<path>` prints one.
+
 Entry format:
 
 ```
