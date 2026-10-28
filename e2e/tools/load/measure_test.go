@@ -224,6 +224,30 @@ func TestMemoryGatesBoundPeakAndPostWarmupGrowth(t *testing.T) {
 	}
 }
 
+// TestSetupMemoryIsReportedButNotGated: a setup sample far above the
+// ceiling names its step in the report, while every memory gate still judges
+// only what load did.
+func TestSetupMemoryIsReportedButNotGated(t *testing.T) {
+	r := baseline()
+	r.RSS = append([]rssSample{
+		{At: -40 * s, KiB: 150_000, Step: setupSignIn},
+		{At: -20 * s, KiB: 600 * 1024, Step: setupQuotePool},
+		{At: -5 * s, KiB: 250_000, Step: setupQuotePool},
+	}, r.RSS...)
+	rep := evaluate(r)
+	if rep.SetupPeakKiB != 600*1024 || rep.SetupPeakStep != setupQuotePool {
+		t.Errorf("setup peak = %d KiB in %q, want %d in %q", rep.SetupPeakKiB, rep.SetupPeakStep, 600*1024, setupQuotePool)
+	}
+	for _, name := range []string{gateMemoryPeak, gateMemoryGrowth, gateResMemory} {
+		if g := gateNamed(t, rep.Gates, name); g.Verdict != verdictPass {
+			t.Errorf("%s = %s (%s)", name, g.Verdict, g.Observed)
+		}
+	}
+	if rep.PeakKiB != 210_000 {
+		t.Errorf("load peak = %d KiB, want 210000", rep.PeakKiB)
+	}
+}
+
 func TestSchedulerCyclesMustFinishBeforeTheNextBoundary(t *testing.T) {
 	r := baseline()
 	// The second cycle runs past its boundary, so the ticker drops one and

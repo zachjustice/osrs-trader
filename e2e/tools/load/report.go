@@ -67,7 +67,12 @@ func writeReport(w io.Writer, out *runOutput) {
 			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])
 		}
 	}
-	p("| Peak resident memory | %s |\n", mibString(max(rep.PeakKiB, rep.ResiliencePeakKiB)))
+	setupPeak := "not measured"
+	if rep.SetupPeakStep != "" {
+		setupPeak = fmt.Sprintf("%s (%s)", mibString(rep.SetupPeakKiB), rep.SetupPeakStep)
+	}
+	p("| Peak resident memory during setup | %s |\n", setupPeak)
+	p("| Peak resident memory under load | %s |\n", mibString(max(rep.PeakKiB, rep.ResiliencePeakKiB)))
 	p("| Soak resident memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
 	if local {
@@ -85,10 +90,16 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("| Journal integrity after resilience | %s |\n\n", integrity)
 
-	p("Resident memory over time (MiB):\n\n```\n")
-	for i, m := range r.RSS {
+	p("Resident memory over time (MiB), from load start; setup samples come before it:\n\n```\n")
+	underLoad := slices.DeleteFunc(slices.Clone(r.RSS), func(m rssSample) bool { return m.Step != "" })
+	for _, m := range r.RSS {
+		if m.Step != "" {
+			p("%7s %7.1f  before load: %s\n", m.At.Round(10*time.Millisecond), float64(m.KiB)/1024, m.Step)
+		}
+	}
+	for i, m := range underLoad {
 		p("%7s %7.1f", m.At.Round(time.Second), float64(m.KiB)/1024)
-		if i%4 == 3 || i == len(r.RSS)-1 {
+		if i%4 == 3 || i == len(underLoad)-1 {
 			p("\n")
 		} else {
 			p("   ")

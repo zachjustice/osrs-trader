@@ -107,3 +107,31 @@ func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryLogMarksSetupSamplesBeforeLoad(t *testing.T) {
+	clock := time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
+	rss := int64(100)
+	m := newMemoryLog(func() (int64, error) { rss += 100; return rss, nil })
+	m.now = func() time.Time { return clock }
+
+	m.setStep(setupSignIn)
+	m.record(150)
+	clock = clock.Add(20 * s)
+	m.setStep(setupQuotePool) // ends sign-in with a sample: 200
+	clock = clock.Add(300 * time.Millisecond)
+	m.endStep() // ends quoting with a sample: 300
+	clock = clock.Add(100 * time.Millisecond)
+	m.beginLoad(clock)
+	clock = clock.Add(10 * s)
+	m.record(250)
+
+	want := []rssSample{
+		{At: -20400 * time.Millisecond, KiB: 150, Step: setupSignIn},
+		{At: -400 * time.Millisecond, KiB: 200, Step: setupSignIn},
+		{At: -100 * time.Millisecond, KiB: 300, Step: setupQuotePool},
+		{At: 10 * s, KiB: 250},
+	}
+	if got, _, _ := m.result(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("samples = %v, want %v", got, want)
+	}
+}

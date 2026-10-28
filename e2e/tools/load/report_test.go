@@ -53,3 +53,25 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 		}
 	}
 }
+
+func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
+	r := baseline()
+	r.RSS = append([]rssSample{
+		{At: -70 * s, KiB: 102_400, Step: setupProvision},
+		{At: -60 * s, KiB: 557_260, Step: setupSignIn},
+	}, r.RSS...)
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+
+	for _, want := range []string{
+		"| Peak resident memory during setup | 544.2 MiB (" + setupSignIn + ") |",
+		"| Peak resident memory under load | 214.8 MiB |",
+		"\n -1m10s   100.0  before load: " + setupProvision + "\n",
+		"\n  -1m0s   544.2  before load: " + setupSignIn + "\n",
+		"\n  1m30s    97.7     1m41s   195.3",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+}
