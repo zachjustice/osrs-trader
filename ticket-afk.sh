@@ -737,12 +737,29 @@ run_phase_agent() {
   return $?
 }
 
+# The ticket as markdown: body, then every comment. Fetched as JSON because
+# `gh issue view --comments` prints only the comments when piped, so a ticket
+# without any would come back empty.
+ticket_text() {
+  local out
+  if ! out="$(gh_retry issue view "$1" --repo "$REPO" --json body,comments --jq \
+    '.body, (.comments[] | "\n---\nComment by \(.author.login):\n\n\(.body)")')"; then
+    echo "Error: could not fetch #$1 from GitHub." >&2
+    exit 1
+  fi
+  printf '%s' "$out"
+}
+
 implement_prompt() {
-  local num="$1" title="$2"
+  local num="$1" title="$2" ticket="$3"
   cat <<EOF
 Implement GitHub issue #$num in $REPO: "$title"
 
-Read the ticket first: \`gh issue view $num --repo $REPO --comments\`.
+The ticket follows; you do not need to fetch it.
+
+--- TICKET #$num ---
+$ticket
+--- END TICKET ---
 
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
@@ -789,7 +806,7 @@ run_implement() {
   local out_file="$RUNNER_TEMP/implement-out.txt"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
-  implement_prompt "$num" "$title" > "$prompt_file"
+  implement_prompt "$num" "$title" "$(ticket_text "$num")" > "$prompt_file"
   rm -f "$out_file"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
