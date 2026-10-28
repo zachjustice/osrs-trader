@@ -375,7 +375,7 @@ export RECORD STATE WT_PATH ORIGIN
 # at parse-limit-reset.mjs's MIN_WAIT_SECONDS.
 OUT="$WORK/driver-out.txt"
 LIMIT_RETRY_INTERVAL=2 PHASE_CAP=6 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt" > "$OUT" 2>&1
 DRIVER_STATUS=$?
 
@@ -410,6 +410,11 @@ check "a log that is not a terminal gets no progress line per interval" \
 check "...nor any spinner frames or cursor control" not_in_out $'\033'
 check "the phase was retried after the wait" grep -q '^claude invocation 2$' "$STATE/order"
 check "the ticket reached a terminal phase" in_out "merged"
+# The stub keeps listing #87 open and ready after its merge, as GitHub does when
+# the PR merged into a non-default branch or the sub-issue list lags the close.
+check "the loop runs until the frontier is empty" in_out "Frontier is empty"
+check "a merged ticket still listed as ready is not taken again" \
+  test "$(grep -c 'ticket:   #87' "$OUT")" -eq 1
 
 # Positive control: prove the recording works at all, so the three assertions
 # below are about what the driver did and not about an empty file.
@@ -438,7 +443,7 @@ git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
 git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
 
 LIMIT_RETRY_INTERVAL=2 PHASE_CAP=8 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt2" > "$WORK/merge-out.txt" 2>&1
 MERGE_STATUS=$?
 
@@ -477,7 +482,7 @@ printf '\n--- scenario 3: the inflight guard vs. resuming a killed run ---\n'
 rm -f "$STATE/human" # simulate a person re-queuing the handed-back ticket
 printf '87\n' > "$STATE/inflight"
 LIMIT_RETRY_INTERVAL=2 PHASE_CAP=8 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt2" > "$WORK/resume-out.txt" 2>&1 || true
 
 OUT="$WORK/resume-out.txt"
@@ -491,7 +496,7 @@ check "it resumes at a derived phase rather than re-implementing" in_out "merge"
 : > "$RECORD"
 printf '99\n' > "$STATE/inflight"
 LIMIT_RETRY_INTERVAL=2 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt3" > "$WORK/foreign-out.txt" 2>&1
 FOREIGN_STATUS=$?
 
@@ -511,7 +516,7 @@ touch "$STATE/stop-scenario"
 WT_PATH="$WORK/wt4/osrs-ticket-87"
 export WT_PATH
 AGENT_REPLY_MODE=stop PHASE_CAP=8 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt4" > "$WORK/stop-out.txt" 2>&1
 STOP_STATUS=$?
 
@@ -530,7 +535,7 @@ rm -rf "$STATE"; mkdir -p "$STATE"
 WT_PATH="$WORK/wt5/osrs-ticket-87"
 export WT_PATH
 AGENT_REPLY_MODE=blocked PHASE_CAP=8 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt5" > "$WORK/block-out.txt" 2>&1
 BLOCK_STATUS=$?
 
@@ -543,7 +548,7 @@ check "the ticket is labelled for a human" in_rec "--add-label ready-for-human"
 printf '\n--- scenario 6: a handed-back PR and stale sub-issue labels ---\n'
 printf '87\n' > "$STATE/inflight"
 : > "$RECORD"
-"$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+"$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt6" > "$WORK/handed-back-out.txt" 2>&1
 HANDED_BACK_STATUS=$?
 
@@ -574,7 +579,7 @@ pages=[
 (d/"children.json").write_text(json.dumps(pages))
 FIXTURES
 : > "$RECORD"
-"$REPO_DIR/ticket-afk.sh" 10 6 --dry-run > "$WORK/frontier-out.txt" 2>&1
+"$REPO_DIR/ticket-afk.sh" 6 --dry-run > "$WORK/frontier-out.txt" 2>&1
 FRONTIER_STATUS=$?
 OUT="$WORK/frontier-out.txt"
 actual="$(sed -n 's/^  ticket:   #\([0-9]*\) .*/\1/p' "$OUT" | paste -sd, -)"
@@ -583,13 +588,18 @@ check "native selection succeeds without parent body metadata" test "$FRONTIER_S
 check "all sub-issue pages are requested" in_rec "--paginate --slurp"
 check "selection never uses issue search" not_in_rec "issue list"
 check "dry runs never invoke agents" test ! -f "$STATE/order"
+"$REPO_DIR/ticket-afk.sh" 6 --dry-run --max-tickets 2 > "$WORK/capped-out.txt" 2>&1
+OUT="$WORK/capped-out.txt"
+actual="$(sed -n 's/^  ticket:   #\([0-9]*\) .*/\1/p' "$OUT" | paste -sd, -)"
+check "--max-tickets stops after that many tickets" test "$actual" = "94,92"
 
 printf '\n--- scenario 8: native open and closed blockers ---\n'
 printf '{"issue_dependencies_summary":{"blocked_by":1,"total_blocked_by":2}}' > "$STATE/blocker-94.json"
 printf '{"issue_dependencies_summary":{"blocked_by":0,"total_blocked_by":2}}' > "$STATE/blocker-92.json"
-"$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/blockers-out.txt" 2>&1
+"$REPO_DIR/ticket-afk.sh" 6 --dry-run > "$WORK/blockers-out.txt" 2>&1
 OUT="$WORK/blockers-out.txt"
-check "open blockers exclude a ticket; closed prerequisites allow selection" in_out "ticket:   #92"
+check "open blockers exclude a ticket" not_in_out "ticket:   #94"
+check "closed prerequisites allow selection" in_out "ticket:   #92"
 
 printf '\n--- scenario 9: missing and invalid dependency summaries ---\n'
 for summary in '{}' '{"issue_dependencies_summary":{"blocked_by":null}}' \
@@ -598,7 +608,7 @@ for summary in '{}' '{"issue_dependencies_summary":{"blocked_by":null}}' \
   '{"issue_dependencies_summary":{"blocked_by":-1}}' \
   '{"issue_dependencies_summary":{"blocked_by":0.5}}'; do
   printf '%s' "$summary" > "$STATE/blocker-94.json"
-  "$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/invalid-out.txt" 2>&1
+  "$REPO_DIR/ticket-afk.sh" 6 --dry-run > "$WORK/invalid-out.txt" 2>&1
   invalid_status=$?
   OUT="$WORK/invalid-out.txt"
   check "invalid summary fails the driver: $summary" test "$invalid_status" -ne 0
@@ -608,7 +618,7 @@ done
 printf '\n--- scenario 10: exhausted GitHub retries ---\n'
 touch "$STATE/fail-children"
 : > "$RECORD"
-"$REPO_DIR/ticket-afk.sh" 1 6 --dry-run > "$WORK/retries-out.txt" 2>&1
+"$REPO_DIR/ticket-afk.sh" 6 --dry-run > "$WORK/retries-out.txt" 2>&1
 retry_status=$?
 OUT="$WORK/retries-out.txt"
 check "exhausted retries fail the driver" test "$retry_status" -ne 0
@@ -627,7 +637,7 @@ git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || tru
 rm -rf "$WORK/wt-fetch" "$STATE"; mkdir -p "$STATE"
 touch "$STATE/fail-ticket"
 : > "$RECORD"
-"$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+"$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt-fetch" > "$WORK/ticket-fetch-out.txt" 2>&1
 ticket_fetch_status=$?
 OUT="$WORK/ticket-fetch-out.txt"
@@ -661,7 +671,7 @@ export WT_PATH
 # The CI limits are short so a regression fails here in seconds rather than
 # polling out the real half hour.
 AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=12 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt11" > "$WORK/flow-out.txt" 2>&1
 FLOW_STATUS=$?
 
@@ -707,7 +717,7 @@ jq -cn --arg body "Reviewed. <!-- pr-automation: reviewed sha=$(git -C "$WT_PATH
   '{id: "IC_1", body: $body}' > "$STATE/comments.jsonl"
 : > "$RECORD"
 CI_POLL_INTERVAL=1 CI_KICK_AFTER=1 CI_WAIT_LIMIT=6 PHASE_CAP=8 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt12" > "$WORK/kick-out.txt" 2>&1
 KICK_STATUS=$?
 
@@ -742,7 +752,7 @@ git -C "$REPO_DIR" push --quiet origin main
 : > "$RECORD"
 AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 \
   CONFLICT_POLL_INTERVAL=1 CONFLICT_WAIT_LIMIT=3 PHASE_CAP=12 \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
   --worktree-dir "$WORK/wt13" > "$WORK/conflict-out.txt" 2>&1
 CONFLICT_STATUS=$?
 
@@ -787,7 +797,7 @@ TICKET_LOG="$REPO_DIR/.scratch/afk-logs/ticket-87.log"
 LANG=en_US.UTF-8 TERM=xterm AGENT_REPLY_MODE=flow FLOW_LIMIT_ON="review fix" FLOW_ANCHORED_FINDING=1 \
   LIMIT_RETRY_INTERVAL=2 CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 PHASE_CAP=14 \
   python3 "$WORK/pty_driver.py" "$WORK/limited-out.txt" \
-  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main --worktree-dir "$WORK/wt14" < /dev/null
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main --worktree-dir "$WORK/wt14" < /dev/null
 LIMITED_STATUS=$?
 
 OUT="$WORK/limited-out.txt"
