@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Run the Deploy step through real OpenSSH and SFTP on a disposable host.
+
+Only the host's systemd boundary is simulated. The detached worker represents
+the unit that must survive a lost runner transport.
+"""
+
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def wait_for(predicate, description, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {description}")
+
+
+def remote(case):
+    command = shlex.split(os.environ["SSH_ORIGINAL_COMMAND"])
+    config = json.loads((case / "config.json").read_text())
+    if command == [config["sftp"]]:
+        if config.get("fail_upload"):
+            sys.exit(1)
+        os.execv(command[0], command)
+    if command[:2] == ["mktemp", "-d"]:
+        (case / "upload").mkdir()
+        print(case / "upload")
+    elif command[:3] == ["sudo", "-n", "systemd-run"]:
+        unit = next(arg for arg in command if arg.startswith("--unit="))[7:]
+        with (case / "submissions").open("a") as log:
+            log.write(unit + "\n")
+        assert (case / "upload/release.tar.gz").read_bytes() == b"release fixture"
+        assert (case / "upload/deploy-release.sh").read_bytes() == (
+            REPO / "deploy/deploy-release.sh"
+        ).read_bytes()
+        subprocess.Popen(
+            [sys.executable, __file__, "--unit", str(case)],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        wait_for(lambda: (case / "result").exists(), "host unit", timeout=30)
+        sys.exit(int((case / "result").read_text()))
+    elif command[:2] == ["systemctl", "is-active"]:
+        assert command[2] == (case / "submissions").read_text().strip()
+        (case / "probed").touch()
+        if not (case / "result").exists():
+            print("active")
+        else:
+            print("inactive")
+            sys.exit(3)
+    elif command[:2] == ["pgrep", "-f"]:
+        sys.exit(1)
+    elif command[0] == "journalctl":
+        assert command[1] == "--unit=" + (case / "submissions").read_text().strip()
+        print("deploy: finished" if (case / "result").read_text() == "0" else "deploy: backup failed")
+    elif command[:2] == ["rm", "-rf"]:
+        assert not (case / "submissions").exists() or (case / "result").exists(), "upload removed while host unit was active"
+        assert command[2] == str(case / "upload")
+        shutil.rmtree(case / "upload")
+        (case / "removed").touch()
+        if config.get("hold_cleanup"):
+            wait_for(lambda: (case / "finish_cleanup").exists(), "cleanup release", timeout=30)
+    else:
+        raise AssertionError(f"unexpected remote command: {command}")
+
+
+def unit(case):
+    config = json.loads((case / "config.json").read_text())
+    (case / "active").touch()
+    if config["drop"]:
+        wait_for(lambda: (case / "finish").exists(), "unit release", timeout=30)
+    (case / "result").write_text(str(config["status"]))
+
+
+class DeploySSHTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="flip-ssh-test.", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.work)
+        self.ssh = shutil.which("ssh")
+        self.scp = shutil.which("scp")
+        sshd = shutil.which("sshd") or "/usr/sbin/sshd"
+        sftp = next((p for p in ["/usr/libexec/sftp-server", "/usr/lib/openssh/sftp-server"]
+                     if Path(p).exists()), None)
+        self.assertIsNotNone(sftp, "OpenSSH sftp-server is required")
+        for name in ["host", "identity"]:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.work / name)], check=True)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.port = listener.getsockname()[1]
+        self.case = self.work / "host-state"
+        self.case.mkdir()
+        self.config = {"sftp": sftp, "drop": False, "status": 0}
+        self.runner = self.work / ("long-runner-path-" * 5)
+        self.runner.mkdir()
+        (self.runner / "release.tar.gz").write_bytes(b"release fixture")
+        force = shlex.join([sys.executable, str(Path(__file__).resolve()), "--remote", str(self.case)])
+        (self.work / "sshd_config").write_text(f"""\
+ListenAddress 127.0.0.1
+Port {self.port}
+HostKey {self.work}/host
+PidFile {self.work}/sshd.pid
+AuthorizedKeysFile {self.work}/identity.pub
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitRootLogin yes
+AllowUsers {getpass.getuser()}
+LogLevel VERBOSE
+Subsystem sftp {sftp}
+ForceCommand {force}
+""")
+        self.server_log = (self.work / "sshd.log").open("w")
+        self.addCleanup(self.server_log.close)
+        self.server = subprocess.Popen(
+            [sshd, "-D", "-e", "-f", str(self.work / "sshd_config")],
+            stdout=self.server_log, stderr=subprocess.STDOUT,
+        )
+        self.addCleanup(self.stop_server)
+
+        def listening():
+            if self.server.poll() is not None:
+                self.fail((self.work / "sshd.log").read_text())
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.1):
+                    return True
+            except OSError:
+                return False
+
+        wait_for(listening, "test sshd")
+        # These adapters only route the fixed production destination to our
+        # unprivileged loopback sshd. Both clients and authentication are real.
+        adapters = self.work / "bin"
+        adapters.mkdir()
+        wrapper = f"""\
+#!{sys.executable}
+import json, os, re, subprocess, sys
+from pathlib import Path
+kind = Path(sys.argv[0]).name
+args = [arg.replace('deploy@127.0.0.1', {getpass.getuser()!r} + '@127.0.0.1') for arg in sys.argv[1:]]
+client = {{'ssh': {self.ssh!r}, 'scp': {self.scp!r}}}[kind]
+status = subprocess.run([client, '-o', 'Port={self.port}', '-o', 'HostKeyAlias=127.0.0.1', *args]).returncode
+control = next((arg.split('=', 1)[1] for arg in args if arg.startswith('ControlPath=')), None)
+pid = None
+if control:
+    check = subprocess.run([{self.ssh!r}, '-F', 'none', '-S', control, '-O', 'check', 'unused'], capture_output=True, text=True)
+    match = re.search(r'pid=(\\d+)', check.stderr)
+    pid = int(match[1]) if match else None
+with open({str(self.work / 'clients.jsonl')!r}, 'a') as log:
+    log.write(json.dumps({{'kind': kind, 'control': control, 'pid': pid}}) + '\\n')
+sys.exit(status)
+"""
+        for name in ["ssh", "scp"]:
+            (adapters / name).write_text(wrapper)
+            (adapters / name).chmod(0o700)
+        (adapters / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
+        (adapters / "sleep").chmod(0o700)
+        workflow = (REPO / ".github/workflows/deploy.yml").read_text()
+        step = workflow.split("      - name: Deploy\n", 1)[1].split("        run: |\n", 1)[1]
+        self.script = self.work / "deploy-step.sh"
+        self.script.write_text("\n".join(line[10:] for line in step.splitlines()) + "\n")
+        self.env = dict(os.environ, PATH=str(adapters) + os.pathsep + os.environ["PATH"],
+                        RUNNER_TEMP=str(self.runner), DEPLOY_HOST="127.0.0.1",
+                        DEPLOY_SSH_KEY=(self.work / "identity").read_text(),
+                        DEPLOY_HOST_KEY=" ".join((self.work / "host.pub").read_text().split()[:2]),
+                        COMMIT="d" * 40, GITHUB_RUN_ID="417", GITHUB_RUN_ATTEMPT="1")
+
+    def stop_server(self):
+        self.server.terminate()
+        self.server.wait(timeout=5)
+
+    def client_calls(self):
+        path = self.work / "clients.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def run_attempt(self):
+        (self.case / "config.json").write_text(json.dumps(self.config))
+        output = (self.work / "output").open("w")
+        self.addCleanup(output.close)
+        process = subprocess.Popen(["bash", str(self.script)], cwd=REPO, env=self.env,
+                                   stdout=output, stderr=subprocess.STDOUT)
+        self.addCleanup(self.stop_attempt, process)
+        return process
+
+    def stop_attempt(self, process):
+        (self.case / "finish").touch()
+        (self.case / "finish_cleanup").touch()
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
+        # Also clean up a master left by a failing implementation under test.
+        for control in {call["control"] for call in self.client_calls()} - {None}:
+            subprocess.run([self.ssh, "-F", "none", "-S", control, "-O", "exit", "unused"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            shutil.rmtree(Path(control).parent, ignore_errors=True)
+
+    def check_local_cleanup(self):
+        calls = self.client_calls()
+        controls = {call["control"] for call in calls}
+        self.assertEqual(len(controls), 1)
+        self.assertNotIn(None, controls)
+        for control in controls:
+            self.assertFalse(Path(control).parent.exists(), "control directory left behind")
+        for pid in {call["pid"] for call in calls} - {None}:
+            with self.assertRaises(ProcessLookupError, msg="master process left behind"):
+                os.kill(pid, 0)
+        self.assertEqual(list(self.runner.iterdir()), [self.runner / "release.tar.gz"], "local credentials left behind")
+
+    def check_result(self, process, transports, status):
+        actual = process.wait(timeout=20)
+        self.assertEqual(actual, status, (self.work / "output").read_text() + (self.work / "sshd.log").read_text())
+        self.assertEqual((self.case / "submissions").read_text().splitlines(), ["flip-deploy-417-1"])
+        self.assertTrue((self.case / "removed").exists(), "remote upload was not cleaned up")
+        self.assertFalse((self.case / "upload").exists())
+        self.assertIn("deploy: finished" if status == 0 else "deploy: backup failed", (self.work / "output").read_text())
+        authentications = (self.work / "sshd.log").read_text().count("Accepted publickey")
+        self.assertEqual(authentications, transports, "authenticated SSH transport count")
+        self.assertIn("scp", [call["kind"] for call in self.client_calls()])
+        self.check_local_cleanup()
+
+    def test_healthy_attempt_uses_one_authenticated_transport(self):
+        self.check_result(self.run_attempt(), transports=1, status=0)
+
+    def test_failed_deploy_closes_master(self):
+        self.config["status"] = 7
+        self.check_result(self.run_attempt(), transports=1, status=7)
+
+    def recover_after_drop(self, host_status):
+        self.config.update(drop=True, status=host_status)
+        process = self.run_attempt()
+        wait_for(lambda: (self.case / "active").exists(), "host unit start")
+        calls = self.client_calls()
+        master = next(call for call in calls if call["pid"] is not None)
+        control_dir = Path(master["control"]).parent
+        self.assertEqual(control_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((control_dir / "key").stat().st_mode & 0o777, 0o600)
+        os.kill(master["pid"], signal.SIGKILL)
+        wait_for(lambda: (self.case / "probed").exists(), "probe after reconnection")
+        self.assertFalse((self.case / "result").exists(), "disconnect stopped the host unit")
+        self.assertTrue((self.case / "upload/release.tar.gz").exists(), "active unit lost its upload")
+        (self.case / "finish").touch()
+        self.check_result(process, transports=2, status=0 if host_status == 0 else 1)
+
+    def test_connection_loss_observes_original_successful_unit(self):
+        self.recover_after_drop(host_status=0)
+
+    def test_connection_loss_observes_original_failed_unit(self):
+        self.recover_after_drop(host_status=7)
+
+    def test_dead_master_during_cleanup_does_not_block_local_cleanup(self):
+        self.config["hold_cleanup"] = True
+        process = self.run_attempt()
+        wait_for(lambda: (self.case / "removed").exists(), "remote upload cleanup")
+        master = next(call for call in self.client_calls() if call["pid"] is not None)
+        os.kill(master["pid"], signal.SIGKILL)
+        self.check_result(process, transports=1, status=0)
+
+    def test_upload_failure_closes_master_without_deployment(self):
+        self.config["fail_upload"] = True
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertFalse((self.case / "submissions").exists())
+        self.assertTrue((self.case / "removed").exists())
+        self.check_local_cleanup()
+
+    def test_unpinned_host_key_is_rejected(self):
+        self.env["DEPLOY_HOST_KEY"] = " ".join((self.work / "identity.pub").read_text().split()[:2])
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertFalse((self.case / "upload").exists())
+        self.assertIn("Host key verification failed", (self.work / "output").read_text())
+        self.check_local_cleanup()
+
+    def test_unauthorized_deploy_identity_is_rejected(self):
+        self.env["DEPLOY_SSH_KEY"] = (self.work / "host").read_text()
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertFalse((self.case / "upload").exists())
+        self.assertIn("Permission denied", (self.work / "output").read_text())
+        self.check_local_cleanup()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ["--remote", "--unit"]:
+        {"--remote": remote, "--unit": unit}[sys.argv[1]](Path(sys.argv[2]))
+    else:
+        unittest.main()
