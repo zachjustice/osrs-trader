@@ -62,12 +62,22 @@ phase while thousands of requests queued on the journal write lock. With
 Recommendations scored before that lock (#452) and fresh last-seen touches
 skipping it (#453), a local 25-Account `-profile resilience` run with
 `GOMEMLIMIT=430MiB` on the same macOS host answered resilience at 171 ms p95 and
-formed no queue. Resident memory peaked at 498.5 MiB, set by the sign-ins: macOS
-counts pages the runtime has released as resident until the system reclaims
-them. `footprint -p <pid>`, which excludes those pages, showed what the process
-held. That was 75 MB before resilience, 95–110 MB through it and 98–103 MB in
-recovery, against about 370 MB reclaimable. Linux returns released pages at
-once, so a Linux host's resident memory tracks the smaller figure.
+formed no queue. Its sampled resident peak was 498.5 MiB, but macOS did not
+report swapped memory, so that run could not establish the 512 MiB combined
+limit. `footprint -p <pid>` measured 95–110 MB through resilience, but does not
+replace the resident-plus-swapped measure.
+
+A second local 25-Account run used an Ubuntu 26.04 ARM64 VM (4 CPUs, 7.7 GiB
+memory, no configured swap) and the same `GOMEMLIMIT=430MiB` resilience profile.
+The load sampler read both `VmRSS` and `VmSwap` from `/proc/<pid>/status`. Setup
+peaked at 453.4 MiB resident plus 0.0 MiB swapped. The peak after load began was
+467.8 MiB resident plus 0.0 MiB swapped, still from the sign-ins. Linux RSS
+then fell to about 91 MiB before the resilience phase; its resilience and
+recovery peak was 125.4 MiB resident plus 0.0 MiB swapped. The combined-memory
+gate passed. This establishes the limit for that local VM run; the production
+host has different hardware and still needs its own rehearsal. The run's
+separate Recommendation 429 gate failed on one refusal within the allowance.
+The full report is in the PR body.
 
 ## Pushed deploys
 
