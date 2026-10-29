@@ -60,17 +60,19 @@ type deployment struct {
 	Wiki        *shiftedWiki
 	TickSeconds int
 
-	qa        *exec.Cmd
-	serverLog string
-	exited    chan struct{}
-	kit       backupKit
-	roots     *x509.CertPool
+	qa            *exec.Cmd
+	serverLogPath string
+	exited        chan struct{}
+	kit           backupKit
+	roots         *x509.CertPool
 }
 
 type deployOptions struct {
 	Root        string
 	FlipBin     string
 	TickSeconds int
+	WikiCorpus  string
+	MarketDB    string
 	Keep        bool
 	Log         io.Writer
 }
@@ -94,12 +96,23 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	if out, err := build.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("go build ./tools/qa: %w\n%s", err, out)
 	}
-	if d.Wiki, err = startShiftedWiki(filepath.Join(opts.Root, "e2e", "testdata", "wiki")); err != nil {
+	corpus := opts.WikiCorpus
+	if corpus == "" {
+		corpus = filepath.Join(opts.Root, "e2e", "testdata", "wiki")
+	}
+	if d.Wiki, err = startShiftedWiki(corpus); err != nil {
 		return nil, fmt.Errorf("start the fake Wiki: %w", err)
 	}
 	deployDir := filepath.Join(d.work, "deploy")
 	if err := os.MkdirAll(deployDir, 0o700); err != nil {
 		return nil, err
+	}
+	if opts.MarketDB != "" {
+		fmt.Fprintf(opts.Log, "seeding market.db from %s\n", opts.MarketDB)
+		dst := filepath.Join(deployDir, "data", "market.db")
+		if err := seedMarket(opts.MarketDB, dst, d.Wiki.capturedAt, d.Wiki.shift()); err != nil {
+			return nil, fmt.Errorf("seed market.db: %w", err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(deployDir, "config.yaml"), []byte(deployConfig), 0o600); err != nil {
 		return nil, err
@@ -116,13 +129,13 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.serverLog = filepath.Join(d.work, "server.log")
-	logFile, err := os.Create(d.serverLog)
+	d.serverLogPath = filepath.Join(d.work, "server.log")
+	logFile, err := os.Create(d.serverLogPath)
 	if err != nil {
 		return nil, err
 	}
 	d.qa.Stderr = logFile
-	fmt.Fprintf(opts.Log, "starting the QA deployment (server output: %s)\n", d.serverLog)
+	fmt.Fprintf(opts.Log, "starting the QA deployment (server output: %s)\n", d.serverLogPath)
 	if err := d.qa.Start(); err != nil {
 		logFile.Close()
 		return nil, err
@@ -151,7 +164,7 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 			return nil, fmt.Errorf("%s holds no certificate", d.CertFile)
 		}
 	case <-d.exited:
-		return nil, fmt.Errorf("the QA launcher exited before it was ready:\n%s", tail(d.serverLog, 40))
+		return nil, fmt.Errorf("the QA launcher exited before it was ready:\n%s", tail(d.serverLogPath, 40))
 	case <-time.After(5 * time.Minute):
 		return nil, errors.New("the QA launcher was not ready after 5 minutes")
 	}
@@ -312,14 +325,27 @@ func (d *deployment) flip(args ...string) (string, error) {
 	return out.String(), err
 }
 
-// busyLines reads the whole server log, which this run's server alone wrote.
-func (d *deployment) busyLines() (int, error) {
-	return countBusy(string(mustRead(d.serverLog))), nil
+// serverLog is the whole server log, which this run's server alone wrote.
+func (d *deployment) serverLog() (string, error) {
+	return string(mustRead(d.serverLogPath)), nil
 }
 
 func isBusy(s string) bool {
 	s = strings.ToLower(s)
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")
+}
+
+// marketPasses are the server's per-tick stage lines (cmd/flip's
+// marketScorer), preserving the log timestamp so cycles can be correlated
+// with a resilience phase.
+func marketPasses(log string) []string {
+	var out []string
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "market pass ") {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func countBusy(log string) int {

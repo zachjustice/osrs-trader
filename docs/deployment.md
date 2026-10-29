@@ -79,6 +79,26 @@ host has different hardware and still needs its own rehearsal. The run's
 separate Recommendation 429 gate failed on one refusal within the allowance.
 The full report is in the PR body.
 
+## Scheduler cycle
+
+Every scheduler cycle logs one `flip web: market pass` line naming how long
+each stage took: bulk fetch, Prefilter history, Prefilter, timeseries fetch,
+series, and scoring at each tier. `tools/load` reports those lines. Read them
+first when a cycle runs long.
+
+A cycle's own cost is CPU, memory and disk, never the journal. With a
+production-sized market (about 1,060 admitted items and 3.65M `five_minute`
+rows in the 168-hour Prefilter window), a 25-Account resilience run on one P
+slowed every stage evenly, by about 1.45x. On the 1 GiB host the rest of a
+long cycle is memory and disk. The cycle allocates about 6 GiB, and on a
+swapping host each collection under `GOMEMLIMIT` touches swapped heap. The
+Prefilter history read must not make SQLite sort the window. An item-ordered
+read against the `(ts, item_id)` key spilled about 117 MB of sorted runs to
+temporary files every cycle. During the 2026-10-29 rehearsal those files
+shared the disk with 193 MiB of swap, and the cycle took 5m0.7s while the
+vCPU was 48% idle (#456). `e2e/README.md` describes how to rerun the local
+measurement.
+
 ## Pushed deploys
 
 Run the [Deploy workflow](../.github/workflows/deploy.yml) from `main`:

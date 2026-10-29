@@ -235,3 +235,52 @@ func TestNilHourlyCacheSliceReturnsError(t *testing.T) {
 		t.Fatal("nil HourlyCache Slice unexpectedly succeeded")
 	}
 }
+
+// TestHourlyMetricsInterleavedItemsMatchItemOrderedRollup holds the
+// key-order rollup to the item-ordered one on a dense market: many items'
+// buckets interleave within every five minutes, so each item's open hour must
+// stay its own while the others' rows pass, and an hour's reused buffers
+// must carry nothing into the next (#456).
+func TestHourlyMetricsInterleavedItemsMatchItemOrderedRollup(t *testing.T) {
+	s := newTestStore(t)
+	rng := rand.New(rand.NewSource(456))
+	opt := func(v int64) *int64 {
+		if rng.Intn(6) == 0 {
+			return nil
+		}
+		return p(v)
+	}
+	const hours, items = 6, 9
+	for ts := int64(3600); ts < 3600*(hours+1); ts += 300 {
+		window := map[int64]Row{}
+		for id := int64(1); id <= items; id++ {
+			if rng.Intn(4) == 0 {
+				continue // a bucket the item did not trade in
+			}
+			window[id] = Row{
+				AvgHighPrice: opt(100 + rng.Int63n(50)), AvgLowPrice: opt(80 + rng.Int63n(50)),
+				HighPriceVolume: rng.Int63n(5), LowPriceVolume: rng.Int63n(5),
+			}
+		}
+		if _, err := s.InsertWindow(ts, window); err != nil {
+			t.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+	cache, err := s.LoadHourlyCache(3600, 3600*(hours+1), cacheTestBidQ)
+	if err != nil {
+		t.Fatalf("LoadHourlyCache: %v", err)
+	}
+	for _, ids := range [][]int64{nil, {3}, {2, 7, 9}} {
+		want, err := cache.Slice(3600, 3600*(hours+1), ids, cacheTestBidQ)
+		if err != nil {
+			t.Fatalf("Slice(%v): %v", ids, err)
+		}
+		got, err := s.HourlyMetrics(3600, 3600*(hours+1)-1, ids, cacheTestBidQ)
+		if err != nil {
+			t.Fatalf("HourlyMetrics(%v): %v", ids, err)
+		}
+		if len(want) == 0 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("items %v: key-order rollup differs from the item-ordered one\n got: %#v\nwant: %#v", ids, got, want)
+		}
+	}
+}

@@ -90,6 +90,14 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("| Journal integrity after resilience | %s |\n\n", integrity)
 
+	if len(r.MarketPasses) > 0 {
+		p("Scheduler cycle stages from the server log, in order:\n\n```\n")
+		for _, line := range r.MarketPasses {
+			p("%s\n", line)
+		}
+		p("```\n\n")
+	}
+
 	p("Resident plus swapped memory over time (MiB), from load start; setup samples come before it:\n\n```\n")
 	underLoad := slices.DeleteFunc(slices.Clone(r.RSS), func(m rssSample) bool { return m.Step != "" })
 	for _, m := range r.RSS {

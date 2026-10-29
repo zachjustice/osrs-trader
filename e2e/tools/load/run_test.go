@@ -70,7 +70,7 @@ func (f fakeTarget) administrator([]*account) (*account, func() error, error) {
 }
 func (f fakeTarget) wiki() *shiftedWiki         { return nil }
 func (f fakeTarget) memory() (rssSample, error) { return rssSample{}, errNeedsSSH }
-func (f fakeTarget) busyLines() (int, error)    { return 0, errNeedsSSH }
+func (f fakeTarget) serverLog() (string, error) { return "", errNeedsSSH }
 func (f fakeTarget) backup() (string, error)    { return "", errNeedsSSH }
 func (f fakeTarget) integrity() (string, error) { return "", errNeedsSSH }
 func (f fakeTarget) host() hostInfo             { return hostInfo{} }

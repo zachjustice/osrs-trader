@@ -46,6 +46,8 @@ func main() {
 	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
 	flag.StringVar(&opts.AccountsFile, "accounts-file", "", "with -url: flip accounts create-test output to sign in with, instead of provisioning over -ssh")
+	flag.StringVar(&opts.WikiCorpus, "wiki", "", "local run: serve this Wiki corpus (testdata/wiki's layout) instead of the e2e one")
+	flag.StringVar(&opts.MarketDB, "market-db", "", "local run: seed market.db with this one's last "+marketSeedWindow.String()+" of history, shifted to now")
 	flag.StringVar(&opts.FlipBin, "bin", "", "prebuilt flip binary (default: $FLIP_BIN, else tools/qa builds <root>/bin/flip)")
 	flag.StringVar(&opts.Root, "root", "", "repository root (default: walk up from the working directory)")
 	flag.StringVar(&outPath, "out", "", "also write the report to this file")
@@ -138,6 +140,9 @@ func (o *runOptions) validate() error {
 	}
 	if o.RemoteURL == "" && (o.SSH != "" || o.AccountsFile != "") {
 		return fmt.Errorf("-ssh and -accounts-file need -url")
+	}
+	if o.RemoteURL != "" && (o.WikiCorpus != "" || o.MarketDB != "") {
+		return fmt.Errorf("-wiki and -market-db serve only a local run")
 	}
 	o.Representative.Accounts, o.Abusive.Accounts = o.Accounts, o.Accounts
 	if o.Root == "" {

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -73,12 +74,10 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 // removed an item before it was fetched, and evaluate.AdmitPrefilter later
 // recovers exactly the operator's own admitted set from these measurements.
 //
-// logf, if non-nil, receives the prefilter progress line (plain text, no
-// rich markup) instead of this function writing to stdout, so it has no
-// CLI-coupled side effects when called from a background scheduler rather
-// than a terminal. cfg is read only for infrastructure (paths, user agent,
-// concurrency); none of its trading values reach the result.
-func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*snapshot.Inputs, error) {
+// timer, if non-nil, records how long each of those steps took. cfg is read
+// only for infrastructure (paths, user agent, concurrency); none of its
+// trading values reach the result.
+func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*snapshot.Inputs, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -114,6 +113,7 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 	if err != nil {
 		return nil, err
 	}
+	timer.mark("bulk fetch")
 
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -125,16 +125,16 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 	if err != nil {
 		return nil, err
 	}
+	timer.mark("prefilter history")
 	measurements := evaluate.MeasurePrefilter(mapping, oneHour, hourly)
-	if logf != nil {
-		logf(fmt.Sprintf("Prefilter: %d items → %d (global admission); fetching timeseries…", len(mapping), len(measurements)))
-	}
+	timer.mark(fmt.Sprintf("prefilter %d of %d items", len(measurements), len(mapping)))
 
 	fetchIDs := make([]int, len(measurements))
 	for i, m := range measurements {
 		fetchIDs[i] = int(m.ID)
 	}
 	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
+	timer.mark("timeseries fetch")
 
 	in := &snapshot.Inputs{
 		Now:          clock.Now(),
@@ -154,6 +154,7 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 		in.Series[m.ID] = snapshot.Series{S5m: s5m, S1h: s1h}
 		in.Latest[m.ID] = buildLatest(latestMap, m.ID)
 	}
+	timer.mark("series")
 	return in, nil
 }
 
@@ -171,14 +172,33 @@ type marketScorer struct {
 	// fetchItem is EvaluateItem's one-item fetch; nil selects production's
 	// fetchItemStage.
 	fetchItem func(ctx context.Context, itemID int64) (*itemInputs, error)
+	// logf, if non-nil, receives one line per tick naming how long each
+	// stage took, so a slow cycle on the host says where its time went.
+	logf func(format string, args ...any)
 }
 
 // ScoreTiers is one production tick: exactly one market fetch, then
 // snapshot.Score at every tier from those same inputs.
-func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) (snaps []*snapshot.Snapshot, err error) {
+	timer := newStageTimer()
+	if m.logf != nil {
+		defer func() {
+			outcome := "scored"
+			if err != nil {
+				outcome = "failed"
+			}
+			m.logf("flip web: market pass %s in %s: %s", outcome, timer.total(), timer)
+		}()
+	}
 	fetch, score := m.fetch, m.score
 	if fetch == nil {
-		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, m.cfg, nil) }
+		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, m.cfg, timer) }
+	} else {
+		injected := fetch
+		fetch = func(ctx context.Context) (*snapshot.Inputs, error) {
+			defer timer.mark("fetch")
+			return injected(ctx)
+		}
 	}
 	if score == nil {
 		score = evaluate.EvaluateGlobal
@@ -190,15 +210,47 @@ func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot
 	if fetched, complete := completeTimeseries(in); !complete {
 		return nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", fetched, len(in.Measurements))
 	}
-	snaps := make([]*snapshot.Snapshot, 0, len(tiers))
+	snaps = make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
 		snap, err := snapshot.Score(*in, m.cfg, tier, score)
 		if err != nil {
 			return nil, err
 		}
 		snaps = append(snaps, snap)
+		timer.mark(fmt.Sprintf("score %dm", tier))
 	}
 	return snaps, nil
+}
+
+// stageTimer records consecutive stages of one tick: each mark closes the
+// stage that began at the previous mark (or at creation). A nil timer
+// records nothing.
+type stageTimer struct {
+	start, last time.Time
+	stages      []string
+}
+
+func newStageTimer() *stageTimer {
+	now := time.Now()
+	return &stageTimer{start: now, last: now}
+}
+
+func (t *stageTimer) mark(stage string) {
+	if t == nil {
+		return
+	}
+	now := time.Now()
+	t.stages = append(t.stages, fmt.Sprintf("%s %s", stage, now.Sub(t.last).Round(time.Millisecond)))
+	t.last = now
+}
+
+func (t *stageTimer) total() time.Duration { return time.Since(t.start).Round(time.Millisecond) }
+
+func (t *stageTimer) String() string {
+	if len(t.stages) == 0 {
+		return "no stage completed"
+	}
+	return strings.Join(t.stages, ", ")
 }
 
 // EvaluateItem is one on-demand model pass: the shared scoring primitive

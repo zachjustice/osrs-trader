@@ -172,6 +172,9 @@ type results struct {
 	Backup          *backupRun
 	Integrity       string
 	ServerBusyLines int
+	// MarketPasses are the server log's scheduler stage timings, one line
+	// per cycle.
+	MarketPasses []string
 	// Each names why the target could not take that host-side measure at
 	// all; empty when it was taken or attempted.
 	BackupUnobserved    string

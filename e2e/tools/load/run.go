@@ -33,6 +33,13 @@ type runOptions struct {
 	SSH          string
 	AccountsFile string
 
+	// WikiCorpus and MarketDB scale a local deployment's market up from the
+	// e2e corpus: a corpus directory in testdata/wiki's layout, and a
+	// market.db whose five_minute history is shifted to the run's present
+	// (market.go). Empty selects the e2e corpus and an empty market.db.
+	WikiCorpus string
+	MarketDB   string
+
 	Warmup, Soak, Resilience, Recovery time.Duration
 	Representative, Abusive            shape
 
@@ -63,7 +70,10 @@ func openTarget(opts runOptions, log io.Writer) (target, error) {
 	if opts.RemoteURL != "" {
 		return newRemote(opts.RemoteURL, opts.SSH, opts.AccountsFile)
 	}
-	return startDeployment(deployOptions{Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds, Keep: opts.Keep, Log: log})
+	return startDeployment(deployOptions{
+		Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds,
+		WikiCorpus: opts.WikiCorpus, MarketDB: opts.MarketDB, Keep: opts.Keep, Log: log,
+	})
 }
 
 // runRehearsal runs once against the target opts name. Cancelling ctx ends
@@ -388,8 +398,10 @@ dispatch:
 		r.Pipelines = wiki.pipelines(markerSet, t0, 5*time.Second)
 		r.WikiRequests = wiki.requestCounts()
 	}
-	if r.ServerBusyLines, err = tg.busyLines(); err != nil {
+	if log, err := tg.serverLog(); err != nil {
 		r.ServerLogUnobserved = err.Error()
+	} else {
+		r.ServerBusyLines, r.MarketPasses = countBusy(log), marketPasses(log)
 	}
 	if _, ok := r.Phases[phaseResilience]; ok {
 		switch r.Integrity, err = tg.integrity(); {

@@ -350,6 +350,35 @@ may contain no fake Wiki pipeline cache miss or request during the brief
 backup, so the overlap p95 can correctly say `NOT MEASURED`. Use the default
 run for the release result.
 
+### At production market scale
+
+The e2e corpus holds 52 items, so a default local cycle scores a handful of
+them in a fraction of a second. `-wiki DIR` serves another corpus in
+`testdata/wiki`'s layout (`meta.json`, `mapping.json`, `1h.json`,
+`latest.json`, `timeseries/<id>-<timestep>.json`), and `-market-db FILE`
+seeds the deployment's `market.db` with that file's last eight days of
+`five_minute` history, moved forward by the whole hours the corpus is, so the
+Prefilter reads production-sized history. A corpus captured at the same time
+as the history's last row keeps the two aligned. Both serve only a local
+run. To approximate the production host's one vCPU and memory limit, point
+`-bin` at a wrapper in a directory beside `bin/`, so `web/dist` still
+resolves, that runs the server with `GOMAXPROCS=1 GOMEMLIMIT=430MiB`:
+
+```sh
+mkdir -p onecpu
+printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' "$PWD" > onecpu/flip
+chmod +x onecpu/flip
+cd e2e
+go run ./tools/load -profile resilience -warmup 5m -bin "$PWD/../onecpu/flip" \
+  -wiki /path/to/corpus -market-db /path/to/market.db -out load-scale.md
+```
+
+Run the first three commands from the repository root. Remove `onecpu/`
+afterward.
+
+Every report, local or `-url`, lists the server log's `market pass` lines:
+one per scheduler cycle, naming how long each stage took.
+
 ### Against the production host
 
 `-url` loads a running host instead, with its own Wiki, journal and
