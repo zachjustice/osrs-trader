@@ -238,16 +238,67 @@ func TestSetupMemoryIsReportedButNotGated(t *testing.T) {
 		{At: -5 * s, KiB: 250_000, Step: setupQuotePool},
 	}, r.RSS...)
 	rep := evaluate(r)
-	if rep.SetupPeakKiB != 600*1024 || rep.SetupPeakStep != setupQuotePool {
-		t.Errorf("setup peak = %d KiB in %q, want %d in %q", rep.SetupPeakKiB, rep.SetupPeakStep, 600*1024, setupQuotePool)
+	if rep.SetupPeak.total() != 600*1024 || rep.SetupPeak.Step != setupQuotePool {
+		t.Errorf("setup peak = %d KiB in %q, want %d in %q", rep.SetupPeak.total(), rep.SetupPeak.Step, 600*1024, setupQuotePool)
 	}
 	for _, name := range []string{gateMemoryPeak, gateMemoryGrowth, gateResMemory} {
 		if g := gateNamed(t, rep.Gates, name); g.Verdict != verdictPass {
 			t.Errorf("%s = %s (%s)", name, g.Verdict, g.Observed)
 		}
 	}
-	if rep.PeakKiB != 210_000 {
-		t.Errorf("load peak = %d KiB, want 210000", rep.PeakKiB)
+	if rep.Peak.total() != 210_000 {
+		t.Errorf("load peak = %d KiB, want 210000", rep.Peak.total())
+	}
+}
+
+// TestMemoryGatesCountSwappedMemory: a host short of memory that swaps the
+// server out keeps its resident set under the ceiling, so every memory
+// gate judges resident plus swapped memory and shows both parts.
+func TestMemoryGatesCountSwappedMemory(t *testing.T) {
+	r := baseline()
+	r.RSS[1] = rssSample{At: 101 * s, KiB: 449 * 1024, SwapKiB: 193 * 1024} // the soak's first sample
+	r.RSS[3] = rssSample{At: 750 * s, KiB: 449 * 1024, SwapKiB: 193 * 1024} // resilience
+	rep := evaluate(r)
+	for _, name := range []string{gateMemoryPeak, gateResMemory} {
+		g := gateNamed(t, rep.Gates, name)
+		if g.Verdict != verdictFail {
+			t.Errorf("%s = %s (%s), want FAIL", name, g.Verdict, g.Observed)
+		}
+		if want := "642.0 MiB (449.0 MiB resident + 193.0 MiB swapped)"; g.Observed != want {
+			t.Errorf("%s observed %q, want %q", name, g.Observed, want)
+		}
+	}
+
+	r = baseline()
+	r.RSS[2].SwapKiB = 30_000 // 20% growth, though resident memory grew 5%
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictFail {
+		t.Errorf("growth by swapping = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// TestMemoryGatesSayWhenSwappedMemoryIsUnknown: a host that cannot report
+// swapped memory is judged on resident memory alone, and says so.
+func TestMemoryGatesSayWhenSwappedMemoryIsUnknown(t *testing.T) {
+	r := baseline()
+	for i := range r.RSS {
+		r.RSS[i].SwapUnknown = true
+	}
+	rep := evaluate(r)
+	for _, name := range []string{gateMemoryPeak, gateMemoryGrowth, gateResMemory} {
+		g := gateNamed(t, rep.Gates, name)
+		if g.Verdict != verdictPass || !strings.Contains(g.Observed, "swapped memory unknown, judged on resident memory alone") {
+			t.Errorf("%s = %s (%s)", name, g.Verdict, g.Observed)
+		}
+	}
+	if g := gateNamed(t, rep.Gates, gateMemoryPeak); !strings.HasPrefix(g.Observed, "205.1 MiB (205.1 MiB resident + unknown swapped)") {
+		t.Errorf("peak observed %q", g.Observed)
+	}
+	if !strings.Contains(strings.Join(rep.NotTaken, "\n"), "swapped memory:") {
+		t.Errorf("not taken = %v", rep.NotTaken)
+	}
+
+	if strings.Contains(strings.Join(evaluate(baseline()).NotTaken, "\n"), "swapped memory") {
+		t.Error("a host reporting swapped memory listed it as not taken")
 	}
 }
 

@@ -314,7 +314,11 @@ Markdown output includes the server host's CPU, memory, disk and OS, traffic,
 latency, p95 and status codes per request type in each phase, the soak's
 slowest 10-second window with its UTC time and request mix, memory samples
 from the start of setup (setup's peak and the step it fell in are reported
-beside the load peaks; the memory gates judge only samples after load begins),
+beside the load peaks; the memory gates judge only samples after load begins,
+and judge resident plus swapped memory, `VmRSS` plus `VmSwap` from
+`/proc/<pid>/status`, so a host cannot pass them by swapping; where swapped
+memory cannot be read, as on macOS, the report says so and the gates judge
+resident memory alone),
 scheduler completions, fake Wiki
 pipeline counts, gates and any measure it could not take. Include that output
 verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
@@ -374,7 +378,7 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
   `-tick-seconds` must match the host's `FLIP_MARKET_TICK_SECONDS` (default
   300), even with `-smoke`.
 - **Host-side measures** go over root SSH (key-based, one multiplexed
-  connection): resident memory of the `flip-web` unit, database-busy lines in
+  connection): resident and swapped memory of the `flip-web` unit, database-busy lines in
   its journal, the soak's backup through `flip-backup.service`, the
   post-resilience `PRAGMA integrity_check`, and the host description. Without
   `-ssh` each is `NOT MEASURED`.
