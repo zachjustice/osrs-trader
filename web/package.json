@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prototype:billing": "vite --config vite.billing-prototype.config.ts --host 127.0.0.1 --port 5180 --strictPort --open /billing?variant=A",
     "build": "vite build",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build",
     "lint": "eslint . --max-warnings 0",

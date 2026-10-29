@@ -1,3 +1,4 @@
+import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -11,7 +12,6 @@ import {
 import { createAppRouter, reportedRoute } from './app/router'
 import { SessionProvider } from './app/runtime'
 import { RecoveryBoundary } from './app/RecoveryBoundary'
-import './styles.css'
 
 // Emailed credentials leave the address bar before the router or any request
 // can observe them.

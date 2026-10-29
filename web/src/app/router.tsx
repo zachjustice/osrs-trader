@@ -35,6 +35,7 @@ import { Authorize } from '../features/authorization/Authorize'
 import { ConfirmCharacter } from '../features/characters/ConfirmCharacter'
 import { Account } from '../features/account/Account'
 import { Billing } from '../features/billing/Billing'
+import { BillingPrototype } from '../features/billing/Billing.prototype'
 import { History } from '../features/history/History'
 import { Shell } from './Shell'
 import { Recovery } from './RecoveryBoundary'
@@ -239,6 +240,12 @@ export function createAppRouter(
     getParentRoute: () => root,
     path: '/billing',
     validateSearch: (search: Record<string, unknown>) => ({
+      variant:
+        import.meta.env.DEV &&
+        import.meta.env.VITE_BILLING_PROTOTYPE === '1' &&
+        typeof search.variant === 'string'
+          ? search.variant
+          : undefined,
       purchase_context:
         authorizationHandle(search.purchase_context) ?? undefined,
       purchase: authorizationHandle(search.purchase) ?? undefined,
@@ -251,10 +258,37 @@ export function createAppRouter(
       return guard(args)
     },
     component: function BillingRoute() {
-      const { purchase_context: context, purchase } = billing.useSearch()
+      const {
+        purchase_context: context,
+        purchase,
+        variant,
+      } = billing.useSearch()
       const { session: current, loadDocument } = billing.useRouteContext()
       const router = useRouter()
       const identity = useIdentity()
+      if (
+        import.meta.env.DEV &&
+        import.meta.env.VITE_BILLING_PROTOTYPE === '1'
+      ) {
+        return (
+          <BillingPrototype
+            variant={variant ?? 'A'}
+            onVariant={(next) => {
+              router
+                .navigate({
+                  to: '/billing',
+                  search: {
+                    variant: next,
+                    purchase_context: undefined,
+                    purchase: undefined,
+                  },
+                  replace: true,
+                })
+                .catch(() => {})
+            }}
+          />
+        )
+      }
       return (
         <Billing
           session={current}
