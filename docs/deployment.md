@@ -57,6 +57,18 @@ Both stay under 512 MiB locally, where the smoke run's three Accounts sign in
 without the production burst. Confirm the production setup peak with the next
 `-url` rehearsal against the host.
 
+The 2026-10-29 production rehearsal reached 512 MiB in the rate-limit-resilience
+phase while thousands of requests queued on the journal write lock. With
+Recommendations scored before that lock (#452) and fresh last-seen touches
+skipping it (#453), a local 25-Account `-profile resilience` run with
+`GOMEMLIMIT=430MiB` on the same macOS host answered resilience at 171 ms p95 and
+formed no queue. Resident memory peaked at 498.5 MiB, set by the sign-ins: macOS
+counts pages the runtime has released as resident until the system reclaims
+them. `footprint -p <pid>`, which excludes those pages, showed what the process
+held. That was 75 MB before resilience, 95–110 MB through it and 98–103 MB in
+recovery, against about 370 MB reclaimable. Linux returns released pages at
+once, so a Linux host's resident memory tracks the smaller figure.
+
 ## Pushed deploys
 
 Run the [Deploy workflow](../.github/workflows/deploy.yml) from `main`:
