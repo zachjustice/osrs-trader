@@ -967,9 +967,10 @@ func TestServeRecommendationRebuildsWhenTheGateMoves(t *testing.T) {
 	}
 }
 
-// A gate that moves during every unlocked build still converges: the last
-// build runs under the write lock, from the gate the commit reads.
-func TestServeRecommendationBuildsUnderTheLockWhenTheGateKeepsMoving(t *testing.T) {
+// Repeated gate changes still leave every build outside the write lock.
+// A separate writer must commit during each build, including the one after
+// the former unlocked-build limit.
+func TestServeRecommendationRepeatedBuildsLeaveTheWriteLockFree(t *testing.T) {
 	f := newUsageFixture(t)
 	ideas := []int64{561, 562, 563, 564}
 	for _, item := range ideas {
@@ -978,20 +979,39 @@ func TestServeRecommendationBuildsUnderTheLockWhenTheGateKeepsMoving(t *testing.
 	builds := 0
 	served, err := f.main.ServeRecommendation(context.Background(), "k", "h", func() int64 { return 5_000 },
 		func(gate AdviceGate) (ServedRecommendationDraft, error) {
-			if builds < unlockedBuilds {
-				f.upload(t, f.main, 2_000, buy(fmt.Sprintf("o%d", builds), ideas[builds], int64(builds)))
-			}
 			builds++
+			buildNumber := builds
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			written := make(chan error, 1)
+			go func() {
+				if buildNumber <= len(ideas) {
+					_, err := f.main.Offers().MergeParents(ctx, f.writer,
+						[]ParentRecord{buy(fmt.Sprintf("o%d", buildNumber), ideas[buildNumber-1], int64(buildNumber-1))}, 2_000)
+					written <- err
+					return
+				}
+				_, err := f.main.MeterAdvice(ctx, AdviceMeter{ServedAtMs: 5_000, Ideas: []int64{600}})
+				written <- err
+			}()
+			select {
+			case err := <-written:
+				if err != nil {
+					return ServedRecommendationDraft{}, fmt.Errorf("writer during build %d: %w", buildNumber, err)
+				}
+			case <-ctx.Done():
+				return ServedRecommendationDraft{}, fmt.Errorf("writer could not commit during build %d: %w", buildNumber, ctx.Err())
+			}
 			return servedDraft(5_000, gate), nil
 		})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if builds != unlockedBuilds+1 {
-		t.Errorf("builds = %d, want %d unlocked and one under the lock", builds, unlockedBuilds+1)
+	if builds != len(ideas)+1 {
+		t.Errorf("builds = %d, want %d outside the lock", builds, len(ideas)+1)
 	}
 	if want := fmt.Sprintf(`{"recommendation_id":%d,"built_uses":%d,"uses_after":%d}`,
-		served.RecommendationID, unlockedBuilds, unlockedBuilds); string(served.Response) != want {
+		served.RecommendationID, len(ideas), len(ideas)); string(served.Response) != want {
 		t.Errorf("committed %s, want %s", served.Response, want)
 	}
 }

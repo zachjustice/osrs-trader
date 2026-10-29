@@ -390,11 +390,6 @@ type ServedRecommendationDraft struct {
 	Render      func(recommendationID int64, usage *FreeUsage) ([]byte, error)
 }
 
-// unlockedBuilds is how many times ServeRecommendation builds outside the
-// write lock before it gives up on the AdviceGate holding still and builds
-// under the lock instead, so a gate that keeps moving still converges.
-const unlockedBuilds = 3
-
 // ServeRecommendation answers one idempotent request: a key already
 // committed with requestHash is replayed and build is never called; a key
 // committed with another hash is ErrRequestKeyConflict.
@@ -407,15 +402,15 @@ const unlockedBuilds = 3
 // it reads the gate again at nowMs. When the gate's access differs from the
 // one build saw, nothing is written and build runs again under the new gate,
 // so a Recommendation always commits under the access it was built under.
-// After unlockedBuilds such attempts, build runs inside the transaction.
-// build may therefore be called more than once; a caller that charges
-// something in it charges once. If build fails, nothing is written.
+// This retry continues outside the lock until access holds or ctx ends.
+// build may be called more than once; a caller that charges something in it
+// charges once. If build fails, nothing is written.
 func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
 	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	if requestKey == "" || requestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
-	for attempt := 1; ; attempt++ {
+	for {
 		prior, gate, err := u.readServeState(ctx, requestKey, nowMs)
 		if err != nil {
 			return ServedRecommendation{}, err
@@ -423,15 +418,11 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 		if prior != nil {
 			return replayed(prior, requestHash)
 		}
-		var draft *ServedRecommendationDraft
-		if attempt <= unlockedBuilds {
-			built, err := build(gate)
-			if err != nil {
-				return ServedRecommendation{}, err
-			}
-			draft = &built
+		draft, err := build(gate)
+		if err != nil {
+			return ServedRecommendation{}, err
 		}
-		served, err := u.commitServed(ctx, requestKey, requestHash, nowMs, gate, draft, build)
+		served, err := u.commitServed(ctx, requestKey, requestHash, nowMs, gate, &draft)
 		if errors.Is(err, errAdviceGateMoved) {
 			continue
 		}
@@ -480,11 +471,9 @@ func sameAccess(a, b AdviceGate) bool {
 
 // commitServed is ServeRecommendation's write: under BEGIN IMMEDIATE it
 // replays a key committed since readServeState, refuses a draft whose gate
-// has moved, and otherwise writes the draft. A nil draft is built here,
-// under the lock, from the gate the transaction reads.
+// has moved, and otherwise writes the draft.
 func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
-	builtUnder AdviceGate, draft *ServedRecommendationDraft,
-	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
+	builtUnder AdviceGate, draft *ServedRecommendationDraft) (ServedRecommendation, error) {
 	var served ServedRecommendation
 	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		prior, err := u.servedForKey(ctx, conn, requestKey)
@@ -499,13 +488,7 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 		if err != nil {
 			return err
 		}
-		if draft == nil {
-			built, err := build(gate)
-			if err != nil {
-				return err
-			}
-			draft = &built
-		} else if !sameAccess(builtUnder, gate) {
+		if !sameAccess(builtUnder, gate) {
 			return errAdviceGateMoved
 		}
 		draft.Record.RequestKey = &requestKey

@@ -232,7 +232,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
 		decision := gatedDecision(decision, gate)
 		if s.recommendationAbsent != nil {
-			s.recommendationAbsent() // test seam for a first request holding the journal lock
+			s.recommendationAbsent() // test seam after the unlocked gate read, before commit rechecks it
 		}
 		snap, err := s.snapshots.Lookup(tier)
 		if err != nil {
