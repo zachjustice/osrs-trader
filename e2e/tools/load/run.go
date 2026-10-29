@@ -101,7 +101,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	setupStart := time.Now()
 	// Memory is sampled from here, so the report can show what setup's
 	// password hashing and item quoting cost the server apart from the load.
-	memory := newMemoryLog(tg.residentKiB)
+	memory := newMemoryLog(tg.memory)
 	memory.setStep(setupProvision)
 	stop := make(chan struct{})
 	var monitors sync.WaitGroup
@@ -405,13 +405,14 @@ dispatch:
 	return out, nil
 }
 
-// memoryLog records the server's resident memory from the start of setup.
+// memoryLog records the server's resident and swapped memory from the start
+// of setup.
 // Samples taken before load begins carry the setup step they fell in and a
 // negative offset from load start, so no load phase, and no memory gate,
 // sees them. Each setup step also ends with a sample, so a setup shorter
 // than the sampling period still shows every step.
 type memoryLog struct {
-	read func() (int64, error)
+	read func() (rssSample, error)
 	now  func() time.Time
 
 	mu          sync.Mutex
@@ -424,11 +425,12 @@ type memoryLog struct {
 
 type takenRSS struct {
 	at   time.Time
-	kib  int64
+	mem  rssSample
 	step string
 }
 
-func newMemoryLog(read func() (int64, error)) *memoryLog {
+// newMemoryLog samples through read, which fills in only the memory fields.
+func newMemoryLog(read func() (rssSample, error)) *memoryLog {
 	return &memoryLog{read: read, now: time.Now}
 }
 
@@ -447,8 +449,8 @@ func (m *memoryLog) endStep() {
 	if taken.step == "" {
 		return
 	}
-	if kib, err := m.read(); err == nil {
-		m.record(taken, kib)
+	if mem, err := m.read(); err == nil {
+		m.record(taken, mem)
 	}
 }
 
@@ -467,10 +469,10 @@ func (m *memoryLog) capture() takenRSS {
 	return takenRSS{at: m.now(), step: m.step}
 }
 
-func (m *memoryLog) record(taken takenRSS, kib int64) {
+func (m *memoryLog) record(taken takenRSS, mem rssSample) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	taken.kib = kib
+	taken.mem = mem
 	m.taken = append(m.taken, taken)
 }
 
@@ -478,16 +480,16 @@ func (m *memoryLog) sampleOnce() error {
 	taken, err := twice(func() (takenRSS, error) {
 		taken := m.capture()
 		var err error
-		taken.kib, err = m.read()
+		taken.mem, err = m.read()
 		return taken, err
 	})
 	if err == nil {
-		m.record(taken, taken.kib)
+		m.record(taken, taken.mem)
 	}
 	return err
 }
 
-// sample reads resident memory every period until stop. One failed read
+// sample reads memory every period until stop. One failed read
 // leaves the record unavailable, since the gap could have held the peak.
 func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
 	if _, err := twice(m.read); err != nil {
@@ -514,7 +516,9 @@ func (m *memoryLog) result() (samples []rssSample, available bool, err string) {
 	defer m.mu.Unlock()
 	taken := slices.SortedStableFunc(slices.Values(m.taken), func(a, b takenRSS) int { return a.at.Compare(b.at) })
 	for _, t := range taken {
-		samples = append(samples, rssSample{At: t.at.Sub(m.loadStarted), KiB: t.kib, Step: t.step})
+		x := t.mem
+		x.At, x.Step = t.at.Sub(m.loadStarted), t.step
+		samples = append(samples, x)
 	}
 	return samples, m.available, m.err
 }

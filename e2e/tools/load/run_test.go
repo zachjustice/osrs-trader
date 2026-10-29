@@ -68,13 +68,13 @@ func (f fakeTarget) testAccounts(n int) ([]credential, error) {
 func (f fakeTarget) administrator([]*account) (*account, func() error, error) {
 	return nil, nil, errNoAdministrator
 }
-func (f fakeTarget) wiki() *shiftedWiki          { return nil }
-func (f fakeTarget) residentKiB() (int64, error) { return 0, errNeedsSSH }
-func (f fakeTarget) busyLines() (int, error)     { return 0, errNeedsSSH }
-func (f fakeTarget) backup() (string, error)     { return "", errNeedsSSH }
-func (f fakeTarget) integrity() (string, error)  { return "", errNeedsSSH }
-func (f fakeTarget) host() hostInfo              { return hostInfo{} }
-func (f fakeTarget) stop(bool)                   {}
+func (f fakeTarget) wiki() *shiftedWiki         { return nil }
+func (f fakeTarget) memory() (rssSample, error) { return rssSample{}, errNeedsSSH }
+func (f fakeTarget) busyLines() (int, error)    { return 0, errNeedsSSH }
+func (f fakeTarget) backup() (string, error)    { return "", errNeedsSSH }
+func (f fakeTarget) integrity() (string, error) { return "", errNeedsSSH }
+func (f fakeTarget) host() hostInfo             { return hostInfo{} }
+func (f fakeTarget) stop(bool)                  {}
 
 // TestAnInterruptedRunStillSignsEveryAccountOut: an interrupt ends the run
 // before any load, and the Test Accounts it signed in are signed out, so a
@@ -112,11 +112,11 @@ func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
 func TestMemoryLogMarksSetupSamplesBeforeLoad(t *testing.T) {
 	clock := time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
 	rss := int64(100)
-	m := newMemoryLog(func() (int64, error) { rss += 100; return rss, nil })
+	m := newMemoryLog(func() (rssSample, error) { rss += 100; return rssSample{KiB: rss, SwapKiB: 7}, nil })
 	m.now = func() time.Time { return clock }
 
 	m.setStep(setupSignIn)
-	m.record(m.capture(), 150)
+	m.record(m.capture(), rssSample{KiB: 150})
 	clock = clock.Add(20 * s)
 	m.setStep(setupQuotePool) // ends sign-in with a sample: 200
 	clock = clock.Add(300 * time.Millisecond)
@@ -124,13 +124,13 @@ func TestMemoryLogMarksSetupSamplesBeforeLoad(t *testing.T) {
 	clock = clock.Add(100 * time.Millisecond)
 	m.beginLoad()
 	clock = clock.Add(10 * s)
-	m.record(m.capture(), 250)
+	m.record(m.capture(), rssSample{KiB: 250, SwapUnknown: true})
 
 	want := []rssSample{
 		{At: -20400 * time.Millisecond, KiB: 150, Step: setupSignIn},
-		{At: -400 * time.Millisecond, KiB: 200, Step: setupSignIn},
-		{At: -100 * time.Millisecond, KiB: 300, Step: setupQuotePool},
-		{At: 10 * s, KiB: 250},
+		{At: -400 * time.Millisecond, KiB: 200, SwapKiB: 7, Step: setupSignIn},
+		{At: -100 * time.Millisecond, KiB: 300, SwapKiB: 7, Step: setupQuotePool},
+		{At: 10 * s, KiB: 250, SwapUnknown: true},
 	}
 	if got, _, _ := m.result(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("samples = %v, want %v", got, want)
@@ -152,13 +152,13 @@ func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
 			clock.Store(start.UnixNano())
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			m := newMemoryLog(func() (int64, error) {
+			m := newMemoryLog(func() (rssSample, error) {
 				blocked := false
 				once.Do(func() { blocked = true; close(entered) })
 				if blocked {
 					<-release
 				}
-				return 600_000, nil
+				return rssSample{KiB: 600_000}, nil
 			})
 			m.now = func() time.Time { return time.Unix(0, clock.Load()) }
 			m.setStep(setupSignIn)
@@ -188,9 +188,28 @@ func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
 			}
 			r := baseline()
 			r.RSS = []rssSample{captured, {At: s, KiB: 100_000}}
-			if peak := evaluate(r).PeakKiB; peak != 100_000 {
+			if peak := evaluate(r).Peak.total(); peak != 100_000 {
 				t.Errorf("load gate peak = %d KiB, want 100000", peak)
 			}
 		})
+	}
+}
+
+func TestParseProcStatusReadsResidentAndSwappedMemory(t *testing.T) {
+	status := "Name:\tflip\nVmPeak:\t 1500000 kB\nVmRSS:\t  459776 kB\nRssAnon:\t  400000 kB\nVmSwap:\t  197468 kB\nThreads:\t12\n"
+	got, err := parseProcStatus(status)
+	if want := (rssSample{KiB: 459776, SwapKiB: 197468}); err != nil || got != want {
+		t.Errorf("parseProcStatus = %+v, %v; want %+v", got, err, want)
+	}
+
+	got, err = parseProcStatus("VmRSS:\t 1000 kB\n")
+	if want := (rssSample{KiB: 1000, SwapUnknown: true}); err != nil || got != want {
+		t.Errorf("no VmSwap = %+v, %v; want %+v", got, err, want)
+	}
+
+	for _, bad := range []string{"", "Name:\tflip\n", "VmRSS:\t 1000 MB\n", "VmRSS:\t many kB\n"} {
+		if _, err := parseProcStatus(bad); err == nil {
+			t.Errorf("parseProcStatus(%q) did not fail", bad)
+		}
 	}
 }

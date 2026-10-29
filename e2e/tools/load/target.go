@@ -47,7 +47,8 @@ type target interface {
 	administrator(accounts []*account) (*account, func() error, error)
 	// wiki is the fake Wiki the local target serves, nil for a remote one.
 	wiki() *shiftedWiki
-	residentKiB() (int64, error)
+	// memory reads the server process's resident and swapped memory.
+	memory() (rssSample, error)
 	// busyLines counts the server's log lines since the run began that
 	// surface SQLite contention.
 	busyLines() (int, error)
@@ -175,12 +176,12 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 	return admin, admin.logout, nil
 }
 
-func (r *remote) residentKiB() (int64, error) {
-	out, err := r.run(fmt.Sprintf(`ps -o rss= -p "$(systemctl show -p MainPID --value %s)"`, remoteWebUnit))
+func (r *remote) memory() (rssSample, error) {
+	out, err := r.run(fmt.Sprintf(`cat "/proc/$(systemctl show -p MainPID --value %s)/status"`, remoteWebUnit))
 	if err != nil {
-		return 0, err
+		return rssSample{}, err
 	}
-	return strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	return parseProcStatus(out)
 }
 
 func (r *remote) busyLines() (int, error) {

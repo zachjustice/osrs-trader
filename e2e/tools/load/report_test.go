@@ -64,8 +64,8 @@ func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 
 	for _, want := range []string{
-		"| Peak resident memory during setup | 544.2 MiB (" + setupSignIn + ") |",
-		"| Peak resident memory under load | 214.8 MiB |",
+		"| Peak resident plus swapped memory during setup | 544.2 MiB (544.2 MiB resident + 0.0 MiB swapped) (" + setupSignIn + ") |",
+		"| Peak resident plus swapped memory under load | 214.8 MiB (214.8 MiB resident + 0.0 MiB swapped) |",
 		"\n -1m10s   100.0  before load: " + setupProvision + "\n",
 		"\n  -1m0s   544.2  before load: " + setupSignIn + "\n",
 		"\n  1m30s    97.7     1m41s   195.3",
@@ -86,12 +86,39 @@ func TestWriteReportResilienceOnlyIncludesWarmupInDisplayedLoadPeak(t *testing.T
 		{At: 770 * s, KiB: 210_000},
 	}
 	rep := evaluate(r)
-	if rep.ResiliencePeakKiB != 220_000 {
-		t.Fatalf("resilience gate peak = %d KiB, want 220000", rep.ResiliencePeakKiB)
+	if rep.ResiliencePeak.total() != 220_000 {
+		t.Fatalf("resilience gate peak = %d KiB, want 220000", rep.ResiliencePeak.total())
 	}
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: rep})
-	if want := "| Peak resident memory under load | 390.6 MiB |"; !strings.Contains(got.String(), want) {
+	if want := "| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |"; !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
+	r := baseline()
+	r.RSS = []rssSample{
+		{At: -60 * s, KiB: 300 * 1024, SwapKiB: 20 * 1024, Step: setupSignIn},
+		{At: 101 * s, KiB: 449 * 1024, SwapKiB: 193 * 1024},
+		{At: 690 * s, KiB: 400 * 1024, SwapUnknown: true},
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Peak resident plus swapped memory during setup | 320.0 MiB (300.0 MiB resident + 20.0 MiB swapped) (" + setupSignIn + ") |",
+		"| Peak resident plus swapped memory under load | 642.0 MiB (449.0 MiB resident + 193.0 MiB swapped) |",
+		"\n  1m41s   642.0",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+
+	r.RSS = []rssSample{{At: 101 * s, KiB: 400 * 1024, SwapUnknown: true}}
+	got.Reset()
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	if want := "| Peak resident plus swapped memory under load | 400.0 MiB (400.0 MiB resident + unknown swapped) |"; !strings.Contains(got.String(), want) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}
 }

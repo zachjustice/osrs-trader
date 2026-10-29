@@ -68,18 +68,12 @@ func writeReport(w io.Writer, out *runOutput) {
 		}
 	}
 	setupPeak := "not measured"
-	if rep.SetupPeakStep != "" {
-		setupPeak = fmt.Sprintf("%s (%s)", mibString(rep.SetupPeakKiB), rep.SetupPeakStep)
+	if rep.SetupPeak.Step != "" {
+		setupPeak = fmt.Sprintf("%s (%s)", memoryString(rep.SetupPeak), rep.SetupPeak.Step)
 	}
-	p("| Peak resident memory during setup | %s |\n", setupPeak)
-	loadPeak := int64(0)
-	for _, m := range r.RSS {
-		if m.At >= 0 {
-			loadPeak = max(loadPeak, m.KiB)
-		}
-	}
-	p("| Peak resident memory under load | %s |\n", mibString(loadPeak))
-	p("| Soak resident memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
+	p("| Peak resident plus swapped memory during setup | %s |\n", setupPeak)
+	p("| Peak resident plus swapped memory under load | %s |\n", memoryString(rep.LoadPeak))
+	p("| Soak resident plus swapped memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
 	if local {
 		p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
@@ -96,15 +90,15 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("| Journal integrity after resilience | %s |\n\n", integrity)
 
-	p("Resident memory over time (MiB), from load start; setup samples come before it:\n\n```\n")
+	p("Resident plus swapped memory over time (MiB), from load start; setup samples come before it:\n\n```\n")
 	underLoad := slices.DeleteFunc(slices.Clone(r.RSS), func(m rssSample) bool { return m.Step != "" })
 	for _, m := range r.RSS {
 		if m.Step != "" {
-			p("%7s %7.1f  before load: %s\n", m.At.Round(10*time.Millisecond), float64(m.KiB)/1024, m.Step)
+			p("%7s %7.1f  before load: %s\n", m.At.Round(10*time.Millisecond), float64(m.total())/1024, m.Step)
 		}
 	}
 	for i, m := range underLoad {
-		p("%7s %7.1f", m.At.Round(time.Second), float64(m.KiB)/1024)
+		p("%7s %7.1f", m.At.Round(time.Second), float64(m.total())/1024)
 		if i%4 == 3 || i == len(underLoad)-1 {
 			p("\n")
 		} else {

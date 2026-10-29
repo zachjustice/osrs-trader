@@ -53,14 +53,14 @@ const (
 	gateNo5xx           = "unexpected 5xx"
 	gateNoBusy          = "surfaced database-busy errors"
 	gateIntendedSuccess = "intended requests succeed"
-	gateMemoryPeak      = "peak resident memory"
+	gateMemoryPeak      = "peak resident plus swapped memory"
 	gateMemoryGrowth    = "post-warm-up memory growth"
 	gateCycles          = "scheduler cycles finish before the next boundary"
 	gatePipelines       = "Account-triggered full pipelines"
 	gate429             = "Recommendation 429 behavior"
 	gateQuoteQuota      = "Quote quota admits intended Plugin traffic"
 	gateQuoteProbe      = "on-demand Quote burst and refill"
-	gateResMemory       = "bounded resident memory"
+	gateResMemory       = "bounded resident plus swapped memory"
 	gateResErrors       = "unexpected 5xx and database-busy errors"
 	gateIntegrity       = "no journal corruption"
 	gateRecovery        = "recovery to representative latency"
@@ -84,12 +84,21 @@ type interval struct{ From, To time.Duration }
 func (i interval) contains(at time.Duration) bool { return at >= i.From && at <= i.To }
 
 // rssSample.At counts from load start, so a setup sample's is negative and
-// falls in no phase; Step names the setup step it was taken in.
+// falls in no phase; Step names the setup step it was taken in. KiB is
+// resident memory and SwapKiB what the host swapped out: a host short of
+// memory could otherwise pass the memory gates by swapping, so the gates
+// judge their sum.
 type rssSample struct {
-	At   time.Duration
-	KiB  int64
-	Step string
+	At      time.Duration
+	KiB     int64
+	SwapKiB int64
+	// SwapUnknown marks a host that cannot report swapped memory, such as
+	// macOS; its total is resident memory alone.
+	SwapUnknown bool
+	Step        string
 }
+
+func (m rssSample) total() int64 { return m.KiB + m.SwapKiB }
 
 // The setup steps a resident memory sample can fall in, in run order.
 const (
@@ -219,11 +228,11 @@ type report struct {
 	SoakNormalP95, SoakOverlapP95 time.Duration
 	SoakNormalN, SoakOverlapN     int
 
-	PeakKiB, ResiliencePeakKiB int64
-	SetupPeakKiB               int64
-	SetupPeakStep              string
-	BaselineKiB, FinalKiB      int64
-	Growth                     float64
+	// Each peak is the sample with the most resident plus swapped memory;
+	// a zero At with zero memory is no sample.
+	Peak, ResiliencePeak, SetupPeak, LoadPeak rssSample
+	BaselineKiB, FinalKiB                     int64
+	Growth                                    float64
 
 	CycleDurations   []time.Duration
 	CompletionGaps   []time.Duration
@@ -397,24 +406,34 @@ func evaluate(r results) report {
 		}
 		return fiveXX, busy + r.ServerBusyLines
 	}
-	peakIn := func(phases ...phase) (peak int64) {
+	// swapUnknown is set when any sample a gate judged could not read
+	// swapped memory, so that gate saw resident memory alone.
+	peakIn := func(phases ...phase) (peak rssSample, swapUnknown bool) {
 		for _, m := range r.RSS {
 			for _, p := range phases {
 				if iv, ok := r.Phases[p]; ok && m.At >= iv.From && m.At < iv.To {
-					peak = max(peak, m.KiB)
+					peak = higher(peak, m)
+					swapUnknown = swapUnknown || m.SwapUnknown
 				}
 			}
 		}
-		return peak
+		return peak, swapUnknown
 	}
 
+	swapUnknown := false
 	for _, m := range r.RSS {
-		if m.Step != "" && m.KiB > rep.SetupPeakKiB {
-			rep.SetupPeakKiB, rep.SetupPeakStep = m.KiB, m.Step
+		if m.Step != "" {
+			rep.SetupPeak = higher(rep.SetupPeak, m)
+		} else if m.At >= 0 {
+			rep.LoadPeak = higher(rep.LoadPeak, m)
 		}
+		swapUnknown = swapUnknown || m.SwapUnknown
 	}
 	if !r.RSSAvailable {
 		rep.NotTaken = append(rep.NotTaken, "resident memory over time: "+orUnknown(r.RSSError))
+	}
+	if swapUnknown {
+		rep.NotTaken = append(rep.NotTaken, "swapped memory: the host does not report a process's swapped memory, so the memory gates judged resident memory alone")
 	}
 	if len(completions) == 0 {
 		rep.NotTaken = append(rep.NotTaken, "scheduler cycle completion: "+orUnknown(r.HealthError))
@@ -485,21 +504,25 @@ func evaluate(r results) report {
 		add(profileRepresentative, gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
 		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy)+unread, counted(logRead, busy))
 
-		rep.PeakKiB = peakIn(phaseWarmup, phaseSoak)
+		var peakSwapUnknown bool
+		rep.Peak, peakSwapUnknown = peakIn(phaseWarmup, phaseSoak)
 		soak := r.Phases[phaseSoak]
+		soakSwapUnknown := false
 		for _, m := range r.RSS {
 			if m.At >= soak.From && m.At < soak.To {
 				if rep.BaselineKiB == 0 {
-					rep.BaselineKiB = m.KiB
+					rep.BaselineKiB = m.total()
 				}
-				rep.FinalKiB = m.KiB
+				rep.FinalKiB = m.total()
+				soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
 			}
 		}
 		if rep.BaselineKiB > 0 {
 			rep.Growth = float64(rep.FinalKiB-rep.BaselineKiB) / float64(rep.BaselineKiB)
 		}
-		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", mibString(rep.PeakKiB), measured(r.RSSAvailable && rep.PeakKiB > 0, rep.PeakKiB <= memoryLimitKiB))
-		add(profileRepresentative, gateMemoryGrowth, "<= 10%", fmt.Sprintf("%+.1f%% (%s -> %s)", rep.Growth*100, mibString(rep.BaselineKiB), mibString(rep.FinalKiB)),
+		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
+			measured(r.RSSAvailable && rep.Peak.total() > 0, rep.Peak.total() <= memoryLimitKiB))
+		add(profileRepresentative, gateMemoryGrowth, "<= 10%", fmt.Sprintf("%+.1f%% (%s -> %s)%s", rep.Growth*100, mibString(rep.BaselineKiB), mibString(rep.FinalKiB), residentAlone(soakSwapUnknown)),
 			measured(r.RSSAvailable && rep.BaselineKiB > 0, rep.Growth <= memoryGrowthMax))
 
 		cyclesOK := true
@@ -572,9 +595,10 @@ func evaluate(r results) report {
 		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",
 			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d admitted past it", rep.Resilience429, bad, unexpected, unenforced),
 			check(rep.Resilience429 > 0 && bad == 0 && unexpected == 0 && unenforced == 0))
-		rep.ResiliencePeakKiB = peakIn(phaseResilience, phaseRecovery)
-		add(profileResilience, gateResMemory, "<= 512 MiB", mibString(rep.ResiliencePeakKiB),
-			measured(r.RSSAvailable && rep.ResiliencePeakKiB > 0, rep.ResiliencePeakKiB <= memoryLimitKiB))
+		var resSwapUnknown bool
+		rep.ResiliencePeak, resSwapUnknown = peakIn(phaseResilience, phaseRecovery)
+		add(profileResilience, gateResMemory, "<= 512 MiB", memoryString(rep.ResiliencePeak)+residentAlone(resSwapUnknown),
+			measured(r.RSSAvailable && rep.ResiliencePeak.total() > 0, rep.ResiliencePeak.total() <= memoryLimitKiB))
 		fiveXX, busy := errorsIn(phaseResilience, phaseRecovery)
 		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy%s", fiveXX, busy, unread), counted(logRead, fiveXX+busy))
 		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
@@ -751,3 +775,27 @@ func msString(d time.Duration) string {
 }
 
 func mibString(kib int64) string { return fmt.Sprintf("%.1f MiB", float64(kib)/1024) }
+
+// higher is whichever sample holds more resident plus swapped memory,
+// keeping the earlier on a tie.
+func higher(peak, m rssSample) rssSample {
+	if m.total() > peak.total() {
+		return m
+	}
+	return peak
+}
+
+// memoryString shows a sample's sum and both its parts.
+func memoryString(m rssSample) string {
+	if m.SwapUnknown {
+		return fmt.Sprintf("%s (%s resident + unknown swapped)", mibString(m.total()), mibString(m.KiB))
+	}
+	return fmt.Sprintf("%s (%s resident + %s swapped)", mibString(m.total()), mibString(m.KiB), mibString(m.SwapKiB))
+}
+
+func residentAlone(swapUnknown bool) string {
+	if swapUnknown {
+		return "; swapped memory unknown, judged on resident memory alone"
+	}
+	return ""
+}
