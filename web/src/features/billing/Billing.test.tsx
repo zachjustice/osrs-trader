@@ -81,7 +81,7 @@ it('waits for a verified Account billing summary and retries a failed read befor
   expect(
     (
       await screen.findByRole('button', {
-        name: 'Continue to Stripe Checkout',
+        name: 'Review purchase',
       })
     ).hasAttribute('disabled'),
   ).toBe(false)
@@ -134,12 +134,13 @@ it('shows a paid Account its current plan without a purchase form', async () => 
       />
     </QueryClientProvider>,
   )
+  await openTask('Renewal')
   expect(
     (await screen.findByRole('region', { name: 'Current membership' }))
       .textContent,
-  ).toContain('3 Character slots')
+  ).toContain('3 Characters')
   expect(
-    screen.getByRole('button', { name: 'Preview stopping renewal' }),
+    screen.getByRole('button', { name: 'Review cancelling renewal' }),
   ).toBeTruthy()
   expect(
     screen.queryByRole('form', { name: 'Choose Character capacity' }),
@@ -233,9 +234,10 @@ it('previews and schedules annual billing with the future charge and retained ca
       />
     </QueryClientProvider>,
   )
+  await openTask('Billing schedule')
   const user = userEvent.setup()
   await user.click(
-    await screen.findByRole('button', { name: 'Preview annual billing' }),
+    await screen.findByRole('button', { name: 'Review annual billing' }),
   )
   expect((await screen.findByText(/\$20\.00.*annual/)).textContent).toContain(
     '3 Character slots',
@@ -284,7 +286,7 @@ it('hides reduction controls when a paid Account already has the smallest pack',
   expect(
     (await screen.findByRole('region', { name: 'Current membership' }))
       .textContent,
-  ).toContain('1 Character slots')
+  ).toContain('1 Character')
   expect(screen.queryByLabelText('Schedule capacity reduction')).toBeNull()
 })
 
@@ -358,12 +360,13 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
       />
     </QueryClientProvider>,
   )
+  await openTask('Renewal')
   const user = userEvent.setup()
   await user.click(
-    await screen.findByRole('button', { name: 'Preview stopping renewal' }),
+    await screen.findByRole('button', { name: 'Review cancelling renewal' }),
   )
   expect(
-    await screen.findByRole('button', { name: 'Confirm stopping renewal' }),
+    await screen.findByRole('button', { name: 'Cancel renewal' }),
   ).toBeTruthy()
   account = {
     ...account,
@@ -380,11 +383,9 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     })
   })
   expect(
-    await screen.findByRole('button', { name: 'Preview resuming renewal' }),
+    await screen.findByRole('button', { name: 'Review resuming renewal' }),
   ).toBeTruthy()
-  await user.click(
-    screen.getByRole('button', { name: 'Confirm stopping renewal' }),
-  )
+  await user.click(screen.getByRole('button', { name: 'Cancel renewal' }))
   expect(submittedRenew).toBe(false)
   expect(
     await screen.findByText(
@@ -426,6 +427,18 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
           }),
         ),
       )
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            characters: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          }),
+        ),
+      )
     if (path === '/api/billing/increases/preview')
       return Promise.resolve(
         response(getFixture(billingIncreaseFixtures, 'increase_preview')),
@@ -450,6 +463,7 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
       />
     </QueryClientProvider>,
   )
+  await openTask('Character capacity')
   expect(
     await screen.findByText(
       'Prorated increase after credits: $1.00 for the rest of this monthly period.',
@@ -457,7 +471,8 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
   ).toBeTruthy()
   await userEvent
     .setup()
-    .click(screen.getByRole('button', { name: 'Confirm prorated increase' }))
+    .click(screen.getByRole('button', { name: 'Review increase' }))
+  await payIncrease()
   expect(
     await screen.findByText(
       /Payment pending. Your current Character slots remain available/,
@@ -465,13 +480,15 @@ it('shows a paid Account the prorated increase and keeps current capacity while 
   ).toBeTruthy()
   expect(
     screen.getByRole('region', { name: 'Current membership' }).textContent,
-  ).toContain('1 Character slots')
+  ).toContain('1 Character')
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 function paidIncreaseSession(
   options: {
     billing?: () => Response
     preview?: () => Response
+    recurring?: () => Response
     increase?: (body: string) => Promise<Response>
   } = {},
 ) {
@@ -496,6 +513,11 @@ function paidIncreaseSession(
       )
     if (path === '/api/characters')
       return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        options.recurring?.() ??
+          response(getFixture(billingIncreaseFixtures, 'recurring_preview')),
+      )
     if (path === '/api/billing/increases/preview')
       return Promise.resolve(
         options.preview?.() ??
@@ -566,13 +588,14 @@ it('rotates the mutation key after a failed invoice in the same mounted form and
   })
   await session.resolveIdentity()
   renderPaidIncrease(session)
+  await openTask('Character capacity')
   const button = await screen.findByRole('button', {
-    name: 'Confirm prorated increase',
+    name: 'Review increase',
   })
   await screen.findByText(
     'Prorated increase after credits: $1.00 for the rest of this monthly period.',
   )
-  await userEvent.setup().click(button)
+  await submitIncrease(button)
   expect(
     await screen.findByText(
       'Payment failed. Your current slots remain available. Try again.',
@@ -583,13 +606,13 @@ it('rotates the mutation key after a failed invoice in the same mounted form and
       /Payment pending. Your current Character slots remain available/,
     ),
   ).toBeNull()
-  await userEvent.setup().click(button)
+  await submitIncrease(button)
   expect(
     await screen.findByText(
       'Flip could not be reached. Check your connection and try again.',
     ),
   ).toBeTruthy()
-  await userEvent.setup().click(button)
+  await submitIncrease(button)
   expect(keys).toHaveLength(3)
   expect(keys[1]).not.toBe(keys[0])
   expect(keys[2]).toBe(keys[1])
@@ -622,19 +645,20 @@ it('refreshes an expired increase quote and retries with its new date and mutati
   })
   await session.resolveIdentity()
   renderPaidIncrease(session)
+  await openTask('Character capacity')
   const button = await screen.findByRole('button', {
-    name: 'Confirm prorated increase',
+    name: 'Review increase',
   })
   await screen.findByText(
     'Prorated increase after credits: $1.00 for the rest of this monthly period.',
   )
-  await userEvent.setup().click(button)
+  await submitIncrease(button)
   expect(
     await screen.findByText(
       'Prorated increase after credits: $1.00 for the rest of this monthly period.',
     ),
   ).toBeTruthy()
-  await userEvent.setup().click(button)
+  await submitIncrease(button)
   expect(requests).toHaveLength(2)
   expect(requests[0]?.proration_date).toBe(1790000000)
   expect(requests[1]?.proration_date).toBe(1790000601)
@@ -660,6 +684,7 @@ it('shows a same-input quote as stale and blocks payment after refresh failure u
   })
   await session.resolveIdentity()
   renderPaidIncrease(session)
+  await openTask('Character capacity')
   expect(
     await screen.findByText(
       'Prorated increase after credits: $1.00 for the rest of this monthly period.',
@@ -678,7 +703,7 @@ it('shows a same-input quote as stale and blocks payment after refresh failure u
   ).toBeTruthy()
   expect(
     screen
-      .getByRole('button', { name: 'Confirm prorated increase' })
+      .getByRole('button', { name: 'Review increase' })
       .hasAttribute('disabled'),
   ).toBe(true)
   await userEvent
@@ -687,7 +712,7 @@ it('shows a same-input quote as stale and blocks payment after refresh failure u
   expect(
     (
       await screen.findByRole('button', {
-        name: 'Confirm prorated increase',
+        name: 'Review increase',
       })
     ).hasAttribute('disabled'),
   ).toBe(false)
@@ -735,6 +760,18 @@ it('starts a paid Account from a Plugin billing link on more capacity for that C
             characters: 5,
             interval: 'monthly',
             amount_cents: 300,
+            currency: 'usd',
+            effective: 'after payment confirmation',
+          }),
+        ),
+      )
+    if (path === '/api/billing/preview')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            characters: 3,
+            interval: 'monthly',
+            amount_cents: 200,
             currency: 'usd',
             effective: 'after payment confirmation',
           }),
@@ -846,11 +883,13 @@ it('lets a paid Account preview a named Character reduction', async () => {
       />
     </QueryClientProvider>,
   )
+  await openTask('Character capacity')
   await userEvent
     .setup()
-    .click(
-      await screen.findByRole('button', { name: 'Preview capacity reduction' }),
-    )
+    .click(screen.getByText('Reduce at renewal', { exact: true }))
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: 'Review reduction' }))
   expect(await screen.findByText(/On .*: 1 Character slots/)).toBeTruthy()
 })
 
@@ -898,9 +937,13 @@ it('discards a reduction preview when the selected Characters change during the 
       />
     </QueryClientProvider>,
   )
+  await openTask('Character capacity')
+  await userEvent
+    .setup()
+    .click(screen.getByText('Reduce at renewal', { exact: true }))
   const user = userEvent.setup()
   await user.click(
-    await screen.findByRole('button', { name: 'Preview capacity reduction' }),
+    await screen.findByRole('button', { name: 'Review reduction' }),
   )
   await user.click(screen.getByRole('checkbox', { name: 'Zezima' }))
   await act(async () => {
@@ -908,7 +951,7 @@ it('discards a reduction preview when the selected Characters change during the 
     await Promise.resolve()
   })
   expect(
-    screen.queryByRole('button', { name: 'Confirm capacity reduction' }),
+    screen.queryByRole('button', { name: 'Schedule reduction' }),
   ).toBeNull()
   expect(screen.queryByText(/On .*: 1 Character slots/)).toBeNull()
 })
@@ -969,7 +1012,7 @@ it('shows renewal grace with its deadline and a payment-method remedy instead of
   expect(notice.textContent).toContain(new Date(1790604800000).toLocaleString())
   expect(
     screen.getByRole('region', { name: 'Current membership' }).textContent,
-  ).toContain('3 Character slots')
+  ).toContain('3 Characters')
   expect(screen.queryByRole('form', { name: 'Add Character packs' })).toBeNull()
   await userEvent
     .setup()
@@ -1004,4 +1047,143 @@ it('names the Characters a restored plan covers', async () => {
     'Your overdue payment restored this plan. It covers Grace Alt, Grace Spare.',
   )
   expect(screen.queryByRole('region', { name: 'Renewal payment' })).toBeNull()
+})
+
+it('keeps confirmed capacity visible after the increase form unmounts until dismissed', async () => {
+  let completed = false
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const session = paidIncreaseSession({
+    billing: () =>
+      response({
+        ...paid,
+        body: {
+          ...z.record(z.string(), z.unknown()).parse(paid.body),
+          capacity: completed ? 5 : 1,
+          interval: 'monthly',
+          amount_cents: completed ? 300 : 100,
+        },
+      }),
+    increase: () => {
+      completed = true
+      return Promise.resolve(
+        response(getFixture(billingIncreaseFixtures, 'increase_completed')),
+      )
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByText('Character capacity', {
+      selector: 'summary strong',
+    }),
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Review increase' }),
+  )
+  const previousForm = screen.getByRole('form', { name: 'Add Character packs' })
+  expect(completed).toBe(false)
+  await user.click(
+    await screen.findByRole('button', { name: /Pay .*enable 3 Characters/ }),
+  )
+  expect(
+    await screen.findByRole('dialog', { name: 'You’ve enabled 5 Characters' }),
+  ).toBeTruthy()
+  expect(previousForm.isConnected).toBe(false)
+  await act(async () => {
+    await session.queryClient.invalidateQueries()
+  })
+  expect(
+    screen.getByRole('dialog', { name: 'You’ve enabled 5 Characters' }),
+  ).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+async function openTask(title: string) {
+  await userEvent
+    .setup()
+    .click(await screen.findByText(title, { selector: 'summary strong' }))
+}
+async function payIncrease() {
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /Pay .*and enable/ }))
+}
+
+async function submitIncrease(button: HTMLElement) {
+  if (!screen.queryByRole('dialog', { name: 'Review increase' }))
+    await userEvent.setup().click(button)
+  await payIncrease()
+}
+
+it('announces submission, prevents duplicate payments and never confirms a failed increase', async () => {
+  let release: (response: Response) => void = () => {
+    throw new Error('not submitted')
+  }
+  let submissions = 0
+  const session = paidIncreaseSession({
+    increase: () => {
+      submissions++
+      return new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  await openTask('Character capacity')
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Review increase' }),
+  )
+  const pay = await screen.findByRole('button', { name: /Pay .*and enable/ })
+  await user.dblClick(pay)
+  expect(submissions).toBe(1)
+  expect(screen.getByText('Submitting your change…').getAttribute('role')).toBe(
+    'status',
+  )
+  expect(pay.hasAttribute('disabled')).toBe(true)
+  act(() => {
+    release(response(getFixture(billingIncreaseFixtures, 'increase_failed')))
+  })
+  expect(
+    await screen.findByText(
+      /Payment failed. Your current Character slots remain available/,
+    ),
+  ).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('allows review and retries an unavailable recurring price before authorizing an increase', async () => {
+  let reads = 0
+  const session = paidIncreaseSession({
+    recurring: () => {
+      reads++
+      return reads === 1
+        ? response(getFixture(billingIncreaseFixtures, 'increase_expired'))
+        : response(getFixture(billingIncreaseFixtures, 'recurring_preview'))
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  await openTask('Character capacity')
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Review increase' }),
+  )
+  expect(
+    screen
+      .getByRole('button', { name: /Pay .*and enable/ })
+      .hasAttribute('disabled'),
+  ).toBe(true)
+  await user.click(screen.getByRole('button', { name: 'Retry price' }))
+  expect(
+    await screen.findByText('Recurring charge: $2.00 monthly.'),
+  ).toBeTruthy()
+  expect(
+    screen
+      .getByRole('button', { name: /Pay .*and enable/ })
+      .hasAttribute('disabled'),
+  ).toBe(false)
 })

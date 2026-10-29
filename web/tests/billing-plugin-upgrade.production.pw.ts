@@ -134,7 +134,7 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     ).toBeVisible()
     await signIn(visitor)
     await expect(
-      visitor.getByRole('heading', { name: 'Character membership' }),
+      visitor.getByRole('heading', { name: 'Your plan' }),
     ).toBeVisible()
     expect(new URL(visitor.url()).pathname).toBe('/billing')
     // Paid capacity replaces the free slot, so it holds both Characters.
@@ -143,6 +143,9 @@ test("the Plugin's upgrade action opens billing for its own Character through si
   })
 
   await test.step('a pending payment offers the Plugin no second upgrade', async () => {
+    await visitor
+      .getByRole('button', { name: 'Review purchase', exact: true })
+      .click()
     await visitor
       .getByRole('button', { name: 'Continue to Stripe Checkout' })
       .click()

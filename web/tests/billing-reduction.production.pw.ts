@@ -1,3 +1,4 @@
+import { inspectBilling, openBillingTask } from './billing-helpers'
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
@@ -45,6 +46,9 @@ test('named reduction can be revised and cleared, then takes effect when the nex
   await page.goto('/billing')
   await page.getByLabel('3 Characters').check()
   await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
+  await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
   await page.getByRole('button', { name: 'Pay', exact: true }).click()
@@ -67,46 +71,45 @@ test('named reduction can be revised and cleared, then takes effect when the nex
     page.getByRole('heading', { name: 'Character confirmed' }),
   ).toBeVisible()
   await page.goto('/billing')
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots')
+  ).toContainText('3 Characters')
+  await openBillingTask(page, 'Character capacity')
+  await page.getByText('Reduce at renewal', { exact: true }).click()
   const section = page.getByLabel('Schedule capacity reduction')
-  await section.getByLabel('1 Characters').check()
+  await section.getByLabel('1 Character').check()
   await section.getByLabel('Reduction Main').check()
-  await section
-    .getByRole('button', { name: 'Preview capacity reduction' })
-    .click()
+  await section.getByRole('button', { name: 'Review reduction' }).click()
   await expect(section).toContainText('Keeping: Reduction Main')
-  await section
-    .getByRole('button', { name: 'Confirm capacity reduction' })
-    .click()
+  await section.getByRole('button', { name: 'Schedule reduction' }).click()
   await expect(section).toContainText('Capacity reduction scheduled')
   await page.reload()
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
   ).toContainText('Keeping Reduction Main')
+  await openBillingTask(page, 'Character capacity')
+  await page.getByText('Reduce at renewal', { exact: true }).click()
   const revise = page.getByLabel('Schedule capacity reduction')
   await revise.getByLabel('Reduction Main').uncheck()
   await revise.getByLabel('Reduction Alt').check()
-  await revise
-    .getByRole('button', { name: 'Preview capacity reduction' })
-    .click()
+  await revise.getByRole('button', { name: 'Review reduction' }).click()
   await expect(revise).toContainText('Keeping: Reduction Alt')
-  await revise
-    .getByRole('button', { name: 'Confirm capacity reduction' })
-    .click()
+  await revise.getByRole('button', { name: 'Schedule reduction' }).click()
   await expect(revise).toContainText('Capacity reduction scheduled')
   await page.reload()
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
   ).toContainText('Keeping Reduction Alt')
+  await openBillingTask(page, 'Character capacity')
+  await page.getByText('Reduce at renewal', { exact: true }).click()
   const clear = page.getByLabel('Schedule capacity reduction')
-  await clear
-    .getByRole('button', { name: 'Preview clearing reduction' })
-    .click()
+  await clear.getByRole('button', { name: 'Review removing reduction' }).click()
   await expect(clear).toContainText('3 Character slots')
   await clear
-    .getByRole('button', { name: 'Confirm clearing reduction' })
+    .getByRole('button', { name: 'Remove scheduled reduction' })
     .click()
   await expect(clear).toContainText('Scheduled reduction cleared')
   await page.reload()
@@ -114,16 +117,15 @@ test('named reduction can be revised and cleared, then takes effect when the nex
     billingState.parse(await (await page.request.get('/api/billing')).json())
       .future,
   ).toBeUndefined()
+  await openBillingTask(page, 'Character capacity')
+  await page.getByText('Reduce at renewal', { exact: true }).click()
   const choose = page.getByLabel('Schedule capacity reduction')
-  await choose.getByLabel('1 Characters').check()
+  await choose.getByLabel('1 Character').check()
   await choose.getByLabel('Reduction Alt').check()
-  await choose
-    .getByRole('button', { name: 'Preview capacity reduction' })
-    .click()
-  await choose
-    .getByRole('button', { name: 'Confirm capacity reduction' })
-    .click()
+  await choose.getByRole('button', { name: 'Review reduction' }).click()
+  await choose.getByRole('button', { name: 'Schedule reduction' }).click()
   await expect(choose).toContainText('Capacity reduction scheduled')
+  await inspectBilling(page, 'scheduled-reduction')
   const plan = billingState.parse(
     await (await page.request.get('/api/billing')).json(),
   )
@@ -136,11 +138,12 @@ test('named reduction can be revised and cleared, then takes effect when the nex
     await (await request.get(stripeURL + '/_fake/state')).json(),
   ).subscriptions[0]?.id
   expect(sub).toBeTruthy()
+  await openBillingTask(page, 'Character capacity')
   const increase = page.getByRole('form', { name: 'Add Character packs' })
   await expect(increase).toContainText('Scheduled future: 1 Character slots')
-  await increase
-    .getByRole('button', { name: 'Confirm prorated increase' })
-    .click()
+  await openBillingTask(page, 'Character capacity')
+  await increase.getByRole('button', { name: 'Review increase' }).click()
+  await page.getByRole('button', { name: /Pay .*and enable/ }).click()
   await expect(
     page.getByText(/Payment pending. Your 3 current slots stay available/),
   ).toBeVisible()
@@ -192,7 +195,7 @@ test('named reduction can be revised and cleared, then takes effect when the nex
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('1 Character slots')
+  ).toContainText('1 Character')
   const chars = characterState.parse(
     await (await page.request.get('/api/characters')).json(),
   ).characters

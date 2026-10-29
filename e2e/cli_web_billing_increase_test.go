@@ -171,6 +171,11 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		}
 		return quote.AmountCents, quote.ProrationDate
 	}
+	status, raw = post("/api/billing/preview", `{"characters":3,"interval":"monthly"}`)
+	if status != http.StatusOK {
+		t.Fatalf("recurring preview: %d %s", status, raw)
+	}
+	fixtures.record(t, "recurring_preview", status, raw)
 	_, date := preview(3, "increase_preview")
 	increase := func(characters int, key string, date int64) (int, string) {
 		return post("/api/billing/increases", fmt.Sprintf(`{"characters":%d,"mutation_key":%q,"proration_date":%d}`, characters, key, date))
@@ -242,6 +247,7 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(raw, `"status":"failed"`) {
 		t.Fatalf("failed intent retry: %d %s", status, raw)
 	}
+	fixtures.record(t, "increase_failed", status, normalizedIncreaseIntent(t, raw))
 	_, date = preview(5, "")
 	status, raw = increase(5, "increase-e2e-recovery", date)
 	if status != http.StatusOK {
@@ -257,5 +263,24 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	if got := billingState(); got.Capacity != 5 {
 		t.Fatalf("duplicate grant: %+v", got)
 	}
+	status, raw = increase(5, "increase-e2e-recovery", date)
+	if status != http.StatusOK || !strings.Contains(raw, `"status":"completed"`) {
+		t.Fatalf("completed intent retry: %d %s", status, raw)
+	}
+	fixtures.record(t, "increase_completed", status, normalizedIncreaseIntent(t, raw))
 	fixtures.require(t)
+}
+
+func normalizedIncreaseIntent(t *testing.T, raw string) string {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatal(err)
+	}
+	body["increase_id"] = "12345678-1234-4234-8234-123456789abc"
+	normalized, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(normalized)
 }

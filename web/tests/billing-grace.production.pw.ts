@@ -1,3 +1,4 @@
+import { inspectBilling } from './billing-helpers'
 import { readFile, writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Page } from '@playwright/test'
@@ -68,6 +69,9 @@ test('a failed renewal keeps paid access until the deadline, falls back to the P
   await page.goto('/billing')
   await page.getByLabel('3 Characters').check()
   await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
+  await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
   await page.getByRole('button', { name: 'Pay', exact: true }).click()
@@ -113,13 +117,14 @@ test('a failed renewal keeps paid access until the deadline, falls back to the P
     await expect(notice).toContainText('keep paid access until')
     await expect(
       page.getByRole('region', { name: 'Current membership' }),
-    ).toContainText('3 Character slots')
+    ).toContainText('3 Characters')
     await expect
       .poll(() => access(page))
       .toEqual({
         'Grace Main': 'paid/purchased',
         'Grace Alt': 'paid/purchased',
       })
+    await inspectBilling(page, 'renewal-grace')
     await notice.getByRole('button', { name: 'Update payment method' }).click()
     await expect(
       page.getByRole('heading', { name: 'Payment details and invoices' }),
@@ -149,6 +154,7 @@ test('a failed renewal keeps paid access until the deadline, falls back to the P
     await page.goto('/billing')
     const notice = page.getByRole('region', { name: 'Renewal payment' })
     await expect(notice).toContainText('Renewal payment overdue')
+    await inspectBilling(page, 'renewal-overdue')
     await expect(notice).toContainText('Pay the overdue invoice')
     await expect(
       page.getByRole('button', { name: 'Continue to Stripe Checkout' }),

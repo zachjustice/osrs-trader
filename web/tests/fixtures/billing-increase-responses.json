@@ -1,9 +1,27 @@
 {
+  "increase_completed": {
+    "status": 200,
+    "body": {
+      "current_capacity": 5,
+      "increase_id": "12345678-1234-4234-8234-123456789abc",
+      "resulting_capacity": 5,
+      "status": "completed"
+    }
+  },
   "increase_expired": {
     "status": 422,
     "body": {
       "code": "invalid_increase",
       "detail": "Refresh the proration quote and try again."
+    }
+  },
+  "increase_failed": {
+    "status": 200,
+    "body": {
+      "current_capacity": 3,
+      "increase_id": "12345678-1234-4234-8234-123456789abc",
+      "resulting_capacity": 5,
+      "status": "failed"
     }
   },
   "increase_pending": {
@@ -43,6 +61,16 @@
       "resulting_capacity": 3,
       "scheduled_future": null,
       "scheduled_kept_characters": []
+    }
+  },
+  "recurring_preview": {
+    "status": 200,
+    "body": {
+      "amount_cents": 200,
+      "characters": 3,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "monthly"
     }
   }
 }
