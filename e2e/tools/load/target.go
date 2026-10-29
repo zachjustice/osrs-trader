@@ -49,9 +49,8 @@ type target interface {
 	wiki() *shiftedWiki
 	// memory reads the server process's resident and swapped memory.
 	memory() (rssSample, error)
-	// busyLines counts the server's log lines since the run began that
-	// surface SQLite contention.
-	busyLines() (int, error)
+	// serverLog is the server's log since the run began.
+	serverLog() (string, error)
 	backup() (string, error)
 	integrity() (string, error)
 	host() hostInfo
@@ -184,12 +183,8 @@ func (r *remote) memory() (rssSample, error) {
 	return parseProcStatus(out)
 }
 
-func (r *remote) busyLines() (int, error) {
-	out, err := r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
-	if err != nil {
-		return 0, err
-	}
-	return countBusy(out), nil
+func (r *remote) serverLog() (string, error) {
+	return r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
 }
 
 // backup runs the host's own scheduled backup unit, so the overlap measured

@@ -52,8 +52,10 @@ type startGrid struct {
 	bucketH float64
 	// startTs is the unix timestamp of each start in [lo, hi], in order.
 	startTs []float64
-	// hit[j] reports whether start lo+j touched level inside its window.
-	hit []bool
+	// hit[j] reports whether start lo+j touched level inside its window;
+	// hits counts the starts that did, so a per-hit buffer is sized once.
+	hit  []bool
+	hits int
 	// weights is the recency weight of each start, half-life =
 	// Window.HalfLifeH (internal; matches the reference's start-grid
 	// weighting, whose half-life was the window length itself).
@@ -146,6 +148,9 @@ func newStartGrid(s series.MarketSeries, side series.Side, level float64, win Wi
 			hit = v >= level
 		}
 		g.hit[k-g.lo] = hit
+		if hit {
+			g.hits++
+		}
 		g.startTs[k-g.lo] = float64(s.Start + int64(k)*s.BucketS)
 	}
 	g.weights = decay(g.startTs, now, win.HalfLifeH)
@@ -311,7 +316,10 @@ func (c *FillCurve) At(qty int) FillResult {
 	need := float64(qty)
 
 	var wSum, boughtSum, completeSum float64
-	var times, timeW []float64
+	// Sized up front: the sizing search calls At for every candidate
+	// quantity, and growing these by append made it most of a scheduler
+	// cycle's allocation (#456).
+	times, timeW := make([]float64, 0, g.hits), make([]float64, 0, g.hits)
 	for j, hit := range g.hit {
 		if !hit {
 			continue

@@ -284,16 +284,22 @@ func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64
 // The aggregation used to run entirely in SQL (one GROUP BY item_id, hour
 // scan). A volume-weighted quantile needs the individual 5-minute buckets,
 // not just their sum and weighted sum, so it cannot be produced by that
-// GROUP BY at all — this method now selects the raw five_minute rows for
-// the window, ordered by (item_id, ts), and rolls them up to hours itself
-// while streaming. The window here is large (~3710 items x 168 hours x 12
-// buckets), so the rollup buffers at most one (item, hour) group's buckets
-// (at most 12) at a time and emits a completed HourlyMetric as soon as the
-// group closes, rather than materializing the whole result set — holding
-// it all in memory at once would be hundreds of MB. Only hours that
+// GROUP BY at all — this method selects the raw five_minute rows for the
+// window and rolls them up to hours itself while streaming. Only hours that
 // actually have data appear — the caller counts them as the item's history
 // depth and falls back to the live 1h gate below its own minimum-history
 // floor.
+//
+// The rows are read in primary-key order, (ts, item_id), not item order.
+// The window is large (~3.6M rows for 4,450 items over 168 hours), and
+// ordering it by item made SQLite sort it in an external merge, spilling
+// about 117 MB of sorted runs to temporary files on every scheduler cycle.
+// The spill took most of the read's time, and on a swapping host it shares
+// the disk with swap (#456). In
+// key order each item's buckets still arrive in ts order, so the rollup
+// keeps one open (item, hour) group per item -- at most 12 buckets each --
+// and closes it when that item's next hour begins. The groups, and so every
+// metric, are the same as an item-ordered scan's.
 func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
 	askQ := 1 - bidQ
 
@@ -307,7 +313,7 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 			args = append(args, id)
 		}
 	}
-	query += " ORDER BY item_id ASC, ts ASC"
+	query += " ORDER BY ts ASC, item_id ASC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -316,18 +322,11 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 	defer rows.Close()
 
 	out := make(map[int64][]HourlyMetric)
-
-	var acc hourAccum
-	var curItem, curHour int64
-	haveGroup := false
-
-	flush := func() {
-		if !haveGroup {
-			return
-		}
-		out[curItem] = append(out[curItem], acc.metric(curHour, askQ, bidQ))
+	type openHour struct {
+		hour int64
+		acc  hourAccum
 	}
-
+	open := make(map[int64]*openHour)
 	for rows.Next() {
 		var itemID, ts int64
 		var avgHigh, avgLow sql.NullInt64
@@ -336,16 +335,25 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 			return nil, fmt.Errorf("store: scan hourly_metrics row: %w", err)
 		}
 		hour := ts - (ts % 3600)
-		if !haveGroup || itemID != curItem || hour != curHour {
-			flush()
-			curItem, curHour = itemID, hour
-			haveGroup = true
-			acc = hourAccum{}
+		g := open[itemID]
+		switch {
+		case g == nil:
+			g = &openHour{hour: hour}
+			open[itemID] = g
+		case g.hour != hour:
+			out[itemID] = append(out[itemID], g.acc.metric(g.hour, askQ, bidQ))
+			g.hour = hour
+			g.acc.reset()
 		}
-		acc.add(avgHigh, avgLow, hv, lv)
+		g.acc.add(avgHigh, avgLow, hv, lv)
 	}
-	flush()
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for itemID, g := range open {
+		out[itemID] = append(out[itemID], g.acc.metric(g.hour, askQ, bidQ))
+	}
+	return out, nil
 }
 
 // hourAccum accumulates one (item, hour) group's five_minute buckets for
@@ -358,6 +366,15 @@ type hourAccum struct {
 	askAnyPrice, bidAnyPrice bool
 	askPrices, askWeights    []float64
 	bidPrices, bidWeights    []float64
+}
+
+// reset empties a for the next group, keeping its buffers: metric copies
+// nothing out of them, so the next group may overwrite them.
+func (a *hourAccum) reset() {
+	*a = hourAccum{
+		askPrices: a.askPrices[:0], askWeights: a.askWeights[:0],
+		bidPrices: a.bidPrices[:0], bidWeights: a.bidWeights[:0],
+	}
 }
 
 func (a *hourAccum) add(avgHigh, avgLow sql.NullInt64, hv, lv int64) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -394,4 +395,41 @@ func canonicalEval(ev evaluate.Evaluation) string {
 		panic(err)
 	}
 	return string(b)
+}
+
+// TestProductionTickLogsEachStage is the scheduler's own measurement: every
+// tick, scored or failed, logs one line naming how long each stage took, so
+// a slow cycle on the host says what it waited on (#456).
+func TestProductionTickLogsEachStage(t *testing.T) {
+	cfg := tickConfig()
+	in := tickInputs(t)
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	market := &marketScorer{cfg: cfg, logf: logf, fetch: func(context.Context) (*snapshot.Inputs, error) { return in, nil }}
+	if _, err := market.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err != nil {
+		t.Fatalf("ScoreTiers: %v", err)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("logged %d lines for one tick, want 1: %q", len(lines), lines)
+	}
+	want := []string{"market pass scored in ", ": fetch "}
+	for _, tier := range cfg.TradeHorizonMinutes {
+		want = append(want, fmt.Sprintf(", score %dm ", tier))
+	}
+	for _, w := range want {
+		if !strings.Contains(lines[0], w) {
+			t.Errorf("tick line %q does not contain %q", lines[0], w)
+		}
+	}
+
+	lines = nil
+	failing := &marketScorer{cfg: cfg, logf: logf, fetch: func(context.Context) (*snapshot.Inputs, error) {
+		return nil, errors.New("wiki unreachable")
+	}}
+	if _, err := failing.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err == nil {
+		t.Fatal("a failed fetch scored")
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "market pass failed in ") || strings.Contains(lines[0], "score ") {
+		t.Errorf("failed tick logged %q, want one failed line with no score stage", lines)
+	}
 }
