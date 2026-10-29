@@ -2,7 +2,7 @@
 
 Question: can users find their current plan and make one change without reading every billing form?
 
-**Recommendation: B, the settings list.** One summary, four tasks, details on demand. A puts Character names alongside the actions; C keeps the plan beside an editor. B asks the least of someone visiting billing occasionally. This is a recommendation for review, not a validated product decision.
+**Selected: B, the settings list (2026-10-29).** The operator approved B for production. One summary, four tasks, details on demand. A puts Character names alongside the actions; C keeps the plan beside an editor. B asks the least of someone visiting billing occasionally. See the [production handoff](BILLING-HANDOFF.md) for scope, implementation constraints and acceptance checks.
 
 From `web/`, run `npm run prototype:billing`. Open:
 
@@ -41,4 +41,4 @@ Checkout and the Stripe portal are simulated boundaries. No real payment, assign
 
 [Overview](prototype-captures/overview.png) · [Settings list](prototype-captures/settings-list.png) · [Plan editor](prototype-captures/plan-editor.png) · [Mobile review](prototype-captures/mobile-review.png) · [Upgrade confirmation](prototype-captures/upgrade-confirmation.png)
 
-After a design is selected, implement it against the existing billing contracts and add the ticket's behavior tests. Keep this prototype on its throwaway branch; promote only the chosen design.
+Implement option B against the existing billing contracts and add the tickets' behavior tests. Keep this prototype on its throwaway branch; promote only the chosen design, following the [production handoff](BILLING-HANDOFF.md).
