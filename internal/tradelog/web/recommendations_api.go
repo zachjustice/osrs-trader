@@ -29,9 +29,11 @@ package web
 // advice, so the Character's current assignment is read before every request,
 // replays included: losing a slot stops advice on the very next request. Only a new logical request
 // spends the Account's allowance (60/min, burst 24, shared by every Browser
-// and Plugin session). The journal's BEGIN IMMEDIATE key check precedes all
-// new-request work, so concurrent duplicates across processes replay without
-// inspecting a snapshot or spending allowance.
+// and Plugin session). Scoring and the allowance run outside the journal's
+// write lock, which covers only the key's second check and the commit: a
+// concurrent duplicate in this process waits on its key and replays without
+// inspecting a snapshot or spending allowance, and one in another process
+// may build and spend too, but commits nothing and replays the first commit.
 //
 // Personal advice trusts the client's spendable gold, free Slots and complete
 // active Offer snapshot. Shared monotonic, deduplicated history supplies unsold
@@ -220,10 +222,13 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := recommendationRequestHash(pf.CharacterID(), req, tier, stored.Version)
 
-	// The callback runs only after BEGIN IMMEDIATE confirms that no process
-	// has committed this key. No snapshot or allowance is consulted for a
-	// replay, including one committed while this process waited on the lock.
+	// The callback runs outside the journal write lock, only after the key
+	// read absent, so a request beyond the allowance is refused without
+	// waiting for that lock. No snapshot or allowance is consulted for a
+	// key already committed. The journal may call it again when the
+	// AdviceGate moved before the commit; the allowance is charged once.
 	var reject func()
+	charged := false
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
 		decision := gatedDecision(decision, gate)
 		if s.recommendationAbsent != nil {
@@ -248,9 +253,12 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
 			return journal.ServedRecommendationDraft{}, err
 		}
-		if result := s.limits.recommend.Take(string(j.UserID()), time.Now()); !result.Allowed {
-			reject = func() { writeRetryAfter(w, result.RetryAfter) }
-			return journal.ServedRecommendationDraft{}, errRecommendationLimited
+		if !charged {
+			if result := s.limits.recommend.Take(string(j.UserID()), time.Now()); !result.Allowed {
+				reject = func() { writeRetryAfter(w, result.RetryAfter) }
+				return journal.ServedRecommendationDraft{}, errRecommendationLimited
+			}
+			charged = true
 		}
 		offers := pf.Offers()
 		all, err := offers.AllOffers()

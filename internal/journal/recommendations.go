@@ -373,13 +373,16 @@ type ServedRecommendation struct {
 }
 
 // ServedRecommendationDraft is built only after an absent request key has
-// been confirmed under the journal's write lock. Build must not access the
-// journal: it may inspect a market snapshot and take an allowance token.
+// been read, outside the journal's write lock. Build must not write the
+// journal: it may read it, inspect a market snapshot and take an allowance
+// token.
 //
 // Meter, when set, records the response's ideas for the Free tier in the
-// same transaction, so a replay never meters again; Render then receives the
-// Account's usage afterwards (nil when the Character is not on the free slot,
-// or when Meter is nil).
+// same transaction that commits it, so a replay never meters again; its
+// ServedAtMs is replaced by the commit's own gate reading, so no evidence
+// committed before the write lock was taken is attributed to it. Render then
+// receives the Account's usage afterwards (nil when the Character is not on
+// the free slot, or when Meter is nil).
 type ServedRecommendationDraft struct {
 	Record      RecommendationRecord
 	Suggestions []Suggestion
@@ -387,16 +390,101 @@ type ServedRecommendationDraft struct {
 	Render      func(recommendationID int64, usage *FreeUsage) ([]byte, error)
 }
 
-// ServeRecommendation serializes the key check, creation work and commit
-// across every process sharing this journal. Build is never called for a
-// committed key; if it fails, the transaction rolls back without a row. Build
-// receives the AdviceGate read in the same transaction at nowMs, so the
-// access it serves under is the access it commits under.
+// unlockedBuilds is how many times ServeRecommendation builds outside the
+// write lock before it gives up on the AdviceGate holding still and builds
+// under the lock instead, so a gate that keeps moving still converges.
+const unlockedBuilds = 3
+
+// ServeRecommendation answers one idempotent request: a key already
+// committed with requestHash is replayed and build is never called; a key
+// committed with another hash is ErrRequestKeyConflict.
+//
+// For an absent key, build runs OUTSIDE the journal's write lock, against
+// the AdviceGate read just before it, so scoring never holds back the
+// journal's other writers. The write lock then covers only the commit: it
+// reads the key again, so concurrent first attempts with one key -- in this
+// process or another -- commit one row and every later one replays it, and
+// it reads the gate again at nowMs. When the gate's access differs from the
+// one build saw, nothing is written and build runs again under the new gate,
+// so a Recommendation always commits under the access it was built under.
+// After unlockedBuilds such attempts, build runs inside the transaction.
+// build may therefore be called more than once; a caller that charges
+// something in it charges once. If build fails, nothing is written.
 func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
 	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	if requestKey == "" || requestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
+	for attempt := 1; ; attempt++ {
+		prior, gate, err := u.readServeState(ctx, requestKey, nowMs)
+		if err != nil {
+			return ServedRecommendation{}, err
+		}
+		if prior != nil {
+			return replayed(prior, requestHash)
+		}
+		var draft *ServedRecommendationDraft
+		if attempt <= unlockedBuilds {
+			built, err := build(gate)
+			if err != nil {
+				return ServedRecommendation{}, err
+			}
+			draft = &built
+		}
+		served, err := u.commitServed(ctx, requestKey, requestHash, nowMs, gate, draft, build)
+		if errors.Is(err, errAdviceGateMoved) {
+			continue
+		}
+		return served, err
+	}
+}
+
+// errAdviceGateMoved is commitServed's report that the access a draft was
+// built under is no longer current; nothing was written.
+var errAdviceGateMoved = errors.New("journal: advice gate changed while the recommendation was built")
+
+// readServeState reads requestKey's committed answer and, when it has none,
+// the AdviceGate at nowMs, without the write lock.
+func (u *Portfolio) readServeState(ctx context.Context, requestKey string, nowMs func() int64) (*ServedRecommendation, AdviceGate, error) {
+	conn, err := u.j.db.Conn(ctx)
+	if err != nil {
+		return nil, AdviceGate{}, fmt.Errorf("journal: connection: %w", err)
+	}
+	defer conn.Close()
+	prior, err := u.servedForKey(ctx, conn, requestKey)
+	if err != nil || prior != nil {
+		return prior, AdviceGate{}, err
+	}
+	gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
+	return nil, gate, err
+}
+
+func replayed(prior *ServedRecommendation, requestHash string) (ServedRecommendation, error) {
+	if prior.RequestHash != requestHash {
+		return ServedRecommendation{}, ErrRequestKeyConflict
+	}
+	prior.Replayed = true
+	return *prior, nil
+}
+
+// sameAccess reports whether two gate readings grant the same access: the
+// same free-slot standing and, on the free slot, the same usage.
+func sameAccess(a, b AdviceGate) bool {
+	if a.FreeUsage == nil || b.FreeUsage == nil {
+		return a.FreeUsage == nil && b.FreeUsage == nil
+	}
+	ae, be := a.FreeUsage.WindowEndMs, b.FreeUsage.WindowEndMs
+	return a.FreeUsage.Uses == b.FreeUsage.Uses &&
+		(ae == nil) == (be == nil) && (ae == nil || *ae == *be)
+}
+
+// commitServed is ServeRecommendation's write: under BEGIN IMMEDIATE it
+// replays a key committed since readServeState, refuses a draft whose gate
+// has moved, and otherwise writes the draft. A nil draft is built here,
+// under the lock, from the gate the transaction reads.
+func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
+	builtUnder AdviceGate, draft *ServedRecommendationDraft,
+	build func(AdviceGate) (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
 	var served ServedRecommendation
 	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		prior, err := u.servedForKey(ctx, conn, requestKey)
@@ -404,20 +492,21 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 			return err
 		}
 		if prior != nil {
-			if prior.RequestHash != requestHash {
-				return ErrRequestKeyConflict
-			}
-			prior.Replayed = true
-			served = *prior
-			return nil
+			served, err = replayed(prior, requestHash)
+			return err
 		}
 		gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
 		if err != nil {
 			return err
 		}
-		draft, err := build(gate)
-		if err != nil {
-			return err
+		if draft == nil {
+			built, err := build(gate)
+			if err != nil {
+				return err
+			}
+			draft = &built
+		} else if !sameAccess(builtUnder, gate) {
+			return errAdviceGateMoved
 		}
 		draft.Record.RequestKey = &requestKey
 		draft.Record.RequestHash = &requestHash
@@ -437,7 +526,8 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 		}
 		var usage *FreeUsage
 		if draft.Meter != nil {
-			if usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, *draft.Meter); err != nil {
+			m := AdviceMeter{ServedAtMs: gate.ServedAtMs, Ideas: draft.Meter.Ideas}
+			if usage, err = meterFreeAdvice(ctx, conn, u.userID, u.characterID, m); err != nil {
 				return err
 			}
 		}
@@ -480,8 +570,8 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 // no Suggestion and no response survive, so a caller that sends only what
 // this returns never sends advice that is not committed.
 //
-// rec.RequestKey and rec.RequestHash are required and resolved inside the
-// same BEGIN IMMEDIATE transaction, before anything is written. A key this
+// rec.RequestKey and rec.RequestHash are required and resolved again inside
+// the BEGIN IMMEDIATE transaction that writes, before anything is written. A key this
 // Account already committed with the same hash returns that commit's stored
 // response with Replayed set and writes nothing; render is not called. The
 // same key with a different hash is ErrRequestKeyConflict. Because the write
