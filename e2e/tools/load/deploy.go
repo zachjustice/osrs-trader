@@ -336,13 +336,13 @@ func isBusy(s string) bool {
 }
 
 // marketPasses are the server's per-tick stage lines (cmd/flip's
-// marketScorer), each naming how long every stage of one scheduler cycle
-// took.
+// marketScorer), preserving the log timestamp so cycles can be correlated
+// with a resilience phase.
 func marketPasses(log string) []string {
 	var out []string
 	for _, line := range strings.Split(log, "\n") {
-		if i := strings.Index(line, "market pass "); i >= 0 {
-			out = append(out, line[i:])
+		if strings.Contains(line, "market pass ") {
+			out = append(out, line)
 		}
 	}
 	return out

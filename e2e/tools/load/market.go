@@ -10,6 +10,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,6 +40,10 @@ func seedMarket(src, dst string, capturedAt, shift int64) error {
 	if _, err := os.Stat(src); err != nil {
 		return err
 	}
+	src, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -50,9 +55,14 @@ func seedMarket(src, dst string, capturedAt, shift int64) error {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	from := capturedAt - int64(marketSeedWindow/time.Second)
+	if _, err := db.Exec(fiveMinuteDDL); err != nil {
+		return err
+	}
+	uri := (&url.URL{Scheme: "file", Path: src, RawQuery: "mode=ro"}).String()
+	if _, err := db.Exec("ATTACH DATABASE ? AS src", uri); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
-		fiveMinuteDDL,
-		fmt.Sprintf("ATTACH DATABASE 'file:%s?mode=ro' AS src", src),
 		fmt.Sprintf(`INSERT INTO five_minute
 			SELECT ts + %d, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume
 			FROM src.five_minute WHERE ts BETWEEN %d AND %d ORDER BY ts, item_id`, shift, from, capturedAt),

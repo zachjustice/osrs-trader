@@ -11,7 +11,7 @@ import (
 // whole hours only, so the Prefilter's hourly rollups keep their boundaries.
 func TestSeedMarketShiftsTheWindowByWholeHours(t *testing.T) {
 	dir := t.TempDir()
-	src := filepath.Join(dir, "src.db")
+	src := filepath.Join(dir, "src's.db")
 	db, err := sql.Open("sqlite", src)
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +72,8 @@ func TestMarketPassesReadsEachCycleLine(t *testing.T) {
 		"[server] 2026/10/29 11:20:00 flip web: POST /api/recommendations 429\n" +
 		"[server] 2026/10/29 11:24:10 flip web: market pass failed in 1s: bulk fetch 1s\n"
 	want := []string{
-		"market pass scored in 10.489s: bulk fetch 22ms, score 480m 2.216s",
-		"market pass failed in 1s: bulk fetch 1s",
+		"[server] 2026/10/29 11:19:10 flip web: market pass scored in 10.489s: bulk fetch 22ms, score 480m 2.216s",
+		"[server] 2026/10/29 11:24:10 flip web: market pass failed in 1s: bulk fetch 1s",
 	}
 	if got := marketPasses(log); !reflect.DeepEqual(got, want) {
 		t.Errorf("marketPasses = %q, want %q", got, want)

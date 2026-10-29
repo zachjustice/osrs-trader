@@ -54,6 +54,19 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 	}
 }
 
+func TestWriteReportPreservesMarketPassTimestamps(t *testing.T) {
+	r := baseline()
+	r.MarketPasses = []string{
+		"[server] 2026/10/29 11:24:10 flip web: market pass scored in 1s: score 900ms",
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+
+	if want := "[server] 2026/10/29 11:24:10 flip web: market pass scored in 1s: score 900ms"; !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
 func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
 	r := baseline()
 	r.RSS = append([]rssSample{
