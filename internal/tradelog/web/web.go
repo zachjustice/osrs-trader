@@ -195,8 +195,9 @@ type Server struct {
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
 	renewalLocks       requestKeyLocks
-	// recommendationAbsent is a test seam called only after the journal's
-	// locked key check finds no committed response.
+	// recommendationAbsent is a test seam called each time a Recommendation
+	// is built for a key the journal found uncommitted, outside its write
+	// lock.
 	recommendationAbsent func()
 	// quoteAfterServe lets tests place an Offer upload after the Quote's
 	// journal transaction commits and before its final access check.

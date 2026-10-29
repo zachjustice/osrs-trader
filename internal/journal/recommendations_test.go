@@ -3,11 +3,13 @@ package journal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -808,4 +810,208 @@ func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
 	assertServedWhole(t, reader, ru, "k", ServedRecommendation{
 		RecommendationID: committed.RecommendationID, RequestHash: "same", Response: []byte(*committed.ResponseJSON),
 	}, 2)
+}
+
+// -- served recommendations: building outside the write lock -----------------
+
+// servedDraft is a metered draft whose response names the gate it was built
+// under and the usage it committed with.
+func servedDraft(createdAtMs int64, gate AdviceGate, ideas ...int64) ServedRecommendationDraft {
+	rec := mkServed(createdAtMs)
+	rec.RequestKey, rec.RequestHash = nil, nil
+	builtUses := -1
+	if gate.FreeUsage != nil {
+		builtUses = gate.FreeUsage.Uses
+	}
+	return ServedRecommendationDraft{
+		Record: rec, Suggestions: []Suggestion{mkSuggestion(1, "A")},
+		Meter: &AdviceMeter{ServedAtMs: gate.ServedAtMs, Ideas: ideas},
+		Render: func(id int64, usage *FreeUsage) ([]byte, error) {
+			after := -1
+			if usage != nil {
+				after = usage.Uses
+			}
+			return fmt.Appendf(nil, `{"recommendation_id":%d,"built_uses":%d,"uses_after":%d}`, id, builtUses, after), nil
+		},
+	}
+}
+
+// Scoring runs outside the write lock: another journal writer commits while
+// a build is still running.
+func TestServeRecommendationBuildsWithoutTheWriteLock(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+	pf := portfolioOf(t, u)
+	served, err := pf.ServeRecommendation(context.Background(), "k1", "h1", func() int64 { return 5_000 },
+		func(gate AdviceGate) (ServedRecommendationDraft, error) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := pf.RecordRecommendation(mkRun(4_000), []Suggestion{mkSuggestion(2, "B")})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("writer during the build: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("another writer could not commit while the build ran")
+			}
+			return servedDraft(5_000, gate), nil
+		})
+	if err != nil || served.Replayed {
+		t.Fatalf("ServeRecommendation = %+v, %v", served, err)
+	}
+	if all, err := pf.AllRecommendations(); err != nil || len(all) != 2 {
+		t.Errorf("Recommendations = %d, %v; want the writer's and the served one", len(all), err)
+	}
+}
+
+// A committed key is answered from its stored bytes: build is never called.
+func TestServeRecommendationReplaysWithoutBuilding(t *testing.T) {
+	j := newTestJournal(t)
+	pf := portfolioOf(t, newTestAccount(t, j, "u1"))
+	ctx := context.Background()
+	now := func() int64 { return 5_000 }
+	first, err := pf.ServeRecommendation(ctx, "k1", "h1", now, func(gate AdviceGate) (ServedRecommendationDraft, error) {
+		return servedDraft(5_000, gate), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := 0
+	again, err := pf.ServeRecommendation(ctx, "k1", "h1", now, func(gate AdviceGate) (ServedRecommendationDraft, error) {
+		built++
+		return servedDraft(5_000, gate), nil
+	})
+	if err != nil || !again.Replayed || built != 0 || string(again.Response) != string(first.Response) {
+		t.Errorf("replay = %+v, %v after %d builds; want %s without building", again, err, built, first.Response)
+	}
+	if _, err := pf.ServeRecommendation(ctx, "k1", "h2", now, func(AdviceGate) (ServedRecommendationDraft, error) {
+		built++
+		return ServedRecommendationDraft{}, errors.New("built")
+	}); !errors.Is(err, ErrRequestKeyConflict) || built != 0 {
+		t.Errorf("changed hash = %v after %d builds, want ErrRequestKeyConflict without building", err, built)
+	}
+}
+
+// Two requests with one key that both build -- neither holding the write
+// lock -- commit one Recommendation, and both answer with its bytes.
+func TestServeRecommendationConcurrentBuildsWithOneKeyCommitOnce(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+	pf := portfolioOf(t, u)
+	var bothBuilding sync.WaitGroup
+	bothBuilding.Add(2)
+	results := make([]ServedRecommendation, 2)
+	errs := make([]error, 2)
+	var done sync.WaitGroup
+	for i := range 2 {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			results[i], errs[i] = pf.ServeRecommendation(context.Background(), "k", "h", func() int64 { return 5_000 },
+				func(gate AdviceGate) (ServedRecommendationDraft, error) {
+					bothBuilding.Done()
+					bothBuilding.Wait()
+					return servedDraft(5_000, gate), nil
+				})
+		}()
+	}
+	done.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if results[0].RecommendationID != results[1].RecommendationID || string(results[0].Response) != string(results[1].Response) ||
+		results[0].Replayed == results[1].Replayed {
+		t.Errorf("results = %+v, want one commit and one replay of it", results)
+	}
+	assertServedWhole(t, j, u, "k", results[0], 1)
+}
+
+// When the AdviceGate moves between the build and the commit, the draft is
+// not committed: the Recommendation is built again under the gate the commit
+// reads, and is metered at the commit's own reading.
+func TestServeRecommendationRebuildsWhenTheGateMoves(t *testing.T) {
+	f := newUsageFixture(t)
+	meter(t, f.main, 1_000, 561)
+	now := int64(5_000)
+	var gates []AdviceGate
+	served, err := f.main.ServeRecommendation(context.Background(), "k", "h", func() int64 { return now },
+		func(gate AdviceGate) (ServedRecommendationDraft, error) {
+			gates = append(gates, gate)
+			if len(gates) == 1 {
+				// Another session acts on an idea while this one builds.
+				f.upload(t, f.main, 2_000, buy("o1", 561, 0))
+				now = 6_000
+			}
+			return servedDraft(now, gate, 562), nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gates) != 2 || gates[0].FreeUsage.Uses != 0 || gates[1].FreeUsage.Uses != 1 {
+		t.Fatalf("builds saw gates %+v, want a rebuild after the use", gates)
+	}
+	if want := fmt.Sprintf(`{"recommendation_id":%d,"built_uses":1,"uses_after":1}`, served.RecommendationID); string(served.Response) != want {
+		t.Errorf("committed %s, want the rebuild under one use: %s", served.Response, want)
+	}
+	var lastServed int64
+	if err := f.j.db.QueryRow(`SELECT last_served_at_ms FROM usage_ideas WHERE item_id = 562`).Scan(&lastServed); err != nil || lastServed != 6_000 {
+		t.Errorf("idea served at %d, %v; want the commit's reading 6000", lastServed, err)
+	}
+	if n := countRowsIn(t, f.j, "recommendations"); n != 1 {
+		t.Errorf("Recommendations = %d, want only the rebuild", n)
+	}
+}
+
+// Repeated gate changes still leave every build outside the write lock.
+// A separate writer must commit during each build, including the one after
+// the former unlocked-build limit.
+func TestServeRecommendationRepeatedBuildsLeaveTheWriteLockFree(t *testing.T) {
+	f := newUsageFixture(t)
+	ideas := []int64{561, 562, 563, 564}
+	for _, item := range ideas {
+		meter(t, f.main, 1_000, item)
+	}
+	builds := 0
+	served, err := f.main.ServeRecommendation(context.Background(), "k", "h", func() int64 { return 5_000 },
+		func(gate AdviceGate) (ServedRecommendationDraft, error) {
+			builds++
+			buildNumber := builds
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			written := make(chan error, 1)
+			go func() {
+				if buildNumber <= len(ideas) {
+					_, err := f.main.Offers().MergeParents(ctx, f.writer,
+						[]ParentRecord{buy(fmt.Sprintf("o%d", buildNumber), ideas[buildNumber-1], int64(buildNumber-1))}, 2_000)
+					written <- err
+					return
+				}
+				_, err := f.main.MeterAdvice(ctx, AdviceMeter{ServedAtMs: 5_000, Ideas: []int64{600}})
+				written <- err
+			}()
+			select {
+			case err := <-written:
+				if err != nil {
+					return ServedRecommendationDraft{}, fmt.Errorf("writer during build %d: %w", buildNumber, err)
+				}
+			case <-ctx.Done():
+				return ServedRecommendationDraft{}, fmt.Errorf("writer could not commit during build %d: %w", buildNumber, ctx.Err())
+			}
+			return servedDraft(5_000, gate), nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds != len(ideas)+1 {
+		t.Errorf("builds = %d, want %d outside the lock", builds, len(ideas)+1)
+	}
+	if want := fmt.Sprintf(`{"recommendation_id":%d,"built_uses":%d,"uses_after":%d}`,
+		served.RecommendationID, len(ideas), len(ideas)); string(served.Response) != want {
+		t.Errorf("committed %s, want %s", served.Response, want)
+	}
 }

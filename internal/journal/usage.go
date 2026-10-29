@@ -112,12 +112,13 @@ type AdviceMeter struct {
 	Ideas      []int64
 }
 
-// AdviceGate is what the serving transaction reads before any advice is
-// built: the server time the advice is served at, read under the write lock so
-// no evidence committed before it can be attributed to it, and, for the
-// Character on the free slot, the Account's usage in the current window before
-// this response (nil for any other Character). Deciding exhaustion from it
-// means no use can land between the decision and the response it shapes.
+// AdviceGate holds the server time and, for the Character on the free slot,
+// the Account's usage in the current window (nil for any other Character).
+// ServeRecommendation reads it without the write lock before building and
+// rechecks access inside the commit transaction. If usage changed, it retries
+// the build outside the lock; the commit's own time is used for metering so
+// earlier evidence is not attributed to the response. ServeAdvice reads its
+// gate and shapes its response inside one transaction.
 type AdviceGate struct {
 	ServedAtMs int64
 	FreeUsage  *FreeUsage
