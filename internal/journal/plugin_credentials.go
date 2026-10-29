@@ -225,26 +225,58 @@ const pluginLastSeenThrottleMs = int64(60_000)
 // touch an unrevoked row, so a request racing a revocation can, at worst,
 // write a last-seen timestamp that a concurrent revoke's own predicate
 // already excludes from every future Authenticate call.
+//
+// Every Plugin request calls this before its handler runs, so it must never
+// queue for the journal write lock. SQLite takes that lock when a write
+// statement starts, matched row or not, so the throttle is checked by a read
+// first and a fresh touch writes nothing. A due touch tries the lock without
+// waiting: if another connection holds it, the touch is skipped and nil is
+// returned, and the next request after the lock frees lands it instead.
 func (p *PluginCredentials) TouchLastSeen(ctx context.Context, userID auth.UserID, sessionID, deviceID string, nowMs int64) error {
 	if userID == "" || sessionID == "" || deviceID == "" || nowMs < 0 {
 		return nil
 	}
 	threshold := nowMs - pluginLastSeenThrottleMs
-	if _, err := p.db.ExecContext(ctx, `UPDATE plugin_sessions
-		SET last_seen_at_ms = ?
-		WHERE user_id = ? AND session_id = ? AND revoked_at_ms IS NULL
-		  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
-		nowMs, string(userID), sessionID, threshold); err != nil {
-		return fmt.Errorf("journal: touch plugin session last seen: %w", err)
+	var sessionDue, deviceDue bool
+	if err := p.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM plugin_sessions
+			WHERE user_id = ? AND session_id = ? AND revoked_at_ms IS NULL
+			  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)),
+		EXISTS(SELECT 1 FROM plugin_devices
+			WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL
+			  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?))`,
+		string(userID), sessionID, threshold, string(userID), deviceID, threshold,
+	).Scan(&sessionDue, &deviceDue); err != nil {
+		return fmt.Errorf("journal: read plugin last seen: %w", err)
 	}
-	if _, err := p.db.ExecContext(ctx, `UPDATE plugin_devices
-		SET last_seen_at_ms = ?
-		WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL
-		  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
-		nowMs, string(userID), deviceID, threshold); err != nil {
-		return fmt.Errorf("journal: touch linked device last seen: %w", err)
+	if !sessionDue && !deviceDue {
+		return nil
 	}
-	return nil
+	err := withImmediateTxNoWait(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		if sessionDue {
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
+				SET last_seen_at_ms = ?
+				WHERE user_id = ? AND session_id = ? AND revoked_at_ms IS NULL
+				  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
+				nowMs, string(userID), sessionID, threshold); err != nil {
+				return fmt.Errorf("journal: touch plugin session last seen: %w", err)
+			}
+		}
+		if deviceDue {
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_devices
+				SET last_seen_at_ms = ?
+				WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL
+				  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
+				nowMs, string(userID), deviceID, threshold); err != nil {
+				return fmt.Errorf("journal: touch linked device last seen: %w", err)
+			}
+		}
+		return nil
+	})
+	if busyError(err) {
+		return nil
+	}
+	return err
 }
 
 // PluginSessionSummary is the safe projection GET /api/sessions serves for

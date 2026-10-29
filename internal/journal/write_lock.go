@@ -77,6 +77,8 @@ var writeLockHelpers = map[string]bool{
 	"journal.(*writeLockHold).release":     true,
 	"journal.writeLockHolder":              true,
 	"journal.withImmediateTx":              true,
+	"journal.withImmediateTxNoWait":        true,
+	"journal.immediateTxOn":                true,
 	"journal.(*Portfolio).withImmediateTx": true,
 }
 

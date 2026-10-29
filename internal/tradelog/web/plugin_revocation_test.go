@@ -11,9 +11,11 @@ package web
 // never hand-seeded.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
@@ -307,5 +309,86 @@ func TestPluginBearerRequestsBoundLastSeenUpdatesOnTheDeviceAndSession(t *testin
 		if session.Kind == "plugin" && session.LastSeenAtMs == nil {
 			t.Errorf("plugin session last_seen_at_ms after a successful bearer request = nil, want a timestamp")
 		}
+	}
+}
+
+// TestPluginBearerRequestsAnswerWhileTheWriteLockIsHeld pins that a Plugin
+// request never queues behind another writer for its last-seen touch: with
+// the journal write lock held elsewhere, a request whose session and device
+// were just touched and one whose touch is due both answer promptly, and the
+// deferred touch lands on the first request after the lock frees.
+func TestPluginBearerRequestsAnswerWhileTheWriteLockIsHeld(t *testing.T) {
+	s := secureTestServer(t)
+	const owner = auth.UserID("79797970-7979-4797-8797-797979797970")
+	seedCredential(t, s.journalPath, owner, "last-seen-locked@example.com", authTestPassword, "active", true)
+	client := loginAs(t, s, "last-seen-locked@example.com")
+	token := issuePluginBearer(t, s, client, "")
+	if rr := meAsPlugin(s, token); rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/me as plugin = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	db := openJournalFile(t, s.journalPath)
+	ctx := context.Background()
+	lastSeen := func() (session, device int64) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT s.last_seen_at_ms, d.last_seen_at_ms
+			FROM plugin_sessions s JOIN plugin_devices d ON d.user_id = s.user_id AND d.device_id = s.device_id
+			WHERE s.user_id = ?`, string(owner)).Scan(&session, &device); err != nil {
+			t.Fatalf("read last_seen_at_ms: %v", err)
+		}
+		return session, device
+	}
+	holder, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	holdLock := func() {
+		t.Helper()
+		if _, err := holder.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	releaseLock := func() {
+		t.Helper()
+		if _, err := holder.ExecContext(ctx, "ROLLBACK"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answersPromptly := func(label string) {
+		t.Helper()
+		start := time.Now()
+		rr := meAsPlugin(s, token)
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("%s: request took %v with the write lock held, want no wait", label, elapsed)
+		}
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s: GET /api/me as plugin = %d: %s", label, rr.Code, rr.Body.String())
+		}
+	}
+
+	holdLock()
+	answersPromptly("fresh touch")
+	releaseLock()
+
+	// Age both rows past the throttle so the next request's touch is due.
+	stale := time.Now().Add(-2 * time.Minute).UnixMilli()
+	for _, table := range []string{"plugin_sessions", "plugin_devices"} {
+		if _, err := db.ExecContext(ctx, `UPDATE `+table+` SET last_seen_at_ms = ? WHERE user_id = ?`, stale, string(owner)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holdLock()
+	answersPromptly("due touch")
+	releaseLock()
+	if session, device := lastSeen(); session != stale || device != stale {
+		t.Errorf("last_seen_at_ms after a touch under a held lock = %d/%d, want unchanged %d", session, device, stale)
+	}
+
+	if rr := meAsPlugin(s, token); rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/me as plugin after the lock frees = %d: %s", rr.Code, rr.Body.String())
+	}
+	if session, device := lastSeen(); session <= stale || device <= stale {
+		t.Errorf("last_seen_at_ms once the lock frees = %d/%d, want later than %d", session, device, stale)
 	}
 }

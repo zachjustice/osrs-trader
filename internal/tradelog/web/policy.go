@@ -515,9 +515,10 @@ func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, require
 		return nil, pluginAuthInfo{}, false
 	}
 	// Best-effort and bounded (journal.PluginCredentials.TouchLastSeen
-	// throttles the actual write): a failure here must not turn an
-	// otherwise-successful authenticated request into a 500, exactly like
-	// handleMe's benign handling of a raced Browser session refresh.
+	// throttles the actual write and never waits for the write lock): a
+	// failure here must not turn an otherwise-successful authenticated
+	// request into a 500, exactly like handleMe's benign handling of a raced
+	// Browser session refresh.
 	if err := j.PluginCredentials().TouchLastSeen(r.Context(), resolved.User.UserID, resolved.SessionID, resolved.DeviceID, nowMS()); err != nil {
 		s.logger.Printf("flip web: touch plugin last seen: %v", err)
 	}

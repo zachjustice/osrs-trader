@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 // TestPluginSessionsListActiveExcludesForeignExpiredAndRevoked pins
@@ -202,12 +203,114 @@ func TestPluginCredentialsTouchLastSeenIsBoundedAndScoped(t *testing.T) {
 	}
 	assertLastSeen("plugin_sessions", "session_id", issued.Session.ID, 5_000+pluginLastSeenThrottleMs+1)
 
+	// Nor is a revoked Linked device's.
+	alice, err := j.ForUser("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", afterRevokeTouch+1); err != nil {
+		t.Fatalf("Revoke device: %v", err)
+	}
+	if err := j.PluginCredentials().TouchLastSeen(ctx, "alice", issued.Session.ID, "device-a", afterRevokeTouch+2*pluginLastSeenThrottleMs); err != nil {
+		t.Fatalf("TouchLastSeen (revoked device): %v", err)
+	}
+	assertLastSeen("plugin_devices", "device_id", "device-a", 5_000+pluginLastSeenThrottleMs+1)
+
 	var expiresAtMs int64
 	if err := j.db.QueryRow(`SELECT expires_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&expiresAtMs); err != nil {
 		t.Fatalf("read expires_at_ms: %v", err)
 	}
 	if expiresAtMs != issued.Session.ExpiresAtMs {
 		t.Errorf("expires_at_ms = %d, want unchanged %d", expiresAtMs, issued.Session.ExpiresAtMs)
+	}
+}
+
+// TestPluginCredentialsTouchLastSeenNeverWaitsForTheWriteLock pins that a
+// Plugin request's last-seen touch never queues behind another writer: a
+// fresh touch takes no write lock at all, and a due touch made while another
+// connection holds it is skipped at once rather than waiting out the busy
+// timeout, landing on a later touch once the lock is free.
+func TestPluginCredentialsTouchLastSeenNeverWaitsForTheWriteLock(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	markVerifiedActive(t, j, "alice")
+	issued := authenticatedSession(t, j, "alice", "device-a")
+	lastSeen := func(table, column, id string) int64 {
+		t.Helper()
+		var got sql.NullInt64
+		if err := j.db.QueryRow(`SELECT last_seen_at_ms FROM `+table+` WHERE `+column+` = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("read %s.last_seen_at_ms: %v", table, err)
+		}
+		return got.Int64
+	}
+	if err := j.PluginCredentials().TouchLastSeen(ctx, "alice", issued.Session.ID, "device-a", 5_000); err != nil {
+		t.Fatalf("TouchLastSeen: %v", err)
+	}
+
+	holder, err := j.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_, _ = holder.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	touchPromptly := func(nowMs int64) {
+		t.Helper()
+		start := time.Now()
+		if err := j.PluginCredentials().TouchLastSeen(ctx, "alice", issued.Session.ID, "device-a", nowMs); err != nil {
+			t.Fatalf("TouchLastSeen(%d) with the write lock held: %v", nowMs, err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("TouchLastSeen(%d) took %v with the write lock held, want no wait", nowMs, elapsed)
+		}
+	}
+
+	// Fresh: both rows were touched within the throttle window.
+	touchPromptly(5_500)
+	// Due: the lock is held, so the touch is deferred, not waited for.
+	due := 5_000 + pluginLastSeenThrottleMs + 1
+	touchPromptly(due)
+	if got := lastSeen("plugin_sessions", "session_id", issued.Session.ID); got != 5_000 {
+		t.Errorf("session last_seen_at_ms after a touch under a held lock = %d, want 5000", got)
+	}
+	if got := lastSeen("plugin_devices", "device_id", "device-a"); got != 5_000 {
+		t.Errorf("device last_seen_at_ms after a touch under a held lock = %d, want 5000", got)
+	}
+
+	if _, err := holder.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	locked = false
+	if err := j.PluginCredentials().TouchLastSeen(ctx, "alice", issued.Session.ID, "device-a", due+1); err != nil {
+		t.Fatalf("TouchLastSeen after the lock is free: %v", err)
+	}
+	if got := lastSeen("plugin_sessions", "session_id", issued.Session.ID); got != due+1 {
+		t.Errorf("session last_seen_at_ms once the lock is free = %d, want %d", got, due+1)
+	}
+	if got := lastSeen("plugin_devices", "device_id", "device-a"); got != due+1 {
+		t.Errorf("device last_seen_at_ms once the lock is free = %d, want %d", got, due+1)
+	}
+
+	// The skipped attempt left the pooled connection's busy timeout intact:
+	// an ordinary writer still waits for a briefly held lock.
+	if _, err := holder.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, _ = holder.ExecContext(context.Background(), "ROLLBACK")
+	}()
+	if _, err := j.db.ExecContext(ctx, `UPDATE plugin_devices SET name = name WHERE device_id = 'device-a'`); err != nil {
+		t.Errorf("ordinary write after a skipped touch = %v, want it to wait out a brief lock", err)
 	}
 }
 

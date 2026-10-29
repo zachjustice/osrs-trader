@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -271,6 +272,41 @@ func withImmediateTx(ctx context.Context, db *sql.DB, fn func(context.Context, *
 		return fmt.Errorf("journal: connection: %w", err)
 	}
 	defer conn.Close()
+	return immediateTxOn(ctx, conn, fn)
+}
+
+// withImmediateTxNoWait is withImmediateTx for best-effort writes that must
+// never queue for the write lock: its connection's busy timeout is zero for
+// the transaction, so BEGIN IMMEDIATE answers SQLITE_BUSY (see busyError) at
+// once when another connection holds the lock. The timeout is restored before
+// the connection returns to the pool, and a connection whose restore cannot
+// be confirmed is discarded rather than left to fail later writers early.
+func withImmediateTxNoWait(ctx context.Context, db *sql.DB, fn func(context.Context, *sql.Conn) error) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("journal: connection: %w", err)
+	}
+	defer conn.Close()
+	var busyTimeoutMs int
+	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeoutMs); err != nil {
+		return fmt.Errorf("journal: read busy timeout: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+		return fmt.Errorf("journal: clear busy timeout: %w", err)
+	}
+	defer func() {
+		var restored int
+		_, restoreErr := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMs))
+		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&restored) != nil || restored != busyTimeoutMs {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	return immediateTxOn(ctx, conn, fn)
+}
+
+// immediateTxOn is the transaction both runners above share, on a connection
+// the caller owns.
+func immediateTxOn(ctx context.Context, conn *sql.Conn, fn func(context.Context, *sql.Conn) error) error {
 	requested := time.Now()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("journal: begin transaction: %w", err)
