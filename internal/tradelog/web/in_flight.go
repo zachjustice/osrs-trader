@@ -21,9 +21,12 @@ package web
 //
 // The bound wraps everything below the canonical-origin check, /health and
 // static files included. Recommendations use a separate preflight bound
-// through authentication, replay and allowance checks, then release it when
-// a new request takes a work slot. Spent Accounts can get 429 while scoring
-// occupies every work slot.
+// through authentication, replay and allowance checks, then leave it before
+// waiting for a work slot. Spent Accounts can get 429 while scoring occupies
+// every work slot and its queue. The preflight queue matches the work queue:
+// a synchronized refresh sends one Recommendation per Account at one instant,
+// and one Account's flood sends 30, and either refused busy is an error the
+// Plugin did not cause (#468).
 
 import (
 	"context"
@@ -46,7 +49,7 @@ const (
 	inFlightWait                    = 5 * time.Second
 	inFlightRetryAfter              = 5 * time.Second
 	recommendationPreflightRequests = 4
-	recommendationPreflightQueue    = 16
+	recommendationPreflightQueue    = inFlightQueue
 )
 
 // inFlightBound admits requests up to its running and queued capacities.
@@ -119,8 +122,9 @@ func writeServerBusy(w http.ResponseWriter) {
 
 type preflightReleaseKey struct{}
 
-// releaseRecommendationPreflight transfers an admitted request from its
-// preflight lane to the work lane. The middleware also releases on early exit.
+// releaseRecommendationPreflight frees an admitted request's preflight slot
+// before it waits for the work lane. The middleware also releases on early
+// exit.
 func releaseRecommendationPreflight(r *http.Request) {
 	if release, ok := r.Context().Value(preflightReleaseKey{}).(func()); ok {
 		release()

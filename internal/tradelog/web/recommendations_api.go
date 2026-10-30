@@ -30,8 +30,9 @@ package web
 // replays included: losing a slot stops advice on the very next request. Only a new logical request
 // spends the Account's allowance (60/min, burst 24, shared by every Browser
 // and Plugin session). A bounded preflight lane covers authentication and
-// replay checks. Allowance is checked there without spending it; after the
-// work slot is acquired, the token is taken and the preflight lane released.
+// replay checks. Allowance is checked there without spending it; the request
+// then leaves the preflight lane to wait for a work slot, and the token is
+// taken once it holds one.
 // Scoring and the allowance run outside the journal's write lock. The write lock covers only the key's second
 // check and the commit: a
 // concurrent duplicate in this process waits on its key and replays without
@@ -264,12 +265,15 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !workAcquired {
+			// Wait for work outside preflight: an admitted request queued
+			// behind scoring would otherwise keep other Accounts' replays and
+			// 429s out of the lane (#468).
+			releaseRecommendationPreflight(r)
 			if !s.inFlight.acquire(r.Context().Done()) {
 				reject = func() { writeServerBusy(w) }
 				return journal.ServedRecommendationDraft{}, errRecommendationBusy
 			}
 			workAcquired = true
-			releaseRecommendationPreflight(r)
 		}
 		if !charged {
 			if result := s.limits.recommend.Take(string(j.UserID()), time.Now()); !result.Allowed {
