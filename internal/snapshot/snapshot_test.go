@@ -121,7 +121,8 @@ func personal(t *testing.T, edit func(*preferences.Preferences)) evaluate.Profil
 
 // canonical renders v deeply -- through pointers, slices, maps (in sorted
 // key order) and unexported fields -- so two values with equal canonical
-// forms hold equal data, whatever their addresses.
+// forms hold equal data, whatever their addresses. It leaves out a
+// Snapshot's admissions, a cache of what its measurements already hold.
 func canonical(v any) string {
 	var b strings.Builder
 	writeCanonical(&b, reflect.ValueOf(v))
@@ -142,6 +143,9 @@ func writeCanonical(b *strings.Builder, v reflect.Value) {
 	case reflect.Struct:
 		b.WriteString(v.Type().String() + "{")
 		for i := 0; i < v.NumField(); i++ {
+			if v.Field(i).Type() == reflect.TypeFor[*admissions]() {
+				continue
+			}
 			b.WriteString(v.Type().Field(i).Name + ":")
 			writeCanonical(b, v.Field(i))
 			b.WriteString(",")
@@ -309,6 +313,35 @@ var accountWords = []string{
 
 // accountPackages are the packages whose types carry Account data.
 var accountPackages = []string{"/internal/auth", "/internal/journal", "/internal/preferences", "/internal/accounts"}
+
+// TestForProfileReusesAdmissionsOnlyWithinAFloor asks one Snapshot for
+// more margin floors than it retains, each with profiles that differ in
+// everything else, in an order that revisits retained and unretained
+// floors. Every answer must be the one a fresh Snapshot gives.
+func TestForProfileReusesAdmissionsOnlyWithinAFloor(t *testing.T) {
+	snap := New(30, 0, measurements(), evaluations())
+	var profiles []evaluate.Profile
+	for i := range maxRetainedAdmissions + 3 {
+		margin := float64(i) / 100
+		profiles = append(profiles,
+			personal(t, func(p *preferences.Preferences) { p.MinNetMargin = margin }),
+			personal(t, func(p *preferences.Preferences) { p.MinNetMargin = margin; p.Members = false }),
+			personal(t, func(p *preferences.Preferences) {
+				p.MinNetMargin = margin
+				p.BlacklistIDs = []int64{blacklisted, freeItem}
+			}),
+		)
+	}
+	for round := range 2 {
+		for i := range profiles {
+			p := profiles[(i*7+round)%len(profiles)]
+			want := canonical(New(30, 0, measurements(), evaluations()).ForProfile(p))
+			if got := canonical(snap.ForProfile(p)); got != want {
+				t.Fatalf("round %d, profile %d at floor %v:\n got %s\nwant %s", round, i, p.MinNetMargin(), got, want)
+			}
+		}
+	}
+}
 
 func TestSnapshotTypeHasNoAccountFields(t *testing.T) {
 	seen := map[reflect.Type]bool{}
