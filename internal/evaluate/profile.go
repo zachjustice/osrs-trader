@@ -99,6 +99,10 @@ func (p Profile) membersAllowed(itemMembers bool) bool {
 	return !itemMembers || p.members
 }
 
+// MinNetMargin is p's margin floor: the only part of p a ranked admission
+// depends on (MarginAdmission).
+func (p Profile) MinNetMargin() float64 { return p.minNetMargin }
+
 // blacklisted is the blacklist check's failure condition.
 func (p Profile) blacklisted(itemID int64) bool {
 	_, ok := p.blacklist[itemID]

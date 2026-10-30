@@ -16,12 +16,16 @@
 // slice, map, Evaluation, Quote and Fill ladder is deep-copied on the way
 // in, never written afterwards, and deep-copied again on the way out. A
 // caller always holds a request-owned copy it may filter, cap and mutate.
+// The one thing a Snapshot writes later is its cache of rankings derived
+// from those measurements (admissions), behind its own lock.
 //
 // Store publishes one tick's snapshots, for every tier, as one generation
 // and answers whether a tier's snapshot is currently usable. See store.go.
 package snapshot
 
 import (
+	"sync"
+
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/series"
@@ -73,6 +77,50 @@ type Snapshot struct {
 	byID        map[int64]int
 	// measuredByID indexes measurements by item id.
 	measuredByID map[int64]int
+	// admissions is the one cache a Snapshot writes after construction.
+	admissions *admissions
+}
+
+// maxRetainedAdmissions is how many margin floors one Snapshot retains a
+// ranked admission for, a fixed review decision: most Accounts keep the
+// default floor, and each retained one is about a thousand ranked items.
+const maxRetainedAdmissions = 8
+
+// admissions memoizes evaluate.AdmitAtMargin per margin floor. Ranking is
+// most of a Recommendation's work and depends only on the Snapshot's own
+// measurements and the floor, so Accounts at one floor share it: a burst of
+// Recommendations ranks the market once instead of once each (#466). A
+// floor arriving once maxRetainedAdmissions are held is ranked for its own
+// request and not retained; nothing retained is evicted. It holds no
+// Account data: a floor is a number any Account may choose, and a ranking
+// is market facts.
+type admissions struct {
+	mu      sync.Mutex
+	byFloor map[float64]*admission
+}
+
+// admission is one floor's ranking, built once by whichever request asks
+// first while the others wait for it.
+type admission struct {
+	once   sync.Once
+	ranked *evaluate.MarginAdmission
+}
+
+// at returns measurements' ranked admission at floor.
+func (a *admissions) at(measurements []evaluate.PrefilterMeasurement, floor float64) *evaluate.MarginAdmission {
+	a.mu.Lock()
+	entry, ok := a.byFloor[floor]
+	if !ok {
+		if len(a.byFloor) >= maxRetainedAdmissions {
+			a.mu.Unlock()
+			return evaluate.AdmitAtMargin(measurements, floor)
+		}
+		entry = &admission{}
+		a.byFloor[floor] = entry
+	}
+	a.mu.Unlock()
+	entry.once.Do(func() { entry.ranked = evaluate.AdmitAtMargin(measurements, floor) })
+	return entry.ranked
 }
 
 // Score scores in at one configured tier: exactly one model pass per
@@ -140,6 +188,7 @@ func New(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasure
 		evaluations:   make([]evaluate.Evaluation, len(evaluations)),
 		byID:          make(map[int64]int, len(evaluations)),
 		measuredByID:  make(map[int64]int, len(measurements)),
+		admissions:    &admissions{byFloor: map[float64]*admission{}},
 	}
 	for i, m := range measurements {
 		s.measurements[i] = m.Clone()
@@ -154,7 +203,8 @@ func New(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasure
 
 // withGeneration is s stamped with the generation Store published it
 // under. The copy shares s's slices and map, which is safe only because
-// nothing ever writes them.
+// nothing ever writes them, and its admissions, which hold the same
+// measurements.
 func (s *Snapshot) withGeneration(gen uint64) *Snapshot {
 	c := *s
 	c.generation = gen
@@ -235,7 +285,7 @@ func (s *Snapshot) Item(itemID int64) (evaluate.Evaluation, evaluate.PrefilterMe
 // what the Prefilter and Evaluate would have produced under p from the
 // same fetch, with no refetch and no model pass.
 func (s *Snapshot) ForProfile(p evaluate.Profile) []evaluate.Evaluation {
-	admitted := evaluate.AdmitPrefilter(s.measurements, p)
+	admitted := s.admissions.at(s.measurements, p.MinNetMargin()).Admit(p)
 	out := make([]evaluate.Evaluation, 0, len(admitted))
 	for _, item := range admitted {
 		i, ok := s.byID[item.ID]

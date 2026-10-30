@@ -179,20 +179,18 @@ func maxBucketVolFrac(sClean series.MarketSeries) float64 {
 	return maxV / totalVol
 }
 
-// median is numpy.median: sorts a copy and, for an even-length input,
-// averages the two middle elements. NaN for an empty input.
+// median is numpy.median: it sorts vals in place and, for an even-length
+// input, averages the two middle elements. NaN for an empty input.
 func median(vals []float64) float64 {
 	n := len(vals)
 	if n == 0 {
 		return math.NaN()
 	}
-	sorted := make([]float64, n)
-	copy(sorted, vals)
-	sort.Float64s(sorted)
+	sort.Float64s(vals)
 	if n%2 == 1 {
-		return sorted[n/2]
+		return vals[n/2]
 	}
-	return (sorted[n/2-1] + sorted[n/2]) / 2.0
+	return (vals[n/2-1] + vals[n/2]) / 2.0
 }
 
 // spreadPlan is one integer (buy, sell) candidate spreadPlans derived from
