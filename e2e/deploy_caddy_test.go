@@ -1,13 +1,16 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,6 +220,92 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 			t.Errorf("access log carries a credential:\n%s", log)
 		}
 	})
+}
+
+// Caddy must wait for EOF at the largest permitted body size before it opens
+// an upstream request. An unfinished chunked upload must not occupy a flip
+// web in-flight slot.
+func TestCaddyBuffersMaximumBodyUntilEOF(t *testing.T) {
+	t.Parallel()
+	caddyBin := os.Getenv("FLIP_CADDY_BIN")
+	if caddyBin == "" {
+		t.Skip("FLIP_CADDY_BIN is unset; run `deploy/validate-caddy.sh --bin` and export its path")
+	}
+
+	certFile, keyFile, caFile := writeUpstreamCertificate(t)
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamReached := make(chan struct{}, 1)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tax-config" {
+			w.WriteHeader(http.StatusOK) // startCaddy's readiness probe
+			return
+		}
+		upstreamReached <- struct{}{}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	upstream.StartTLS()
+	t.Cleanup(upstream.Close)
+	px := startCaddy(t, caddyBin, strings.TrimPrefix(upstream.URL, "https://"), caFile)
+
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	req, err := http.NewRequest(http.MethodPost, "https://"+caddyHost+"/api/unfinished-upload", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := px.client.Do(req)
+		if err == nil {
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				err = fmt.Errorf("completed upload = %d, want 204", resp.StatusCode)
+			}
+		}
+		requestDone <- err
+	}()
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := writer.Write(bytes.Repeat([]byte{'x'}, 2<<20))
+		writeDone <- err
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("write 2 MiB without EOF: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Caddy did not read the 2 MiB body")
+	}
+
+	select {
+	case <-upstreamReached:
+		t.Fatal("unfinished 2 MiB body reached the upstream")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-upstreamReached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("completed 2 MiB body never reached the upstream")
+	}
+	select {
+	case err := <-requestDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("completed 2 MiB request did not finish")
+	}
 }
 
 // writeUpstreamCertificate follows the deployment's CA and leaf signing

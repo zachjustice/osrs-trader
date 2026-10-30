@@ -376,6 +376,15 @@ go run ./tools/load -profile resilience -warmup 5m -bin "$PWD/../onecpu/flip" \
 Run the first three commands from the repository root. Remove `onecpu/`
 afterward.
 
+On a fast multi-core Mac the wrapper alone does not reproduce the host: the
+single P keeps up, and nothing swaps. To reproduce memory pressure, run the
+harness inside a Linux VM shaped like the host: one vCPU, about 0.9 GiB of
+memory, a swap file, and `/tmp` on disk rather than tmpfs (set `TMPDIR`). Cross-compile
+`bin/flip` and `tools/load` for Linux, point the wrapper at the Linux binary,
+and copy the `-market-db` file onto the VM's own disk, because SQLite cannot
+open it from a read-only mount. The VM needs Go for the harness's own
+`go build ./tools/qa` and `go tool age-keygen`.
+
 Every report, local or `-url`, lists the server log's `market pass` lines:
 one per scheduler cycle, naming how long each stage took.
 
