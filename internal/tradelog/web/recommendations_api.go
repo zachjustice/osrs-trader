@@ -29,8 +29,11 @@ package web
 // advice, so the Character's current assignment is read before every request,
 // replays included: losing a slot stops advice on the very next request. Only a new logical request
 // spends the Account's allowance (60/min, burst 24, shared by every Browser
-// and Plugin session). Scoring and the allowance run outside the journal's
-// write lock, which covers only the key's second check and the commit: a
+// and Plugin session). A bounded preflight lane covers authentication and
+// replay checks. Allowance is checked there without spending it; after the
+// work slot is acquired, the token is taken and the preflight lane released.
+// Scoring and the allowance run outside the journal's write lock. The write lock covers only the key's second
+// check and the commit: a
 // concurrent duplicate in this process waits on its key and replays without
 // inspecting a snapshot or spending allowance, and one in another process
 // may build and spend too, but commits nothing and replays the first commit.
@@ -156,9 +159,9 @@ type recommendationItem struct {
 // @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
-// @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
+// @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; allowance is checked without charge before the work queue and charged after admission, where a concurrent request can win the last token; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)"
+// @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale), or server_busy when either the bounded preflight lane or work queue is full; a busy request spends no allowance"
 // @Router       /api/characters/{character_id}/recommendations [post]
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -224,11 +227,17 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 
 	// The callback runs outside the journal write lock, only after the key
 	// read absent, so a request beyond the allowance is refused without
-	// waiting for that lock. No snapshot or allowance is consulted for a
+	// waiting for that lock or a work slot. No snapshot or allowance is consulted for a
 	// key already committed. The journal may call it again when the
 	// AdviceGate moved before the commit; the allowance is charged once.
 	var reject func()
 	charged := false
+	workAcquired := false
+	defer func() {
+		if workAcquired {
+			s.inFlight.release()
+		}
+	}()
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
 		decision := gatedDecision(decision, gate)
 		if s.recommendationAbsent != nil {
@@ -248,10 +257,19 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			}
 			return journal.ServedRecommendationDraft{}, err
 		}
-		tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
-		if err != nil {
-			s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
-			return journal.ServedRecommendationDraft{}, err
+		if !charged && !workAcquired {
+			if result := s.limits.recommend.Check(string(j.UserID()), time.Now()); !result.Allowed {
+				reject = func() { writeRetryAfter(w, result.RetryAfter) }
+				return journal.ServedRecommendationDraft{}, errRecommendationLimited
+			}
+		}
+		if !workAcquired {
+			if !s.inFlight.acquire(r.Context().Done()) {
+				reject = func() { writeServerBusy(w) }
+				return journal.ServedRecommendationDraft{}, errRecommendationBusy
+			}
+			workAcquired = true
+			releaseRecommendationPreflight(r)
 		}
 		if !charged {
 			if result := s.limits.recommend.Take(string(j.UserID()), time.Now()); !result.Allowed {
@@ -259,6 +277,11 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 				return journal.ServedRecommendationDraft{}, errRecommendationLimited
 			}
 			charged = true
+		}
+		tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
+		if err != nil {
+			s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
+			return journal.ServedRecommendationDraft{}, err
 		}
 		offers := pf.Offers()
 		all, err := offers.AllOffers()
@@ -378,6 +401,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 }
 
 var errRecommendationLimited = errors.New("recommendation allowance exhausted")
+var errRecommendationBusy = errors.New("recommendation work queue full")
 
 // idempotencyKey returns the request's one Idempotency-Key in canonical
 // lowercase form, or false when it is missing, repeated or not a UUID.

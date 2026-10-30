@@ -223,8 +223,8 @@ func validPluginRouteScope(scope string) bool {
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
 	return s.securityResponseHeadersMiddleware(
-		s.canonicalOriginMiddleware(s.inFlight.middleware(
-			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))))),
+		s.canonicalOriginMiddleware(s.inFlight.middlewareExceptRecommendations(s.mux,
+			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))), s.recommendationPreflight)),
 	)
 }
 

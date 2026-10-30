@@ -193,7 +193,8 @@ type Server struct {
 	quoteEvals *quoteEvaluations
 	// inFlight bounds the requests SecureHandler works on at once
 	// (in_flight.go).
-	inFlight *inFlightBound
+	inFlight                *inFlightBound
+	recommendationPreflight *inFlightBound
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
@@ -246,22 +247,23 @@ func NewServer(cfg Config) *Server {
 		interval = MarketSnapshotIntervalSeconds * time.Second
 	}
 	s := &Server{
-		journalPath:  journalPath,
-		webDist:      webDist,
-		cfg:          cfg.Cfg,
-		market:       cfg.Market,
-		interval:     interval,
-		logger:       logger,
-		taxRules:     matching.DefaultTaxRules,
-		gitSHA:       gitSHA,
-		security:     cfg.Security,
-		mail:         cfg.Mail,
-		csrf:         newCSRFMiddleware(cfg.Security.CSRFKey),
-		limits:       newLimiters(cfg.Security.CookieHashKey),
-		errorReports: cfg.ErrorReports,
-		billing:      cfg.Billing,
-		pages:        map[string]bool{},
-		inFlight:     newInFlightBound(inFlightRequests, inFlightQueue, inFlightWait),
+		journalPath:             journalPath,
+		webDist:                 webDist,
+		cfg:                     cfg.Cfg,
+		market:                  cfg.Market,
+		interval:                interval,
+		logger:                  logger,
+		taxRules:                matching.DefaultTaxRules,
+		gitSHA:                  gitSHA,
+		security:                cfg.Security,
+		mail:                    cfg.Mail,
+		csrf:                    newCSRFMiddleware(cfg.Security.CSRFKey),
+		limits:                  newLimiters(cfg.Security.CookieHashKey),
+		errorReports:            cfg.ErrorReports,
+		billing:                 cfg.Billing,
+		pages:                   map[string]bool{},
+		inFlight:                newInFlightBound(inFlightRequests, inFlightQueue, inFlightWait),
+		recommendationPreflight: newInFlightBound(recommendationPreflightRequests, recommendationPreflightQueue, inFlightWait),
 	}
 	var tiers []int
 	if cfg.Cfg != nil {
