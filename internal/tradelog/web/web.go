@@ -195,6 +195,9 @@ type Server struct {
 	// (in_flight.go).
 	inFlight                *inFlightBound
 	recommendationPreflight *inFlightBound
+	// responseDeadline is how long SecureHandler gives a request to begin
+	// its response before answering it busy (response_deadline.go).
+	responseDeadline time.Duration
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
@@ -264,6 +267,7 @@ func NewServer(cfg Config) *Server {
 		pages:                   map[string]bool{},
 		inFlight:                newInFlightBound(inFlightRequests, inFlightQueue, inFlightWait),
 		recommendationPreflight: newInFlightBound(recommendationPreflightRequests, recommendationPreflightQueue, inFlightWait),
+		responseDeadline:        defaultResponseDeadline,
 	}
 	var tiers []int
 	if cfg.Cfg != nil {

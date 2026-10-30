@@ -169,6 +169,12 @@ verifying; personal data needs `VerifiedBrowser`.
   Caddy caps bodies at 2 MiB and buffers 2,097,153 bytes before proxying.
   Caddy proxies as soon as its buffer fills, even without EOF; the one-byte
   gap forces every allowed body to finish before it reaches a flip slot.
+- **Answer before the proxy gives up.** A request `SecureHandler()` has not
+  begun answering 20 seconds after it arrived, queue wait included, is
+  answered `503 server_busy` with `Retry-After` and its context is canceled
+  (`response_deadline.go`), so Caddy's 30-second `response_header_timeout`
+  never turns slow work into a 504. The late handler keeps its in-flight slot
+  until it returns; its writes are discarded.
 
 ## Market path
 

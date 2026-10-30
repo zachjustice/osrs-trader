@@ -663,6 +663,25 @@ func TestTimedOutRecommendationMayHaveSpentTheMissingToken(t *testing.T) {
 	}
 }
 
+// flip web answers server_busy at its response deadline even after the
+// work took the token, so a 503 may have spent one too.
+func TestBusyRecommendationMayHaveSpentTheMissingToken(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 23:
+			return 200, ms(50)
+		case i == 23:
+			return 503, 20 * s
+		default:
+			return 429, ms(100)
+		}
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if !strings.Contains(g.Observed, "0 refused within the allowance") {
+		t.Errorf("busy answer after possible charge = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 func TestIntendedRecommendationMayOvertakeABurstRefusal(t *testing.T) {
 	r := burst(func(i int) (int, time.Duration) {
 		if i < 23 {
