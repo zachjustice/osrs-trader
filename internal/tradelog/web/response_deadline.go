@@ -24,7 +24,9 @@ package web
 
 import (
 	"context"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -37,7 +39,7 @@ const defaultResponseDeadline = 20 * time.Second
 
 // responseDeadline runs next on its own goroutine and answers server_busy
 // when next has not begun its response within d.
-func responseDeadline(d time.Duration, next http.Handler) http.Handler {
+func responseDeadline(d time.Duration, next http.Handler, logger *log.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
@@ -48,7 +50,14 @@ func responseDeadline(d time.Duration, next http.Handler) http.Handler {
 			defer close(done)
 			defer func() {
 				if p := recover(); p != nil {
+					dw.mu.Lock()
+					if dw.timedOut {
+						dw.mu.Unlock()
+						logger.Printf("flip web: handler panicked after response deadline: %v\n%s", p, debug.Stack())
+						return
+					}
 					panicked <- p
+					dw.mu.Unlock()
 				}
 			}()
 			next.ServeHTTP(dw, r.WithContext(ctx))
@@ -61,7 +70,15 @@ func responseDeadline(d time.Duration, next http.Handler) http.Handler {
 		case <-timer.C:
 			dw.mu.Lock()
 			begun := dw.begun
-			dw.timedOut = !begun
+			if !begun {
+				select {
+				case p := <-panicked:
+					dw.mu.Unlock()
+					panic(p)
+				default:
+				}
+				dw.timedOut = true
+			}
 			dw.mu.Unlock()
 			if begun {
 				<-done
@@ -123,6 +140,7 @@ func (dw *deadlineWriter) WriteHeader(code int) {
 	}
 	dw.begin()
 	dw.w.WriteHeader(code)
+	_ = http.NewResponseController(dw.w).Flush()
 }
 
 func (dw *deadlineWriter) Write(b []byte) (int, error) {
@@ -131,8 +149,13 @@ func (dw *deadlineWriter) Write(b []byte) (int, error) {
 	if dw.timedOut {
 		return 0, http.ErrHandlerTimeout
 	}
-	if !dw.begun {
+	first := !dw.begun
+	if first {
 		dw.begin()
 	}
-	return dw.w.Write(b)
+	n, err := dw.w.Write(b)
+	if first {
+		_ = http.NewResponseController(dw.w).Flush()
+	}
+	return n, err
 }

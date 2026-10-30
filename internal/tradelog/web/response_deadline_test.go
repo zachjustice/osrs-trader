@@ -1,8 +1,10 @@
 package web
 
 import (
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,7 +24,7 @@ func TestResponseDeadlineAnswersBusyWhenTheHandlerHasNotAnswered(t *testing.T) {
 		if _, err := w.Write([]byte("late")); err == nil {
 			t.Error("a write after the deadline succeeded")
 		}
-	}))
+	}), log.Default())
 
 	rr := httptest.NewRecorder()
 	started := time.Now()
@@ -53,7 +55,7 @@ func TestResponseDeadlineKeepsAResponseAlreadyStarted(t *testing.T) {
 		_, _ = w.Write([]byte("first "))
 		time.Sleep(60 * time.Millisecond)
 		_, _ = w.Write([]byte("second"))
-	}))
+	}), log.Default())
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/x", nil))
 	if rr.Code != http.StatusOK || rr.Body.String() != "first second" {
@@ -72,7 +74,7 @@ func TestResponseDeadlinePassesHeadersSetBeforeItAndRemovedInside(t *testing.T) 
 			w.Header().Del("X-Dropped")
 			w.Header().Set("X-Inner", "set")
 			w.WriteHeader(http.StatusNoContent)
-		})).ServeHTTP(w, r)
+		}), log.Default()).ServeHTTP(w, r)
 	})
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/x", nil))
@@ -90,7 +92,7 @@ func TestResponseDeadlinePassesHeadersSetBeforeItAndRemovedInside(t *testing.T) 
 func TestResponseDeadlineKeepsTheSlotUntilTheLateHandlerReturns(t *testing.T) {
 	h := newHeldHandler()
 	bound := newInFlightBound(1, 0, time.Minute)
-	handler := responseDeadline(20*time.Millisecond, bound.middleware(h))
+	handler := responseDeadline(20*time.Millisecond, bound.middleware(h), log.Default())
 
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/x", nil))
@@ -138,10 +140,84 @@ func TestSecureHandlerAnswersBusyAtTheResponseDeadline(t *testing.T) {
 func TestResponseDeadlinePassesTheHeadersOfAHandlerThatNeverWrites(t *testing.T) {
 	handler := responseDeadline(time.Minute, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "same-origin")
-	}))
+	}), log.Default())
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodHead, "/authorize", nil))
 	if got := rr.Header().Get("Referrer-Policy"); got != "same-origin" {
 		t.Fatalf("Referrer-Policy = %q, want same-origin", got)
 	}
+}
+
+func TestResponseDeadlineFlushesStartedHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(http.ResponseWriter)
+	}{
+		{"status", func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }},
+		{"body", func(w http.ResponseWriter) { _, _ = w.Write([]byte("first")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			server := httptest.NewServer(responseDeadline(20*time.Millisecond, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.write(w)
+				<-release
+			}), log.Default()))
+			defer server.Close()
+			defer close(release)
+
+			client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 500 * time.Millisecond}}
+			resp, err := client.Get(server.URL)
+			if err != nil {
+				t.Fatalf("response headers did not arrive before the client timeout: %v", err)
+			}
+			defer resp.Body.Close()
+			want := http.StatusOK
+			if tc.name == "status" {
+				want = http.StatusAccepted
+			}
+			if resp.StatusCode != want {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, want)
+			}
+		})
+	}
+}
+
+type deadlineLogWriter chan string
+
+func (w deadlineLogWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
+}
+
+func TestResponseDeadlineLogsPanicAfterTimeout(t *testing.T) {
+	release := make(chan struct{})
+	logs := make(deadlineLogWriter, 1)
+	handler := responseDeadline(20*time.Millisecond, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+		panic("late panic")
+	}), log.New(logs, "", 0))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	requireBusy(t, rr)
+	close(release)
+	select {
+	case got := <-logs:
+		if !strings.Contains(got, "late panic") || !strings.Contains(got, "TestResponseDeadlineLogsPanicAfterTimeout") {
+			t.Fatalf("panic log missing value or stack: %s", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed-out handler panic was not logged")
+	}
+}
+
+func TestResponseDeadlineRepanicsBeforeTimeout(t *testing.T) {
+	handler := responseDeadline(time.Second, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("early panic")
+	}), log.Default())
+	defer func() {
+		if got := recover(); got != "early panic" {
+			t.Fatalf("recovered panic = %v, want early panic", got)
+		}
+	}()
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/x", nil))
 }
