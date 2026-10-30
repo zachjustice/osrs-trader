@@ -162,7 +162,7 @@ type recommendationItem struct {
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; allowance is checked without charge before the work queue and charged after admission, where a concurrent request can win the last token; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale), or server_busy when either the bounded preflight lane or work queue is full; a busy request spends no allowance"
+// @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale), or server_busy when either the bounded preflight lane or work queue is full (spending no allowance) or the response has not begun 20 seconds after the request arrived (it may have saved the Recommendation, which a retry with the same Idempotency-Key replays)"
 // @Router       /api/characters/{character_id}/recommendations [post]
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

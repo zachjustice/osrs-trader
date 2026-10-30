@@ -624,8 +624,9 @@ func probeError(err string) string {
 // the documented token bucket, charging only what the server admitted, and
 // judges every resilience answer against it: malformed is anything but 200
 // or a 429 with Retry-After; unexpected is a refusal while the Account still
-// had allowance even if every missing response spent a token; indeterminate
-// refusals could be explained by a request that timed out after admission;
+// had allowance even if every missing or busy response spent a token;
+// indeterminate refusals could be explained by a request that timed out, or
+// was answered busy at flip web's response deadline, after admission;
 // unenforced is an admission past the allowance.
 //
 // The server charges a request at some unobserved moment between sending it
@@ -682,7 +683,7 @@ func replayAllowance(xs []sample, chargeAt float64, possibleTimeoutCharges bool)
 		switch x.Status {
 		case 200:
 			admits = append(admits, x)
-		case 0, 504:
+		case 0, 503, 504:
 			if possibleTimeoutCharges {
 				admits = append(admits, x)
 			}

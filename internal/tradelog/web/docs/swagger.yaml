@@ -2313,8 +2313,11 @@ info:
     Browser session. Derived history is FIFO-matched within the path's Character and
     filtered by half-open [start_ms, end_ms) Unix-millisecond bounds. Any route may
     answer 503 server_busy with Retry-After when its request lane or work queue is
-    full; a Recommendation may have completed preflight reads, but a busy response
-    saved no Recommendation and spent no allowance, so it is safe to retry after Retry-After.
+    full, or when it has not begun its response 20 seconds after arriving. A refusal
+    from a full lane or queue saved no Recommendation and spent no allowance; one
+    at the 20-second deadline may follow a saved Recommendation, which a retry with
+    the same Idempotency-Key replays without spending more. Either is safe to retry
+    after Retry-After.
   title: flip trade-log API
   version: "1.0"
 paths:
@@ -5031,8 +5034,10 @@ paths:
         "503":
           description: no usable Market Snapshot for the tier (not ready, missing
             tier, scheduler error, partial tick, or stale), or server_busy when either
-            the bounded preflight lane or work queue is full; a busy request spends
-            no allowance
+            the bounded preflight lane or work queue is full (spending no allowance)
+            or the response has not begun 20 seconds after the request arrived (it
+            may have saved the Recommendation, which a retry with the same Idempotency-Key
+            replays)
           schema:
             $ref: '#/definitions/web.errorBody'
       security:

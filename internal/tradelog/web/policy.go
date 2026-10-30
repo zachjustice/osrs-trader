@@ -214,17 +214,19 @@ func validPluginRouteScope(scope string) bool {
 
 // SecureHandler returns the http.Handler a real deployment binds to a
 // listener: s.Handler() (the raw mux) wrapped with the policy check, the
-// in-flight bound (in_flight.go), the canonical-origin/forwarded-header guard,
-// and the shared response headers. The bound sits outside every check that
-// reads the journal, so a refused request costs none of that work.
+// in-flight bound (in_flight.go), the response deadline
+// (response_deadline.go), the canonical-origin/forwarded-header guard, and
+// the shared response headers. The bound sits outside every check that reads
+// the journal, so a refused request costs none of that work, and inside the
+// deadline, so a request answered late keeps its slot until it stops.
 // The response-header wrapper is outermost so even an origin or session-load
 // failure on a personal route cannot accidentally become cacheable.
 // cmd/flip/web.go is the only production caller; tests use it directly to
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
 	return s.securityResponseHeadersMiddleware(
-		s.canonicalOriginMiddleware(s.inFlight.middlewareExceptRecommendations(s.mux,
-			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))), s.recommendationPreflight)),
+		s.canonicalOriginMiddleware(responseDeadline(s.responseDeadline, s.inFlight.middlewareExceptRecommendations(s.mux,
+			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))), s.recommendationPreflight), s.logger)),
 	)
 }
 
