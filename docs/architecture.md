@@ -163,6 +163,8 @@ verifying; personal data needs `VerifiedBrowser`.
   `Retry-After` before any session, token or journal read. What a running
   request holds, including its SQLite connection's page cache outside the Go
   heap, therefore stays bounded however fast requests arrive (#464).
+  Caddy buffers request bodies before proxying, so a slow upload never holds a
+  slot.
 
 ## Market path
 

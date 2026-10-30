@@ -38,6 +38,9 @@
 	}
 
 	reverse_proxy https://127.0.0.1:8443 {
+		# This keeps slow uploads outside flip web's in-flight bound (#464).
+		request_buffers 2MiB
+
 		# CSRF compares the browser's Origin with Host, so preserve the
 		# public authority on the HTTPS upstream request.
 		header_up Host {hostport}
