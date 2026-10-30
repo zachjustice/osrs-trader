@@ -156,6 +156,13 @@ verifying; personal data needs `VerifiedBrowser`.
 - **The caller never sizes a transaction.** A route that writes without a
   credential validates first, spends a per-address budget, and cleans up in
   bounded batches.
+- **Bounded work in flight.** Below the origin check, `SecureHandler()` runs at
+  most eight requests at once, with up to 64 more waiting at most five seconds
+  each (`in_flight.go`). Every route is bounded, `/health` and static files
+  included. A request beyond that is refused `503 server_busy` with
+  `Retry-After` before any session, token or journal read. What a running
+  request holds, including its SQLite connection's page cache outside the Go
+  heap, therefore stays bounded however fast requests arrive (#464).
 
 ## Market path
 

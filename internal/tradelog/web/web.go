@@ -191,6 +191,9 @@ type Server struct {
 	// per-generation cache of on-demand Market.EvaluateItem results
 	// (quote_evaluations.go). RunMarketTick rotates it; Close shuts it down.
 	quoteEvals *quoteEvaluations
+	// inFlight bounds the requests SecureHandler works on at once
+	// (in_flight.go).
+	inFlight *inFlightBound
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
@@ -258,6 +261,7 @@ func NewServer(cfg Config) *Server {
 		errorReports: cfg.ErrorReports,
 		billing:      cfg.Billing,
 		pages:        map[string]bool{},
+		inFlight:     newInFlightBound(inFlightRequests, inFlightQueue, inFlightWait),
 	}
 	var tiers []int
 	if cfg.Cfg != nil {

@@ -1073,6 +1073,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
+	db.SetMaxIdleConns(journalIdleConns)
 
 	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate, templateExplicit: o.templateExplicit,
 		legacyCharacter: o.legacyCharacter}
@@ -1094,6 +1095,17 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	}
 	return j, nil
 }
+
+// journalIdleConns is how many pooled connections stay open between uses.
+// database/sql keeps two by default, so with more callers than that at once
+// every extra one opened a fresh SQLite connection, reparsing the schema under
+// SQLite's process-wide page-cache mutex, and closed it again on return. Under
+// the 2026-10-30 rehearsal's load that churn was most of a request's cost
+// (#464). flip web runs at most eight requests at once, and one may hold a
+// transaction's connection while reading through the pool, so sixteen covers
+// them with the scheduler and a backup beside. An idle connection keeps its
+// page cache, so this also caps what idle connections hold.
+const journalIdleConns = 16
 
 // openBusyTimeout and openBusyRetryDelay bound how long Open waits out
 // another process opening this same journal at the same moment.

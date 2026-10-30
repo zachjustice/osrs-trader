@@ -671,13 +671,14 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 
 	liveA := strings.NewReplacer("active_offers=[]", "active_offers="+url.QueryEscape(`[{"slot":2,"item_id":106,"is_buy":true}]`),
 		"slots=8", "slots=7").Replace(quoteCacheQuery)
+	// Eight in all, the most the Server runs at once (in_flight.go).
 	var fromA, fromB []chan *httptest.ResponseRecorder
-	for range 5 {
+	for range inFlightRequests / 2 {
 		fromA = append(fromA, quoteAsync(f.s, tokenA, recOutside, liveA))
 		fromB = append(fromB, quoteAsync(f.s, tokenB, recOutside, quoteCacheQuery))
 	}
 	g.awaitEntered(t, 1)
-	awaitWaiters(t, f.s.quoteEvals, quoteKey{f.s.snapshots.View().Generation(), 30, recOutside}, 10)
+	awaitWaiters(t, f.s.quoteEvals, quoteKey{f.s.snapshots.View().Generation(), 30, recOutside}, inFlightRequests)
 	g.open()
 
 	assertA := func(q quoteResponse) {
@@ -702,7 +703,7 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	assertB(decodeQuote(t, getQuoteAsPlugin(f.s, tokenB, recOutside, quoteCacheQuery)))
 	assertA(decodeQuote(t, getQuoteAsPlugin(f.s, tokenA, recOutside, liveA)))
 	if got := g.calls.Load(); got != 1 {
-		t.Errorf("evaluations = %d for ten concurrent and two later identical Quotes, want 1", got)
+		t.Errorf("evaluations = %d for eight concurrent and two later identical Quotes, want 1", got)
 	}
 	// The cached fact is the market's alone.
 	f.s.quoteEvals.mu.Lock()

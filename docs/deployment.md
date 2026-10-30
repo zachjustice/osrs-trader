@@ -79,6 +79,29 @@ host has different hardware and still needs its own rehearsal. The run's
 separate Recommendation 429 gate failed on one refusal within the allowance.
 The full report is in the PR body.
 
+The 2026-10-30 production rehearsal then failed that gate on the host itself
+at 686.0 MiB (512.3 MiB resident + 173.7 MiB swapped). Memory beyond
+`GOMEMLIMIT` was live: every request in progress held its goroutine,
+connection buffers and Snapshot copy. Because `database/sql` kept only two idle
+connections, each request beyond the second also opened its own SQLite
+connection. That connection reparsed the schema and kept a page cache in
+memory outside the Go heap. On one vCPU, requests arrived faster than they
+finished, so the number in progress grew until Caddy canceled them. A local
+Ubuntu 26.04 VM shaped like the host (1 vCPU, 882 MiB, swap, `GOMAXPROCS=1
+GOMEMLIMIT=430MiB`, the harness sharing it) reproduced this with the
+production-sized corpus. A minute into resilience it held 3,583 goroutines,
+about 2,000 open SQLite connections and 900 MiB resident plus swapped, and
+the kernel then OOM-killed `flip web` (#464).
+
+`flip web` now runs at most eight requests at once and refuses the excess
+with `503 server_busy` (docs/architecture.md, "Serving requests"). The journal
+keeps 16 idle connections for reuse. The same VM run then peaked at 280.0 MiB
+(191.5 MiB resident + 88.5 MiB swapped) during a scheduler cycle, and held
+145–170 MiB through the rest of resilience and recovery. It refused nothing
+and answered no 5xx. Its recovery p95 was 370 ms against the 250 ms gate; the
+warm-up p95 before any resilience traffic was already 407 ms on that VM. The
+next `-url` rehearsal confirms the production host.
+
 ## Scheduler cycle
 
 Every scheduler cycle logs one `flip web: market pass` line naming how long
