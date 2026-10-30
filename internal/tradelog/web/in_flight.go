@@ -20,13 +20,16 @@ package web
 // and is answered nothing.
 //
 // The bound wraps everything below the canonical-origin check, /health and
-// static files included, except the Recommendation's authentication, replay
-// and allowance checks. A new Recommendation takes a slot after the allowance
-// admits it. This lets spent Accounts get 429 without waiting behind scoring.
+// static files included. Recommendations use a separate preflight bound
+// through authentication, replay and allowance checks, then release it when
+// a new request takes a work slot. Spent Accounts can get 429 while scoring
+// occupies every work slot.
 
 import (
+	"context"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -38,10 +41,12 @@ import (
 // response_header_timeout, so flip web answers a request it will not run
 // rather than leaving Caddy to cancel it.
 const (
-	inFlightRequests   = 8
-	inFlightQueue      = 64
-	inFlightWait       = 5 * time.Second
-	inFlightRetryAfter = 5 * time.Second
+	inFlightRequests                = 8
+	inFlightQueue                   = 64
+	inFlightWait                    = 5 * time.Second
+	inFlightRetryAfter              = 5 * time.Second
+	recommendationPreflightRequests = 4
+	recommendationPreflightQueue    = 16
 )
 
 // inFlightBound admits requests up to its running and queued capacities.
@@ -112,14 +117,31 @@ func writeServerBusy(w http.ResponseWriter) {
 		"The server is busy. Retry after the time in Retry-After.")
 }
 
-// recommendations bypass the general work queue until their replay and
-// allowance checks have run. The handler takes a slot for admitted new work.
-func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next http.Handler) http.Handler {
+type preflightReleaseKey struct{}
+
+// releaseRecommendationPreflight transfers an admitted request from its
+// preflight lane to the work lane. The middleware also releases on early exit.
+func releaseRecommendationPreflight(r *http.Request) {
+	if release, ok := r.Context().Value(preflightReleaseKey{}).(func()); ok {
+		release()
+	}
+}
+
+func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next http.Handler, preflight *inFlightBound) http.Handler {
 	bounded := b.middleware(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
 		if pattern == "POST /api/characters/{character_id}/recommendations" {
-			next.ServeHTTP(w, r)
+			if !preflight.acquire(r.Context().Done()) {
+				if r.Context().Err() == nil {
+					writeServerBusy(w)
+				}
+				return
+			}
+			var once sync.Once
+			release := func() { once.Do(preflight.release) }
+			defer release()
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), preflightReleaseKey{}, release)))
 			return
 		}
 		bounded.ServeHTTP(w, r)

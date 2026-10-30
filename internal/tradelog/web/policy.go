@@ -224,7 +224,7 @@ func validPluginRouteScope(scope string) bool {
 func (s *Server) SecureHandler() http.Handler {
 	return s.securityResponseHeadersMiddleware(
 		s.canonicalOriginMiddleware(s.inFlight.middlewareExceptRecommendations(s.mux,
-			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))))),
+			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))), s.recommendationPreflight)),
 	)
 }
 

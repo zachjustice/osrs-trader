@@ -77,6 +77,16 @@ type Result struct {
 // this codebase can be driven by a deterministic test clock -- see
 // docs/agents' testing conventions and this package's own tests.
 func (reg *Registry) Take(key string, now time.Time) Result {
+	return reg.probe(key, now, true)
+}
+
+// Check reports whether Take could admit an event now without spending it.
+// A later Take must decide again, since another caller can win the token.
+func (reg *Registry) Check(key string, now time.Time) Result {
+	return reg.probe(key, now, false)
+}
+
+func (reg *Registry) probe(key string, now time.Time, consume bool) Result {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 
@@ -104,6 +114,9 @@ func (reg *Registry) Take(key string, now time.Time) Result {
 		// have permanently consumed capacity another caller could have used.
 		reservation.CancelAt(now)
 		return Result{Allowed: false, RetryAfter: delay}
+	}
+	if !consume {
+		reservation.CancelAt(now)
 	}
 	return Result{Allowed: true}
 }
