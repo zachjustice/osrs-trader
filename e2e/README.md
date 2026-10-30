@@ -421,8 +421,46 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
 - **One address.** Setup comes from one client address, so it waits out the
   sign-in limit of 5 per minute and the authorize limit of 10 per minute;
   about five minutes for 25 Accounts. Measured traffic is limited per Account.
-- **Latency** includes the network round trip. Run from a machine in the
-  host's region (for example a droplet beside it) to judge the server.
+- **Latency** includes the network round trip. Run on the host itself, as
+  below, or from a machine in the host's region to judge the server.
+
+#### On the host itself
+
+`tools/load/production/stage.sh` copies the harness to `/root/flip-load` on
+the host with the administrator credentials (the `FLIP_LOAD_ADMIN_EMAIL` and
+`FLIP_LOAD_ADMIN_PASSWORD` lines in `~/.config/flip/flip-load-admin.env`, or
+`FLIP_LOAD_ADMIN_ENV`), a `run.sh` wrapper, a memory
+sampler and an `ssh` shim, so `-ssh root@localhost` runs the host-side
+measures there. It reaches the host only through an ssh alias in your own
+`~/.ssh/config` (default `flipprod`; override with `FLIP_LOAD_SSH_HOST`):
+
+```
+Host flipprod
+  HostName flip.zachjustice.dev
+  User root
+  BatchMode yes
+  ControlMaster auto
+  ControlPath ~/.ssh/cm-%C
+  ControlPersist 3h
+```
+
+Everything, including file copies, goes through `ssh flipprod`, so one
+`Bash(ssh flipprod *)` allow rule in `.claude/settings.local.json` covers an
+agent-driven run. That rule is root on production; keep it out of the shared
+settings. Build the harness from the same commit as the script:
+
+```sh
+cd e2e
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/flip-load-linux ./tools/load
+tools/load/production/stage.sh /tmp/flip-load-linux
+ssh flipprod 'cd /root/flip-load && tmux new-session -d -s flipload "./run.sh /root/flip-load/load-production.md" \
+  && tmux new-window -t flipload "./sample.sh /root/flip-load/load-production.md.mem"'
+```
+
+The run appends `EXIT <status>` to `<report>.log` when it ends. Copy the
+results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`,
+then remove `/root/flip-load`, which holds the credentials. Staging refuses to
+overwrite a directory an earlier run left.
 
 ## Manual QA launcher
 
