@@ -79,6 +79,34 @@ func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
 	}
 }
 
+func TestOverAllowanceRecommendationBypassesBusyWork(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	firstKey := uuid.NewString()
+	first := postRecsKeyed(f.a, firstKey, body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first request = %d: %s", first.Code, first.Body.String())
+	}
+	for i := 1; i < 24; i++ {
+		if rr := postRecsKeyed(f.a, uuid.NewString(), body); rr.Code != http.StatusOK {
+			t.Fatalf("request %d = %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	f.s.inFlight = newInFlightBound(1, 0, time.Second)
+	f.s.inFlight.slots <- struct{}{}
+	defer f.s.inFlight.release()
+	limited := postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body)
+	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") == "" {
+		t.Fatalf("over allowance while work is full = %d, Retry-After %q: %s", limited.Code, limited.Header().Get("Retry-After"), limited.Body.String())
+	}
+	replay := postRecsAsPluginKeyed(f.s, token, firstKey, body)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay while work is full = %d: %s", replay.Code, replay.Body.String())
+	}
+}
+
 // TestRecommendationRetriesReplayTheStoredBytes repeats one request after a
 // scheduler tick, a Portfolio change, a partial tick and the snapshot going
 // stale, and while the Account's allowance is spent: every retry is the

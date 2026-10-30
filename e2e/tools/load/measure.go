@@ -594,9 +594,9 @@ func evaluate(r results) report {
 					probe.IntendedStatus, probeError(probe.Err)),
 				measured(probe.Err != "" || probe.BurstRefusedAt <= quoteSlowBurst, ok))
 		}
-		bad, unexpected, unenforced := rateLimitBehavior(r.Samples)
+		bad, unexpected, indeterminate, unenforced := rateLimitBehavior(r.Samples)
 		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",
-			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d admitted past it", rep.Resilience429, bad, unexpected, unenforced),
+			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d indeterminate refusals after missing responses, %d admitted past it", rep.Resilience429, bad, unexpected, indeterminate, unenforced),
 			check(rep.Resilience429 > 0 && bad == 0 && unexpected == 0 && unenforced == 0))
 		var resSwapUnknown bool
 		rep.ResiliencePeak, resSwapUnknown = peakIn(phaseResilience, phaseRecovery)
@@ -624,7 +624,9 @@ func probeError(err string) string {
 // the documented token bucket, charging only what the server admitted, and
 // judges every resilience answer against it: malformed is anything but 200
 // or a 429 with Retry-After; unexpected is a refusal while the Account still
-// had allowance; unenforced is an admission past it.
+// had allowance even if every missing response spent a token; indeterminate
+// refusals could be explained by a request that timed out after admission;
+// unenforced is an admission past the allowance.
 //
 // The server charges a request at some unobserved moment between sending it
 // and answering it, often seconds into a burst because the charge waits on
@@ -635,10 +637,11 @@ func probeError(err string) string {
 // leaves the most tokens for every admission whatever order the server
 // charged them in. Charging in send order instead would spend tokens on
 // long-queued requests that the server gave to ones answered sooner. A
-// refusal is judged when it was sent, after every admission from its burst,
-// with admissions charged as early as a token allows: the emptiest bucket
-// the evidence permits.
-func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int) {
+// refusal is judged when it was sent, allowing any admission sent before
+// that refusal answered to have overtaken it, even one from a different
+// traffic source. Admissions are charged as early as a token allows: the
+// emptiest bucket the evidence permits.
+func rateLimitBehavior(samples []sample) (malformed, unexpected, indeterminate, unenforced int) {
 	byAccount := map[int][]sample{}
 	for _, x := range samples {
 		if x.Kind != kindRecommend {
@@ -654,31 +657,34 @@ func rateLimitBehavior(samples []sample) (malformed, unexpected, unenforced int)
 	}
 	for _, xs := range byAccount {
 		// Each reading is trusted only for the verdicts it favours.
-		u, _ := replayAllowance(xs, recommendBurst) // lazy: admissions
-		_, e := replayAllowance(xs, 1)              // eager: refusals
-		unenforced, unexpected = unenforced+u, unexpected+e
+		u, _ := replayAllowance(xs, recommendBurst, false) // lazy: admissions
+		_, strict := replayAllowance(xs, 1, false)         // eager: refusals
+		_, possible := replayAllowance(xs, 1, true)        // timed-out requests may have spent tokens
+		unenforced += u
+		unexpected += possible
+		indeterminate += strict - possible
 	}
-	return malformed, unexpected, unenforced
+	return malformed, unexpected, indeterminate, unenforced
 }
 
-// tokenRounding absorbs float error in the replayed refill, so a token that
-// arrives exactly as a charge or refusal is judged is counted; request
-// timing needs no tolerance because each request's own window covers it.
+// tokenRounding absorbs float error in the replayed refill. Request ordering
+// is handled through each request's send-to-answer window, not a numeric
+// tolerance in token counts.
 const tokenRounding = 1e-6
 
 // replayAllowance runs one Account's admissions and refusals, in send order,
 // through a bucket that starts full at the first request. Sent admissions
 // are charged, earliest answer first, whenever the bucket holds chargeAt
 // tokens, and each one still pending is charged at its answer.
-func replayAllowance(xs []sample, chargeAt float64) (unenforced, unexpected int) {
+func replayAllowance(xs []sample, chargeAt float64, possibleTimeoutCharges bool) (unenforced, unexpected int) {
 	var admits, refusals []sample
-	unsent := map[int]int{} // admissions per burst not yet sent
 	for _, x := range xs {
 		switch x.Status {
 		case 200:
 			admits = append(admits, x)
-			if x.Batch > 0 {
-				unsent[x.Batch]++
+		case 0, 504:
+			if possibleTimeoutCharges {
+				admits = append(admits, x)
 			}
 		case 429:
 			refusals = append(refusals, x)
@@ -723,9 +729,6 @@ func replayAllowance(xs []sample, chargeAt float64) (unenforced, unexpected int)
 		for len(admits) > 0 && admits[0].At <= now {
 			x := admits[0]
 			admits = admits[1:]
-			if x.Batch > 0 {
-				unsent[x.Batch]--
-			}
 			i := sort.Search(len(pending), func(i int) bool { return pending[i].At+pending[i].Latency > x.At+x.Latency })
 			pending = append(pending[:i], append([]sample{x}, pending[i:]...)...)
 		}
@@ -744,8 +747,11 @@ func replayAllowance(xs []sample, chargeAt float64) (unenforced, unexpected int)
 			x := refusals[0]
 			refusals = refusals[1:]
 			left := tokens
-			if x.Batch > 0 {
-				left -= float64(unsent[x.Batch])
+			for _, future := range admits {
+				if future.At > x.At+x.Latency {
+					break
+				}
+				left--
 			}
 			if x.Phase == phaseResilience && len(pending) == 0 && left >= 1-tokenRounding {
 				unexpected++

@@ -20,8 +20,9 @@ package web
 // and is answered nothing.
 //
 // The bound wraps everything below the canonical-origin check, /health and
-// static files included, because each of those still costs a goroutine and a
-// connection, and none should start while the process is already saturated.
+// static files included, except the Recommendation's authentication, replay
+// and allowance checks. A new Recommendation takes a slot after the allowance
+// admits it. This lets spent Accounts get 429 without waiting behind scoring.
 
 import (
 	"net/http"
@@ -97,12 +98,30 @@ func (b *inFlightBound) middleware(next http.Handler) http.Handler {
 			if r.Context().Err() != nil {
 				return
 			}
-			w.Header().Set("Retry-After", strconv.Itoa(int(inFlightRetryAfter/time.Second)))
-			writeErrorCode(w, http.StatusServiceUnavailable, "server_busy",
-				"The server is busy. Retry after the time in Retry-After.")
+			writeServerBusy(w)
 			return
 		}
 		defer b.release()
 		next.ServeHTTP(w, r)
+	})
+}
+
+func writeServerBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(inFlightRetryAfter/time.Second)))
+	writeErrorCode(w, http.StatusServiceUnavailable, "server_busy",
+		"The server is busy. Retry after the time in Retry-After.")
+}
+
+// recommendations bypass the general work queue until their replay and
+// allowance checks have run. The handler takes a slot for admitted new work.
+func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next http.Handler) http.Handler {
+	bounded := b.middleware(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		if pattern == "POST /api/characters/{character_id}/recommendations" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		bounded.ServeHTTP(w, r)
 	})
 }

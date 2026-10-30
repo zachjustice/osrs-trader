@@ -157,12 +157,14 @@ verifying; personal data needs `VerifiedBrowser`.
   credential validates first, spends a per-address budget, and cleans up in
   bounded batches.
 - **Bounded work in flight.** Below the origin check, `SecureHandler()` runs at
-  most eight requests at once, with up to 64 more waiting at most five seconds
-  each (`in_flight.go`). Every route is bounded, `/health` and static files
-  included. A request beyond that is refused `503 server_busy` with
-  `Retry-After` before any session, token or journal read. What a running
-  request holds, including its SQLite connection's page cache outside the Go
-  heap, therefore stays bounded however fast requests arrive (#464).
+  most eight ordinary requests at once, with up to 64 more waiting at most five
+  seconds each (`in_flight.go`). `/health` and static files use this bound too.
+  A request beyond it is refused `503 server_busy` with `Retry-After` before
+  any session, token or journal read. Recommendation authentication, Character
+  resolution and replay/allowance checks run ahead of this queue so an Account
+  beyond its allowance gets 429 promptly; an admitted new Recommendation takes
+  a work slot for scoring and commit. Work that holds a Snapshot copy or writes
+  a Recommendation remains bounded.
   Caddy caps bodies at 2 MiB and buffers 2,097,153 bytes before proxying.
   Caddy proxies as soon as its buffer fills, even without EOF; the one-byte
   gap forces every allowed body to finish before it reaches a flip slot.

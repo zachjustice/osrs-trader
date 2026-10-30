@@ -646,6 +646,40 @@ func TestARefusalWithOneRefilledTokenFails(t *testing.T) {
 	}
 }
 
+func TestTimedOutRecommendationMayHaveSpentTheMissingToken(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 23:
+			return 200, ms(50)
+		case i == 23:
+			return 504, 30 * s
+		default:
+			return 429, ms(100)
+		}
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "6 indeterminate refusals") || !strings.Contains(g.Observed, "0 refused within the allowance") {
+		t.Errorf("timeout after possible charge = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestIntendedRecommendationMayOvertakeABurstRefusal(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		if i < 23 {
+			return 200, ms(50)
+		}
+		return 429, ms(300)
+	})
+	r.Samples = append(r.Samples, sample{
+		At: 700*s + 100*time.Microsecond, Phase: phaseResilience,
+		Kind: kindRecommend, Source: sourceIdleRecommend, Status: 200, Latency: ms(50),
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictPass {
+		t.Errorf("intended admission overlapping burst refusal = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 func TestQuoteRefusalsFailTheQuotaGateInEitherProfile(t *testing.T) {
 	r := baseline()
 	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 429, RetryAfter: "2", Latency: ms(5)})
