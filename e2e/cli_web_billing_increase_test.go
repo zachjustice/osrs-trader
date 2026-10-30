@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -268,6 +269,79 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		t.Fatalf("completed intent retry: %d %s", status, raw)
 	}
 	fixtures.record(t, "increase_completed", status, normalizedIncreaseIntent(t, raw))
+	// Capture the combined future through the public API for increase-dialog tests.
+	for _, scenario := range []struct {
+		name     string
+		capacity int
+		interval string
+		renew    bool
+	}{
+		{"no_schedule", 5, "monthly", true},
+		{"interval_change", 5, "annual", true},
+		{"combined_change", 3, "annual", true},
+		{"reduction", 3, "monthly", true},
+		{"cancelled", 3, "monthly", false},
+	} {
+		if scenario.name != "no_schedule" {
+			if scenario.capacity < 5 {
+				status, raw = post("/api/billing/reductions/preview", fmt.Sprintf(`{"characters":%d,"kept_character_ids":[]}`, scenario.capacity))
+				var reduction struct {
+					Revision int64 `json:"revision"`
+				}
+				if status != http.StatusOK || json.Unmarshal([]byte(raw), &reduction) != nil {
+					t.Fatalf("scenario reduction preview: %d %s", status, raw)
+				}
+				status, raw = post("/api/billing/reductions", fmt.Sprintf(`{"characters":%d,"kept_character_ids":[],"revision":%d,"mutation_key":"fixture-reduction-%s"}`, scenario.capacity, reduction.Revision, scenario.name))
+				if status != http.StatusOK {
+					t.Fatalf("scenario reduction: %d %s", status, raw)
+				}
+			}
+			choice := fmt.Sprintf(`"interval":%q`, scenario.interval)
+			if !scenario.renew {
+				choice = `"renew":false`
+			}
+			status, raw = post("/api/billing/renewal/preview", "{"+choice+"}")
+			var renewal struct {
+				Revision int64 `json:"revision"`
+			}
+			if status != http.StatusOK || json.Unmarshal([]byte(raw), &renewal) != nil {
+				t.Fatalf("scenario renewal preview: %d %s", status, raw)
+			}
+			status, raw = post("/api/billing/renewal", fmt.Sprintf(`{%s,"revision":%d,"mutation_key":"fixture-renewal-%s"}`, choice, renewal.Revision, scenario.name))
+			if status != http.StatusOK {
+				t.Fatalf("scenario renewal: %d %s", status, raw)
+			}
+		}
+		resp, err := client.Get(baseURL + "/api/billing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		accountRaw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("scenario billing: %d %s %v", resp.StatusCode, accountRaw, err)
+		}
+		var account map[string]any
+		if err := json.Unmarshal(accountRaw, &account); err != nil {
+			t.Fatal(err)
+		}
+		account["period_end_ms"] = float64(1790000000000)
+		if future, ok := account["future"].(map[string]any); ok {
+			future["effective_at_ms"] = float64(1790000000000)
+		}
+		normalized, _ := json.Marshal(account)
+		fixtures.record(t, scenario.name+"_account", resp.StatusCode, string(normalized))
+		preview(7, scenario.name+"_increase")
+		renewalCapacity := scenario.capacity
+		if scenario.name == "no_schedule" {
+			renewalCapacity = 7
+		}
+		status, raw = post("/api/billing/preview", fmt.Sprintf(`{"characters":%d,"interval":%q}`, renewalCapacity, scenario.interval))
+		if status != http.StatusOK {
+			t.Fatalf("scenario price: %d %s", status, raw)
+		}
+		fixtures.record(t, scenario.name+"_price", status, raw)
+	}
 	fixtures.require(t)
 }
 

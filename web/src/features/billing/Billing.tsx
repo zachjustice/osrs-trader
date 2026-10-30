@@ -451,6 +451,7 @@ function BillingChoices({
                       }
                     : {})}
                   interval={account.data.interval ?? 'monthly'}
+                  future={account.data.future}
                   pendingIncrease={account.data.pending_increase_id ?? ''}
                   billingNotice={account.data.billing_notice?.kind ?? ''}
                   targets={(linked.data?.characters ?? [])
@@ -1147,6 +1148,7 @@ function IncreasePacks({
   initialCharacters,
   initialTargetCharacterId,
   interval,
+  future,
   pendingIncrease,
   billingNotice,
   targets,
@@ -1159,6 +1161,9 @@ function IncreasePacks({
   initialCharacters?: Capacity | undefined
   initialTargetCharacterId?: string | undefined
   interval: BillingInterval
+  future?:
+    | { capacity: Capacity; interval: BillingInterval; renew: boolean }
+    | undefined
   pendingIncrease: string
   billingNotice: string
   targets: { id: string; label: string }[]
@@ -1172,9 +1177,13 @@ function IncreasePacks({
       : (options[0] ?? 7),
   )
   const [review, setReview] = useState(false)
-  const recurring = useQuery(
-    session.billingPreviewOptions(characters, interval),
-  )
+  const renewalCancelled = future?.renew === false
+  const renewalCapacity = future?.capacity ?? characters
+  const renewalInterval = future?.interval ?? interval
+  const recurring = useQuery({
+    ...session.billingPreviewOptions(renewalCapacity, renewalInterval),
+    enabled: !renewalCancelled,
+  })
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
   const [result, setResult] = useState('')
@@ -1209,7 +1218,11 @@ function IncreasePacks({
       setReview(true)
       return
     }
-    if (!recurring.data || recurring.isError || recurring.isFetching) return
+    if (
+      !renewalCancelled &&
+      (!recurring.data || recurring.isError || recurring.isFetching)
+    )
+      return
     if (failedAfterPending) {
       key.current = crypto.randomUUID()
       submittedDate.current = null
@@ -1413,34 +1426,44 @@ function IncreasePacks({
             Effective after payment confirmation. Current period ends{' '}
             {new Date(quote.data.period_end_ms).toLocaleDateString()}.
           </p>
-          {recurring.isError ? (
-            <Notice tone="error">
-              Recurring price unavailable.{' '}
-              {recurring.data
-                ? 'Last received ' +
-                  new Date(recurring.dataUpdatedAt).toLocaleString() +
-                  '. '
-                : ''}
-              {safeMessage(recurring.error)}{' '}
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  recurring.refetch().catch(() => {})
-                }}
-              >
-                Retry price
-              </Button>
-            </Notice>
-          ) : null}
-          {recurring.data ? (
+          {renewalCancelled ? (
             <p>
-              Recurring charge: {money(recurring.data.amount_cents)}{' '}
-              {recurring.data.interval}.
+              Renewal remains cancelled. Paid access ends at the end of the
+              current period.
             </p>
-          ) : !recurring.isError ? (
-            <p role="status">Checking recurring charge…</p>
-          ) : null}
-          {quote.data.scheduled_future !== null ? (
+          ) : (
+            <>
+              <p>At renewal: {count(renewalCapacity)}.</p>
+              {recurring.isError ? (
+                <Notice tone="error">
+                  Recurring price unavailable.{' '}
+                  {recurring.data
+                    ? 'Last received ' +
+                      new Date(recurring.dataUpdatedAt).toLocaleString() +
+                      '. '
+                    : ''}
+                  {safeMessage(recurring.error)}{' '}
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      recurring.refetch().catch(() => {})
+                    }}
+                  >
+                    Retry price
+                  </Button>
+                </Notice>
+              ) : null}
+              {recurring.data ? (
+                <p>
+                  Recurring charge: {money(recurring.data.amount_cents)}{' '}
+                  {recurring.data.interval}.
+                </p>
+              ) : !recurring.isError ? (
+                <p role="status">Checking recurring charge…</p>
+              ) : null}
+            </>
+          )}
+          {!renewalCancelled && quote.data.scheduled_future !== null ? (
             <p>
               Scheduled capacity remains {count(quote.data.scheduled_future)} at
               renewal
@@ -1462,9 +1485,8 @@ function IncreasePacks({
               !quote.data ||
               quote.isFetching ||
               quote.isError ||
-              recurring.isError ||
-              recurring.isFetching ||
-              !recurring.data
+              (!renewalCancelled &&
+                (recurring.isError || recurring.isFetching || !recurring.data))
             }
           >
             Pay {money(quote.data.amount_cents)} and enable{' '}

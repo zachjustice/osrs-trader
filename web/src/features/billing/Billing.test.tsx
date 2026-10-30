@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -488,7 +488,7 @@ function paidIncreaseSession(
   options: {
     billing?: () => Response
     preview?: () => Response
-    recurring?: () => Response
+    recurring?: (body: unknown) => Response
     increase?: (body: string) => Promise<Response>
   } = {},
 ) {
@@ -515,8 +515,9 @@ function paidIncreaseSession(
       return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
     if (path === '/api/billing/preview')
       return Promise.resolve(
-        options.recurring?.() ??
-          response(getFixture(billingIncreaseFixtures, 'recurring_preview')),
+        options.recurring?.(
+          typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+        ) ?? response(getFixture(billingIncreaseFixtures, 'recurring_preview')),
       )
     if (path === '/api/billing/increases/preview')
       return Promise.resolve(
@@ -548,6 +549,105 @@ function renderPaidIncrease(session: ReturnType<typeof createSession>) {
       />
     </QueryClientProvider>,
   )
+}
+
+for (const scenario of [
+  {
+    name: 'no_schedule',
+    description:
+      'increased capacity and current interval without a scheduled change',
+    capacity: '7 Characters',
+    charge: '$4.00 monthly',
+  },
+  {
+    name: 'reduction',
+    description: 'scheduled reduction capacity',
+    capacity: '3 Characters',
+    charge: '$2.00 monthly',
+  },
+  {
+    name: 'interval_change',
+    description: 'scheduled interval and its price',
+    capacity: '5 Characters',
+    charge: '$30.00 annual',
+  },
+  {
+    name: 'combined_change',
+    description: 'combined scheduled reduction and interval change',
+    capacity: '3 Characters',
+    charge: '$20.00 annual',
+  },
+  {
+    name: 'cancelled',
+    description: 'cancelled renewal without promising a recurring charge',
+    capacity: null,
+    charge: null,
+  },
+]) {
+  it(`reviews an increase with ${scenario.description}`, async () => {
+    const price = getFixture(billingIncreaseFixtures, `${scenario.name}_price`)
+    const expectedPlan = z
+      .object({ characters: z.number(), interval: z.string() })
+      .parse(price.body)
+    const session = paidIncreaseSession({
+      billing: () =>
+        response(
+          getFixture(billingIncreaseFixtures, `${scenario.name}_account`),
+        ),
+      preview: () =>
+        response(
+          getFixture(billingIncreaseFixtures, `${scenario.name}_increase`),
+        ),
+      recurring: (body) => {
+        const plan = z
+          .object({ characters: z.number(), interval: z.string() })
+          .parse(body)
+        return plan.characters === expectedPlan.characters &&
+          plan.interval === expectedPlan.interval
+          ? response(price)
+          : new Response(
+              JSON.stringify({ detail: 'Unexpected renewal plan' }),
+              { status: 422 },
+            )
+      },
+    })
+    await session.resolveIdentity()
+    renderPaidIncrease(session)
+    await openTask('Character capacity')
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Review increase' }))
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Review increase' }),
+    )
+    expect(
+      await dialog.findByText('7 Characters · $2.97 due now after credits.'),
+    ).toBeTruthy()
+    if (scenario.charge) {
+      expect(
+        await dialog.findByText(`At renewal: ${scenario.capacity}.`),
+      ).toBeTruthy()
+      expect(
+        await dialog.findByText(`Recurring charge: ${scenario.charge}.`),
+      ).toBeTruthy()
+    } else {
+      expect(
+        await dialog.findByText(
+          'Renewal remains cancelled. Paid access ends at the end of the current period.',
+        ),
+      ).toBeTruthy()
+      expect(
+        dialog.queryByText(
+          /Recurring charge:|Checking recurring charge|Scheduled capacity remains/,
+        ),
+      ).toBeNull()
+    }
+    expect(
+      dialog
+        .getByRole('button', { name: /Pay .*and enable/ })
+        .hasAttribute('disabled'),
+    ).toBe(false)
+  })
 }
 
 it('rotates the mutation key after a failed invoice in the same mounted form and keeps it for uncertain retries', async () => {
