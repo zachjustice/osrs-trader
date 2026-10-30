@@ -161,8 +161,9 @@ verifying; personal data needs `VerifiedBrowser`.
   seconds each (`in_flight.go`). `/health` and static files use this bound too.
   A request beyond it is refused `503 server_busy` with `Retry-After` before
   any session, token or journal read. Recommendation authentication, Character
-  resolution and replay/allowance checks run ahead of this queue so an Account
-  beyond its allowance gets 429 promptly; an admitted new Recommendation takes
+  resolution and replay/allowance checks run ahead of this queue, in their own
+  lane of four running and 64 waiting, so an Account beyond its allowance gets
+  429 promptly; an admitted new Recommendation leaves that lane, then waits for
   a work slot for scoring and commit. Work that holds a Snapshot copy or writes
   a Recommendation remains bounded.
   Caddy caps bodies at 2 MiB and buffers 2,097,153 bytes before proxying.

@@ -203,6 +203,69 @@ func TestRecommendationPreflightRefusesConcurrentOverload(t *testing.T) {
 	}
 }
 
+// TestRecommendationPreflightAbsorbsAnAccountBurst sends one Account's
+// resilience burst at one instant. While preflight is slow, the burst waits
+// rather than being refused busy, and the allowance alone answers it.
+func TestRecommendationPreflightAbsorbsAnAccountBurst(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const burst = 30
+	release := make(chan struct{})
+	f.s.recommendationAbsent = func() { <-release }
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	results := make(chan *httptest.ResponseRecorder, burst)
+	for i := 0; i < burst; i++ {
+		go func() { results <- postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body) }()
+	}
+	waitQueued(t, f.s.recommendationPreflight, burst-recommendationPreflightRequests)
+	close(release)
+	statuses := map[int]int{}
+	for i := 0; i < burst; i++ {
+		statuses[(<-results).Code]++
+	}
+	want := recommendationLimiterConfig.Burst
+	if statuses[http.StatusOK] != want || statuses[http.StatusTooManyRequests] != burst-want {
+		t.Fatalf("burst statuses = %v, want %d 200 and %d 429", statuses, want, burst-want)
+	}
+}
+
+// TestRecommendationWaitingForWorkLeavesPreflight: a request that passed its
+// allowance check waits for a work slot outside the preflight lane, so another
+// Account's spent allowance is still refused 429 rather than busy.
+func TestRecommendationWaitingForWorkLeavesPreflight(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	a := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	b := issuePluginBearer(t, f.s, f.b, "recommendations:read")
+	f.s.recommendationPreflight = newInFlightBound(1, 0, time.Second)
+	f.s.inFlight = newInFlightBound(1, 1, 5*time.Second)
+	f.s.inFlight.slots <- struct{}{}
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		if !f.s.limits.recommend.Take(string(recOwnerB), time.Now()).Allowed {
+			t.Fatal("could not spend B's allowance")
+		}
+	}
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() { waiting <- postRecsAsPluginKeyed(f.s, a, uuid.NewString(), body) }()
+	waitQueued(t, f.s.inFlight, 1)
+	if rr := postRecsAsPluginKeyed(f.s, b, uuid.NewString(), body); rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
+		t.Fatalf("spent Account while another waits for work = %d, Retry-After %q: %s", rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+	}
+	f.s.inFlight.release()
+	if rr := <-waiting; rr.Code != http.StatusOK {
+		t.Fatalf("waiting request = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
 // TestRecommendationRetriesReplayTheStoredBytes repeats one request after a
 // scheduler tick, a Portfolio change, a partial tick and the snapshot going
 // stale, and while the Account's allowance is spent: every retry is the
