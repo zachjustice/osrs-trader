@@ -122,6 +122,15 @@ shared the disk with 193 MiB of swap, and the cycle took 5m0.7s while the
 vCPU was 48% idle (#456). `e2e/README.md` describes how to rerun the local
 measurement.
 
+Prefilter history reads complete hours from `market.db`'s `hourly` rollup.
+Only the partial hours at the window's ends come from `five_minute`. Each
+cycle reads about a twelfth of the raw window, so the stage no longer depends
+on 80 MB of `five_minute` pages staying in page cache (#465). The first cycle
+on a `market.db` without the rollup rolls up all 168 hours at about the old
+read's cost. Later cycles roll up only the hour that has just closed, plus
+any hour `flip collect` has written into since. The rollup adds roughly a
+tenth of `five_minute`'s growth to the file.
+
 ## Pushed deploys
 
 Run the [Deploy workflow](../.github/workflows/deploy.yml) from `main`:

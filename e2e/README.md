@@ -386,7 +386,9 @@ open it from a read-only mount. The VM needs Go for the harness's own
 `go build ./tools/qa` and `go tool age-keygen`.
 
 Every report, local or `-url`, lists the server log's `market pass` lines:
-one per scheduler cycle, naming how long each stage took.
+one per scheduler cycle, naming how long each stage took. A seeded
+`market.db` has no hourly rollup yet. The first cycle builds all 168 hours,
+so its Prefilter history is several times a later cycle's.
 
 ### Against the production host
 
