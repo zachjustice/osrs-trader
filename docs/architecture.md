@@ -163,8 +163,9 @@ verifying; personal data needs `VerifiedBrowser`.
   `Retry-After` before any session, token or journal read. What a running
   request holds, including its SQLite connection's page cache outside the Go
   heap, therefore stays bounded however fast requests arrive (#464).
-  Caddy buffers request bodies before proxying, so a slow upload never holds a
-  slot.
+  Caddy caps bodies at 2 MiB and buffers 2,097,153 bytes before proxying.
+  Caddy proxies as soon as its buffer fills, even without EOF; the one-byte
+  gap forces every allowed body to finish before it reaches a flip slot.
 
 ## Market path
 

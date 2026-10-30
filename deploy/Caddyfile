@@ -38,8 +38,10 @@
 	}
 
 	reverse_proxy https://127.0.0.1:8443 {
-		# This keeps slow uploads outside flip web's in-flight bound (#464).
-		request_buffers 2MiB
+		# Caddy proxies as soon as this many bytes are read, even without EOF.
+		# One byte above max_size makes every allowed body finish before proxying,
+		# so slow uploads stay outside flip web's in-flight bound (#464).
+		request_buffers 2097153
 
 		# CSRF compares the browser's Origin with Host, so preserve the
 		# public authority on the HTTPS upstream request.
