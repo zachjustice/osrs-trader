@@ -1,5 +1,5 @@
-// Package store is the re-derivable market cache: it owns exactly one
-// table, five_minute, in data/market.db.
+// Package store is the re-derivable market cache in data/market.db. Its one
+// source table is five_minute; hourly is derived from it (see HourlyMetrics).
 //
 // A market.db file is disposable. It exists to answer "what did the wiki API
 // say about this item at this five-minute bucket", and nothing in it cannot
@@ -20,6 +20,11 @@
 // fewer than MinWindowRows rows in five_minute simply is not present, no
 // separate bit to fall out of sync.
 //
+// hourly_rolled is the one marker table, and it cannot drift the same way:
+// its rows say which hours of hourly are current, triggers on five_minute
+// delete an hour's row in the same transaction as any write to that hour,
+// and a missing row only means "roll this hour up again".
+//
 // Two tables that used to live alongside five_minute — collected_windows and
 // an old suggestions table — are gone from this schema entirely. Suggestions
 // now live in the irreplaceable journal.db (see the store's sibling
@@ -30,6 +35,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -61,6 +67,33 @@ CREATE TABLE IF NOT EXISTS five_minute (
     low_price_volume   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (ts, item_id)
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly (
+    hour       INTEGER NOT NULL,
+    item_id    INTEGER NOT NULL,
+    ask_vwap   REAL,
+    bid_vwap   REAL,
+    ask_q      REAL,
+    bid_q      REAL,
+    ask_volume INTEGER NOT NULL,
+    bid_volume INTEGER NOT NULL,
+    PRIMARY KEY (hour, item_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly_rolled (
+    hour         INTEGER PRIMARY KEY,
+    bid_quantile REAL NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS five_minute_insert_unrolls AFTER INSERT ON five_minute BEGIN
+    DELETE FROM hourly_rolled WHERE hour = NEW.ts - NEW.ts % 3600;
+END;
+CREATE TRIGGER IF NOT EXISTS five_minute_update_unrolls AFTER UPDATE ON five_minute BEGIN
+    DELETE FROM hourly_rolled WHERE hour IN (OLD.ts - OLD.ts % 3600, NEW.ts - NEW.ts % 3600);
+END;
+CREATE TRIGGER IF NOT EXISTS five_minute_delete_unrolls AFTER DELETE ON five_minute BEGIN
+    DELETE FROM hourly_rolled WHERE hour = OLD.ts - OLD.ts % 3600;
+END;
 `
 
 // Store is the connection and schema owner for market.db.
@@ -280,26 +313,279 @@ func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64
 // Volume is both sides summed. AskQ/BidQ are the volume-weighted intra-hour
 // quantile at bidQ (bid side) / 1-bidQ (ask side) — see the HourlyMetric
 // doc comment for why the prefilter gate wants this alongside the VWAP.
+// Only hours that actually have data appear — the caller counts them as the
+// item's history depth and falls back to the live 1h gate below its own
+// minimum-history floor.
+//
+// A market-wide read (nil itemIDs) serves the window's complete hours from
+// the hourly rollup and reads five_minute only for the partial hours at
+// either end. The scheduler reads 168 hours of the whole market every
+// cycle: about 3.6M five_minute rows and 80 MB of pages, which a host short
+// of memory cannot keep in page cache, and on the production host that read
+// stretched from seconds to minutes under memory pressure (#465). The rollup
+// holds one row per item-hour, about a twelfth of that. Each complete hour is
+// rolled up once, on the first read that needs it, and again only after a
+// write touches one of its buckets: triggers on five_minute clear the hour's
+// hourly_rolled marker in the writer's own transaction, whichever process
+// or tool writes, so the rollup cannot serve an hour that has changed since.
+// The metrics are the raw rollup's exactly; the REAL columns round-trip
+// float64 unchanged.
+//
+// A read restricted to itemIDs (one item's evidence) reads five_minute
+// directly, so it never pays for rolling up the whole market.
+func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+	return s.hourlyMetrics(startTS, endTS, itemIDs, bidQ, s.rollUp)
+}
+
+func (s *Store) hourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64, rollUp func(int64, int64, float64) error) (map[int64][]HourlyMetric, error) {
+	firstFull := floorHour(startTS)
+	if firstFull < startTS {
+		firstFull += 3600
+	}
+	lastFull := floorHour(endTS+1) - 3600
+	if itemIDs != nil || firstFull > lastFull {
+		return s.rawHourlyMetrics(startTS, endTS, itemIDs, bidQ)
+	}
+	for {
+		if err := rollUp(firstFull, lastFull, bidQ); err != nil {
+			return nil, err
+		}
+		out, valid, err := s.readHourlySnapshot(startTS, endTS, firstFull, lastFull, bidQ)
+		if err != nil {
+			return nil, err
+		}
+		if valid {
+			return out, nil
+		}
+	}
+}
+
+// readHourlySnapshot validates the rollup and reads both partial ends and
+// complete hours under one SQLite snapshot. A writer after validation cannot
+// change the hourly rows visible to this transaction.
+func (s *Store) readHourlySnapshot(startTS, endTS, firstFull, lastFull int64, bidQ float64) (map[int64][]HourlyMetric, bool, error) {
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("store: begin hourly read: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // commit or the returned read error takes precedence
+	valid, err := rolledMarkersMatch(ctx, tx, firstFull, lastFull, bidQ)
+	if err != nil {
+		return nil, false, err
+	}
+	if !valid {
+		return nil, false, nil
+	}
+	out := make(map[int64][]HourlyMetric)
+	if startTS < firstFull {
+		if err := appendRawHours(ctx, tx, out, startTS, firstFull-1, nil, bidQ); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := appendRolledHours(ctx, tx, out, firstFull, lastFull); err != nil {
+		return nil, false, err
+	}
+	if lastFull+3600 <= endTS {
+		if err := appendRawHours(ctx, tx, out, lastFull+3600, endTS, nil, bidQ); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("store: commit hourly read: %w", err)
+	}
+	return out, true, nil
+}
+
+func rolledMarkersMatch(ctx context.Context, q queryer, firstHour, lastHour int64, bidQ float64) (bool, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT hour, bid_quantile FROM hourly_rolled WHERE hour BETWEEN ? AND ? ORDER BY hour`,
+		firstHour, lastHour)
+	if err != nil {
+		return false, fmt.Errorf("store: validate hourly_rolled: %w", err)
+	}
+	defer rows.Close()
+	expected := firstHour
+	for rows.Next() {
+		var hour int64
+		var q float64
+		if err := rows.Scan(&hour, &q); err != nil {
+			return false, fmt.Errorf("store: scan hourly_rolled: %w", err)
+		}
+		if hour != expected || q != bidQ {
+			return false, nil
+		}
+		expected += 3600
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("store: validate hourly_rolled: %w", err)
+	}
+	return expected == lastHour+3600, nil
+}
+
+// floorHour is the start of the hour holding ts.
+func floorHour(ts int64) int64 {
+	h := ts - ts%3600
+	if h > ts {
+		h -= 3600
+	}
+	return h
+}
+
+// rawHourlyMetrics is HourlyMetrics computed from five_minute alone.
+func (s *Store) rawHourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+	out := make(map[int64][]HourlyMetric)
+	if err := appendRawHours(context.Background(), s.db, out, startTS, endTS, itemIDs, bidQ); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// rollUp brings every hour in [firstHour, lastHour] (aligned, inclusive)
+// into the hourly rollup at bidQ, rolling up only the hours whose marker is
+// missing or names another quantile.
+func (s *Store) rollUp(firstHour, lastHour int64, bidQ float64) error {
+	rows, err := s.db.Query(
+		`SELECT hour FROM hourly_rolled WHERE hour BETWEEN ? AND ? AND bid_quantile = ?`,
+		firstHour, lastHour, bidQ,
+	)
+	if err != nil {
+		return fmt.Errorf("store: read hourly_rolled: %w", err)
+	}
+	rolled := make(map[int64]struct{})
+	for rows.Next() {
+		var hour int64
+		if err := rows.Scan(&hour); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: scan hourly_rolled: %w", err)
+		}
+		rolled[hour] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: read hourly_rolled: %w", err)
+	}
+	for hour := firstHour; hour <= lastHour; hour += 3600 {
+		if _, ok := rolled[hour]; ok {
+			continue
+		}
+		if err := s.rollUpHour(hour, bidQ); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rollUpHour replaces one hour's rollup and marks it current. It reads the
+// hour's buckets under the write lock (BEGIN IMMEDIATE), so no five_minute
+// write can commit between that read and the marker: a later write clears
+// the marker through its trigger. One hour is about 4,500 items' buckets,
+// so a collector waits a fraction of a second at most.
+func (s *Store) rollUpHour(hour int64, bidQ float64) (err error) {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: roll up hour %d: %w", hour, err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("store: roll up hour %d: begin: %w", hour, err)
+	}
+	defer func() {
+		if err != nil {
+			conn.ExecContext(ctx, "ROLLBACK") //nolint:errcheck // the roll-up error is the one to report
+		}
+	}()
+
+	metrics := make(map[int64][]HourlyMetric)
+	if err := appendRawHours(ctx, conn, metrics, hour, hour+3599, nil, bidQ); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM hourly WHERE hour = ?`, hour); err != nil {
+		return fmt.Errorf("store: roll up hour %d: clear: %w", hour, err)
+	}
+	stmt, err := conn.PrepareContext(ctx, `INSERT INTO hourly
+		(hour, item_id, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("store: roll up hour %d: prepare: %w", hour, err)
+	}
+	defer stmt.Close()
+	for itemID, ms := range metrics {
+		for _, m := range ms {
+			if _, err := stmt.ExecContext(ctx, m.TS, itemID, m.AskVWAP, m.BidVWAP, m.AskQ, m.BidQ, m.AskVolume, m.BidVolume); err != nil {
+				return fmt.Errorf("store: roll up hour %d item %d: %w", hour, itemID, err)
+			}
+		}
+	}
+	if _, err := conn.ExecContext(ctx,
+		`INSERT OR REPLACE INTO hourly_rolled (hour, bid_quantile) VALUES (?, ?)`, hour, bidQ,
+	); err != nil {
+		return fmt.Errorf("store: roll up hour %d: mark: %w", hour, err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("store: roll up hour %d: commit: %w", hour, err)
+	}
+	return nil
+}
+
+// appendRolledHours appends the rollup's hours in [firstHour, lastHour] to
+// out, in hour order per item.
+func appendRolledHours(ctx context.Context, q queryer, out map[int64][]HourlyMetric, firstHour, lastHour int64) error {
+	rows, err := q.QueryContext(ctx,
+		`SELECT item_id, hour, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume
+		 FROM hourly
+		 WHERE hour BETWEEN ? AND ?
+		 ORDER BY hour ASC, item_id ASC`,
+		firstHour, lastHour,
+	)
+	if err != nil {
+		return fmt.Errorf("store: read hourly: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var itemID int64
+		var m HourlyMetric
+		var askVWAP, bidVWAP, askQ, bidQ sql.NullFloat64
+		if err := rows.Scan(&itemID, &m.TS, &askVWAP, &bidVWAP, &askQ, &bidQ, &m.AskVolume, &m.BidVolume); err != nil {
+			return fmt.Errorf("store: scan hourly row: %w", err)
+		}
+		m.AskVWAP, m.BidVWAP, m.AskQ, m.BidQ = floatPtr(askVWAP), floatPtr(bidVWAP), floatPtr(askQ), floatPtr(bidQ)
+		m.Volume = m.AskVolume + m.BidVolume
+		out[itemID] = append(out[itemID], m)
+	}
+	return rows.Err()
+}
+
+func floatPtr(v sql.NullFloat64) *float64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Float64
+}
+
+// queryer is the read half shared by the pool and one pinned connection.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// appendRawHours rolls five_minute's rows in [startTS, endTS] up to hours
+// and appends them to out.
 //
 // The aggregation used to run entirely in SQL (one GROUP BY item_id, hour
 // scan). A volume-weighted quantile needs the individual 5-minute buckets,
 // not just their sum and weighted sum, so it cannot be produced by that
-// GROUP BY at all — this method selects the raw five_minute rows for the
-// window and rolls them up to hours itself while streaming. Only hours that
-// actually have data appear — the caller counts them as the item's history
-// depth and falls back to the live 1h gate below its own minimum-history
-// floor.
+// GROUP BY at all — this selects the raw five_minute rows for the window
+// and rolls them up to hours while streaming.
 //
 // The rows are read in primary-key order, (ts, item_id), not item order.
-// The window is large (~3.6M rows for 4,450 items over 168 hours), and
-// ordering it by item made SQLite sort it in an external merge, spilling
-// about 117 MB of sorted runs to temporary files on every scheduler cycle.
-// The spill took most of the read's time, and on a swapping host it shares
-// the disk with swap (#456). In
-// key order each item's buckets still arrive in ts order, so the rollup
-// keeps one open (item, hour) group per item -- at most 12 buckets each --
-// and closes it when that item's next hour begins. The groups, and so every
-// metric, are the same as an item-ordered scan's.
+// Ordering a large window by item made SQLite sort it in an external
+// merge, spilling sorted runs to temporary files that share the disk with
+// swap on a short host (#456). In key order each item's buckets still
+// arrive in ts order, so the rollup keeps one open (item, hour) group per
+// item -- at most 12 buckets each -- and closes it when that item's next
+// hour begins. The groups, and so every metric, are the same as an
+// item-ordered scan's.
 //
 // A read restricted to itemIDs -- an on-demand Quote's one item -- must not
 // scan the window either: the key leads with ts, so a range on ts with an
@@ -310,7 +596,7 @@ func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64
 // profile's p95 (#466). The restricted read instead walks the window's
 // distinct timestamps, each one key seek, and seeks each (ts, item) under
 // it, so its cost follows the window's buckets times the items asked for.
-func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+func appendRawHours(ctx context.Context, q queryer, out map[int64][]HourlyMetric, startTS, endTS int64, itemIDs []int64, bidQ float64) error {
 	askQ := 1 - bidQ
 
 	query := `SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
@@ -334,13 +620,12 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 	}
 	query += " ORDER BY f.ts ASC, f.item_id ASC"
 
-	rows, err := s.db.Query(query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: hourly_metrics: %w", err)
+		return fmt.Errorf("store: hourly_metrics: %w", err)
 	}
 	defer rows.Close()
 
-	out := make(map[int64][]HourlyMetric)
 	type openHour struct {
 		hour int64
 		acc  hourAccum
@@ -351,7 +636,7 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 		var avgHigh, avgLow sql.NullInt64
 		var hv, lv int64
 		if err := rows.Scan(&itemID, &ts, &avgHigh, &avgLow, &hv, &lv); err != nil {
-			return nil, fmt.Errorf("store: scan hourly_metrics row: %w", err)
+			return fmt.Errorf("store: scan hourly_metrics row: %w", err)
 		}
 		hour := ts - (ts % 3600)
 		g := open[itemID]
@@ -367,12 +652,12 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 		g.acc.add(avgHigh, avgLow, hv, lv)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	for itemID, g := range open {
 		out[itemID] = append(out[itemID], g.acc.metric(g.hour, askQ, bidQ))
 	}
-	return out, nil
+	return nil
 }
 
 // hourAccum accumulates one (item, hour) group's five_minute buckets for

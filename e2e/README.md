@@ -397,7 +397,9 @@ called as `journal backup`. The harness times both as one backup, run at the
 unit's priority.
 
 Every report, local or `-url`, lists the server log's `market pass` lines:
-one per scheduler cycle, naming how long each stage took.
+one per scheduler cycle, naming how long each stage took. A seeded
+`market.db` has no hourly rollup yet. The first cycle builds all 168 hours,
+so its Prefilter history is several times a later cycle's.
 
 ### Against the production host
 
