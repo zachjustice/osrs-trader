@@ -38,6 +38,7 @@ git init --quiet -b main "$REPO_DIR"
 mkdir -p "$REPO_DIR/.github"
 cp -R "$SRC_DIR/.github/scripts" "$REPO_DIR/.github/scripts"
 cp -R "$SRC_DIR/.github/prompts" "$REPO_DIR/.github/prompts"
+cp "$SRC_DIR/.github/pull_request_template.md" "$REPO_DIR/.github/pull_request_template.md"
 cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
@@ -177,6 +178,7 @@ case "$joined" in
   *"pr merge"*)                      [[ -f "$STATE/flow" ]] && touch "$STATE/merged" ;;
   *"pr create"*)
     touch "$STATE/pr-created"
+    cp "$(arg_after --body-file "$@")" "$STATE/pr-body.md"
     [[ "$joined" == *"--draft"* ]] && touch "$STATE/draft"
     [[ -f "$STATE/flow" ]] && add-run "$(origin_head)" ;;
   *"pr list"*"--head ticket/87"*)
@@ -281,6 +283,12 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   echo "You've hit your usage limit."
   [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
   exit 1
+fi
+# Whichever engine implements writes the PR body where the prompt says, filled
+# in from the template.
+body_file="$(printf '%s' "$*" | grep -o 'PR body to `[^`]*`' | sed 's/PR body to `\(.*\)`/\1/')"
+if [[ -n "$body_file" ]]; then
+  printf '## Summary\n\nRenames the helper.\n\nCloses [issue](https://github.com/zachjustice/osrs-trader/issues/NN)\n\n## Verification\n\n- [x] stub checks\n' > "$body_file"
 fi
 # FLOW_ABORT_REVIEW=1: every review reports it could not be carried out, the
 # way #439's did when codex's tool host timed out on every call. Claude prints
@@ -527,6 +535,10 @@ OUT="$WORK/stop-out.txt"
 check "the unexplained STOP does not hand the ticket back" test "$STOP_STATUS" -eq 0
 check "the contradictory tag is explained in the log" in_out "ignored an unexplained STOP tag"
 check "a PR is opened for the committed work" in_rec "pr create"
+check "with no body from the agent, the PR body is the template" \
+  grep -qF "<!-- What changes, and the motive" "$STATE/pr-body.md"
+check "the template's issue link closes the ticket" \
+  grep -qF "Closes [issue](https://github.com/zachjustice/osrs-trader/issues/87)" "$STATE/pr-body.md"
 check "the ticket is not labelled for a human" not_in_rec "--add-label ready-for-human"
 
 printf '\n--- scenario 5: a real blocker after a partial commit ---\n'
@@ -683,6 +695,11 @@ check "the ticket merges" test "$FLOW_STATUS" -eq 0
 check "review and fix run on the draft, then one ready, one CI wait, merge" \
   test "$(phase_sequence)" = "implement,open-pr,review,fix,review,ready,wait-ci,merge"
 check "the PR is opened as a draft" grep -qE -- "^pr create .*--draft" "$RECORD"
+check "the PR body is the one the implement agent wrote" grep -qF "Renames the helper." "$STATE/pr-body.md"
+check "the agent's body closes the ticket" \
+  grep -qF "Closes [issue](https://github.com/zachjustice/osrs-trader/issues/87)" "$STATE/pr-body.md"
+check "the PR body carries the attribution once" \
+  test "$(grep -c "Generated with \[Claude Code\]" "$STATE/pr-body.md")" -eq 1
 # Opened as a draft, the fix pushed onto a draft, and the one real run is the one
 # marking the reviewed head ready started.
 check "only the ready head ran CI" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "draft,draft,real"

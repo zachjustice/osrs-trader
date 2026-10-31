@@ -810,7 +810,7 @@ ticket_text() {
 }
 
 implement_prompt() {
-  local num="$1" title="$2" ticket="$3"
+  local num="$1" title="$2" ticket="$3" body_file="$4"
   cat <<EOF
 Implement GitHub issue #$num in $REPO: "$title"
 
@@ -849,6 +849,11 @@ from one you abandoned.
 Commit to the current branch. Do NOT push and do NOT open a pull request; the
 driver does that, and then has an agent review the PR.
 
+The driver opens that PR with the body you write, so write the PR body to \`$body_file\`
+before you finish: \`.github/pull_request_template.md\` filled in,
+with its issue link pointing at #$num and its Verification list ticked for the
+checks you actually ran. Leave out any attribution line; the driver adds it.
+
 End your reply with \`OUTCOME: complete\` on its own line when you have committed
 the implementation. If you cannot safely finish, end with \`OUTCOME: blocked\`
 and then \`BLOCKER: <specific reason>\` on the final line. A partial commit does
@@ -863,6 +868,7 @@ run_implement() {
   local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
+  local body_file="$RUNNER_TEMP/pr-body.md"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
   # Do not let command substitution turn a failed GitHub read into an empty
@@ -875,8 +881,9 @@ run_implement() {
     PHASE_FAILURE="ticket #$num from GitHub was empty; refusing to start the implement agent"
     return 1
   fi
-  implement_prompt "$num" "$title" "$ticket" > "$prompt_file"
-  rm -f "$out_file"
+  implement_prompt "$num" "$title" "$ticket" "$body_file" > "$prompt_file"
+  # A body left by an earlier attempt describes work this run may not keep.
+  rm -f "$out_file" "$body_file"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
   status=$?
@@ -900,23 +907,23 @@ run_implement() {
   return 0
 }
 
-# The body goes through a file rather than "$(cat <<EOF ...)": inside a command
-# substitution, bash re-scans the heredoc for quoting, and one apostrophe in the
-# prose is enough to swallow the rest of the script as a single-quoted string.
+# The body is the one the implement agent wrote from the PR template, or the
+# bare template when it wrote none (an older run, or a relaunch after its scratch
+# directory went). Either way the template's placeholder issue link is pointed
+# at this ticket, and the attribution is added once.
 run_open_pr() {
-  local num="$1" wt="$2" title="$3" body_file="$RUNNER_TEMP/pr-body.md"
+  local num="$1" wt="$2" title="$3" source="$RUNNER_TEMP/pr-body.md"
+  local body_file="$RUNNER_TEMP/pr-create-body.md"
+  local attribution='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
   banner "$num" "open-pr"
-  cat > "$body_file" <<EOF
-Closes #$num.
-
-Implemented by the unattended phase loop in \`ticket-afk.sh\`. It is gated on a
-local agent review and on \`pr-ci.yml\`: every finding that review raises is
-posted here as a review thread, answered by a fix round, and re-reviewed while
-the PR stays a draft. Only a head the review passes is marked ready, which runs
-CI, and the PR only merges once that run is green and no findings remain.
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-EOF
+  [[ -s "$source" ]] || source="$wt/.github/pull_request_template.md"
+  if ! sed "s#/issues/NN)#/issues/$num)#" "$source" > "$body_file"; then
+    PHASE_FAILURE="could not read a PR body for ticket/$num from $source"
+    return 1
+  fi
+  if ! grep -qF -- "$attribution" "$body_file"; then
+    printf '\n%s\n' "$attribution" >> "$body_file"
+  fi
   push_branch "$wt" "$num" "could not push ticket/$num" -u || return 1
 
   # A draft, so neither this head nor the review/fix loop's pushes run CI.
