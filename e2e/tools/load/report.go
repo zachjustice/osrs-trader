@@ -38,6 +38,7 @@ func writeReport(w io.Writer, out *runOutput) {
 		addrs = "every Account from 127.0.0.1"
 	}
 	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
+	p("- Personal preferences, set on every Account before the load: %s\n", loadPreferencesSummary)
 	pool := "outside the Market Snapshot"
 	if !out.OnDemandPool {
 		pool = "in the Market Snapshot (no on-demand item was found)"
@@ -57,26 +58,36 @@ func writeReport(w io.Writer, out *runOutput) {
 	if r.Backup != nil {
 		p("- `flip journal backup` ran %s into the run for %s: %s\n", r.Backup.Start.Round(time.Second), (r.Backup.End - r.Backup.Start).Round(time.Millisecond), orUnknown(firstNonEmpty(r.Backup.Err, r.Backup.Line)))
 	}
+	writeCollectorRuns(p, r, rep)
 	p("\n")
 
 	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
-	p("| p95 latency, soak, normal | %s (%d requests) |\n", msString(rep.SoakNormalP95), rep.SoakNormalN)
 	p("| p95 latency, soak, during scheduler cycle or backup | %s (%d requests) |\n", msString(rep.SoakOverlapP95), rep.SoakOverlapN)
 	if r.Backup != nil && r.Backup.Err == "" {
 		p("| p95 latency, soak, during the backup | %s (%d requests) |\n", msString(rep.SoakBackupP95), rep.SoakBackupN)
 	}
+	collector := fmt.Sprintf("%s (%d requests)", msString(rep.SoakCollectorP95), rep.SoakCollectorN)
+	switch {
+	case r.CollectorUnobserved != "":
+		collector = "not observed: " + r.CollectorUnobserved
+	case rep.SoakCollectorN == 0:
+		collector = "no soak request fell during one"
+	}
+	p("| p95 latency, soak, during a `flip collect` run | %s |\n", collector)
 	for _, ph := range phaseOrder {
 		if _, ok := r.Phases[ph]; ok {
 			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])
 		}
 	}
+	p("| Planned Decisions sent as Recommendations, no advice with an item yet | %s |\n", decisionsSent(rep))
 	setupPeak := "not measured"
 	if rep.SetupPeak.Step != "" {
 		setupPeak = fmt.Sprintf("%s (%s)", memoryString(rep.SetupPeak), rep.SetupPeak.Step)
 	}
 	p("| Peak resident plus swapped memory during setup | %s |\n", setupPeak)
 	p("| Peak resident plus swapped memory under load | %s |\n", memoryString(rep.LoadPeak))
-	p("| Soak resident plus swapped memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
+	p("| Soak resident plus swapped memory, first -> last | %s at %s -> %s at %s%s |\n", mibString(rep.First.total()), rep.First.At.Round(time.Second), mibString(rep.Last.total()), rep.Last.At.Round(time.Second), residentAlone(rep.First.SwapUnknown || rep.Last.SwapUnknown))
+	p("| Soak resident plus swapped memory, compared for growth | %s |\n", growthSamples(rep))
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
 	if local {
 		p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
@@ -128,9 +139,15 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("\n")
 
+	writeSlowRequests(p, r, rep)
+
 	if w := rep.SlowestWindow; w != nil {
-		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup); %s\n\n",
-			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, mixList(w.Mix))
+		collector := fmt.Sprintf(", %d during a `flip collect` run", w.Collector)
+		if r.CollectorUnobserved != "" {
+			collector = "; `flip collect` runs not observed"
+		}
+		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup%s); %s\n\n",
+			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, collector, mixList(w.Mix))
 	}
 
 	for _, profile := range []string{profileRepresentative, profileResilience} {
@@ -167,6 +184,71 @@ func writeReport(w io.Writer, out *runOutput) {
 		p("\nLatency includes the network round trip from this machine to the host; run from a machine in the host's region to judge the server.\n")
 	}
 }
+
+// writeCollectorRuns lists each `flip collect` run that overlapped the load,
+// from load start on the harness's clock, as the slowest window is.
+func writeCollectorRuns(p func(string, ...any), r results, rep report) {
+	switch {
+	case r.CollectorUnobserved != "":
+		p("- `flip collect` runs: not observed: %s\n", r.CollectorUnobserved)
+		return
+	case len(rep.CollectorRuns) == 0:
+		p("- `flip collect` ran no run in the load window\n")
+		return
+	}
+	p("- `flip collect` ran %d times in the load window:\n", len(rep.CollectorRuns))
+	for _, c := range rep.CollectorRuns {
+		took := fmt.Sprintf("for %s", (c.To - c.From).Round(time.Millisecond))
+		switch {
+		case c.Running:
+			took = "still running when read"
+		case c.Result != "done":
+			took += ", " + orUnknown(c.Result)
+		}
+		p("  - %s into the load (%s) %s\n", c.From.Round(time.Second), c.Wall.Format(time.RFC3339), took)
+	}
+}
+
+// writeSlowRequests sets out, for each gated endpoint in soak and recovery,
+// how the server says its slow requests divided their time between waiting
+// for a slot and running.
+func writeSlowRequests(p func(string, ...any), r results, rep report) {
+	p("Slow requests by endpoint, from the server's log of each request over 250 ms (p50 / p95; waiting for a work slot, for a Recommendation's preflight slot, and running):\n\n")
+	if r.ServerLogUnobserved != "" {
+		p("Not measured: %s\n\n", r.ServerLogUnobserved)
+		return
+	}
+	if r.SlowRequestsUnobserved != "" {
+		p("Not measured: %s\n\n", r.SlowRequestsUnobserved)
+		return
+	}
+	if len(rep.Slow) == 0 {
+		p("Not measured: this run had no soak or recovery phase.\n\n")
+		return
+	}
+	p("| Phase | Endpoint | Slow requests | Work-slot wait | Preflight wait | Running |\n|---|---|---|---|---|---|\n")
+	for _, lp := range latencyPhases {
+		byPath, ok := rep.Slow[lp.Phase]
+		if !ok {
+			continue
+		}
+		for _, e := range endpoints {
+			s := byPath[e.Path]
+			if s.N == 0 {
+				p("| %s | %s | 0 | - | - | - |\n", lp.Phase, e.Path)
+				continue
+			}
+			preflight := "-"
+			if s.Preflight {
+				preflight = spreadString(s.PreflightWait)
+			}
+			p("| %s | %s | %d | %s | %s | %s |\n", lp.Phase, e.Path, s.N, spreadString(s.WorkWait), preflight, spreadString(s.Run))
+		}
+	}
+	p("\n")
+}
+
+func spreadString(s spread) string { return msString(s.P50) + " / " + msString(s.P95) }
 
 // overall is a profile's verdict: FAIL if any gate failed, PASS only if
 // every gate was measured and passed.
@@ -213,6 +295,31 @@ func counts(m map[string]int) string {
 		s = append(s, fmt.Sprintf("%s %d", k, m[k]))
 	}
 	return strings.Join(s, ", ")
+}
+
+// growthSamples names the samples the growth gate compared, which are
+// the first and last outside a scheduler cycle or the backup.
+func growthSamples(rep report) string {
+	if !rep.GrowthMeasured {
+		return "not measured: " + rep.GrowthUnmeasured
+	}
+	return fmt.Sprintf("%s at %s -> %s at %s (%+.1f%%)%s", mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), rep.Growth*100, residentAlone(rep.GrowthFrom.SwapUnknown || rep.GrowthTo.SwapUnknown))
+}
+
+// decisionsSent says, phase by phase, how many planned Decisions went out
+// as Recommendations: those are timed on the Recommendation endpoint, so
+// the Decision endpoint's gate saw fewer requests than were planned.
+func decisionsSent(rep report) string {
+	var s []string
+	for _, ph := range phaseOrder {
+		if n := rep.DecisionsPlanned[ph]; n > 0 {
+			s = append(s, fmt.Sprintf("%s %d of %d", ph, rep.DecisionsAsRecommendations[ph], n))
+		}
+	}
+	if len(s) == 0 {
+		return "no Decisions planned"
+	}
+	return strings.Join(s, "; ")
 }
 
 func durations(ds []time.Duration) string {

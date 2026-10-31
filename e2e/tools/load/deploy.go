@@ -399,6 +399,16 @@ func (d *deployment) serverLog() (string, error) {
 	return string(mustRead(d.serverLogPath)), nil
 }
 
+// hostClockOffset is zero because a local deployment and its harness
+// read the same machine clock.
+func (d *deployment) hostClockOffset() (time.Duration, error) { return 0, nil }
+
+// collectorRuns has nothing to read: no flip-collect.timer runs beside the
+// flip web the harness started.
+func (d *deployment) collectorRuns() ([]collectorRun, error) {
+	return nil, errors.New("the harness started flip web itself, so no flip-collect.timer ran beside it")
+}
+
 func isBusy(s string) bool {
 	s = strings.ToLower(s)
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")

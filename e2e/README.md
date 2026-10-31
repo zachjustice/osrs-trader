@@ -151,7 +151,20 @@ stays out of the automated suite because its numbers depend on the host. Each
 simulated Account is a Test Account
 ([docs/account-administration.md §6](../docs/account-administration.md#6-test-accounts)).
 A failed gate exits nonzero, and `NOT MEASURED` needs operator review. Record
-the report verbatim in the release rehearsal.
+the report verbatim in the release rehearsal. The harness overwrites each
+Account's Personal preferences with the same load preferences (the report
+names them), so both targets load the same operating point whatever an
+earlier run left.
+
+Latency is gated per endpoint, in the soak and in recovery, over every request
+in the phase: someone waiting cannot tell whether a scheduler cycle, a backup
+or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget
+because they are the only request that scores; every other endpoint gets
+250 ms (`endpoints` in `tools/load/measure.go`). An endpoint with fewer than 20
+requests in a phase reads `NOT MEASURED`. The p95 during cycles and the backup,
+and the slowest window, are diagnostics without a verdict. Every report also
+reads the server log's slow-request lines, so a slow endpoint shows whether it
+queued for a slot or worked.
 
 ```sh
 e2e/setup.sh
@@ -162,8 +175,9 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a f
 
 By default it loads a disposable `tools/qa` deployment with the fake Wiki and
 never opens the operator's journal. `-keep` keeps the workdir for inspection.
-A smoke run may report the overlap p95 as `NOT MEASURED`. Use the
-default run for the release result.
+A smoke run may not measure the overlap p95, and its three Accounts may send
+too few requests for some endpoint gates. Use the default run for the release
+result.
 
 Each Account should speak from its own loopback address, as 25 people would.
 Otherwise setup waits out the per-address sign-in and authorize limits. Linux
@@ -258,10 +272,12 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
 ```
 
 - `-ssh` (root, key-based) provisions the Test Accounts on the host and takes
-  the host-side measures: memory, database-busy log lines, the backup, the
-  integrity check and the host description. Without it, pass `-accounts-file`
-  with earlier `flip accounts create-test` output, and the host measures
-  report `NOT MEASURED`.
+  the host-side measures: memory, database-busy and slow-request log lines,
+  `flip collect` runs from `flip-collect.service`, the backup, the integrity
+  check and the host description. Without it, pass `-accounts-file` with
+  earlier `flip accounts create-test` output, and the host measures report
+  `NOT MEASURED`. Collector runs are diagnostics only: they excuse no request
+  or memory sample.
 - `FLIP_LOAD_ADMIN_EMAIL` and `FLIP_LOAD_ADMIN_PASSWORD` are the operator's
   administrator sign-in, which times scheduler cycles. Without them, the
   scheduler gate reports `NOT MEASURED`.
@@ -273,7 +289,44 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
   item.
 - Setup comes from one address, so it waits out the rate limits: about five
   minutes for 25 Accounts.
-- Latency includes the network round trip. To judge the server, run from a
-  machine in the host's region.
+- Latency includes the network round trip. To judge the server, run on the
+  host itself, as below, or from a machine in the host's region.
 - On exit, including Ctrl-C, the run signs every Test Account out everywhere.
   A second Ctrl-C skips that and leaves their sessions live.
+
+#### On the host itself
+
+`tools/load/production/stage.sh` copies the harness, the administrator
+credentials (`FLIP_LOAD_ADMIN_EMAIL` and `FLIP_LOAD_ADMIN_PASSWORD` lines in
+`~/.config/flip/flip-load-admin.env`), a `run.sh` wrapper, a memory sampler and an `ssh` shim to
+`/root/flip-load`, so `-ssh root@localhost` takes the host-side measures
+there. The script's header lists its overrides. It reaches the host only
+through an ssh alias in your own `~/.ssh/config` (default `flipprod`):
+
+```
+Host flipprod
+  HostName flip.zachjustice.dev
+  User root
+  BatchMode yes
+  ControlMaster auto
+  ControlPath ~/.ssh/cm-%C
+  ControlPersist 3h
+```
+
+Everything, including file copies, goes through `ssh flipprod`, so one
+`Bash(ssh flipprod *)` allow rule in `.claude/settings.local.json` covers an
+agent-driven run. That rule is root on production; keep it out of the shared
+settings. Build the harness from the same commit as the script:
+
+```sh
+cd e2e
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/flip-load-linux ./tools/load
+tools/load/production/stage.sh /tmp/flip-load-linux
+ssh flipprod 'cd /root/flip-load && tmux new-session -d -s flipload "./run.sh /root/flip-load/load-production.md" \
+  && tmux new-window -t flipload "./sample.sh /root/flip-load/load-production.md.mem"'
+```
+
+The run appends `EXIT <status>` to `<report>.log` when it ends. Copy the
+results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`,
+then remove `/root/flip-load`, which holds the credentials. Staging refuses to
+overwrite a directory an earlier run left.

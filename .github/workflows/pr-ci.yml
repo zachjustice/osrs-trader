@@ -80,6 +80,7 @@ jobs:
               - 'deploy/shipped-changes.test.sh'
               - 'deploy/deploy-workflow.test.sh'
               - 'deploy/deploy-workflow-ssh.test.py'
+              - 'e2e/tools/load/production/**'
               - '.github/workflows/deploy.yml'
               - '.github/workflows/pr-ci.yml'
 
@@ -284,3 +285,8 @@ jobs:
           bash deploy/shipped-changes.test.sh
           bash deploy/deploy-workflow.test.sh
           python3 deploy/deploy-workflow-ssh.test.py
+
+      # Staging writes the administrator's credentials onto the production
+      # host, so it is rehearsed against a throwaway directory with ssh stubbed.
+      - name: Production load staging tests
+        run: bash e2e/tools/load/production/stage.test.sh

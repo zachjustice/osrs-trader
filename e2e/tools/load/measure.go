@@ -32,8 +32,6 @@ const (
 
 // The gate thresholds. They are the release criteria, not tunables.
 const (
-	normalP95Limit   = 250 * time.Millisecond
-	overlapP95Limit  = time.Second
 	memoryLimitKiB   = 512 * 1024
 	memoryGrowthMax  = 0.10
 	recommendRate    = 1.0 // per second: 60 per minute
@@ -42,14 +40,56 @@ const (
 	quoteBurst       = 30
 	quoteRefill      = time.Minute / 90
 	quoteSlowBurst   = 3 * quoteRefill // a burst slower than this was not isolated
+	// memorySettle is how long after a scheduler cycle or the backup ends
+	// that the growth gate still ignores memory: the process takes some
+	// seconds to fall back to its floor.
+	memorySettle = 30 * time.Second
 	// latencyWindow is short enough to point at a moment in the host's logs
 	// and long enough to hold a request mix.
 	latencyWindow = 10 * time.Second
+	// endpointMinRequests is the fewest requests whose p95 an endpoint's
+	// gate judges: below it, one slow request is the p95.
+	endpointMinRequests = 20
 )
 
+// endpoint is one route the Plugin calls and the p95 budget its gate
+// holds every request to, whatever else ran on the host at the time: the
+// person waiting cannot tell a scheduler cycle or backup apart. Kinds that
+// share a route share its budget; the report's per-kind table still says
+// which of them was slow.
+type endpoint struct {
+	Path   string
+	Kinds  []kind
+	Budget time.Duration
+	// Route is the server's route pattern, which its slow-request log
+	// lines name.
+	Route string
+}
+
+// endpoints are the maintainer's 2026-10-31 budgets. Recommendations get
+// more because they are the only request that scores.
+var endpoints = []endpoint{
+	{"POST /api/characters/{character}/recommendations", []kind{kindRecommend}, 500 * time.Millisecond, "POST /api/characters/{character_id}/recommendations"},
+	{"POST /api/characters/{character}/decisions", []kind{kindDecision}, 250 * time.Millisecond, "POST /api/characters/{character_id}/decisions"},
+	{"GET /api/characters/{character}/quote/{item}", []kind{kindQuote}, 250 * time.Millisecond, "GET /api/characters/{character_id}/quote/{item_id}"},
+	{"GET /api/characters/{character}/last-buy/{item}", []kind{kindLastBuy}, 250 * time.Millisecond, "GET /api/characters/{character_id}/last-buy/{item_id}"},
+	{"POST /api/characters/{character}/offer-observations", []kind{kindEvidence, kindSlotChange}, 250 * time.Millisecond, "POST /api/characters/{character_id}/offer-observations"},
+	{"GET /api/characters/{character}/slots", []kind{kindSlots}, 250 * time.Millisecond, "GET /api/characters/{character_id}/slots"},
+	{"GET /api/tax-config", []kind{kindTaxConfig}, 250 * time.Millisecond, "GET /api/tax-config"},
+}
+
+// latencyPhases are the phases whose endpoints are gated, each in the
+// profile it belongs to.
+var latencyPhases = []struct {
+	Phase   phase
+	Profile string
+}{{phaseSoak, profileRepresentative}, {phaseRecovery, profileResilience}}
+
+func endpointGateName(p phase, path string) string {
+	return fmt.Sprintf("p95 latency, %s, %s", p, path)
+}
+
 const (
-	gateNormalP95       = "p95 latency, normal"
-	gateOverlapP95      = "p95 latency, during overlap"
 	gateNo5xx           = "unexpected 5xx"
 	gateNoBusy          = "surfaced database-busy errors"
 	gateIntendedSuccess = "intended requests succeed"
@@ -63,13 +103,15 @@ const (
 	gateResMemory       = "bounded resident plus swapped memory"
 	gateResErrors       = "unexpected 5xx and database-busy errors"
 	gateIntegrity       = "no journal corruption"
-	gateRecovery        = "recovery to representative latency"
 )
 
 type sample struct {
-	At         time.Duration // when it was sent, from the start of load
-	Phase      phase
-	Kind       kind
+	At    time.Duration // when it was sent, from the start of load
+	Phase phase
+	Kind  kind
+	// Planned is the kind the plan asked for, which differs from Kind when
+	// a Decision went out as a Recommendation for want of advice.
+	Planned    kind
 	Source     source
 	Account    int
 	Batch      int // synchronized Recommendation burst; 0 for other traffic
@@ -175,11 +217,25 @@ type results struct {
 	// MarketPasses are the server log's scheduler stage timings, one line
 	// per cycle.
 	MarketPasses []string
+	// SlowRequests are the server log's lines for requests over 250 ms.
+	SlowRequests []slowRequest
+	// HostClockOffset is the host clock minus the harness clock,
+	// measured near LoadStarted. Slow-request starts and collector runs come
+	// from the host's clock, while phase boundaries come from the harness's.
+	HostClockOffset time.Duration
 	// Each names why the target could not take that host-side measure at
 	// all; empty when it was taken or attempted.
 	BackupUnobserved    string
 	IntegrityUnobserved string
 	ServerLogUnobserved string
+	// SlowRequestsUnobserved says why the server log could be read but its
+	// timestamps could not be aligned to the harness's phase boundaries.
+	SlowRequestsUnobserved string
+	// CollectorRuns are the host's `flip collect` runs from its systemd
+	// journal, on the host's clock; CollectorUnobserved says why they could
+	// not be read.
+	CollectorRuns       []collectorRun
+	CollectorUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -215,6 +271,9 @@ type window struct {
 	N        int
 	Mix      map[kind]int
 	Overlap  int // requests during a scheduler cycle or backup
+	// Collector is the requests during a `flip collect` run, which Overlap
+	// does not count.
+	Collector int
 }
 
 type report struct {
@@ -228,19 +287,39 @@ type report struct {
 
 	SlowestWindow *window
 
-	SoakNormalP95, SoakOverlapP95 time.Duration
-	SoakNormalN, SoakOverlapN     int
+	// SoakOverlap is the soak's requests during a scheduler cycle or the
+	// backup. No gate judges it apart: it says whether a slow endpoint was
+	// slow because of them.
+	SoakOverlapP95 time.Duration
+	SoakOverlapN   int
 	// SoakBackup is the soak's requests during the backup, whether or not a
-	// cycle ran too. The overlap gate pools both, so this says whether a
+	// cycle ran too. The overlap measure pools both, so this says whether a
 	// slow overlap came from the backup.
 	SoakBackupP95 time.Duration
 	SoakBackupN   int
+	// CollectorRuns are the `flip collect` runs that overlap the load, and
+	// SoakCollector the soak's requests during one. Both are diagnostic:
+	// unlike a cycle or the backup, a collector run never excuses a memory
+	// sample from the growth gate.
+	CollectorRuns    []collectorSpan
+	SoakCollectorP95 time.Duration
+	SoakCollectorN   int
 
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
 	Peak, ResiliencePeak, SetupPeak, LoadPeak rssSample
-	BaselineKiB, FinalKiB                     int64
-	Growth                                    float64
+	// First and Last are the soak's first and last samples. GrowthFrom and
+	// GrowthTo are the first and last outside a scheduler cycle or the
+	// backup and its settling margin, which the growth gate compares: a
+	// cycle lifts memory for a minute, so the soak's ends would judge where
+	// the boundaries fell rather than whether memory grew.
+	First, Last, GrowthFrom, GrowthTo rssSample
+	Growth                            float64
+	GrowthMeasured                    bool
+	// GrowthUnmeasured names why the growth gate could not compare its
+	// eligible endpoint samples. It is set by evaluate so the gate and the
+	// rendered measure describe the same missing evidence.
+	GrowthUnmeasured string
 
 	CycleDurations   []time.Duration
 	CompletionGaps   []time.Duration
@@ -248,6 +327,15 @@ type report struct {
 	AccountPipelines int
 	Resilience429    int
 	Quote429         int
+
+	// DecisionsPlanned counts each phase's planned Decisions, and
+	// DecisionsAsRecommendations those sent as Recommendations because
+	// their Account had no advice with an item yet.
+	DecisionsPlanned, DecisionsAsRecommendations map[phase]int
+
+	// Slow is each gated phase's slow requests by endpoint path, from the
+	// server log.
+	Slow map[phase]map[string]slowSummary
 }
 
 // percentile is the nearest-rank percentile; zero for no samples.
@@ -269,7 +357,16 @@ func check(ok bool) verdict {
 }
 
 func evaluate(r results) report {
-	rep := report{Status: map[phase]map[int]int{}, P95: map[phase]time.Duration{}, Counts: map[phase]int{}, ByKind: map[phase]map[kind]latencyStat{}}
+	rep := report{
+		Status:           map[phase]map[int]int{},
+		P95:              map[phase]time.Duration{},
+		Counts:           map[phase]int{},
+		ByKind:           map[phase]map[kind]latencyStat{},
+		GrowthUnmeasured: "no representative soak in this run",
+
+		DecisionsPlanned:           map[phase]int{},
+		DecisionsAsRecommendations: map[phase]int{},
+	}
 	_, representative := r.Phases[phaseSoak]
 	_, resilience := r.Phases[phaseResilience]
 	observedUntil := r.ObservedUntil
@@ -288,6 +385,12 @@ func evaluate(r results) report {
 		rep.Status[x.Phase][x.Status]++
 		byPhase[x.Phase] = append(byPhase[x.Phase], x.Latency)
 		byKind[x.Phase][x.Kind] = append(byKind[x.Phase][x.Kind], x.Latency)
+		if x.Planned == kindDecision {
+			rep.DecisionsPlanned[x.Phase]++
+			if x.Kind != kindDecision {
+				rep.DecisionsAsRecommendations[x.Phase]++
+			}
+		}
 		if x.Kind == kindQuote && ((resilience && x.Phase == phaseResilience) || (!resilience && (x.Phase == phaseWarmup || x.Phase == phaseSoak))) {
 			quoteCount++
 			if x.Status == 429 {
@@ -354,7 +457,11 @@ func evaluate(r results) report {
 		overlaps = append(overlaps, *backup)
 	}
 
-	var normal, overlap, duringBackup []time.Duration
+	if r.CollectorUnobserved == "" {
+		rep.CollectorRuns = collectorSpans(r, observedUntil)
+	}
+
+	var overlap, duringBackup, duringCollector []time.Duration
 	if soak, ok := r.Phases[phaseSoak]; ok {
 		windows := map[int]*window{}
 		windowLatencies := map[int][]time.Duration{}
@@ -371,11 +478,13 @@ func evaluate(r results) report {
 			}
 			if inOverlap {
 				overlap = append(overlap, x.Latency)
-			} else {
-				normal = append(normal, x.Latency)
 			}
 			if backup != nil && backup.contains(x.At) {
 				duringBackup = append(duringBackup, x.Latency)
+			}
+			inCollector := slices.ContainsFunc(rep.CollectorRuns, func(c collectorSpan) bool { return c.contains(x.At) })
+			if inCollector {
+				duringCollector = append(duringCollector, x.Latency)
 			}
 			i := int((x.At - soak.From) / latencyWindow)
 			w := windows[i]
@@ -389,6 +498,9 @@ func evaluate(r results) report {
 			if inOverlap {
 				w.Overlap++
 			}
+			if inCollector {
+				w.Collector++
+			}
 			windowLatencies[i] = append(windowLatencies[i], x.Latency)
 		}
 		// Ties go to the earliest window, the first moment to look at.
@@ -400,9 +512,9 @@ func evaluate(r results) report {
 			}
 		}
 	}
-	rep.SoakNormalP95, rep.SoakNormalN = percentile(normal, 0.95), len(normal)
 	rep.SoakOverlapP95, rep.SoakOverlapN = percentile(overlap, 0.95), len(overlap)
 	rep.SoakBackupP95, rep.SoakBackupN = percentile(duringBackup, 0.95), len(duringBackup)
+	rep.SoakCollectorP95, rep.SoakCollectorN = percentile(duringCollector, 0.95), len(duringCollector)
 
 	errorsIn := func(phases ...phase) (fiveXX, busy int) {
 		for _, x := range r.Samples {
@@ -460,7 +572,7 @@ func evaluate(r results) report {
 		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: every globally admitted item is also quoted, so the fake Wiki cannot tell a pipeline from a Quote")
 	}
 	if representative && len(overlap) == 0 {
-		rep.NotTaken = append(rep.NotTaken, "p95 latency during overlap: no soak request overlapped a scheduler cycle or a backup")
+		rep.NotTaken = append(rep.NotTaken, "p95 latency during a scheduler cycle or backup: no soak request overlapped a scheduler cycle or a backup")
 	}
 	if r.Backup != nil && r.Backup.Err != "" {
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: flip journal backup failed: "+r.Backup.Err)
@@ -473,6 +585,14 @@ func evaluate(r results) report {
 	}
 	if r.ServerLogUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "database-busy lines in the server log: "+r.ServerLogUnobserved)
+		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.ServerLogUnobserved)
+	} else if r.SlowRequestsUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.SlowRequestsUnobserved)
+	} else {
+		rep.Slow = summarizeSlow(r)
+	}
+	if r.CollectorUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "`flip collect` runs: "+r.CollectorUnobserved)
 	}
 	if resilience && r.IntegrityUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
@@ -510,10 +630,6 @@ func evaluate(r results) report {
 	if representative {
 		total, unexpected := intended(phaseWarmup, phaseSoak)
 		add(profileRepresentative, gateIntendedSuccess, "all 200", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
-		add(profileRepresentative, gateNormalP95, "<= 250 ms", fmt.Sprintf("%s over %d requests", msString(rep.SoakNormalP95), len(normal)),
-			measured(len(normal) > 0, rep.SoakNormalP95 <= normalP95Limit))
-		add(profileRepresentative, gateOverlapP95, "<= 1 s", fmt.Sprintf("%s over %d requests", msString(rep.SoakOverlapP95), len(overlap)),
-			measured(len(overlap) > 0, rep.SoakOverlapP95 <= overlapP95Limit))
 		fiveXX, busy := errorsIn(phaseWarmup, phaseSoak)
 		add(profileRepresentative, gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
 		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy)+unread, counted(logRead, busy))
@@ -522,22 +638,62 @@ func evaluate(r results) report {
 		rep.Peak, peakSwapUnknown = peakIn(phaseWarmup, phaseSoak)
 		soak := r.Phases[phaseSoak]
 		soakSwapUnknown := false
+		settled := 0
+		boundaryWindow := min(r.TickInterval, (soak.To-soak.From)/2)
+		hasEarly, hasLate := false, false
 		for _, m := range r.RSS {
-			if m.At >= soak.From && m.At < soak.To {
-				if rep.BaselineKiB == 0 {
-					rep.BaselineKiB = m.total()
+			if m.At < soak.From || m.At >= soak.To {
+				continue
+			}
+			if rep.First == (rssSample{}) {
+				rep.First = m
+			}
+			rep.Last = m
+			busy := false
+			for _, o := range overlaps {
+				if m.At >= o.From && m.At < o.To+memorySettle {
+					busy = true
+					break
 				}
-				rep.FinalKiB = m.total()
-				soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
+			}
+			if busy {
+				continue
+			}
+			if settled == 0 {
+				rep.GrowthFrom = m
+			}
+			rep.GrowthTo = m
+			settled++
+			soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
+			if m.At < soak.From+boundaryWindow {
+				hasEarly = true
+			}
+			if m.At >= soak.To-boundaryWindow {
+				hasLate = true
 			}
 		}
-		if rep.BaselineKiB > 0 {
-			rep.Growth = float64(rep.FinalKiB-rep.BaselineKiB) / float64(rep.BaselineKiB)
+		switch {
+		case !r.RSSAvailable:
+			rep.GrowthUnmeasured = "resident memory over time unavailable: " + orUnknown(r.RSSError)
+		case settled < 2 || !hasEarly || !hasLate:
+			rep.GrowthUnmeasured = "no eligible soak sample near each end outside a scheduler cycle or the backup"
+		case rep.GrowthFrom.total() <= 0:
+			rep.GrowthUnmeasured = "no positive eligible soak baseline outside a scheduler cycle or the backup"
+		default:
+			rep.GrowthMeasured = true
+		}
+		if rep.GrowthMeasured {
+			rep.Growth = float64(rep.GrowthTo.total()-rep.GrowthFrom.total()) / float64(rep.GrowthFrom.total())
+		}
+		growth := "not measured: " + rep.GrowthUnmeasured
+		if rep.GrowthMeasured {
+			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
+				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
 		}
 		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
 			measured(r.RSSAvailable && rep.Peak.total() > 0, rep.Peak.total() <= memoryLimitKiB))
-		add(profileRepresentative, gateMemoryGrowth, "<= 10%", fmt.Sprintf("%+.1f%% (%s -> %s)%s", rep.Growth*100, mibString(rep.BaselineKiB), mibString(rep.FinalKiB), residentAlone(soakSwapUnknown)),
-			measured(r.RSSAvailable && rep.BaselineKiB > 0, rep.Growth <= memoryGrowthMax))
+		add(profileRepresentative, gateMemoryGrowth, "<= 10%", growth,
+			measured(rep.GrowthMeasured, rep.Growth <= memoryGrowthMax))
 
 		cyclesOK := true
 		for _, d := range rep.CycleDurations {
@@ -617,9 +773,36 @@ func evaluate(r results) report {
 		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy%s", fiveXX, busy, unread), counted(logRead, fiveXX+busy))
 		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
 			measured(r.Integrity != "", r.Integrity == "ok"))
-		_, recovered := r.Phases[phaseRecovery]
-		add(profileResilience, gateRecovery, "<= 250 ms p95", fmt.Sprintf("%s over %d requests", msString(rep.P95[phaseRecovery]), rep.Counts[phaseRecovery]),
-			measured(recovered && rep.Counts[phaseRecovery] > 0, rep.P95[phaseRecovery] <= normalP95Limit))
+	}
+
+	// Latency gates come last in each profile, endpoint by endpoint, over
+	// every request in the phase.
+	for _, lp := range latencyPhases {
+		if _, ok := r.Phases[lp.Phase]; !ok {
+			continue
+		}
+		for _, e := range endpoints {
+			var latencies []time.Duration
+			mix := map[kind]int{}
+			for _, x := range r.Samples {
+				if x.Phase == lp.Phase && slices.Contains(e.Kinds, x.Kind) {
+					latencies = append(latencies, x.Latency)
+					mix[x.Kind]++
+				}
+			}
+			n, p95 := len(latencies), percentile(latencies, 0.95)
+			observed := fmt.Sprintf("%s over %d requests", msString(p95), n)
+			if len(e.Kinds) > 1 {
+				observed += " (" + mixList(mix) + ")"
+			}
+			if slices.Contains(e.Kinds, kindDecision) {
+				if sent := rep.DecisionsAsRecommendations[lp.Phase]; sent > 0 {
+					observed += fmt.Sprintf("; %d of %d planned Decisions went out as Recommendations", sent, rep.DecisionsPlanned[lp.Phase])
+				}
+			}
+			add(lp.Profile, endpointGateName(lp.Phase, e.Path), fmt.Sprintf("<= %d ms", e.Budget.Milliseconds()), observed,
+				measured(n >= endpointMinRequests, p95 <= e.Budget))
+		}
 	}
 	return rep
 }

@@ -46,7 +46,7 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 		"| soak | recommendation | 5 | 800.0 ms | 200 x5 |",
 		"| resilience | recommendation | 89 | 50.0 ms | 200 x83, 429 x6 |",
 		"| recovery | quote | 40 | 30.0 ms | 200 x40 |",
-		"Slowest 10s soak window: 8m40s - 8m50s into the load, from 2026-10-27T14:08:40Z; p95 800.0 ms over 15 requests (0 during a scheduler cycle or backup); last-buy 10, recommendation 5",
+		"Slowest 10s soak window: 8m40s - 8m50s into the load, from 2026-10-27T14:08:40Z; p95 800.0 ms over 15 requests (0 during a scheduler cycle or backup, 0 during a `flip collect` run); last-buy 10, recommendation 5",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())
@@ -147,8 +147,13 @@ func TestWriteReportResilienceOnlyIncludesWarmupInDisplayedLoadPeak(t *testing.T
 	}
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: rep})
-	if want := "| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |"; !strings.Contains(got.String(), want) {
-		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	for _, want := range []string{
+		"| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |",
+		"| Soak resident plus swapped memory, compared for growth | not measured: no representative soak in this run |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
 	}
 }
 
@@ -164,6 +169,8 @@ func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
 	for _, want := range []string{
 		"| Peak resident plus swapped memory during setup | 320.0 MiB (300.0 MiB resident + 20.0 MiB swapped) (" + setupSignIn + ") |",
 		"| Peak resident plus swapped memory under load | 642.0 MiB (449.0 MiB resident + 193.0 MiB swapped) |",
+		"| Soak resident plus swapped memory, first -> last | 642.0 MiB at 1m41s -> 400.0 MiB at 11m30s; swapped memory unknown, judged on resident memory alone |",
+		"| Soak resident plus swapped memory, compared for growth | 642.0 MiB at 1m41s -> 400.0 MiB at 11m30s (-37.7%); swapped memory unknown, judged on resident memory alone |",
 		"\n  1m41s   642.0",
 	} {
 		if !strings.Contains(got.String(), want) {
@@ -176,5 +183,94 @@ func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 	if want := "| Peak resident plus swapped memory under load | 400.0 MiB (400.0 MiB resident + unknown swapped) |"; !strings.Contains(got.String(), want) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+func TestWriteReportShowsTheSoakEndsAndTheSamplesComparedForGrowth(t *testing.T) {
+	r := cycleSoak(func(time.Duration) int64 { return 150_000 })
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Soak resident plus swapped memory, first -> last | 195.3 MiB at 1m40s -> 293.0 MiB at 11m30s |",
+		"| Soak resident plus swapped memory, compared for growth | 146.5 MiB at 2m20s -> 146.5 MiB at 11m20s (+0.0%) |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+
+	r.RSS = r.RSS[:2]
+	got.Reset()
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	if want := "| Soak resident plus swapped memory, compared for growth | not measured: no eligible soak sample near each end outside a scheduler cycle or the backup |"; !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+func TestWriteReportGatesEachEndpointAndCountsDecisionsSentAsRecommendations(t *testing.T) {
+	r := withEveryEndpoint(baseline())
+	for i := 0; i < 3; i++ {
+		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindRecommend, Planned: kindDecision, Source: sourceInteraction, Status: 200, Latency: ms(10)})
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Planned Decisions sent as Recommendations, no advice with an item yet | soak 3 of 23; recovery 0 of 20 |",
+		"| p95 latency, soak, POST /api/characters/{character}/recommendations | <= 500 ms | 20.0 ms over 23 requests | PASS |",
+		"| p95 latency, soak, POST /api/characters/{character}/decisions | <= 250 ms | 20.0 ms over 20 requests; 3 of 23 planned Decisions went out as Recommendations | PASS |",
+		"| p95 latency, recovery, GET /api/tax-config | <= 250 ms | 20.0 ms over 20 requests | PASS |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+	if strings.Contains(got.String(), "normal") {
+		t.Errorf("report still reports a normal p95:\n%s", got.String())
+	}
+}
+
+func TestWriteReportShowsP95ForUnmeasuredEndpoint(t *testing.T) {
+	r := baseline()
+	for i := 0; i < endpointMinRequests-1; i++ {
+		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(10)})
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	want := "| p95 latency, soak, GET /api/tax-config | <= 250 ms | 10.0 ms over 19 requests | NOT MEASURED |"
+	if !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+func TestWriteReportNamesThePreferencesTheLoadRanUnder(t *testing.T) {
+	r := baseline()
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	want := "- Personal preferences, set on every Account before the load: default horizon 480 minutes, min_profit_per_slot 0, min_net_margin 0, empty blacklist\n"
+	if !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+// TestWriteReportShowsARunThatSentNoDecisions: when no Account was ever
+// served advice with an item, every planned Decision went out as a
+// Recommendation and the Decision endpoint is unmeasured, not passed.
+func TestWriteReportShowsARunThatSentNoDecisions(t *testing.T) {
+	r := baseline()
+	for _, p := range []phase{phaseSoak, phaseRecovery} {
+		iv := r.Phases[p]
+		for i := 0; i < 4; i++ {
+			r.Samples = append(r.Samples, sample{At: iv.From + time.Duration(i)*s, Phase: p, Kind: kindRecommend, Planned: kindDecision, Source: sourceInteraction, Status: 200, Latency: ms(10)})
+		}
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Planned Decisions sent as Recommendations, no advice with an item yet | soak 4 of 4; recovery 4 of 4 |",
+		"| p95 latency, soak, POST /api/characters/{character}/decisions | <= 250 ms | 0.0 ms over 0 requests; 4 of 4 planned Decisions went out as Recommendations | NOT MEASURED |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
 	}
 }

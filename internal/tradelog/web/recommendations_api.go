@@ -269,7 +269,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			// behind scoring would otherwise keep other Accounts' replays and
 			// 429s out of the lane (#468).
 			releaseRecommendationPreflight(r)
-			if !s.inFlight.acquire(r.Context().Done()) {
+			waitStart := time.Now()
+			admitted := s.inFlight.acquire(r.Context().Done())
+			recordWorkWait(r, time.Since(waitStart))
+			if !admitted {
 				reject = func() { writeServerBusy(w) }
 				return journal.ServedRecommendationDraft{}, errRecommendationBusy
 			}

@@ -141,11 +141,12 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 	defer signOut(accounts, log)
 	memory.setStep(setupSignIn)
-	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
+	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices and the load's preferences\n", len(accounts))
 	// The per-address sign-in and authorize budgets pace setup, not this.
 	if err := parallel(accounts, 4, func(a *account) error {
 		for _, step := range []func() error{
 			func() error { return a.login(creds[a.idx]) },
+			a.setPreferences,
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,
@@ -215,8 +216,13 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 
 	var schedule []event
 	at := time.Duration(0)
+	// Server log timestamps are from the host clock. Take this immediately
+	// before t0 so slow requests can be placed on the harness's schedule even
+	// when the host's wall clock is skewed.
+	hostClockOffset, hostClockErr := tg.hostClockOffset()
 	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
+	r.HostClockOffset = hostClockOffset
 	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {
@@ -241,14 +247,6 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		addPhase(phaseSoak, opts.Soak, warm)
 		addPhase(phaseResilience, opts.Resilience, opts.Abusive)
 		addPhase(phaseRecovery, opts.Recovery, warm)
-	}
-	phaseOf := func(at time.Duration) phase {
-		for p, iv := range r.Phases {
-			if at >= iv.From && at < iv.To {
-				return p
-			}
-		}
-		return phaseRecovery
 	}
 	for p, iv := range r.Phases {
 		fmt.Fprintf(log, "%-10s %s - %s\n", p, iv.From, iv.To)
@@ -354,14 +352,9 @@ dispatch:
 		go func(e event) {
 			defer func() { <-inflight; requests.Done() }()
 			a := byIndex[e.Account]
-			x := sample{Phase: phaseOf(e.At), Source: e.Source, Account: e.Account}
-			if e.Source == sourceAbusive {
-				x.Batch = e.Seq/30 + 1
-			}
 			req, k, err := a.request(e)
-			x.Kind = k
 			start := time.Now()
-			x.At = start.Sub(t0)
+			x := startedSample(e, k, t0, start, r.Phases)
 			if err == nil {
 				var resp response
 				resp, err = a.do(a.plugin, req)
@@ -402,6 +395,18 @@ dispatch:
 		r.ServerLogUnobserved = err.Error()
 	} else {
 		r.ServerBusyLines, r.MarketPasses = countBusy(log), marketPasses(log)
+		if hostClockErr != nil {
+			r.SlowRequestsUnobserved = hostClockErr.Error()
+		} else {
+			r.SlowRequests = slowRequests(log)
+		}
+	}
+	// Read after the load, so a run that started near its end has ended or
+	// is marked still running.
+	if hostClockErr != nil {
+		r.CollectorUnobserved = hostClockErr.Error()
+	} else if r.CollectorRuns, err = tg.collectorRuns(); err != nil {
+		r.CollectorUnobserved = err.Error()
 	}
 	if _, ok := r.Phases[phaseResilience]; ok {
 		switch r.Integrity, err = tg.integrity(); {
@@ -415,6 +420,37 @@ dispatch:
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
 	out.Results, out.Report = r, evaluate(r)
 	return out, nil
+}
+
+// startedSample assigns the phase at the request's actual start, which may
+// cross a boundary after its planned event time when dispatch falls behind.
+func startedSample(e event, k kind, loadStarted, start time.Time, phases map[phase]interval) sample {
+	at := start.Sub(loadStarted)
+	x := sample{At: at, Planned: e.Kind, Kind: k, Source: e.Source, Account: e.Account}
+	x.Phase, _ = phaseAt(at, phases)
+	if e.Source == sourceAbusive {
+		x.Batch = e.Seq/30 + 1
+	}
+	return x
+}
+
+// phaseAt is the phase holding at, from load start. Anything after the
+// schedule ends belongs to the last phase: dispatch may start a planned
+// request late. Before load starts is no phase.
+func phaseAt(at time.Duration, phases map[phase]interval) (phase, bool) {
+	if at < 0 {
+		return "", false
+	}
+	lastPhase, lastEnd := phaseRecovery, time.Duration(-1)
+	for p, iv := range phases {
+		if iv.To > lastEnd {
+			lastPhase, lastEnd = p, iv.To
+		}
+		if at >= iv.From && at < iv.To {
+			return p, true
+		}
+	}
+	return lastPhase, true
 }
 
 // memoryLog records the server's resident and swapped memory from the start
