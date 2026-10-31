@@ -15,6 +15,16 @@ Labels and triage rules: [`triage-labels.md`](triage-labels.md).
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone. This repo is `zachjustice/osrs-trader`.
 
+## Acceptance criteria an agent can check
+
+A `ready-for-agent` ticket's acceptance criteria must all be checkable from a
+fresh worktree: code, tests, the e2e suite and the checked-in fixtures. A
+criterion that needs the production host, a production-sized corpus or
+`market.db`, a VM shaped like the host, live Stripe or real Accounts goes in
+its own `ready-for-human` ticket, blocked by the agent ticket. Otherwise the
+PR review raises a needs-human finding that only says the evidence is missing,
+and `ticket-afk.sh` hands the ticket back after the code is done.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
