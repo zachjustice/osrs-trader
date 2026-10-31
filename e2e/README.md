@@ -378,12 +378,7 @@ afterward.
 
 On a fast multi-core Mac the wrapper alone does not reproduce the host: the
 single P keeps up, and nothing swaps. To reproduce memory pressure, run the
-harness inside a Linux VM shaped like the host: one vCPU, about 0.9 GiB of
-memory, a swap file, and `/tmp` on disk rather than tmpfs (set `TMPDIR`). Cross-compile
-`bin/flip` and `tools/load` for Linux, point the wrapper at the Linux binary,
-and copy the `-market-db` file onto the VM's own disk, because SQLite cannot
-open it from a read-only mount. The VM needs Go for the harness's own
-`go build ./tools/qa` and `go tool age-keygen`.
+harness in a VM shaped like the host ([below](#in-a-vm-shaped-like-the-host)).
 
 A local backup runs at the CPU and I/O priority `deploy/systemd/flip-backup.service`
 gives the host's (`nice`, and `ionice` where the host has it). The harness
@@ -400,6 +395,44 @@ Every report, local or `-url`, lists the server log's `market pass` lines:
 one per scheduler cycle, naming how long each stage took. A seeded
 `market.db` has no hourly rollup yet. The first cycle builds all 168 hours,
 so its Prefilter history is several times a later cycle's.
+
+#### In a VM shaped like the host
+
+The operator's Mac keeps one: the Lima VM `flip464`, with one vCPU, 960 MiB of
+memory, a 2 GiB swap file and Go under `/usr/local/go`. Check `limactl list`.
+Its workspace `~/vm464` is mounted at the same path inside the VM and holds:
+
+- `lima.yaml`: recreate the VM with `limactl create --name=flip464 ~/vm464/lima.yaml`.
+- `go.tgz`: the Linux Go that provisioning extracts. It must be at least the
+  root `go.mod`'s version, because `env.sh` sets `GOTOOLCHAIN=local`.
+- `env.sh`: puts Go on `PATH`, resolves modules offline from the mounted host
+  cache, and keeps `TMPDIR` on disk rather than tmpfs.
+- `corpus/`: a 4674-item corpus captured at the last row of `data/market.db`.
+  `corpusgen/` rebuilds one from the repository's `.cache`.
+
+`/var/tmp/market.db` on the VM's own disk is a copy of the collector's
+`data/market.db`. SQLite cannot open `-market-db` from a read-only mount.
+Refresh it with the corpus so the two stay aligned.
+
+From the repository root, snapshot the commit, build it for Linux and run it:
+
+```sh
+W=$HOME/vm464
+S=$W/src-$(git rev-parse --short HEAD)
+mkdir -p $S/bin $S/linuxbin $S/onecpu && git archive HEAD | tar -x -C $S
+(cd $S && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/flip ./cmd/flip)
+(cd $S/e2e && go mod download && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o ../linuxbin/load ./tools/load)
+(cd $S/web && npm ci && npm run build && rm -rf node_modules)
+printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' $S > $S/onecpu/flip && chmod +x $S/onecpu/flip
+limactl start flip464
+limactl shell flip464 -- bash -c ". $W/env.sh && cd $S/e2e && ../linuxbin/load -profile resilience -warmup 5m \
+  -bin $S/onecpu/flip -wiki $W/corpus -market-db /var/tmp/market.db -out $S.md > $S.log 2>&1"
+limactl stop flip464
+```
+
+`go mod download` fills the mounted cache with what the harness's
+`go build ./tools/qa` needs. The run takes about 17 minutes, so start the
+`limactl shell` line in the background. The report lands at `$S.md`.
 
 ### Against the production host
 
