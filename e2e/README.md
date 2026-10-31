@@ -427,6 +427,17 @@ running time, so a slow endpoint shows whether it queued or worked. A request
 is placed by its arrival time in the line. Without the server log (`-url`
 without `-ssh`) the section says it was not measured.
 
+A `-url` run with `-ssh` also reads each `flip collect` run in the load window
+from `flip-collect.service`'s start jobs in the host's systemd journal.
+`flip-collect.timer` starts one a minute after each 5-minute window closes, at
+normal priority, and it writes the `market.db` each scheduler cycle reads. The
+report lists each run's start and duration, the soak's p95 and request count
+during them, and how many of the slowest window's requests fell during one.
+These are measures without a verdict: every endpoint gate already counts every
+request, and a collector run never excuses a memory sample from the growth
+gate. A local run, whose harness started `flip web` itself, and a `-url` run
+without `-ssh` say the runs were not observed.
+
 Every report, local or `-url`, lists the server log's `market pass` lines:
 one per scheduler cycle, naming how long each stage took. A seeded
 `market.db` has no hourly rollup yet. The first cycle builds all 168 hours,
@@ -499,7 +510,8 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
   300), even with `-smoke`.
 - **Host-side measures** go over root SSH (key-based, one multiplexed
   connection): resident and swapped memory of the `flip-web` unit, database-busy
-  and slow-request lines in its journal, the soak's backup through `flip-backup.service`, the
+  and slow-request lines in its journal, `flip collect` runs from
+  `flip-collect.service`'s, the soak's backup through `flip-backup.service`, the
   post-resilience `PRAGMA integrity_check`, and the host description. Without
   `-ssh` each is `NOT MEASURED`.
 - **Full market pipelines** are always `NOT MEASURED`: the host's Wiki traffic
