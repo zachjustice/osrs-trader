@@ -137,6 +137,73 @@ func TestHourlyMetricsRollupKeepsEachQuantile(t *testing.T) {
 	}
 }
 
+// The write happens after the first rollup and before HourlyMetrics reads it.
+// A collector's trigger clears the marker but leaves the old hourly rows.
+func TestHourlyMetricsRetriesHourChangedAfterRollup(t *testing.T) {
+	s := newTestStore(t)
+	for _, ts := range []int64{3600, 3900} {
+		if _, err := s.InsertWindow(ts, map[int64]Row{
+			1: {AvgHighPrice: p(100), AvgLowPrice: p(90), HighPriceVolume: 2, LowPriceVolume: 2},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := false
+	got, err := s.hourlyMetrics(3600, 7199, nil, cacheTestBidQ, func(first, last int64, q float64) error {
+		if err := s.rollUp(first, last, q); err != nil {
+			return err
+		}
+		if !changed {
+			changed = true
+			_, err := s.db.Exec(`UPDATE five_minute SET avg_low_price = 50 WHERE ts = 3900 AND item_id = 1`)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.rawHourlyMetrics(3600, 7199, nil, cacheTestBidQ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("hour changed after rollup: got %#v, want %#v", got, want)
+	}
+}
+
+func TestHourlyMetricsRetriesQuantileChangedAfterRollup(t *testing.T) {
+	s := newTestStore(t)
+	for ts, price := range map[int64]int64{3600: 90, 3900: 150} {
+		if _, err := s.InsertWindow(ts, map[int64]Row{
+			1: {AvgHighPrice: p(price + 10), AvgLowPrice: p(price), HighPriceVolume: 2, LowPriceVolume: 2},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := false
+	got, err := s.hourlyMetrics(3600, 7199, nil, cacheTestBidQ, func(first, last int64, q float64) error {
+		if err := s.rollUp(first, last, q); err != nil {
+			return err
+		}
+		if !changed {
+			changed = true
+			return s.rollUp(first, last, 0.9)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.rawHourlyMetrics(3600, 7199, nil, cacheTestBidQ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("quantile changed after rollup: got %#v, want %#v", got, want)
+	}
+}
+
 // TestHourlyMetricsRollupOnMarketDBWrittenBeforeIt opens a market.db whose
 // five_minute rows were written before the rollup existed, as every
 // production market.db was, and expects its first read to be complete.

@@ -334,6 +334,10 @@ func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64
 // A read restricted to itemIDs (one item's evidence) reads five_minute
 // directly, so it never pays for rolling up the whole market.
 func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+	return s.hourlyMetrics(startTS, endTS, itemIDs, bidQ, s.rollUp)
+}
+
+func (s *Store) hourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64, rollUp func(int64, int64, float64) error) (map[int64][]HourlyMetric, error) {
 	firstFull := floorHour(startTS)
 	if firstFull < startTS {
 		firstFull += 3600
@@ -342,26 +346,81 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 	if itemIDs != nil || firstFull > lastFull {
 		return s.rawHourlyMetrics(startTS, endTS, itemIDs, bidQ)
 	}
-	if err := s.rollUp(firstFull, lastFull, bidQ); err != nil {
-		return nil, err
+	for {
+		if err := rollUp(firstFull, lastFull, bidQ); err != nil {
+			return nil, err
+		}
+		out, valid, err := s.readHourlySnapshot(startTS, endTS, firstFull, lastFull, bidQ)
+		if err != nil {
+			return nil, err
+		}
+		if valid {
+			return out, nil
+		}
 	}
+}
 
+// readHourlySnapshot validates the rollup and reads both partial ends and
+// complete hours under one SQLite snapshot. A writer after validation cannot
+// change the hourly rows visible to this transaction.
+func (s *Store) readHourlySnapshot(startTS, endTS, firstFull, lastFull int64, bidQ float64) (map[int64][]HourlyMetric, bool, error) {
 	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("store: begin hourly read: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // commit or the returned read error takes precedence
+	valid, err := rolledMarkersMatch(ctx, tx, firstFull, lastFull, bidQ)
+	if err != nil {
+		return nil, false, err
+	}
+	if !valid {
+		return nil, false, nil
+	}
 	out := make(map[int64][]HourlyMetric)
 	if startTS < firstFull {
-		if err := appendRawHours(ctx, s.db, out, startTS, firstFull-1, nil, bidQ); err != nil {
-			return nil, err
+		if err := appendRawHours(ctx, tx, out, startTS, firstFull-1, nil, bidQ); err != nil {
+			return nil, false, err
 		}
 	}
-	if err := s.appendRolledHours(ctx, out, firstFull, lastFull); err != nil {
-		return nil, err
+	if err := appendRolledHours(ctx, tx, out, firstFull, lastFull); err != nil {
+		return nil, false, err
 	}
 	if lastFull+3600 <= endTS {
-		if err := appendRawHours(ctx, s.db, out, lastFull+3600, endTS, nil, bidQ); err != nil {
-			return nil, err
+		if err := appendRawHours(ctx, tx, out, lastFull+3600, endTS, nil, bidQ); err != nil {
+			return nil, false, err
 		}
 	}
-	return out, nil
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("store: commit hourly read: %w", err)
+	}
+	return out, true, nil
+}
+
+func rolledMarkersMatch(ctx context.Context, q queryer, firstHour, lastHour int64, bidQ float64) (bool, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT hour, bid_quantile FROM hourly_rolled WHERE hour BETWEEN ? AND ? ORDER BY hour`,
+		firstHour, lastHour)
+	if err != nil {
+		return false, fmt.Errorf("store: validate hourly_rolled: %w", err)
+	}
+	defer rows.Close()
+	expected := firstHour
+	for rows.Next() {
+		var hour int64
+		var q float64
+		if err := rows.Scan(&hour, &q); err != nil {
+			return false, fmt.Errorf("store: scan hourly_rolled: %w", err)
+		}
+		if hour != expected || q != bidQ {
+			return false, nil
+		}
+		expected += 3600
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("store: validate hourly_rolled: %w", err)
+	}
+	return expected == lastHour+3600, nil
 }
 
 // floorHour is the start of the hour holding ts.
@@ -472,8 +531,8 @@ func (s *Store) rollUpHour(hour int64, bidQ float64) (err error) {
 
 // appendRolledHours appends the rollup's hours in [firstHour, lastHour] to
 // out, in hour order per item.
-func (s *Store) appendRolledHours(ctx context.Context, out map[int64][]HourlyMetric, firstHour, lastHour int64) error {
-	rows, err := s.db.QueryContext(ctx,
+func appendRolledHours(ctx context.Context, q queryer, out map[int64][]HourlyMetric, firstHour, lastHour int64) error {
+	rows, err := q.QueryContext(ctx,
 		`SELECT item_id, hour, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume
 		 FROM hourly
 		 WHERE hour BETWEEN ? AND ?
