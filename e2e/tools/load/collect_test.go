@@ -58,6 +58,46 @@ func TestCollectorRunsRefuseAnUnreadableJournal(t *testing.T) {
 	}
 }
 
+// TestRemoteCollectorRunsIncludeARunStartedBeforeSSH: SSH can open while a
+// collector run is in progress. Reading one full collector timeout back keeps
+// its start job, so collectorSpans can retain the portion that overlaps load.
+func TestRemoteCollectorRunsIncludeARunStartedBeforeSSH(t *testing.T) {
+	sshOpened := time.Date(2026, 10, 31, 3, 39, 0, 0, time.UTC)
+	started := sshOpened.Add(-90 * s)
+	ended := sshOpened.Add(150 * s)
+	journal := strings.Join([]string{
+		journalEntry(started, unitStarting, ""),
+		journalEntry(ended, unitStarted, "done"),
+	}, "\n")
+	var query string
+	remote := &remote{
+		started: sshOpened.Unix(),
+		run: func(script string) (string, error) {
+			query = script
+			return journal, nil
+		},
+	}
+	runs, err := remote.collectorRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := collectorJournal(sshOpened.Add(-collectorTimeout).Unix()); query != want {
+		t.Errorf("collector journal query = %q, want %q", query, want)
+	}
+
+	r := collectorBaseline()
+	r.LoadStarted = sshOpened.Add(30 * s)
+	r.HostClockOffset = 0
+	r.CollectorRuns = runs
+	rep := evaluate(r)
+	if len(rep.CollectorRuns) != 1 || rep.CollectorRuns[0].From != -120*s || rep.CollectorRuns[0].To != 120*s {
+		t.Fatalf("collector runs in the load = %+v, want the run from -2m to 2m", rep.CollectorRuns)
+	}
+	if rep.SoakCollectorN != 21 {
+		t.Errorf("collector requests = %d, want the soak's first 21", rep.SoakCollectorN)
+	}
+}
+
 // collectorBaseline is the baseline soak with one collector run, on a host
 // clock 2 s ahead of the harness, from 520 s to 530 s into the load, where
 // the soak is otherwise quiet.

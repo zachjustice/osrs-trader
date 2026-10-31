@@ -57,8 +57,8 @@ type target interface {
 	// journal timestamps use the former, while phase boundaries use the
 	// latter.
 	hostClockOffset() (time.Duration, error)
-	// collectorRuns are the host's `flip collect` runs since the run began,
-	// on the host's clock.
+	// collectorRuns are the host's `flip collect` runs that can overlap the
+	// run, on the host's clock.
 	collectorRuns() ([]collectorRun, error)
 	backup() (string, error)
 	integrity() (string, error)
@@ -215,10 +215,11 @@ func (r *remote) hostClockOffset() (time.Duration, error) {
 	return time.Duration(nanos - midpoint.UnixNano()), nil
 }
 
-// collectorRuns reads the collector unit's runs from the host's journal
-// since SSH opened, over the same connection as the server log.
+// collectorRuns reads the collector unit's runs from the host's journal over
+// the same connection as the server log. A run can still be active when SSH
+// opens, so retain its start job for the collector's whole timeout.
 func (r *remote) collectorRuns() ([]collectorRun, error) {
-	out, err := r.run(collectorJournal(r.started))
+	out, err := r.run(collectorJournal(r.started - int64(collectorTimeout/time.Second)))
 	if err != nil {
 		return nil, err
 	}

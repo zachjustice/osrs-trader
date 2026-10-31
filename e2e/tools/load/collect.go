@@ -23,6 +23,8 @@ const (
 	unitStarting = "7d4958e842da4a758f6c1cdc7b36dcc5"
 	unitStarted  = "39f53479d3a045ac8e11786248231fbf"
 	unitFailed   = "be02cf6855d2428ba40df7e9d022f03d"
+	// collectorTimeout matches TimeoutStartSec in deploy/systemd/flip-collect.service.
+	collectorTimeout = 4 * time.Minute
 )
 
 // collectorRun is one `flip collect` run on the host's clock. End is zero
