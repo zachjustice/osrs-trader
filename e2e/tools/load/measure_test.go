@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"math/rand/v2"
 	"slices"
@@ -224,6 +225,165 @@ func TestMemoryGatesBoundPeakAndPostWarmupGrowth(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(rep.NotTaken, "\n"), "resident memory") {
 		t.Errorf("not taken = %v", rep.NotTaken)
+	}
+}
+
+// cycleSoak is baseline with its soak's ends inside scheduler cycles, so
+// its first and last memory samples catch a cycle's lift. floor gives the
+// memory between cycles at each sample time.
+func cycleSoak(floor func(at time.Duration) int64) results {
+	r := baseline()
+	r.Pipelines = nil
+	r.Completions = []completion{
+		{At: 106 * s, StartedAt: 95 * s, CompletedAt: 105 * s, Scheduler: "ok"},
+		{At: 406 * s, StartedAt: 395 * s, CompletedAt: 405 * s, Scheduler: "ok"},
+		{At: 701 * s, StartedAt: 685 * s, CompletedAt: 700 * s, Scheduler: "ok"},
+	}
+	r.Backup = &backupRun{Start: 395 * s, End: 410 * s}
+	busy := []interval{{95 * s, 105 * s}, {395 * s, 410 * s}, {685 * s, 700 * s}}
+	r.RSS = []rssSample{{At: 90 * s, KiB: 150_000}}
+	for at := 100 * s; at < 700*s; at += 10 * s {
+		kib := floor(at)
+		for _, b := range busy {
+			// A cycle's lift outlasts it by a few seconds.
+			if at >= b.From && at <= b.To+20*s {
+				kib = 300_000
+			}
+		}
+		if at == 100*s {
+			kib = 200_000
+		}
+		r.RSS = append(r.RSS, rssSample{At: at, KiB: kib})
+	}
+	r.RSS = append(r.RSS, rssSample{At: 750 * s, KiB: 220_000})
+	return r
+}
+
+// TestMemoryGrowthComparesSamplesOutsideCyclesAndTheBackup: the soak's
+// first and last samples land in cycles, so comparing them reads +50%; the
+// floor between cycles is flat, so the gate passes and names what it compared.
+func TestMemoryGrowthComparesSamplesOutsideCyclesAndTheBackup(t *testing.T) {
+	rep := evaluate(cycleSoak(func(time.Duration) int64 { return 150_000 }))
+	g := gateNamed(t, rep.Gates, gateMemoryGrowth)
+	if g.Verdict != verdictPass {
+		t.Errorf("flat floor = %s (%s)", g.Verdict, g.Observed)
+	}
+	if want := "+0.0% (146.5 MiB at 2m20s -> 146.5 MiB at 11m20s, outside scheduler cycles and the backup)"; !strings.HasPrefix(g.Observed, want) {
+		t.Errorf("observed %q, want prefix %q", g.Observed, want)
+	}
+	if rep.First.total() != 200_000 || rep.Last.total() != 300_000 {
+		t.Errorf("first -> last = %d -> %d KiB, want 200000 -> 300000", rep.First.total(), rep.Last.total())
+	}
+}
+
+// TestMemoryGrowthFailsWhenTheFloorBetweenCyclesRises: endpoints inside
+// cycles read the same, but the floor rose 20%.
+func TestMemoryGrowthFailsWhenTheFloorBetweenCyclesRises(t *testing.T) {
+	r := cycleSoak(func(at time.Duration) int64 { return 150_000 + int64((at-100*s)/s)*50 })
+	r.RSS[1].KiB = 300_000
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictFail {
+		t.Errorf("rising floor = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// TestMemoryGrowthNeedsASettledSampleAtEachEnd: a soak whose samples all
+// fall in or just after a cycle or the backup, or that has only one
+// settled sample, cannot say whether memory grew.
+func TestMemoryGrowthNeedsASettledSampleAtEachEnd(t *testing.T) {
+	r := cycleSoak(func(time.Duration) int64 { return 150_000 })
+	var lifted []rssSample
+	for _, m := range r.RSS {
+		if m.KiB != 150_000 {
+			lifted = append(lifted, m)
+		}
+	}
+	r.RSS = lifted
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+		t.Errorf("no settled sample = %s (%s)", g.Verdict, g.Observed)
+	}
+	r.RSS = append(r.RSS, rssSample{At: 300 * s, KiB: 150_000})
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+		t.Errorf("one settled sample = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestMemoryGrowthIncludesSampleAtSettlingCutoff(t *testing.T) {
+	r := baseline()
+	r.Pipelines = nil
+	r.Completions = []completion{{At: 105 * s, StartedAt: 100 * s, CompletedAt: 105 * s, Scheduler: "ok"}}
+	r.Backup = nil
+	r.RSS = []rssSample{{At: 135 * s, KiB: 150_000}, {At: 690 * s, KiB: 150_000}}
+
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictPass {
+		t.Errorf("sample at settling cutoff = %s (%s)", g.Verdict, g.Observed)
+	}
+	if rep.GrowthFrom.At != 135*s {
+		t.Errorf("growth starts at %s, want the settling cutoff", rep.GrowthFrom.At)
+	}
+}
+
+func TestMemoryGrowthNeedsEligibleSamplesNearBothSoakEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rss  []rssSample
+	}{
+		{
+			name: "missing late sample",
+			rss:  []rssSample{{At: 120 * s, KiB: 150_000}, {At: 200 * s, KiB: 150_000}},
+		},
+		{
+			name: "missing early sample",
+			rss:  []rssSample{{At: 500 * s, KiB: 150_000}, {At: 600 * s, KiB: 150_000}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			r.Pipelines = nil
+			r.Completions = nil
+			r.Backup = nil
+			r.RSS = tc.rss
+
+			rep := evaluate(r)
+			if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+				t.Errorf("growth without an endpoint sample = %s (%s)", g.Verdict, g.Observed)
+			}
+			var got bytes.Buffer
+			writeReport(&got, &runOutput{Results: r, Report: rep})
+			const want = "| Soak resident plus swapped memory, compared for growth | not measured: no eligible soak sample near each end outside a scheduler cycle or the backup |"
+			if !strings.Contains(got.String(), want) {
+				t.Errorf("report does not contain %q:\n%s", want, got.String())
+			}
+		})
+	}
+}
+
+func TestMemoryGrowthReportsPartialRSSFailureOverValidEndpoints(t *testing.T) {
+	r := baseline()
+	r.RSSAvailable = false
+	r.RSSError = "could not read the server's resident set: connection reset"
+
+	rep := evaluate(r)
+	if rep.GrowthFrom.total() != 200_000 || rep.GrowthTo.total() != 210_000 {
+		t.Fatalf("growth endpoints = %d -> %d KiB, want 200000 -> 210000", rep.GrowthFrom.total(), rep.GrowthTo.total())
+	}
+	const want = "not measured: resident memory over time unavailable: could not read the server's resident set: connection reset"
+	if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured || g.Observed != want {
+		t.Errorf("growth gate = %s (%q), want NOT MEASURED (%q)", g.Verdict, g.Observed, want)
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: rep})
+	if row := "| Soak resident plus swapped memory, compared for growth | " + want + " |"; !strings.Contains(got.String(), row) {
+		t.Errorf("report does not contain %q:\n%s", row, got.String())
+	}
+}
+
+func TestMemoryGrowthReportsAZeroEligibleBaseline(t *testing.T) {
+	r := baseline()
+	r.RSS[1].KiB = 0
+
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured || g.Observed != "not measured: no positive eligible soak baseline outside a scheduler cycle or the backup" {
+		t.Errorf("growth with a zero baseline = %s (%q)", g.Verdict, g.Observed)
 	}
 }
 
