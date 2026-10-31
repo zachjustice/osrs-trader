@@ -53,6 +53,9 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
   authorize page fixtures change only deliberately (regenerate with `-update`).
   CLI output or filter changes need e2e coverage; API changes need regenerated
   Swagger (`go generate ./cmd/flip`).
+- **Merging to `main` deploys to production** (live Stripe, real Accounts) once
+  CI passes, including unattended merges by `ticket-afk.sh`
+  ([`docs/deployment.md`](docs/deployment.md#pushed-deploys)).
 - **Manual QA:** `cd e2e && go run ./tools/qa` uses production at
   https://flip.zachjustice.dev (live Stripe, real Accounts). Nothing serves flip
   locally; `flip web` has no test mode.
