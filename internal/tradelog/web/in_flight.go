@@ -102,7 +102,10 @@ func (b *inFlightBound) queued() int { return len(b.queue) }
 // middleware runs next only for requests b admits.
 func (b *inFlightBound) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !b.acquire(r.Context().Done()) {
+		waitStart := time.Now()
+		admitted := b.acquire(r.Context().Done())
+		recordWorkWait(r, time.Since(waitStart))
+		if !admitted {
 			if r.Context().Err() != nil {
 				return
 			}
@@ -136,7 +139,10 @@ func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
 		if pattern == "POST /api/characters/{character_id}/recommendations" {
-			if !preflight.acquire(r.Context().Done()) {
+			waitStart := time.Now()
+			admitted := preflight.acquire(r.Context().Done())
+			recordPreflightWait(r, time.Since(waitStart))
+			if !admitted {
 				if r.Context().Err() == nil {
 					writeServerBusy(w)
 				}

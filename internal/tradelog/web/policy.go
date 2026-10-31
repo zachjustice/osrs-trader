@@ -224,10 +224,10 @@ func validPluginRouteScope(scope string) bool {
 // cmd/flip/web.go is the only production caller; tests use it directly to
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
-	return s.securityResponseHeadersMiddleware(
+	return s.requestTimingMiddleware(s.securityResponseHeadersMiddleware(
 		s.canonicalOriginMiddleware(responseDeadline(s.responseDeadline, s.inFlight.middlewareExceptRecommendations(s.mux,
 			s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))), s.recommendationPreflight), s.logger)),
-	)
+	))
 }
 
 // credentialConflictMiddleware rejects a request presenting both credential

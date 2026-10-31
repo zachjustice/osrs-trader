@@ -61,18 +61,21 @@ type endpoint struct {
 	Path   string
 	Kinds  []kind
 	Budget time.Duration
+	// Route is the server's route pattern, which its slow-request log
+	// lines name.
+	Route string
 }
 
 // endpoints are the maintainer's 2026-10-31 budgets. Recommendations get
 // more because they are the only request that scores.
 var endpoints = []endpoint{
-	{"POST /api/characters/{character}/recommendations", []kind{kindRecommend}, 500 * time.Millisecond},
-	{"POST /api/characters/{character}/decisions", []kind{kindDecision}, 250 * time.Millisecond},
-	{"GET /api/characters/{character}/quote/{item}", []kind{kindQuote}, 250 * time.Millisecond},
-	{"GET /api/characters/{character}/last-buy/{item}", []kind{kindLastBuy}, 250 * time.Millisecond},
-	{"POST /api/characters/{character}/offer-observations", []kind{kindEvidence, kindSlotChange}, 250 * time.Millisecond},
-	{"GET /api/characters/{character}/slots", []kind{kindSlots}, 250 * time.Millisecond},
-	{"GET /api/tax-config", []kind{kindTaxConfig}, 250 * time.Millisecond},
+	{"POST /api/characters/{character}/recommendations", []kind{kindRecommend}, 500 * time.Millisecond, "POST /api/characters/{character_id}/recommendations"},
+	{"POST /api/characters/{character}/decisions", []kind{kindDecision}, 250 * time.Millisecond, "POST /api/characters/{character_id}/decisions"},
+	{"GET /api/characters/{character}/quote/{item}", []kind{kindQuote}, 250 * time.Millisecond, "GET /api/characters/{character_id}/quote/{item_id}"},
+	{"GET /api/characters/{character}/last-buy/{item}", []kind{kindLastBuy}, 250 * time.Millisecond, "GET /api/characters/{character_id}/last-buy/{item_id}"},
+	{"POST /api/characters/{character}/offer-observations", []kind{kindEvidence, kindSlotChange}, 250 * time.Millisecond, "POST /api/characters/{character_id}/offer-observations"},
+	{"GET /api/characters/{character}/slots", []kind{kindSlots}, 250 * time.Millisecond, "GET /api/characters/{character_id}/slots"},
+	{"GET /api/tax-config", []kind{kindTaxConfig}, 250 * time.Millisecond, "GET /api/tax-config"},
 }
 
 // latencyPhases are the phases whose endpoints are gated, each in the
@@ -214,6 +217,8 @@ type results struct {
 	// MarketPasses are the server log's scheduler stage timings, one line
 	// per cycle.
 	MarketPasses []string
+	// SlowRequests are the server log's lines for requests over 250 ms.
+	SlowRequests []slowRequest
 	// Each names why the target could not take that host-side measure at
 	// all; empty when it was taken or attempted.
 	BackupUnobserved    string
@@ -305,6 +310,10 @@ type report struct {
 	// DecisionsAsRecommendations those sent as Recommendations because
 	// their Account had no advice with an item yet.
 	DecisionsPlanned, DecisionsAsRecommendations map[phase]int
+
+	// Slow is each gated phase's slow requests by endpoint path, from the
+	// server log.
+	Slow map[phase]map[string]slowSummary
 }
 
 // percentile is the nearest-rank percentile; zero for no samples.
@@ -542,6 +551,9 @@ func evaluate(r results) report {
 	}
 	if r.ServerLogUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "database-busy lines in the server log: "+r.ServerLogUnobserved)
+		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.ServerLogUnobserved)
+	} else {
+		rep.Slow = summarizeSlow(r)
 	}
 	if resilience && r.IntegrityUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
