@@ -1,31 +1,54 @@
 name: Deploy
 
-# Deploys the selected ref's commit to the production host
-# (docs/deployment.md, Pushed deploys). The host runs deploy/deploy-release.sh
-# as a transient root systemd unit, so a runner that sleeps or disconnects
-# mid-deploy does not stop it.
+# Deploys a commit to the production host (docs/deployment.md, Pushed
+# deploys). A push to main runs the whole PR CI suite against the merged commit
+# and deploys only if every job passes; workflow_dispatch deploys the selected
+# ref without CI. The host runs deploy/deploy-release.sh as a transient root
+# systemd unit, so a runner that sleeps or disconnects mid-deploy does not stop
+# it.
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Queue rather than cancel: cancelling the job would not stop the deploy on the
-# host, only the job reporting it. The host refuses an overlapping deploy too.
-concurrency:
-  group: production-deploy
-  cancel-in-progress: false
-
 jobs:
+  # pr-ci.yml runs every job on a push, whatever the paths: its filters compare
+  # with the previous push, and GitHub keeps only the newest pending run.
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/pr-ci.yml
+    # A called workflow may not ask for more than its caller grants.
+    permissions:
+      contents: read
+      pull-requests: read
+
   deploy:
+    needs: ci
+    # A manual run skips ci, and a skipped dependency would skip this job too.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
     runs-on: [self-hosted, macOS, ARM64]
     environment: production
     # The publishing backup alone may take up to its 30-minute start timeout.
     timeout-minutes: 45
+    # Queue rather than cancel: cancelling the job would not stop the deploy on
+    # the host, only the job reporting it. The host refuses an overlapping
+    # deploy too. GitHub keeps one pending deploy and drops older ones; the
+    # survivor compares with the commit the host runs, so it deploys what the
+    # dropped ones carried. Job-level, so the queue never holds back CI.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The deployed commit may be many pushes behind.
+          fetch-depth: 0
 
+      # The comparison uses go list for the Linux build at both commits.
       # These persistent runners share Go's local caches (pr-ci.yml).
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -33,7 +56,42 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # Compares with what the host runs, not the previous push. A manual run
+      # always deploys, to redeploy the same commit when asked.
+      - name: Compare with the commit the host is running
+        id: plan
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
+          # The same pinned key and options as the Deploy step. A host that
+          # cannot be read fails this step: never deploy blind.
+          release="$(ssh -F none -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30 \
+            "deploy@$DEPLOY_HOST" readlink /opt/flip)"
+          set +e
+          deploy/shipped-changes.sh "$(basename "$release")" "$COMMIT"
+          changes_status=$?
+          set -e
+          case "$changes_status" in
+            0) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$changes_status" ;;
+          esac
+
       - name: Set up Node
+        if: steps.plan.outputs.skip != 'true'
         uses: actions/setup-node@v5
         with:
           node-version: '22'
@@ -41,6 +99,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Build flip for the host
+        if: steps.plan.outputs.skip != 'true'
         env:
           GOOS: linux
           GOARCH: amd64
@@ -48,6 +107,7 @@ jobs:
         run: go build -trimpath -o "$RUNNER_TEMP/release/bin/flip" ./cmd/flip
 
       - name: Build the website
+        if: steps.plan.outputs.skip != 'true'
         working-directory: web
         run: |
           npm ci
@@ -58,6 +118,7 @@ jobs:
       # The units and Caddyfile ride in the release so one deploy changes the
       # binary and its configuration together.
       - name: Add the units and Caddyfile
+        if: steps.plan.outputs.skip != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/release/deploy"
           cp deploy/Caddyfile deploy/validate-caddy.sh "$RUNNER_TEMP/release/deploy/"
@@ -66,6 +127,7 @@ jobs:
       # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
       # an archive the host's tar unpacks.
       - name: Package the release
+        if: steps.plan.outputs.skip != 'true'
         env:
           COPYFILE_DISABLE: '1'
         run: |
@@ -73,6 +135,7 @@ jobs:
             -C "$RUNNER_TEMP/release" bin web deploy
 
       - name: Deploy
+        if: steps.plan.outputs.skip != 'true'
         shell: bash
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

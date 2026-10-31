@@ -14,7 +14,9 @@ Read the [Agent guide](AGENTS.md).
 Run what PR CI runs, for the areas you touched.
 
 [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the source of
-truth for the checks and their versions; it path-filters test suites for efficiency.
+truth for the checks and their versions; it path-filters test suites for
+efficiency on pull requests. A push to `main` runs every job, then deploys to
+production.
 Every CI run bills minutes, so draft PRs skip CI: marking a PR ready for review
 starts it, and each later push runs it again. Go unit tests run once, under
 `-race` when Go sources change.

@@ -133,7 +133,32 @@ tenth of `five_minute`'s growth to the file.
 
 ## Pushed deploys
 
-Run the [Deploy workflow](../.github/workflows/deploy.yml) from `main`:
+**Merging to `main` deploys to production**, with live Stripe and real
+Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
+`main` runs the [Deploy workflow](../.github/workflows/deploy.yml), which:
+
+1. Runs the whole [PR CI](../.github/workflows/pr-ci.yml) suite against the
+   merged commit. Every job runs, whatever paths changed: the filters compare
+   with the previous push and GitHub keeps only the newest pending run, so a
+   filtered run could skip a change nobody tested. PR CI on pull requests keeps
+   its path filters. One failing job means no deploy.
+2. Reads the commit the host is running (where `/opt/flip` points) and runs
+   [`shipped-changes.sh`](../deploy/shipped-changes.sh). When no server or
+   website source, Go module file, Caddyfile, Caddy pin or unit differs from
+   that commit (tests and notes do not count), the run ends before any backup
+   or restart.
+3. Otherwise builds, uploads and deploys as below.
+
+The comparison is with the deployed commit, not the previous push, so a run
+GitHub dropped while it was pending never leaves a change undeployed: when a
+second merge lands during the first's deploy, the surviving run deploys both.
+Deploys never overlap, and a newer push never cancels one in progress; it waits
+in the `production-deploy` queue. After a deploy that fails without rolling
+back, the symlink stays on the failed commit, so the next push compares with
+that commit: repair the host by hand first (see [failed deploys](#failed-deploys)).
+
+The manual run stays available, and always deploys the commit it is given
+without CI or the comparison:
 
 ```sh
 gh workflow run deploy.yml --ref main
@@ -173,6 +198,7 @@ with only the host's systemd commands simulated. Run it with
 server and clients, available on the macOS runner. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
 and delayed starts without waiting for a real deployment.
+`bash deploy/shipped-changes.test.sh` covers which changes count as shipping.
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an

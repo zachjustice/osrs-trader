@@ -6,32 +6,40 @@ on:
     # PR opened as a draft.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+  # deploy.yml runs the whole suite against each push to main, then deploys.
+  workflow_call:
 
 permissions:
   contents: read
   pull-requests: read
 
+# Only a pull request's superseded run is cancelled. Runs for main queue, with
+# the newest pending: it tests a commit containing every change before it.
 concurrency:
   group: pr-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     # Drafts skip CI while review and fixes are in progress, leaving the
     # laptop runner free. Marking the PR ready runs CI on its head.
-    # workflow_dispatch has no PR and always runs.
+    # Runs with no PR (workflow_dispatch, a push to main) always run.
     if: github.event.pull_request.draft != true
     runs-on: [self-hosted, macOS, ARM64]
+    # Path filters apply to pull requests only. They compare with the previous
+    # push, and GitHub keeps only the newest pending run, so a filtered run on
+    # main could skip a change nobody tested. Every other event runs every job.
     outputs:
-      go: ${{ steps.filter.outputs.go }}
-      go_src: ${{ steps.filter.outputs.go_src }}
-      web: ${{ steps.filter.outputs.web }}
-      runelite: ${{ steps.filter.outputs.runelite }}
-      scripts: ${{ steps.filter.outputs.scripts }}
+      go: ${{ github.event_name != 'pull_request' || steps.filter.outputs.go == 'true' }}
+      go_src: ${{ github.event_name != 'pull_request' || steps.filter.outputs.go_src == 'true' }}
+      web: ${{ github.event_name != 'pull_request' || steps.filter.outputs.web == 'true' }}
+      runelite: ${{ github.event_name != 'pull_request' || steps.filter.outputs.runelite == 'true' }}
+      scripts: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scripts == 'true' }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v3
         id: filter
+        if: github.event_name == 'pull_request'
         with:
           filters: |
             go:
@@ -68,6 +76,8 @@ jobs:
               - 'ticket-afk.test.sh'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
+              - 'deploy/shipped-changes.sh'
+              - 'deploy/shipped-changes.test.sh'
               - 'deploy/deploy-workflow.test.sh'
               - 'deploy/deploy-workflow-ssh.test.py'
               - '.github/workflows/deploy.yml'
@@ -271,5 +281,6 @@ jobs:
       - name: Production deploy script tests
         run: |
           bash deploy/deploy-release.test.sh
+          bash deploy/shipped-changes.test.sh
           bash deploy/deploy-workflow.test.sh
           python3 deploy/deploy-workflow-ssh.test.py

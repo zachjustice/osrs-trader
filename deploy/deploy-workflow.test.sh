@@ -6,6 +6,27 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+if ! awk '
+  /^      - name: Set up Go$/ { setup = NR }
+  /^      - name: Compare with the commit the host is running$/ { plan = NR }
+  END { exit !(setup && plan && setup < plan) }
+' "$repo/.github/workflows/deploy.yml"; then
+  printf 'FAIL Go setup must precede the comparison step\n'
+  exit 1
+fi
+printf 'ok   Go setup precedes the comparison step\n'
+
+awk '
+  /^      - name: Compare with the commit the host is running$/ { plan=1; next }
+  plan && /^        run: \|$/ { script=1; next }
+  script {
+    if ($0 !~ /^          / && $0 != "") exit
+    sub(/^          /, "")
+    print
+  }
+' "$repo/.github/workflows/deploy.yml" > "$work/plan-step.sh"
+[[ -s "$work/plan-step.sh" ]]
+
 awk '
   /^      - name: Deploy$/ { deploy=1; next }
   deploy && /^        run: \|$/ { script=1; next }
@@ -26,6 +47,7 @@ shift
 remote_command="$*"
 eval "set -- $remote_command"
 case " $* " in
+  *" readlink /opt/flip "*) printf '%s\n' "$PLAN_RELEASE" ;;
   *" mktemp -d /tmp/flip-deploy.XXXXXXXX ")
     mkdir -p "$HOST_UPLOAD"
     printf '%s\n' "$HOST_UPLOAD"
@@ -80,6 +102,24 @@ export GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1
 export RUNNER_TEMP="$work/runner"
 mkdir -p "$RUNNER_TEMP"
 : > "$RUNNER_TEMP/release.tar.gz"
+
+# git diff reports 128 for an unknown comparison commit. The plan must fail,
+# rather than writing skip=true as it does for the intentional exit 1.
+export PLAN_RELEASE="$(git -C "$repo" rev-parse HEAD)"
+export COMMIT="$(printf 'f%.0s' {1..40})"
+export GITHUB_OUTPUT="$work/plan-output"
+: > "$GITHUB_OUTPUT"
+if (cd "$repo" && bash "$work/plan-step.sh") > "$work/plan-log" 2>&1; then
+  printf 'FAIL invalid comparison commit: plan unexpectedly succeeded\n'
+  exit 1
+fi
+if [[ -s "$GITHUB_OUTPUT" ]]; then
+  printf 'FAIL invalid comparison commit: plan wrote %s\n' "$(tr '\n' ' ' < "$GITHUB_OUTPUT")"
+  exit 1
+fi
+printf 'ok   invalid comparison commit: plan failed without skipping\n'
+
+export COMMIT=dddddddddddddddddddddddddddddddddddddddd
 
 check_disconnect() {
   local name="$1"
