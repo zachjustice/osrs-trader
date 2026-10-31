@@ -147,8 +147,13 @@ func TestWriteReportResilienceOnlyIncludesWarmupInDisplayedLoadPeak(t *testing.T
 	}
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: rep})
-	if want := "| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |"; !strings.Contains(got.String(), want) {
-		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	for _, want := range []string{
+		"| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |",
+		"| Soak resident plus swapped memory, compared for growth | not measured: no representative soak in this run |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
 	}
 }
 

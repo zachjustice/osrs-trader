@@ -283,7 +283,13 @@ func check(ok bool) verdict {
 }
 
 func evaluate(r results) report {
-	rep := report{Status: map[phase]map[int]int{}, P95: map[phase]time.Duration{}, Counts: map[phase]int{}, ByKind: map[phase]map[kind]latencyStat{}}
+	rep := report{
+		Status:           map[phase]map[int]int{},
+		P95:              map[phase]time.Duration{},
+		Counts:           map[phase]int{},
+		ByKind:           map[phase]map[kind]latencyStat{},
+		GrowthUnmeasured: "no representative soak in this run",
+	}
 	_, representative := r.Phases[phaseSoak]
 	_, resilience := r.Phases[phaseResilience]
 	observedUntil := r.ObservedUntil
