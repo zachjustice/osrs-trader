@@ -48,6 +48,14 @@ jobs:
           # The deployed commit may be many pushes behind.
           fetch-depth: 0
 
+      # The comparison uses go list for the Linux build at both commits.
+      # These persistent runners share Go's local caches (pr-ci.yml).
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
       # Compares with what the host runs, not the previous push. A manual run
       # always deploys, to redeploy the same commit when asked.
       - name: Compare with the commit the host is running
@@ -81,14 +89,6 @@ jobs:
             1) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
             *) exit "$changes_status" ;;
           esac
-
-      # These persistent runners share Go's local caches (pr-ci.yml).
-      - name: Set up Go
-        if: steps.plan.outputs.skip != 'true'
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: false
 
       - name: Set up Node
         if: steps.plan.outputs.skip != 'true'

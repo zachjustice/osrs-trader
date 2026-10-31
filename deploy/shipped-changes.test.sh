@@ -13,13 +13,17 @@ trap 'rm -rf "$WORK"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
 cd "$WORK"
 git init -q -b main .
-mkdir -p cmd/flip cmd/profile internal/x/testdata web/src web/public web/tests deploy/systemd deploy/env docs
+mkdir -p cmd/flip cmd/profile internal/x/testdata internal/x/assets web/src web/public web/tests deploy/systemd deploy/env docs
 printf 'module example.test/flip\n\ngo 1.25.0\n' > go.mod
 printf 'package main\n\nimport "example.test/flip/internal/x"\n\nfunc main() { _ = x.Value }\n' > cmd/flip/main.go
-printf 'package x\n\nconst Value = 1\n' > internal/x/x.go
+printf 'package x\n\nimport "embed"\n\n//go:embed assets/*.txt\nvar Assets embed.FS\n\nconst Value = 1\n' > internal/x/x.go
+printf 'package x\n\nconst Extra = 1\n' > internal/x/extra.go
+printf '//go:build ignore\n\npackage x\n' > internal/x/ignored.go
+echo first > internal/x/assets/first.txt
+echo second > internal/x/assets/second.txt
 printf 'package x\n' > internal/x/x_test.go
 printf 'package main\n\nfunc main() {}\n' > cmd/profile/main.go
-for f in go.sum web/src/app.tsx web/public/license.md web/src/app.test.tsx web/index.html web/AGENTS.md \
+for f in go.sum web/src/app.tsx web/public/license.md web/public/readme.md web/src/app.test.tsx web/index.html web/AGENTS.md \
   web/tests/a.pw.ts deploy/Caddyfile \
   deploy/validate-caddy.sh deploy/systemd/flip-web.service deploy/deploy-release.sh \
   deploy/env/web.env.example docs/deployment.md e2e.txt internal/x/testdata/case.json; do
@@ -53,6 +57,8 @@ check() {
 
 check 'server source' deploy internal/x/x.go
 check 'unbuilt server source' skip internal/y/y.go
+check 'nested unbuilt package' skip internal/x/sub/sub.go
+check 'build-excluded source' skip internal/x/ignored.go
 check 'command source' deploy cmd/flip/main.go
 git reset -q --hard "$base"
 printf 'package x\n' > internal/x/new.go
@@ -83,6 +89,36 @@ check 'deploy script not in the release' skip deploy/deploy-release.sh
 check 'env example' skip deploy/env/web.env.example
 check 'workflow' skip .github/workflows/pr-ci.yml
 check 'unrelated file' skip e2e.txt
+
+# A file deleted from an embed glob is absent from HEAD's EmbedFiles, and a
+# rename from a shipped path only appears at its destination with rename
+# detection enabled.
+git reset -q --hard "$base"
+git rm -q internal/x/assets/first.txt
+git commit -q -m 'delete embedded asset'
+if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
+  printf 'ok   delete embedded asset: deploy\n'
+else
+  printf 'FAIL delete embedded asset: expected deploy\n'; failures=$((failures + 1))
+fi
+
+git reset -q --hard "$base"
+git rm -q internal/x/extra.go
+git commit -q -m 'delete selected Go source'
+if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
+  printf 'ok   delete selected Go source: deploy\n'
+else
+  printf 'FAIL delete selected Go source: expected deploy\n'; failures=$((failures + 1))
+fi
+
+git reset -q --hard "$base"
+git mv web/public/readme.md docs/readme.md
+git commit -q -m 'move public asset to docs'
+if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
+  printf 'ok   move public asset to docs: deploy\n'
+else
+  printf 'FAIL move public asset to docs: expected deploy\n'; failures=$((failures + 1))
+fi
 
 # A change that is undone between the two commits ships nothing.
 git reset -q --hard "$base"

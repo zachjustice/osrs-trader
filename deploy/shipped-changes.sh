@@ -29,38 +29,37 @@ if [[ ! "$deployed" =~ ^[0-9a-f]{7,40}$ ]] || ! git cat-file -e "$deployed^{comm
 fi
 
 root="$(git rev-parse --show-toplevel)"
-# Match the Linux binary deploy.yml builds, rather than the runner's native
-# target. A failure here must fail the workflow; treating an unknown build
-# graph as an empty change set could leave production behind.
-go_dirs_output="$(GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f '{{if not .Standard}}{{.Dir}}{{"\n"}}{{end}}' ./cmd/flip)"
-embedded_files_output="$(GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f '{{if not .Standard}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{end}}' ./cmd/flip)"
 root="$(cd "$root" && pwd -P)"
-go_dirs=()
-embedded_files=("")
-while IFS= read -r dir; do
-  [[ -n "$dir" ]] && go_dirs+=("$(cd "$dir" && pwd -P)")
-done <<< "$go_dirs_output"
-while IFS= read -r file; do
-  [[ -n "$file" ]] && embedded_files+=("$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")")
-done <<< "$embedded_files_output"
+work="$(mktemp -d)"
+work="$(cd "$work" && pwd -P)"
+trap 'git -C "$root" worktree remove --force "$work/deployed" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+git -C "$root" worktree add --detach "$work/deployed" "$deployed" >/dev/null
+
+# Match the Linux binary deploy.yml builds at both ends of the comparison.
+# HEAD supplies added inputs; the deployed checkout supplies deleted inputs,
+# including files that disappeared from an embed glob. A failed go list must
+# fail the workflow rather than silently turn an unknown graph into a skip.
+go_files_template='{{if not .Standard}}{{range .GoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CgoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CXXFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .MFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .HFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .FFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SwigFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SwigCXXFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SysoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .EmbedFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{end}}'
+list_build_inputs() (
+  cd "$1"
+  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f "$go_files_template" ./cmd/flip
+)
+
+build_inputs=()
+append_build_inputs() {
+  local checkout="$1" files file
+  files="$(list_build_inputs "$checkout")"
+  while IFS= read -r file; do
+    [[ "$file" == "$checkout/"* ]] && build_inputs+=("${file#"$checkout/"}")
+  done <<< "$files"
+}
+append_build_inputs "$root"
+append_build_inputs "$work/deployed"
 
 is_shipped_go_source() {
-  local path="$1" dir embedded
-  [[ "$path" != */testdata/* && "$path" != *_test.go ]] || return 1
-
-  case "$path" in
-    *.go|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.s|*.S|*.syso) ;;
-    *)
-      for embedded in "${embedded_files[@]}"; do
-        [[ "$embedded" == "$root/$path" ]] && return 0
-      done
-      return 1
-      ;;
-  esac
-
-  for dir in "${go_dirs[@]}"; do
-    [[ "$dir" == "$root"/* ]] || continue
-    [[ "$path" == "${dir#"$root/"}/"* ]] && return 0
+  local path="$1" input
+  for input in "${build_inputs[@]}"; do
+    [[ "$path" == "$input" ]] && return 0
   done
   return 1
 }
@@ -78,7 +77,7 @@ is_shipped_path() {
   is_shipped_go_source "$path"
 }
 
-changed_output="$(git diff --name-only "$deployed" "$commit")"
+changed_output="$(git diff --no-renames --name-only "$deployed" "$commit")"
 changed=""
 while IFS= read -r path; do
   is_shipped_path "$path" || continue

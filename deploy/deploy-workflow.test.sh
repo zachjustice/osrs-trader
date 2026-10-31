@@ -6,6 +6,16 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+if ! awk '
+  /^      - name: Set up Go$/ { setup = NR }
+  /^      - name: Compare with the commit the host is running$/ { plan = NR }
+  END { exit !(setup && plan && setup < plan) }
+' "$repo/.github/workflows/deploy.yml"; then
+  printf 'FAIL Go setup must precede the comparison step\n'
+  exit 1
+fi
+printf 'ok   Go setup precedes the comparison step\n'
+
 awk '
   /^      - name: Compare with the commit the host is running$/ { plan=1; next }
   plan && /^        run: \|$/ { script=1; next }
