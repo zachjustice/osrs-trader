@@ -84,9 +84,14 @@ func TestWriteReportRendersBackupLatencyOnlyForASuccessfulBackup(t *testing.T) {
 
 			var got bytes.Buffer
 			writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+			const prefix = "| p95 latency, soak, during the backup |"
 			const row = "| p95 latency, soak, during the backup | 900.0 ms (10 requests) |"
-			if strings.Contains(got.String(), row) != tc.wantRow {
-				t.Errorf("report contains backup row = %t, want %t:\n%s", strings.Contains(got.String(), row), tc.wantRow, got.String())
+			if tc.wantRow {
+				if strings.Count(got.String(), row) != 1 || strings.Count(got.String(), prefix) != 1 {
+					t.Errorf("report must contain exactly one backup row with the expected latency and request count:\n%s", got.String())
+				}
+			} else if strings.Contains(got.String(), prefix) {
+				t.Errorf("report contains a backup row:\n%s", got.String())
 			}
 		})
 	}
