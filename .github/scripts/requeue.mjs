@@ -11,11 +11,13 @@
 // the way a fix round spends a finding (a review thread is resolved, a general
 // comment's marker is edited to its spent form), and the ready-for-human labels.
 // Everything a requeue cannot honestly clear -- the fix attempt cap, a red CI
-// whose ci-fix budget is spent, a conflict with the base, a thread a person left
-// without a marker -- is named instead, and then nothing is changed at all: a
+// whose ci-fix budget is spent, a thread a person left without a marker -- is
+// named instead, and then nothing is changed at all: a
 // label flipped while such a hold remains would only hand the ticket back again
 // on the next run. Agent-fixable findings and the attempts marker are never
-// touched; they are the loop's own work and its own budget.
+// touched; they are the loop's own work and its own budget. Neither is a
+// conflict with the base a hold: the next run's conflict phase merges the base
+// itself, so the plan's phase reports it.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -129,9 +131,6 @@ export function planRequeue({ issueLabels = [], observed = {} } = {}) {
     }
     if (ci?.status === "failed" && report.ciFixRounds >= ciFixCap) {
       holds.push(`${ci.reason}, with all ${ciFixCap} ci-fix round(s) spent`);
-    }
-    if (state.mergeable === "CONFLICTING") {
-      holds.push(`PR #${pr.number} conflicts with its base`);
     }
     if (unmarked.length > 0) {
       holds.push(`${plural(unmarked.length, "unresolved review thread")} without a finding marker; resolve them on the PR`);
