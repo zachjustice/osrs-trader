@@ -294,8 +294,11 @@ runs outside the automated suite because its latency and memory numbers depend
 on the host. Every simulated Account is a Test Account from
 `flip accounts create-test` (docs/account-administration.md §6): verified,
 with one granted Character slot and so Paid access, as a paying person has.
-The harness signs each one in, links two devices per Account, and sends
-traffic from one active device.
+The harness signs each one in, sets its Personal preferences through
+`PUT /api/preferences` (default horizon 480, no profit or margin floor, an
+empty blacklist; display and notifications as they were), links two devices
+per Account, and sends traffic from one active device. Both targets so load
+the same operating point, whatever template or earlier run left the Account.
 
 By default it starts a disposable `tools/qa` compiled HTTPS deployment with
 the fake Wiki, provisions the Test Accounts with that deployment's binary, and
