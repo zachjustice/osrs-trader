@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -109,7 +110,7 @@ func TestPercentileIsNearestRank(t *testing.T) {
 }
 
 func TestBaselinePassesEveryGate(t *testing.T) {
-	rep := evaluate(baseline())
+	rep := evaluate(withEveryEndpoint(baseline()))
 	for _, g := range rep.Gates {
 		if g.Verdict != verdictPass {
 			t.Errorf("gate %s/%s = %s (%s)", g.Profile, g.Name, g.Verdict, g.Observed)
@@ -120,23 +121,156 @@ func TestBaselinePassesEveryGate(t *testing.T) {
 	}
 }
 
-func TestOverlapRequestsAreJudgedAgainstTheLooserGate(t *testing.T) {
-	rep := evaluate(baseline())
-	if rep.SoakNormalP95 != ms(40) || rep.SoakOverlapP95 != ms(600) {
-		t.Fatalf("normal/overlap p95 = %v/%v, want 40ms/600ms", rep.SoakNormalP95, rep.SoakOverlapP95)
+// withEveryEndpoint gives the soak and recovery a fast, measured request
+// count on every endpoint, so each latency gate has a verdict.
+func withEveryEndpoint(r results) results {
+	for _, p := range []phase{phaseSoak, phaseRecovery} {
+		iv := r.Phases[p]
+		for _, e := range endpoints {
+			for i := 0; i < endpointMinRequests; i++ {
+				at := iv.From + time.Duration(i)*(iv.To-iv.From)/endpointMinRequests
+				r.Samples = append(r.Samples, sample{At: at, Phase: p, Kind: e.Kinds[0], Planned: e.Kinds[0], Source: sourceInteraction, Status: 200, Latency: ms(20)})
+			}
+		}
 	}
+	return r
+}
+
+func endpointGate(t *testing.T, rep report, p phase, path string) gate {
+	t.Helper()
+	return gateNamed(t, rep.Gates, endpointGateName(p, path))
+}
+
+const (
+	recommendationsEndpoint   = "POST /api/characters/{character}/recommendations"
+	quoteEndpoint             = "GET /api/characters/{character}/quote/{item}"
+	offerObservationsEndpoint = "POST /api/characters/{character}/offer-observations"
+	taxConfigEndpoint         = "GET /api/tax-config"
+)
+
+func TestEveryEndpointIsGatedInSoakAndRecovery(t *testing.T) {
+	rep := evaluate(withEveryEndpoint(baseline()))
+	for _, p := range []phase{phaseSoak, phaseRecovery} {
+		for _, e := range endpoints {
+			g := endpointGate(t, rep, p, e.Path)
+			if g.Verdict != verdictPass {
+				t.Errorf("%s = %s (%s)", g.Name, g.Verdict, g.Observed)
+			}
+			if want := fmt.Sprintf("<= %d ms", e.Budget.Milliseconds()); g.Threshold != want {
+				t.Errorf("%s threshold = %q, want %q", g.Name, g.Threshold, want)
+			}
+		}
+	}
+	if g := endpointGate(t, rep, phaseRecovery, quoteEndpoint); g.Profile != profileResilience {
+		t.Errorf("recovery gate in profile %s", g.Profile)
+	}
+	if g := endpointGate(t, rep, phaseSoak, quoteEndpoint); g.Profile != profileRepresentative {
+		t.Errorf("soak gate in profile %s", g.Profile)
+	}
+}
+
+func TestASlowRequestDuringASchedulerCycleFailsItsEndpoint(t *testing.T) {
+	r := withEveryEndpoint(baseline())
+	// The cycle runs 650 s - 655 s, apart from the backup.
+	for at := 650 * s; at <= 655*s; at += s {
+		r.Samples = append(r.Samples, sample{At: at, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(900)})
+	}
+	rep := evaluate(r)
+	if g := endpointGate(t, rep, phaseSoak, quoteEndpoint); g.Verdict != verdictFail || !strings.Contains(g.Observed, "26 requests") {
+		t.Errorf("quote gate = %s (%s), want FAIL over 26 requests", g.Verdict, g.Observed)
+	}
+	if rep.SoakOverlapP95 != ms(900) {
+		t.Errorf("overlap p95 = %v, want the slow Quotes measured", rep.SoakOverlapP95)
+	}
+	for _, g := range rep.Gates {
+		if strings.Contains(g.Name, "overlap") || strings.Contains(g.Name, "normal") {
+			t.Errorf("gate %q still judges overlap apart", g.Name)
+		}
+	}
+}
+
+func TestRecommendationsHaveTheirOwnBudget(t *testing.T) {
+	for _, c := range []struct {
+		latency time.Duration
+		want    verdict
+	}{{ms(400), verdictPass}, {ms(501), verdictFail}} {
+		r := withEveryEndpoint(baseline())
+		for i := range r.Samples {
+			if r.Samples[i].Phase == phaseSoak && r.Samples[i].Kind == kindRecommend {
+				r.Samples[i].Latency = c.latency
+			}
+		}
+		if g := endpointGate(t, evaluate(r), phaseSoak, recommendationsEndpoint); g.Verdict != c.want {
+			t.Errorf("%v Recommendations = %s (%s), want %s", c.latency, g.Verdict, g.Observed, c.want)
+		}
+	}
+}
+
+func TestEvidenceAndSlotChangesAreJudgedTogether(t *testing.T) {
+	r := baseline()
+	// Neither kind alone reaches the minimum; together they do.
+	for i := 0; i < 12; i++ {
+		at := 200*s + time.Duration(i)*s
+		r.Samples = append(r.Samples,
+			sample{At: at, Phase: phaseSoak, Kind: kindEvidence, Source: sourceEvidence, Status: 200, Latency: ms(700)},
+			sample{At: at, Phase: phaseSoak, Kind: kindSlotChange, Source: sourceInteraction, Status: 200, Latency: ms(30)})
+	}
+	g := endpointGate(t, evaluate(r), phaseSoak, offerObservationsEndpoint)
+	if g.Verdict != verdictFail {
+		t.Errorf("offer-observations = %s (%s), want the slow evidence to fail it", g.Verdict, g.Observed)
+	}
+	for _, want := range []string{"24 requests", "evidence 12", "slot-change 12"} {
+		if !strings.Contains(g.Observed, want) {
+			t.Errorf("observed %q, want %q", g.Observed, want)
+		}
+	}
+}
+
+func TestAnEndpointWithFewRequestsIsNotMeasured(t *testing.T) {
+	r := baseline()
+	for i := 0; i < endpointMinRequests-1; i++ {
+		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(10)})
+	}
+	g := endpointGate(t, evaluate(r), phaseSoak, taxConfigEndpoint)
+	if g.Verdict != verdictNotMeasured || !strings.Contains(g.Observed, "19 requests") {
+		t.Errorf("tax-config with 19 requests = %s (%s), want NOT MEASURED with the count", g.Verdict, g.Observed)
+	}
+}
+
+func TestDecisionsSentAsRecommendationsAreCounted(t *testing.T) {
+	r := withEveryEndpoint(baseline())
+	for i := 0; i < 7; i++ {
+		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindRecommend, Planned: kindDecision, Source: sourceInteraction, Status: 200, Latency: ms(10)})
+	}
+	rep := evaluate(r)
+	if got := rep.DecisionsAsRecommendations[phaseSoak]; got != 7 {
+		t.Errorf("soak Decisions sent as Recommendations = %d, want 7", got)
+	}
+	if got := rep.DecisionsPlanned[phaseSoak]; got != 7+endpointMinRequests {
+		t.Errorf("soak planned Decisions = %d, want %d", got, 7+endpointMinRequests)
+	}
+	if got := rep.DecisionsAsRecommendations[phaseRecovery]; got != 0 {
+		t.Errorf("recovery Decisions sent as Recommendations = %d, want 0", got)
+	}
+}
+
+// TestOverlapLatencyIsAMeasureWithoutAVerdict: requests during a cycle or
+// the backup count toward their endpoints like any other, and the overlap
+// p95 only says how slow they were.
+func TestOverlapLatencyIsAMeasureWithoutAVerdict(t *testing.T) {
 	r := baseline()
 	for i := range r.Samples {
 		if r.Samples[i].Latency == ms(600) {
 			r.Samples[i].Latency = 1500 * time.Millisecond
 		}
 	}
-	rep = evaluate(r)
-	if g := gateNamed(t, rep.Gates, gateOverlapP95); g.Verdict != verdictFail {
-		t.Errorf("1.5 s during overlap = %s", g.Verdict)
+	rep := evaluate(r)
+	if rep.SoakOverlapP95 != 1500*time.Millisecond || rep.SoakOverlapN != 18 {
+		t.Errorf("overlap p95 = %v over %d, want 1.5s over 18", rep.SoakOverlapP95, rep.SoakOverlapN)
 	}
-	if g := gateNamed(t, rep.Gates, gateNormalP95); g.Verdict != verdictPass {
-		t.Errorf("normal p95 judged the overlap: %s %s", g.Verdict, g.Observed)
+	// 11 slow of 600 is under 5%.
+	if g := endpointGate(t, rep, phaseSoak, "GET /api/characters/{character}/last-buy/{item}"); g.Verdict != verdictPass {
+		t.Errorf("last-buy = %s (%s)", g.Verdict, g.Observed)
 	}
 }
 
@@ -146,9 +280,6 @@ func TestNoOverlapSampleIsReportedAsNotTaken(t *testing.T) {
 	r.Pipelines = r.Pipelines[:1]
 	r.Completions = r.Completions[:1]
 	rep := evaluate(r)
-	if g := gateNamed(t, rep.Gates, gateOverlapP95); g.Verdict != verdictNotMeasured {
-		t.Errorf("overlap gate with no overlap = %s", g.Verdict)
-	}
 	if !strings.Contains(strings.Join(rep.NotTaken, "\n"), "overlap") {
 		t.Errorf("not taken = %v, want the overlap p95 named", rep.NotTaken)
 	}
@@ -926,8 +1057,8 @@ func TestRecoveryAndIntegrityGates(t *testing.T) {
 	}
 	r.Integrity = "*** in database main ***"
 	rep := evaluate(r)
-	if g := gateNamed(t, rep.Gates, gateRecovery); g.Verdict != verdictFail {
-		t.Errorf("400 ms recovery = %s", g.Verdict)
+	if g := endpointGate(t, rep, phaseRecovery, quoteEndpoint); g.Verdict != verdictFail {
+		t.Errorf("400 ms recovery Quotes = %s", g.Verdict)
 	}
 	if g := gateNamed(t, rep.Gates, gateIntegrity); g.Verdict != verdictFail {
 		t.Errorf("corrupt journal = %s", g.Verdict)
@@ -1017,21 +1148,18 @@ func TestAQuoteProbeThatCouldNotRunIsNamedNotFailed(t *testing.T) {
 }
 
 // TestAFailedBackupIsNotOverlap: a backup that failed may never have touched
-// the journal, so slow requests inside it are judged as normal ones.
+// the journal, so the overlap measure leaves its requests out.
 func TestAFailedBackupIsNotOverlap(t *testing.T) {
 	r := baseline()
 	r.Backup = &backupRun{Start: 400 * s, End: 500 * s, Err: "exit status 1"}
-	for i := range r.Samples {
-		if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
-			r.Samples[i].Latency = ms(600)
-		}
-	}
-	if g := gateNamed(t, evaluate(r).Gates, gateNormalP95); g.Verdict != verdictFail {
-		t.Errorf("normal p95 = %s %q, want the failed backup's slow requests to fail it", g.Verdict, g.Observed)
+	noBackup := baseline()
+	noBackup.Backup = nil
+	if got, want := evaluate(r).SoakOverlapN, evaluate(noBackup).SoakOverlapN; got != want {
+		t.Errorf("overlap n = %d, want the cycles' %d alone", got, want)
 	}
 }
 
-// TestBackupLatencyIsReportedApartFromCycles: the overlap gate pools cycles
+// TestBackupLatencyIsReportedApartFromCycles: the overlap measure pools cycles
 // and the backup, so the report also gives the backup's own p95 to say which
 // one a slow overlap came from.
 func TestBackupLatencyIsReportedApartFromCycles(t *testing.T) {
@@ -1136,7 +1264,7 @@ func TestSlowestSoakWindowCountsItsOverlapRequests(t *testing.T) {
 
 func TestLatencyBreakdownLeavesGateVerdictsAlone(t *testing.T) {
 	r := baseline()
-	// A slow kind confined to one window fails the normal gate as before.
+	// A slow kind confined to one window fails its endpoint's gate.
 	for at := 500 * s; at < 510*s; at += s {
 		r.Samples = append(r.Samples, sample{At: at, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(700)})
 	}
@@ -1144,8 +1272,8 @@ func TestLatencyBreakdownLeavesGateVerdictsAlone(t *testing.T) {
 		r.Samples = append(r.Samples, sample{At: 505 * s, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 200, Latency: ms(700)})
 	}
 	rep := evaluate(r)
-	if g := gateNamed(t, rep.Gates, gateNormalP95); g.Verdict != verdictFail {
-		t.Errorf("normal p95 = %s (%s), want FAIL", g.Verdict, g.Observed)
+	if g := endpointGate(t, rep, phaseSoak, quoteEndpoint); g.Verdict != verdictFail {
+		t.Errorf("soak quote = %s (%s), want FAIL", g.Verdict, g.Observed)
 	}
 	if w := rep.SlowestWindow; w == nil || w.From != 500*s || w.Mix[kindQuote] != 40 {
 		t.Errorf("window = %+v, want the slow Quotes at 500s", w)

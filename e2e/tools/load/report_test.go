@@ -206,3 +206,25 @@ func TestWriteReportShowsTheSoakEndsAndTheSamplesComparedForGrowth(t *testing.T)
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}
 }
+
+func TestWriteReportGatesEachEndpointAndCountsDecisionsSentAsRecommendations(t *testing.T) {
+	r := withEveryEndpoint(baseline())
+	for i := 0; i < 3; i++ {
+		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindRecommend, Planned: kindDecision, Source: sourceInteraction, Status: 200, Latency: ms(10)})
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Planned Decisions sent as Recommendations, no advice with an item yet | soak 3 of 23; recovery 0 of 20 |",
+		"| p95 latency, soak, POST /api/characters/{character}/recommendations | <= 500 ms | 20.0 ms over 23 requests | PASS |",
+		"| p95 latency, soak, POST /api/characters/{character}/decisions | <= 250 ms | 20.0 ms over 20 requests; 3 of 23 planned Decisions went out as Recommendations | PASS |",
+		"| p95 latency, recovery, GET /api/tax-config | <= 250 ms | 20.0 ms over 20 requests | PASS |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+	if strings.Contains(got.String(), "normal") {
+		t.Errorf("report still reports a normal p95:\n%s", got.String())
+	}
+}

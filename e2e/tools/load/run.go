@@ -354,7 +354,7 @@ dispatch:
 		go func(e event) {
 			defer func() { <-inflight; requests.Done() }()
 			a := byIndex[e.Account]
-			x := sample{Phase: phaseOf(e.At), Source: e.Source, Account: e.Account}
+			x := sample{Phase: phaseOf(e.At), Planned: e.Kind, Source: e.Source, Account: e.Account}
 			if e.Source == sourceAbusive {
 				x.Batch = e.Seq/30 + 1
 			}
