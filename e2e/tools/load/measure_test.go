@@ -306,6 +306,50 @@ func TestMemoryGrowthNeedsASettledSampleAtEachEnd(t *testing.T) {
 	}
 }
 
+func TestMemoryGrowthIncludesSampleAtSettlingCutoff(t *testing.T) {
+	r := baseline()
+	r.Pipelines = nil
+	r.Completions = []completion{{At: 105 * s, StartedAt: 100 * s, CompletedAt: 105 * s, Scheduler: "ok"}}
+	r.Backup = nil
+	r.RSS = []rssSample{{At: 135 * s, KiB: 150_000}, {At: 690 * s, KiB: 150_000}}
+
+	rep := evaluate(r)
+	if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictPass {
+		t.Errorf("sample at settling cutoff = %s (%s)", g.Verdict, g.Observed)
+	}
+	if rep.GrowthFrom.At != 135*s {
+		t.Errorf("growth starts at %s, want the settling cutoff", rep.GrowthFrom.At)
+	}
+}
+
+func TestMemoryGrowthNeedsEligibleSamplesNearBothSoakEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rss  []rssSample
+	}{
+		{
+			name: "missing late sample",
+			rss:  []rssSample{{At: 120 * s, KiB: 150_000}, {At: 200 * s, KiB: 150_000}},
+		},
+		{
+			name: "missing early sample",
+			rss:  []rssSample{{At: 500 * s, KiB: 150_000}, {At: 600 * s, KiB: 150_000}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			r.Pipelines = nil
+			r.Completions = nil
+			r.Backup = nil
+			r.RSS = tc.rss
+
+			if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+				t.Errorf("growth without an endpoint sample = %s (%s)", g.Verdict, g.Observed)
+			}
+		})
+	}
+}
+
 // TestSetupMemoryIsReportedButNotGated: a setup sample far above the
 // ceiling names its step in the report, while every memory gate still judges
 // only what load did.

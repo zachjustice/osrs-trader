@@ -532,6 +532,8 @@ func evaluate(r results) report {
 		soak := r.Phases[phaseSoak]
 		soakSwapUnknown := false
 		settled := 0
+		boundaryWindow := min(r.TickInterval, (soak.To-soak.From)/2)
+		hasEarly, hasLate := false, false
 		for _, m := range r.RSS {
 			if m.At < soak.From || m.At >= soak.To {
 				continue
@@ -542,7 +544,7 @@ func evaluate(r results) report {
 			rep.Last = m
 			busy := false
 			for _, o := range overlaps {
-				if m.At >= o.From && m.At <= o.To+memorySettle {
+				if m.At >= o.From && m.At < o.To+memorySettle {
 					busy = true
 					break
 				}
@@ -556,12 +558,18 @@ func evaluate(r results) report {
 			rep.GrowthTo = m
 			settled++
 			soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
+			if m.At < soak.From+boundaryWindow {
+				hasEarly = true
+			}
+			if m.At >= soak.To-boundaryWindow {
+				hasLate = true
+			}
 		}
-		growthMeasured := settled >= 2 && rep.GrowthFrom.total() > 0
+		growthMeasured := settled >= 2 && hasEarly && hasLate && rep.GrowthFrom.total() > 0
 		if growthMeasured {
 			rep.Growth = float64(rep.GrowthTo.total()-rep.GrowthFrom.total()) / float64(rep.GrowthFrom.total())
 		}
-		growth := "no two soak samples outside a scheduler cycle or the backup"
+		growth := "no eligible soak sample near each end outside a scheduler cycle or the backup"
 		if growthMeasured {
 			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
 				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
