@@ -409,14 +409,19 @@ dispatch:
 func startedSample(e event, k kind, loadStarted, start time.Time, phases map[phase]interval) sample {
 	at := start.Sub(loadStarted)
 	x := sample{At: at, Planned: e.Kind, Kind: k, Source: e.Source, Account: e.Account}
+	lastPhase, lastEnd := phaseRecovery, time.Duration(-1)
 	for p, iv := range phases {
+		if iv.To > lastEnd {
+			lastPhase, lastEnd = p, iv.To
+		}
 		if at >= iv.From && at < iv.To {
 			x.Phase = p
 			break
 		}
 	}
 	if x.Phase == "" {
-		x.Phase = phaseRecovery
+		// Dispatch may start a planned request after the schedule ends.
+		x.Phase = lastPhase
 	}
 	if e.Source == sourceAbusive {
 		x.Batch = e.Seq/30 + 1
