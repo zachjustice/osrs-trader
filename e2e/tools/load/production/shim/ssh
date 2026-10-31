@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stands in for ssh while the load harness runs on the host it measures, as
+# root: runs the remote script here in a fresh login-like environment, and
+# treats control commands (-O exit) as done.
+for a in "$@"; do [ "$a" = "-O" ] && exit 0; done
+cd /root || exit 1
+exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 /bin/bash -c "${@: -1}"
