@@ -285,6 +285,10 @@ RUN_AGENT_SAFE=0
 export RUN_AGENT_SAFE
 
 LOG_DIR="$ROOT_DIR/.scratch/afk-logs"
+# Where the implement agent leaves its PR body, relative to the worktree: inside
+# it so a sandboxed --safe run can still write there, and gitignored so the
+# body is never committed and goes away with the worktree.
+PR_BODY_PATH=".scratch/pr-body.md"
 if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then mkdir -p "$LOG_DIR"; fi
 
 say() { printf '%s\n' "$*"; }
@@ -849,10 +853,11 @@ from one you abandoned.
 Commit to the current branch. Do NOT push and do NOT open a pull request; the
 driver does that, and then has an agent review the PR.
 
-The driver opens that PR with the body you write, so write the PR body to \`$body_file\`
-before you finish: \`.github/pull_request_template.md\` filled in,
-with its issue link pointing at #$num and its Verification list ticked for the
-checks you actually ran. Leave out any attribution line; the driver adds it.
+The driver opens that PR with the body you write, so before you finish, write
+the PR body to \`$body_file\`:
+\`.github/pull_request_template.md\` filled in, with its issue link pointing at
+#$num and its Verification list ticked for the checks you actually ran. Leave
+out any attribution line; the driver adds it.
 
 End your reply with \`OUTCOME: complete\` on its own line when you have committed
 the implementation. If you cannot safely finish, end with \`OUTCOME: blocked\`
@@ -868,7 +873,7 @@ run_implement() {
   local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
-  local body_file="$RUNNER_TEMP/pr-body.md"
+  local body_file="$wt/$PR_BODY_PATH"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
   # Do not let command substitution turn a failed GitHub read into an empty
@@ -884,6 +889,7 @@ run_implement() {
   implement_prompt "$num" "$title" "$ticket" "$body_file" > "$prompt_file"
   # A body left by an earlier attempt describes work this run may not keep.
   rm -f "$out_file" "$body_file"
+  mkdir -p "$(dirname "$body_file")"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
   status=$?
@@ -908,18 +914,24 @@ run_implement() {
 }
 
 # The body is the one the implement agent wrote from the PR template, or the
-# bare template when it wrote none (an older run, or a relaunch after its scratch
-# directory went). Either way the template's placeholder issue link is pointed
-# at this ticket, and the attribution is added once.
+# bare template when it wrote none. Either way the template's placeholder issue
+# link is pointed at this ticket, and the body is made to close the ticket
+# because nothing else in the loop does. The attribution is added once.
 run_open_pr() {
-  local num="$1" wt="$2" title="$3" source="$RUNNER_TEMP/pr-body.md"
+  local num="$1" wt="$2" title="$3" agent_body="$wt/$PR_BODY_PATH"
   local body_file="$RUNNER_TEMP/pr-create-body.md"
   local attribution='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
   banner "$num" "open-pr"
-  [[ -s "$source" ]] || source="$wt/.github/pull_request_template.md"
-  if ! sed "s#/issues/NN)#/issues/$num)#" "$source" > "$body_file"; then
-    PHASE_FAILURE="could not read a PR body for ticket/$num from $source"
+  if [[ ! -s "$agent_body" ]]; then
+    log_say "  the implement agent left no PR body; opening with the bare template"
+    agent_body="$wt/.github/pull_request_template.md"
+  fi
+  if ! sed "s#/issues/NN)#/issues/$num)#" "$agent_body" > "$body_file"; then
+    PHASE_FAILURE="could not read a PR body for ticket/$num from $agent_body"
     return 1
+  fi
+  if ! grep -qE -- "(issues/|#)$num([^0-9]|$)" "$body_file"; then
+    printf '\nCloses #%s.\n' "$num" >> "$body_file"
   fi
   if ! grep -qF -- "$attribution" "$body_file"; then
     printf '\n%s\n' "$attribution" >> "$body_file"

@@ -39,6 +39,8 @@ mkdir -p "$REPO_DIR/.github"
 cp -R "$SRC_DIR/.github/scripts" "$REPO_DIR/.github/scripts"
 cp -R "$SRC_DIR/.github/prompts" "$REPO_DIR/.github/prompts"
 cp "$SRC_DIR/.github/pull_request_template.md" "$REPO_DIR/.github/pull_request_template.md"
+# As in the real repo, so the PR body an agent leaves in the worktree is not work.
+printf '.scratch/\n' > "$REPO_DIR/.gitignore"
 cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
@@ -284,11 +286,11 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
   exit 1
 fi
-# Whichever engine implements writes the PR body where the prompt says, filled
-# in from the template.
+# Whichever engine implements writes the PR body where the prompt says, and
+# drops the template's issue link while filling it in.
 body_file="$(printf '%s' "$*" | grep -o 'PR body to `[^`]*`' | sed 's/PR body to `\(.*\)`/\1/')"
 if [[ -n "$body_file" ]]; then
-  printf '## Summary\n\nRenames the helper.\n\nCloses [issue](https://github.com/zachjustice/osrs-trader/issues/NN)\n\n## Verification\n\n- [x] stub checks\n' > "$body_file"
+  printf '## Summary\n\nRenames the helper.\n\n## Verification\n\n- [x] stub checks\n' > "$body_file"
 fi
 # FLOW_ABORT_REVIEW=1: every review reports it could not be carried out, the
 # way #439's did when codex's tool host timed out on every call. Claude prints
@@ -535,8 +537,11 @@ OUT="$WORK/stop-out.txt"
 check "the unexplained STOP does not hand the ticket back" test "$STOP_STATUS" -eq 0
 check "the contradictory tag is explained in the log" in_out "ignored an unexplained STOP tag"
 check "a PR is opened for the committed work" in_rec "pr create"
+# The stop-mode agent writes no PR body.
 check "with no body from the agent, the PR body is the template" \
-  grep -qF "<!-- What changes, and the motive" "$STATE/pr-body.md"
+  diff -B <(grep -vF "issues/" "$REPO_DIR/.github/pull_request_template.md") \
+    <(grep -vF -e "issues/" -e "Generated with" "$STATE/pr-body.md")
+check "the fallback to the template is logged" in_out "left no PR body"
 check "the template's issue link closes the ticket" \
   grep -qF "Closes [issue](https://github.com/zachjustice/osrs-trader/issues/87)" "$STATE/pr-body.md"
 check "the ticket is not labelled for a human" not_in_rec "--add-label ready-for-human"
@@ -696,8 +701,8 @@ check "review and fix run on the draft, then one ready, one CI wait, merge" \
   test "$(phase_sequence)" = "implement,open-pr,review,fix,review,ready,wait-ci,merge"
 check "the PR is opened as a draft" grep -qE -- "^pr create .*--draft" "$RECORD"
 check "the PR body is the one the implement agent wrote" grep -qF "Renames the helper." "$STATE/pr-body.md"
-check "the agent's body closes the ticket" \
-  grep -qF "Closes [issue](https://github.com/zachjustice/osrs-trader/issues/87)" "$STATE/pr-body.md"
+check "an agent's body that lost its issue link still closes the ticket" \
+  grep -qxF "Closes #87." "$STATE/pr-body.md"
 check "the PR body carries the attribution once" \
   test "$(grep -c "Generated with \[Claude Code\]" "$STATE/pr-body.md")" -eq 1
 # Opened as a draft, the fix pushed onto a draft, and the one real run is the one
