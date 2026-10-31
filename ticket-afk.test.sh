@@ -234,6 +234,8 @@ case "$joined" in
   *"issue view "*"--json body"*) printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json title"*) printf 'A stub ticket' ;;
   *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
+  # Real gh rejects a ref that is not an issue number.
+  *"issue view 366-production"*) echo 'invalid issue format: "366-production"' >&2; exit 1 ;;
   *"issue view 94"*"--json labels"*)
     if [[ -f "$STATE/requeue-dry" ]]; then printf '["ready-for-human"]'; else printf 'ready-for-agent'; fi ;;
   *"issue view "*"--json labels"*)
@@ -518,6 +520,21 @@ check "a ticket/* PR the loop will not resume still stops it" in_out "Refusing t
 check "the refusal names the ticket"                          in_out "#99"
 check "refusing to start is not a failure"  test "$FOREIGN_STATUS" -eq 0
 check "it stopped before claiming anything" not_in_rec "--add-assignee @me"
+
+# A hand-opened ticket/* branch need not end in an issue number. It is still
+# foreign, but there is no issue to read labels from.
+: > "$RECORD"
+printf '366-production\n' > "$STATE/inflight"
+LIMIT_RETRY_INTERVAL=2 \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main \
+  --worktree-dir "$WORK/wt3" > "$WORK/named-out.txt" 2>&1
+NAMED_STATUS=$?
+
+OUT="$WORK/named-out.txt"
+check "a non-numeric ticket/* branch stops the start too" in_out "Refusing to start"
+check "the refusal names the branch"                     in_out "ticket/366-production"
+check "a non-numeric branch is not an error"   test "$NAMED_STATUS" -eq 0
+check "it never looks the branch up as an issue" not_in_rec "issue view 366-production"
 
 printf '\n--- scenario 4: an unexplained STOP after a clean commit ---\n'
 git -C "$REPO_DIR" worktree remove --force "$WORK/wt2/osrs-ticket-87" >/dev/null 2>&1 || true

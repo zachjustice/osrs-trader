@@ -1596,6 +1596,12 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     foreign=""
     while read -r n; do
       [[ -z "$n" ]] && continue
+      # Only a hand-opened branch can be ticket/<not a number>, and gh rejects
+      # it as an issue ref, so it is foreign without a label read.
+      if [[ ! "$n" =~ ^[0-9]+$ ]]; then
+        foreign="$foreign ticket/$n"
+        continue
+      fi
       ticket_labels_now "$n"
       # A handed-back PR is intentionally left open and draft for inspection;
       # it must not prevent the driver from working unrelated tickets.
