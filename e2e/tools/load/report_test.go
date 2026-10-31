@@ -241,3 +241,36 @@ func TestWriteReportShowsP95ForUnmeasuredEndpoint(t *testing.T) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}
 }
+
+func TestWriteReportNamesThePreferencesTheLoadRanUnder(t *testing.T) {
+	r := baseline()
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	want := "- Personal preferences, set on every Account before the load: default horizon 480 minutes, min_profit_per_slot 0, min_net_margin 0, empty blacklist\n"
+	if !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}
+
+// TestWriteReportShowsARunThatSentNoDecisions: when no Account was ever
+// served advice with an item, every planned Decision went out as a
+// Recommendation and the Decision endpoint is unmeasured, not passed.
+func TestWriteReportShowsARunThatSentNoDecisions(t *testing.T) {
+	r := baseline()
+	for _, p := range []phase{phaseSoak, phaseRecovery} {
+		iv := r.Phases[p]
+		for i := 0; i < 4; i++ {
+			r.Samples = append(r.Samples, sample{At: iv.From + time.Duration(i)*s, Phase: p, Kind: kindRecommend, Planned: kindDecision, Source: sourceInteraction, Status: 200, Latency: ms(10)})
+		}
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Planned Decisions sent as Recommendations, no advice with an item yet | soak 4 of 4; recovery 4 of 4 |",
+		"| p95 latency, soak, POST /api/characters/{character}/decisions | <= 250 ms | 0.0 ms over 0 requests; 4 of 4 planned Decisions went out as Recommendations | NOT MEASURED |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+}
