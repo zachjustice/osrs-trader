@@ -65,6 +65,25 @@ func TestSlowRequestsAreSummarizedByPhaseAndEndpoint(t *testing.T) {
 	}
 }
 
+func TestSlowRequestsUseTheHostClockOffsetAtAPhaseBoundary(t *testing.T) {
+	r := baseline()
+	r.LoadStarted = slowStarted
+	// The host is two seconds ahead. This request began just before the
+	// soak/resilience boundary, although its host-clock timestamp is after it.
+	r.SlowRequestClockOffset = 2 * s
+	r.SlowRequests = []slowRequest{{
+		Start:    slowStarted.Add(699*s + 900*time.Millisecond + r.SlowRequestClockOffset),
+		Route:    "GET /api/tax-config",
+		WorkWait: ms(300),
+		Run:      ms(10),
+	}}
+
+	rep := evaluate(r)
+	if got := rep.Slow[phaseSoak]["GET /api/tax-config"].N; got != 1 {
+		t.Errorf("soak slow tax-config requests = %d, want 1 after correcting the host clock", got)
+	}
+}
+
 func TestWriteReportRendersSlowRequests(t *testing.T) {
 	r := baseline()
 	r.LoadStarted = slowStarted

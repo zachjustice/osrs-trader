@@ -101,7 +101,9 @@ func summarizeSlow(r results) map[phase]map[string]slowSummary {
 		}
 	}
 	for _, x := range r.SlowRequests {
-		p, ok := phaseAt(x.Start.Sub(r.LoadStarted), r.Phases)
+		// x.Start came from the host's clock. Map it into the harness clock
+		// before selecting a phase, since LoadStarted came from the harness.
+		p, ok := phaseAt(x.Start.Add(-r.SlowRequestClockOffset).Sub(r.LoadStarted), r.Phases)
 		if !ok || grouped[p] == nil {
 			continue
 		}

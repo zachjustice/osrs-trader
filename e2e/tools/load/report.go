@@ -180,6 +180,10 @@ func writeSlowRequests(p func(string, ...any), r results, rep report) {
 		p("Not measured: %s\n\n", r.ServerLogUnobserved)
 		return
 	}
+	if r.SlowRequestsUnobserved != "" {
+		p("Not measured: %s\n\n", r.SlowRequestsUnobserved)
+		return
+	}
 	if len(rep.Slow) == 0 {
 		p("Not measured: this run had no soak or recovery phase.\n\n")
 		return

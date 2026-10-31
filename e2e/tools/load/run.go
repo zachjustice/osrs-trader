@@ -215,8 +215,13 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 
 	var schedule []event
 	at := time.Duration(0)
+	// Server log timestamps are from the host clock. Take this immediately
+	// before t0 so slow requests can be placed on the harness's schedule even
+	// when the host's wall clock is skewed.
+	slowRequestClockOffset, slowRequestClockErr := tg.slowRequestClockOffset()
 	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
+	r.SlowRequestClockOffset = slowRequestClockOffset
 	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {
@@ -388,7 +393,12 @@ dispatch:
 	if log, err := tg.serverLog(); err != nil {
 		r.ServerLogUnobserved = err.Error()
 	} else {
-		r.ServerBusyLines, r.MarketPasses, r.SlowRequests = countBusy(log), marketPasses(log), slowRequests(log)
+		r.ServerBusyLines, r.MarketPasses = countBusy(log), marketPasses(log)
+		if slowRequestClockErr != nil {
+			r.SlowRequestsUnobserved = slowRequestClockErr.Error()
+		} else {
+			r.SlowRequests = slowRequests(log)
+		}
 	}
 	if _, ok := r.Phases[phaseResilience]; ok {
 		switch r.Integrity, err = tg.integrity(); {

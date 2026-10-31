@@ -219,11 +219,18 @@ type results struct {
 	MarketPasses []string
 	// SlowRequests are the server log's lines for requests over 250 ms.
 	SlowRequests []slowRequest
+	// SlowRequestClockOffset is the host clock minus the harness clock,
+	// measured near LoadStarted. Slow-request starts come from the host's
+	// clock, while phase boundaries come from the harness's.
+	SlowRequestClockOffset time.Duration
 	// Each names why the target could not take that host-side measure at
 	// all; empty when it was taken or attempted.
 	BackupUnobserved    string
 	IntegrityUnobserved string
 	ServerLogUnobserved string
+	// SlowRequestsUnobserved says why the server log could be read but its
+	// timestamps could not be aligned to the harness's phase boundaries.
+	SlowRequestsUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -552,6 +559,8 @@ func evaluate(r results) report {
 	if r.ServerLogUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "database-busy lines in the server log: "+r.ServerLogUnobserved)
 		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.ServerLogUnobserved)
+	} else if r.SlowRequestsUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.SlowRequestsUnobserved)
 	} else {
 		rep.Slow = summarizeSlow(r)
 	}
