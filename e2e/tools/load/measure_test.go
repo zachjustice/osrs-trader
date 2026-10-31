@@ -871,6 +871,36 @@ func TestAFailedBackupIsNotOverlap(t *testing.T) {
 	}
 }
 
+// TestBackupLatencyIsReportedApartFromCycles: the overlap gate pools cycles
+// and the backup, so the report also gives the backup's own p95 to say which
+// one a slow overlap came from.
+func TestBackupLatencyIsReportedApartFromCycles(t *testing.T) {
+	r := baseline()
+	// The backup runs alone, after the cycle; its requests are slower than
+	// the cycle's.
+	r.Backup = &backupRun{Start: 400 * s, End: 409 * s}
+	for i := range r.Samples {
+		if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
+			r.Samples[i].Latency = ms(900)
+		}
+	}
+	rep := evaluate(r)
+	if rep.SoakBackupP95 != ms(900) || rep.SoakBackupN != 10 {
+		t.Errorf("backup p95 = %v over %d, want 900ms over 10", rep.SoakBackupP95, rep.SoakBackupN)
+	}
+	noBackup := baseline()
+	noBackup.Backup = nil
+	cycles := evaluate(noBackup).SoakOverlapN
+	if rep.SoakOverlapN != rep.SoakBackupN+cycles {
+		t.Errorf("overlap n = %d, want the backup's %d and the cycles' %d", rep.SoakOverlapN, rep.SoakBackupN, cycles)
+	}
+
+	r.Backup.Err = "exit status 1"
+	if rep := evaluate(r); rep.SoakBackupN != 0 {
+		t.Errorf("failed backup measured over %d requests, want none", rep.SoakBackupN)
+	}
+}
+
 func TestLatencyIsReportedPerRequestTypeInEachPhase(t *testing.T) {
 	r := baseline()
 	for at := 100 * s; at < 700*s; at += 10 * s {
