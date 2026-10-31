@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -282,7 +283,11 @@ func (d *deployment) withJournal(f func(*sql.DB) error) error {
 
 // backupKit is what `flip journal backup` needs: an empty Deletion receipt
 // ledger and one throwaway age recipient, both outside the journal directory.
-type backupKit struct{ ledger, recipients, out string }
+// priority prefixes the command so the backup runs as the host's unit does.
+type backupKit struct {
+	ledger, recipients, out string
+	priority                []string
+}
 
 func (d *deployment) prepareBackup() (backupKit, error) {
 	dir := filepath.Join(d.work, "backup")
@@ -306,18 +311,82 @@ func (d *deployment) prepareBackup() (backupKit, error) {
 	if out, err := d.flip("accounts", "deletion-ledger", "init", "--ledger", k.ledger); err != nil {
 		return k, fmt.Errorf("deletion-ledger init: %w\n%s", err, out)
 	}
+	unit, err := os.ReadFile(filepath.Join(d.root, "deploy", "systemd", remoteBackupUnit))
+	if err != nil {
+		return k, err
+	}
+	if k.priority, err = backupPriority(string(unit), exec.LookPath); err != nil {
+		return k, fmt.Errorf("%s: %w", remoteBackupUnit, err)
+	}
 	return k, nil
 }
 
 func (d *deployment) backup() (string, error) {
-	out, err := d.flip("journal", "backup", "--ledger", d.kit.ledger, "--recipients", d.kit.recipients, "--out", d.kit.out)
+	out, err := d.prioritized(d.kit.priority, "journal", "backup", "--ledger", d.kit.ledger, "--recipients", d.kit.recipients, "--out", d.kit.out)
 	return strings.TrimSpace(out), err
+}
+
+// backupPriority is the command prefix that gives a local backup the CPU and
+// I/O priority the unit gives the host's. On one vCPU a backup at flip web's
+// own priority shares the CPU with it, so without the unit's priority a local
+// run would measure an overlap production never sees. Only
+// the settings the unit uses are reproduced; any other value is refused
+// rather than measured wrongly. macOS has no ionice, so it keeps the CPU
+// priority alone; Linux must have ionice to reproduce the unit's idle I/O
+// scheduling.
+func backupPriority(unit string, lookPath func(string) (string, error)) ([]string, error) {
+	return backupPriorityForOS(unit, runtime.GOOS, lookPath)
+}
+
+// backupPriorityForOS makes the host-specific ionice rule explicit so its
+// Linux and macOS behavior can be tested on either platform.
+func backupPriorityForOS(unit, goos string, lookPath func(string) (string, error)) ([]string, error) {
+	var prefix []string
+	for _, line := range strings.Split(unit, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "Nice":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < -20 || n > 19 {
+				return nil, fmt.Errorf("Nice=%s is not a niceness from -20 to 19", value)
+			}
+			nice, err := lookPath("nice")
+			if err != nil {
+				return nil, fmt.Errorf("the unit sets Nice=%s but this host has no nice: %w", value, err)
+			}
+			prefix = append(prefix, nice, "-n", value)
+		case "IOSchedulingClass":
+			if value != "idle" {
+				return nil, fmt.Errorf("IOSchedulingClass=%s: only idle is reproduced locally", value)
+			}
+			ionice, err := lookPath("ionice")
+			if err != nil {
+				if goos != "darwin" {
+					return nil, fmt.Errorf("the unit sets IOSchedulingClass=idle but this %s host has no ionice: %w", goos, err)
+				}
+				continue
+			}
+			if ionice != "" {
+				prefix = append(prefix, ionice, "-c", "3")
+			}
+		}
+	}
+	return prefix, nil
 }
 
 // flip runs the deployment's own binary from its workdir, so the journal it
 // opens is the one being served.
 func (d *deployment) flip(args ...string) (string, error) {
-	cmd := exec.Command(d.FlipBin, args...)
+	return d.prioritized(nil, args...)
+}
+
+// prioritized is flip run through priority, a command prefix such as nice.
+func (d *deployment) prioritized(priority []string, args ...string) (string, error) {
+	argv := append(append(slices.Clip(priority), d.FlipBin), args...)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = d.Dir
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

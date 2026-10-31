@@ -62,6 +62,9 @@ func writeReport(w io.Writer, out *runOutput) {
 	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
 	p("| p95 latency, soak, normal | %s (%d requests) |\n", msString(rep.SoakNormalP95), rep.SoakNormalN)
 	p("| p95 latency, soak, during scheduler cycle or backup | %s (%d requests) |\n", msString(rep.SoakOverlapP95), rep.SoakOverlapN)
+	if r.Backup != nil && r.Backup.Err == "" {
+		p("| p95 latency, soak, during the backup | %s (%d requests) |\n", msString(rep.SoakBackupP95), rep.SoakBackupN)
+	}
 	for _, ph := range phaseOrder {
 		if _, ok := r.Phases[ph]; ok {
 			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])

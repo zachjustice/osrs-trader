@@ -65,6 +65,12 @@ version and how many Deletion receipts it carries.
   (`VACUUM INTO`, the mechanism the schema upgrade's backup uses), including
   commits still in the WAL. Writers keep committing while it runs. Never copy
   `journal.db` with `cp` or `rsync`: that copy can miss the WAL or be torn.
+- The unit runs the backup at `Nice=19` and `IOSchedulingClass=idle`. The
+  copy, check, compression and encryption are CPU work. On the host's one
+  vCPU, a backup at normal priority shares the CPU equally with `flip web`
+  whenever both have work. At low priority the backup can take longer under
+  load, but requests and scheduler cycles keep the CPU. Run a backup by hand
+  as `nice -n 19 ionice -c 3 flip journal backup …` for the same reason.
 - The command checks the snapshot passes `quick_check` and is at this binary's
   schema version before encrypting it. If either check fails, nothing is
   encrypted and the command fails.

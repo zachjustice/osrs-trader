@@ -73,6 +73,14 @@ test("agent-fixable findings and the attempt count are left to the loop", () => 
   assert.equal(plan.phase.phase, PHASES.FIX);
 });
 
+test("a conflict with the base is left to the next run's conflict phase", () => {
+  const plan = planRequeue(input({ state: { mergeable: "CONFLICTING", threads: [needsHuman, agentFixable] } }));
+  assert.equal(plan.ready, true);
+  assert.deepEqual(plan.holds, []);
+  assert.deepEqual(plan.actions.spend.map((finding) => finding.id), ["PRRT_1"]);
+  assert.equal(plan.phase.phase, PHASES.CONFLICT);
+});
+
 test("the report names what holds the ticket", () => {
   const plan = planRequeue(input({ state: { reviewedShas: ["0ld0ld0ld0ld"], attempts: 2 } }));
   const text = renderRequeue(441, plan);
@@ -87,7 +95,6 @@ test("the report names what holds the ticket", () => {
 for (const [name, state, hold] of [
   ["the attempt cap", { attempts: ATTEMPT_CAP }, /attempts are at the cap/],
   ["red CI with its ci-fix budget spent", { isDraft: false, ...ciFromRun(redRun), ciFixRounds: 2 }, /ci-fix round\(s\) spent/],
-  ["a merge conflict", { mergeable: "CONFLICTING" }, /conflicts with its base/],
   ["a thread a person left without a marker", { threads: [needsHuman, { id: "PRRT_9", isResolved: false }] }, /without a finding marker/],
 ]) {
   test(`${name} is named and nothing changes`, () => {

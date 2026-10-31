@@ -586,20 +586,39 @@ type queryer interface {
 // item -- at most 12 buckets each -- and closes it when that item's next
 // hour begins. The groups, and so every metric, are the same as an
 // item-ordered scan's.
+//
+// A read restricted to itemIDs -- an on-demand Quote's one item -- must not
+// scan the window either: the key leads with ts, so a range on ts with an
+// item filter visits every item's rows, about 3.6M to return 2,016. Its
+// share of a production-sized market.db could not stay in the host's page
+// cache, so every Quote after a scheduler tick re-read it from disk and held
+// the one vCPU, and that, not the journal, was most of the representative
+// profile's p95 (#466). The restricted read instead walks the window's
+// distinct timestamps, each one key seek, and seeks each (ts, item) under
+// it, so its cost follows the window's buckets times the items asked for.
 func appendRawHours(ctx context.Context, q queryer, out map[int64][]HourlyMetric, startTS, endTS int64, itemIDs []int64, bidQ float64) error {
 	askQ := 1 - bidQ
 
 	query := `SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
-		FROM five_minute
+		FROM five_minute f
 		WHERE ts BETWEEN ? AND ?`
 	args := []any{startTS, endTS}
 	if itemIDs != nil {
-		query += " AND item_id IN (" + placeholders(len(itemIDs)) + ")"
+		// CROSS JOIN keeps the walked timestamps as the outer loop.
+		query = `WITH RECURSIVE bucket(ts) AS (
+				SELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)
+				UNION ALL
+				SELECT (SELECT min(ts) FROM five_minute WHERE ts > bucket.ts AND ts <= ?2)
+				FROM bucket WHERE bucket.ts IS NOT NULL
+			)
+			SELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume
+			FROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts
+			WHERE f.item_id IN (` + placeholders(len(itemIDs)) + ")"
 		for _, id := range itemIDs {
 			args = append(args, id)
 		}
 	}
-	query += " ORDER BY ts ASC, item_id ASC"
+	query += " ORDER BY f.ts ASC, f.item_id ASC"
 
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {

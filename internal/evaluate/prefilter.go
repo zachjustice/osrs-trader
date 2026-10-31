@@ -1,6 +1,7 @@
 package evaluate
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -244,7 +245,9 @@ func (m PrefilterMeasurement) gate(minNetMargin float64) (prefilterGateAudit, bo
 		return audit, true
 	}
 
-	var passingEdgeFlows, passingVols, passingSpreads []float64
+	n := len(m.Hours)
+	buf := make([]float64, 3*n)
+	passingEdgeFlows, passingVols, passingSpreads := buf[:0:n], buf[n:n:2*n], buf[2*n:2*n:3*n]
 	for _, h := range m.Hours {
 		if h.Passes(minNetMargin) {
 			passingEdgeFlows = append(passingEdgeFlows, h.EdgeFlow)
@@ -259,10 +262,29 @@ func (m PrefilterMeasurement) gate(minNetMargin float64) (prefilterGateAudit, bo
 		audit.extras.vol1h = median(passingVols)
 		audit.extras.edgeFlow = median(passingEdgeFlows)
 	}
-	if float64(audit.passing)/float64(len(m.Hours)) < PrefilterPassFraction {
-		return audit, false
+	return audit, persistent(audit.passing, len(m.Hours))
+}
+
+// admits is gate's verdict alone, without the passing-hour medians gate
+// also takes: those are read only to rank an item that passes, so an item
+// the floor rejects need not sort its hours three times.
+func (m PrefilterMeasurement) admits(minNetMargin float64) bool {
+	if m.PrefilterPath == prefilterPathOneH {
+		return len(m.Hours) > 0 && m.Hours[0].Passes(minNetMargin)
 	}
-	return audit, true
+	passing := 0
+	for _, h := range m.Hours {
+		if h.Passes(minNetMargin) {
+			passing++
+		}
+	}
+	return persistent(passing, len(m.Hours))
+}
+
+// persistent is the multi-hour gate's persistence rule: enough of the
+// measured hours pass.
+func persistent(passing, hours int) bool {
+	return !(float64(passing)/float64(hours) < PrefilterPassFraction)
 }
 
 // item is the PrefilterItem m becomes once admitted with gate's extras.
@@ -347,7 +369,7 @@ func structuralReason(blacklist, members Check, limitOK bool) string {
 // truncates to MaxPrefilterItems, recording each audited item's rank.
 // Stable sort, no extra tie-break: see Prefilter's doc comment.
 func rankAdmitted(out []PrefilterItem, audits []PrefilterAudit, auditIndex map[int64]int) []PrefilterItem {
-	sort.SliceStable(out, func(i, j int) bool { return out[i].EdgeFlow > out[j].EdgeFlow })
+	rankByEdgeFlow(out)
 	for rank, item := range out {
 		if idx, ok := auditIndex[item.ID]; ok {
 			audits[idx].PreMaxRank = rank + 1
@@ -358,6 +380,12 @@ func rankAdmitted(out []PrefilterItem, audits []PrefilterAudit, auditIndex map[i
 		out = out[:MaxPrefilterItems]
 	}
 	return out
+}
+
+// rankByEdgeFlow is the Prefilter's ranking: EdgeFlow descending, ties in
+// input order (see Prefilter).
+func rankByEdgeFlow(items []PrefilterItem) {
+	sort.SliceStable(items, func(i, j int) bool { return items[i].EdgeFlow > items[j].EdgeFlow })
 }
 
 // Prefilter is the coarse cut of the full market down to items worth a
@@ -511,23 +539,55 @@ func MeasureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]
 // PrefilterFromMetrics run directly under p, without re-reading the market
 // store.
 func AdmitPrefilter(measurements []PrefilterMeasurement, p Profile) []PrefilterItem {
-	out := make([]PrefilterItem, 0, len(measurements))
-	for _, m := range measurements {
-		checks, gateAudit := admissionChecksWithAudit(m, p)
-		if !allPassed(checks) {
-			continue
-		}
-		out = append(out, m.item(gateAudit))
-	}
-	return rankAdmitted(out, nil, nil)
+	return AdmitAtMargin(measurements, p.minNetMargin).Admit(p)
 }
 
-// allPassed reports whether every check passed.
-func allPassed(checks []Check) bool {
-	for _, c := range checks {
-		if !c.Passed {
-			return false
+// MarginAdmission is the part of AdmitPrefilter that depends on a profile's
+// margin floor alone: every measurement the floor admits, ranked and not yet
+// truncated. Ranking takes three passing-hour medians per item, most of a
+// Recommendation's work at production scale (#466), so a caller holding
+// immutable measurements may build one per floor and share it between
+// profiles. It is never written after AdmitAtMargin returns.
+type MarginAdmission struct {
+	minNetMargin float64
+	ranked       []PrefilterItem
+}
+
+// AdmitAtMargin ranks the measurements minNetMargin admits, exactly as the
+// Prefilter ranks them.
+func AdmitAtMargin(measurements []PrefilterMeasurement, minNetMargin float64) *MarginAdmission {
+	ranked := make([]PrefilterItem, 0, len(measurements))
+	for _, m := range measurements {
+		// admits is the cheap verdict; only an admitted item's medians rank.
+		if !m.admits(minNetMargin) {
+			continue
 		}
+		gateAudit, _ := m.gate(minNetMargin)
+		ranked = append(ranked, m.item(gateAudit))
 	}
-	return true
+	rankByEdgeFlow(ranked)
+	return &MarginAdmission{minNetMargin: minNetMargin, ranked: ranked}
+}
+
+// Admit is AdmitPrefilter for p, whose margin floor must be the one a was
+// built at: the ranked items p's blacklist and members checks also pass,
+// truncated to MaxPrefilterItems. The ranking is a stable sort, so the
+// items it keeps are in the order ranking them alone would give, and the
+// result is exactly AdmitPrefilter's. It panics on another floor, which
+// would be a different admission.
+func (a *MarginAdmission) Admit(p Profile) []PrefilterItem {
+	if p.minNetMargin != a.minNetMargin {
+		panic(fmt.Sprintf("evaluate: admission at margin %v applied to a profile at %v", a.minNetMargin, p.minNetMargin))
+	}
+	out := make([]PrefilterItem, 0, min(len(a.ranked), MaxPrefilterItems))
+	for _, item := range a.ranked {
+		if len(out) == MaxPrefilterItems {
+			break
+		}
+		if p.blacklisted(item.ID) || !p.membersAllowed(item.Members) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }

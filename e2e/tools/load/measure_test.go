@@ -646,6 +646,59 @@ func TestARefusalWithOneRefilledTokenFails(t *testing.T) {
 	}
 }
 
+func TestTimedOutRecommendationMayHaveSpentTheMissingToken(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 23:
+			return 200, ms(50)
+		case i == 23:
+			return 504, 30 * s
+		default:
+			return 429, ms(100)
+		}
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictFail || !strings.Contains(g.Observed, "6 indeterminate refusals") || !strings.Contains(g.Observed, "0 refused within the allowance") {
+		t.Errorf("timeout after possible charge = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// flip web answers server_busy at its response deadline even after the
+// work took the token, so a 503 may have spent one too.
+func TestBusyRecommendationMayHaveSpentTheMissingToken(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		switch {
+		case i < 23:
+			return 200, ms(50)
+		case i == 23:
+			return 503, 20 * s
+		default:
+			return 429, ms(100)
+		}
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if !strings.Contains(g.Observed, "0 refused within the allowance") {
+		t.Errorf("busy answer after possible charge = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+func TestIntendedRecommendationMayOvertakeABurstRefusal(t *testing.T) {
+	r := burst(func(i int) (int, time.Duration) {
+		if i < 23 {
+			return 200, ms(50)
+		}
+		return 429, ms(300)
+	})
+	r.Samples = append(r.Samples, sample{
+		At: 700*s + 100*time.Microsecond, Phase: phaseResilience,
+		Kind: kindRecommend, Source: sourceIdleRecommend, Status: 200, Latency: ms(50),
+	})
+	g := gateNamed(t, evaluate(r).Gates, gate429)
+	if g.Verdict != verdictPass {
+		t.Errorf("intended admission overlapping burst refusal = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 func TestQuoteRefusalsFailTheQuotaGateInEitherProfile(t *testing.T) {
 	r := baseline()
 	r.Samples = append(r.Samples, sample{At: 720 * s, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 429, RetryAfter: "2", Latency: ms(5)})
@@ -815,6 +868,36 @@ func TestAFailedBackupIsNotOverlap(t *testing.T) {
 	}
 	if g := gateNamed(t, evaluate(r).Gates, gateNormalP95); g.Verdict != verdictFail {
 		t.Errorf("normal p95 = %s %q, want the failed backup's slow requests to fail it", g.Verdict, g.Observed)
+	}
+}
+
+// TestBackupLatencyIsReportedApartFromCycles: the overlap gate pools cycles
+// and the backup, so the report also gives the backup's own p95 to say which
+// one a slow overlap came from.
+func TestBackupLatencyIsReportedApartFromCycles(t *testing.T) {
+	r := baseline()
+	// The backup runs alone, after the cycle; its requests are slower than
+	// the cycle's.
+	r.Backup = &backupRun{Start: 400 * s, End: 409 * s}
+	for i := range r.Samples {
+		if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
+			r.Samples[i].Latency = ms(900)
+		}
+	}
+	rep := evaluate(r)
+	if rep.SoakBackupP95 != ms(900) || rep.SoakBackupN != 10 {
+		t.Errorf("backup p95 = %v over %d, want 900ms over 10", rep.SoakBackupP95, rep.SoakBackupN)
+	}
+	noBackup := baseline()
+	noBackup.Backup = nil
+	cycles := evaluate(noBackup).SoakOverlapN
+	if rep.SoakOverlapN != rep.SoakBackupN+cycles {
+		t.Errorf("overlap n = %d, want the backup's %d and the cycles' %d", rep.SoakOverlapN, rep.SoakBackupN, cycles)
+	}
+
+	r.Backup.Err = "exit status 1"
+	if rep := evaluate(r); rep.SoakBackupN != 0 {
+		t.Errorf("failed backup measured over %d requests, want none", rep.SoakBackupN)
 	}
 }
 

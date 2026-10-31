@@ -3268,7 +3268,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
+                        "description": "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; allowance is checked without charge before the work queue and charged after admission, where a concurrent request can win the last token; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3280,7 +3280,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)",
+                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale), or server_busy when either the bounded preflight lane or work queue is full (spending no allowance) or the response has not begun 20 seconds after the request arrived (it may have saved the Recommendation, which a retry with the same Idempotency-Key replays)",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -7714,7 +7714,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "flip trade-log API",
-	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. Portfolio routes live under /api/characters/{character_id}, resolve that Character inside the authenticated Account, and require the documented Browser policy or Plugin bearer scope. The old unscoped Portfolio routes answer 410 client_update_required. GET /api/me also accepts a Plugin bearer token with any scope. The operational Swagger UI/document require a verified active administrator Browser session. Derived history is FIFO-matched within the path's Character and filtered by half-open [start_ms, end_ms) Unix-millisecond bounds. Any route may answer 503 server_busy with Retry-After when the server is already working on as many requests as it admits; nothing of that request ran, so it is safe to retry after Retry-After.",
+	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. Portfolio routes live under /api/characters/{character_id}, resolve that Character inside the authenticated Account, and require the documented Browser policy or Plugin bearer scope. The old unscoped Portfolio routes answer 410 client_update_required. GET /api/me also accepts a Plugin bearer token with any scope. The operational Swagger UI/document require a verified active administrator Browser session. Derived history is FIFO-matched within the path's Character and filtered by half-open [start_ms, end_ms) Unix-millisecond bounds. Any route may answer 503 server_busy with Retry-After when its request lane or work queue is full, or when it has not begun its response 20 seconds after arriving. A refusal from a full lane or queue saved no Recommendation and spent no allowance; one at the 20-second deadline may follow a saved Recommendation, which a retry with the same Idempotency-Key replays without spending more. Either is safe to retry after Retry-After.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

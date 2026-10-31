@@ -112,8 +112,8 @@ CI state. It then resolves each needs-human finding the way a fix round does
 ready-for-human from the PR and the issue, adds ready-for-agent to the issue,
 and prints the phase the next run starts in. Agent-fixable findings and the
 attempt count are left alone. When a hold remains that requeuing does not
-clear -- the attempt cap, red CI with its ci-fix rounds spent, a conflict with
-the base, a closed PR -- it names the hold, changes nothing and exits 1. A
+clear -- the attempt cap, red CI with its ci-fix rounds spent, a closed PR --
+it names the hold, changes nothing and exits 1. A
 ticket that is not handed back is left untouched. With --dry-run it prints what
 it would change and writes nothing.
 EOF

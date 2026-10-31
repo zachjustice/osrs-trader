@@ -161,6 +161,78 @@ func TestHourlyMetrics(t *testing.T) {
 	}
 }
 
+// TestHourlyMetricsForItemsMatchesWholeWindow pins the item-restricted read,
+// which seeks each bucket instead of scanning the window, to the whole-window
+// read: the same rollups for the requested items, including off-grid
+// timestamps, rows on both inclusive bounds, and nothing from outside them.
+func TestHourlyMetricsForItemsMatchesWholeWindow(t *testing.T) {
+	s := newTestStore(t)
+	windows := map[int64]map[int64]Row{
+		3599: {1: {AvgHighPrice: p(1), HighPriceVolume: 1}},
+		3600: {1: {AvgHighPrice: p(100), AvgLowPrice: p(90), HighPriceVolume: 2, LowPriceVolume: 3}, 2: {AvgHighPrice: p(200), HighPriceVolume: 1}},
+		3601: {1: {AvgHighPrice: p(104), HighPriceVolume: 5}},
+		4000: {2: {AvgLowPrice: p(190), LowPriceVolume: 4}},
+		7200: {3: {AvgHighPrice: p(300), HighPriceVolume: 2}},
+		7317: {1: {AvgLowPrice: p(95), LowPriceVolume: 6}, 3: {AvgLowPrice: p(280), LowPriceVolume: 1}},
+		7500: {1: {AvgHighPrice: p(108), HighPriceVolume: 2}},
+		7501: {1: {AvgHighPrice: p(999), HighPriceVolume: 999}},
+	}
+	for ts, data := range windows {
+		if _, err := s.InsertWindow(ts, data); err != nil {
+			t.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+	all, err := s.HourlyMetrics(3600, 7500, nil, 0.3)
+	if err != nil {
+		t.Fatalf("HourlyMetrics(all): %v", err)
+	}
+	for _, ids := range [][]int64{{1}, {2}, {1, 3}, {4}, {}} {
+		got, err := s.HourlyMetrics(3600, 7500, ids, 0.3)
+		if err != nil {
+			t.Fatalf("HourlyMetrics(%v): %v", ids, err)
+		}
+		want := map[int64][]HourlyMetric{}
+		for _, id := range ids {
+			if rows, ok := all[id]; ok {
+				want[id] = rows
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("items %v:\n got: %#v\nwant: %#v", ids, got, want)
+		}
+	}
+	if got := all[1]; len(got) != 2 || got[0].AskVolume != 7 || got[1].AskVolume != 2 {
+		t.Fatalf("item 1's hours = %#v, want 3600 and 7200 without the out-of-window rows", got)
+	}
+}
+
+// BenchmarkHourlyMetricsOneItem is the on-demand Quote's history read: one
+// item over the Prefilter's 168 hours of a market with many items. Its cost
+// should follow the window's buckets, not its rows.
+func BenchmarkHourlyMetricsOneItem(b *testing.B) {
+	s, err := Open(filepath.Join(b.TempDir(), "market.db"))
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	const hours, items = 168, 1000
+	window := make(map[int64]Row, items)
+	for id := int64(1); id <= items; id++ {
+		window[id] = Row{AvgHighPrice: p(100 + id), AvgLowPrice: p(90 + id), HighPriceVolume: 3, LowPriceVolume: 4}
+	}
+	for ts := int64(3600); ts < 3600*(hours+1); ts += BucketSeconds {
+		if _, err := s.InsertWindow(ts, window); err != nil {
+			b.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := s.HourlyMetrics(3600, 3600*(hours+1)-1, []int64{items / 2}, 0.3); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestHourlyMetricsNilSideWhenNoTrades(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.InsertWindow(3600, map[int64]Row{

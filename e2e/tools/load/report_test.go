@@ -54,6 +54,49 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 	}
 }
 
+func TestWriteReportRendersBackupLatencyOnlyForASuccessfulBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backup  *backupRun
+		wantRow bool
+	}{
+		{
+			name:    "successful backup",
+			backup:  &backupRun{Start: 400 * s, End: 409 * s},
+			wantRow: true,
+		},
+		{
+			name:   "failed backup",
+			backup: &backupRun{Start: 400 * s, End: 409 * s, Err: "exit status 1"},
+		},
+		{name: "missing backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			r.Backup = tc.backup
+			if r.Backup != nil && r.Backup.Err == "" {
+				for i := range r.Samples {
+					if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
+						r.Samples[i].Latency = ms(900)
+					}
+				}
+			}
+
+			var got bytes.Buffer
+			writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+			const prefix = "| p95 latency, soak, during the backup |"
+			const row = "| p95 latency, soak, during the backup | 900.0 ms (10 requests) |"
+			if tc.wantRow {
+				if strings.Count(got.String(), row) != 1 || strings.Count(got.String(), prefix) != 1 {
+					t.Errorf("report must contain exactly one backup row with the expected latency and request count:\n%s", got.String())
+				}
+			} else if strings.Contains(got.String(), prefix) {
+				t.Errorf("report contains a backup row:\n%s", got.String())
+			}
+		})
+	}
+}
+
 func TestWriteReportPreservesMarketPassTimestamps(t *testing.T) {
 	r := baseline()
 	r.MarketPasses = []string{

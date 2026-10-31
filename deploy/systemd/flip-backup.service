@@ -20,6 +20,13 @@ ExecStart=/opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipi
 ExecStartPost=/usr/bin/curl --fail --silent --show-error --max-time 10 --retry 3 --output /dev/null ${FLIP_BACKUP_HEARTBEAT_URL}
 TimeoutStartSec=30min
 UMask=0077
+# On the host's one vCPU a backup at flip-web's priority shares the CPU equally
+# with it whenever both have work. The 2026-10-30 rehearsal's backup used
+# 18.8 s of CPU and fell in the soak's slowest window (#471). It yields to
+# flip-web and Caddy instead, running longer under load on the CPU and disk
+# they leave idle. tools/load runs its local backup at these priorities.
+Nice=19
+IOSchedulingClass=idle
 
 NoNewPrivileges=true
 ProtectSystem=strict

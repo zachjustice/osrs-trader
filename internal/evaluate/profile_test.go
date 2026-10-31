@@ -362,6 +362,87 @@ func TestAdmitPrefilterMatchesPrefilterAcrossTruncation(t *testing.T) {
 	}
 }
 
+// TestMarginAdmissionIsSharedByProfilesAtOneFloor builds one ranked
+// admission and applies it to profiles that differ in everything but the
+// margin floor. Each must get the Prefilter's own answer, including the
+// items a blacklist or members exclusion lets past MaxPrefilterItems.
+func TestMarginAdmissionIsSharedByProfilesAtOneFloor(t *testing.T) {
+	mapping, oneHour, hourly := marginMarket(3 * MaxPrefilterItems)
+	measured := MeasurePrefilter(mapping, oneHour, hourly)
+	const floor = 0.02
+	shared := AdmitAtMargin(measured, floor)
+	unfiltered := preferences.FallbackTemplate()
+	unfiltered.Members, unfiltered.BlacklistIDs, unfiltered.MinNetMargin = true, []int64{}, floor
+	openProfile, err := PersonalProfile(unfiltered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var topIDs []int64
+	for _, item := range shared.Admit(openProfile)[:50] {
+		topIDs = append(topIDs, item.ID)
+	}
+	for name, mutate := range map[string]func(*preferences.Preferences){
+		"members":                 func(*preferences.Preferences) {},
+		"free-to-play":            func(p *preferences.Preferences) { p.Members = false },
+		"top 50 blacklisted":      func(p *preferences.Preferences) { p.BlacklistIDs = topIDs },
+		"f2p and top blacklisted": func(p *preferences.Preferences) { p.Members = false; p.BlacklistIDs = topIDs },
+	} {
+		t.Run(name, func(t *testing.T) {
+			prefs := preferences.FallbackTemplate()
+			prefs.MinNetMargin = floor
+			mutate(&prefs)
+			personal, err := PersonalProfile(prefs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &config.Config{Members: prefs.Members, BlacklistIDs: prefs.BlacklistIDs, MinNetMargin: prefs.MinNetMargin}
+			want, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
+			if got := shared.Admit(personal); !reflect.DeepEqual(got, want) {
+				t.Errorf("shared admission differs from PrefilterFromMetrics:\n got ids %v\nwant ids %v", idsOf(got), idsOf(want))
+			}
+		})
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("an admission applied to a profile at another floor did not panic")
+		}
+	}()
+	shared.Admit(GlobalAdmissionProfile())
+}
+
+// BenchmarkAdmitPrefilter is one Recommendation's admission at production
+// scale: about 4,500 measured items over the Prefilter's 168 hours, a
+// quarter of them persistent enough to admit, as on the production host.
+func BenchmarkAdmitPrefilter(b *testing.B) {
+	const items, hours = 4500, int(PrefilterWindowHours)
+	limit := int64(500)
+	mapping := make([]MappingItem, 0, items)
+	hourly := make(map[int64][]store.HourlyMetric, items)
+	for i := range items {
+		id := int64(i + 1)
+		mapping = append(mapping, MappingItem{ID: id, Name: "item", Limit: &limit, Members: i%3 == 0})
+		high := i % (hours / 2)
+		if i%4 == 0 {
+			high += hours / 2
+		}
+		rows := marginRows(high, hours-high)
+		for j := range rows {
+			rows[j].Volume += int64(i + j)
+		}
+		hourly[id] = rows
+	}
+	measured := MeasurePrefilter(mapping, nil, hourly)
+	personal, err := PersonalProfile(preferences.FallbackTemplate())
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		AdmitPrefilter(measured, personal)
+	}
+}
+
 // TestAdmitPrefilterMatchesFrozenFixtures runs every prefilter_full.json
 // case both ways: the Prefilter under the case's configuration, and the
 // case's preferences applied to the global measurement.

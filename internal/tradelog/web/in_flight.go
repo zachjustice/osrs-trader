@@ -20,12 +20,19 @@ package web
 // and is answered nothing.
 //
 // The bound wraps everything below the canonical-origin check, /health and
-// static files included, because each of those still costs a goroutine and a
-// connection, and none should start while the process is already saturated.
+// static files included. Recommendations use a separate preflight bound
+// through authentication, replay and allowance checks, then leave it before
+// waiting for a work slot. Spent Accounts can get 429 while scoring occupies
+// every work slot and its queue. The preflight queue matches the work queue:
+// a synchronized refresh sends one Recommendation per Account at one instant,
+// and one Account's flood sends 30, and either refused busy is an error the
+// Plugin did not cause (#468).
 
 import (
+	"context"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -37,10 +44,12 @@ import (
 // response_header_timeout, so flip web answers a request it will not run
 // rather than leaving Caddy to cancel it.
 const (
-	inFlightRequests   = 8
-	inFlightQueue      = 64
-	inFlightWait       = 5 * time.Second
-	inFlightRetryAfter = 5 * time.Second
+	inFlightRequests                = 8
+	inFlightQueue                   = 64
+	inFlightWait                    = 5 * time.Second
+	inFlightRetryAfter              = 5 * time.Second
+	recommendationPreflightRequests = 4
+	recommendationPreflightQueue    = inFlightQueue
 )
 
 // inFlightBound admits requests up to its running and queued capacities.
@@ -97,12 +106,48 @@ func (b *inFlightBound) middleware(next http.Handler) http.Handler {
 			if r.Context().Err() != nil {
 				return
 			}
-			w.Header().Set("Retry-After", strconv.Itoa(int(inFlightRetryAfter/time.Second)))
-			writeErrorCode(w, http.StatusServiceUnavailable, "server_busy",
-				"The server is busy. Retry after the time in Retry-After.")
+			writeServerBusy(w)
 			return
 		}
 		defer b.release()
 		next.ServeHTTP(w, r)
+	})
+}
+
+func writeServerBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(inFlightRetryAfter/time.Second)))
+	writeErrorCode(w, http.StatusServiceUnavailable, "server_busy",
+		"The server is busy. Retry after the time in Retry-After.")
+}
+
+type preflightReleaseKey struct{}
+
+// releaseRecommendationPreflight frees an admitted request's preflight slot
+// before it waits for the work lane. The middleware also releases on early
+// exit.
+func releaseRecommendationPreflight(r *http.Request) {
+	if release, ok := r.Context().Value(preflightReleaseKey{}).(func()); ok {
+		release()
+	}
+}
+
+func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next http.Handler, preflight *inFlightBound) http.Handler {
+	bounded := b.middleware(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		if pattern == "POST /api/characters/{character_id}/recommendations" {
+			if !preflight.acquire(r.Context().Done()) {
+				if r.Context().Err() == nil {
+					writeServerBusy(w)
+				}
+				return
+			}
+			var once sync.Once
+			release := func() { once.Do(preflight.release) }
+			defer release()
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), preflightReleaseKey{}, release)))
+			return
+		}
+		bounded.ServeHTTP(w, r)
 	})
 }

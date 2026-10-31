@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -76,6 +78,191 @@ func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
 	}
 	if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
 		t.Errorf("Recommendations = %d, want 1", got)
+	}
+}
+
+func TestOverAllowanceRecommendationBypassesBusyWork(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	firstKey := uuid.NewString()
+	first := postRecsKeyed(f.a, firstKey, body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first request = %d: %s", first.Code, first.Body.String())
+	}
+	for i := 1; i < 24; i++ {
+		if rr := postRecsKeyed(f.a, uuid.NewString(), body); rr.Code != http.StatusOK {
+			t.Fatalf("request %d = %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	f.s.inFlight = newInFlightBound(1, 0, time.Second)
+	f.s.inFlight.slots <- struct{}{}
+	defer f.s.inFlight.release()
+	limited := postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body)
+	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") == "" {
+		t.Fatalf("over allowance while work is full = %d, Retry-After %q: %s", limited.Code, limited.Header().Get("Retry-After"), limited.Body.String())
+	}
+	replay := postRecsAsPluginKeyed(f.s, token, firstKey, body)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay while work is full = %d: %s", replay.Code, replay.Body.String())
+	}
+}
+
+func TestBusyRecommendationDoesNotSpendAllowance(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	f.s.inFlight = newInFlightBound(1, 0, time.Second)
+	f.s.inFlight.slots <- struct{}{}
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	requireBusy(t, postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body))
+	f.s.inFlight.release()
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		if rr := postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body); rr.Code != http.StatusOK {
+			t.Fatalf("request %d after busy response = %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestRecommendationQuotaRaceAfterWorkAdmission(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	cfg := recommendationLimiterConfig
+	cfg.Rate = rate.Every(time.Hour)
+	f.s.limits.recommend = ratelimit.NewRegistry(cfg)
+	for i := 0; i < recommendationLimiterConfig.Burst-1; i++ {
+		if !f.s.limits.recommend.Take(string(recOwnerA), time.Now()).Allowed {
+			t.Fatal("could not leave one allowance token")
+		}
+	}
+	f.s.inFlight = newInFlightBound(1, 2, time.Second)
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	f.s.inFlight.slots <- struct{}{}
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	f.s.recommendationAbsent = func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for i := 0; i < 2; i++ {
+		go func() { results <- postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body) }()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("both requests did not reach allowance preflight")
+		}
+	}
+	close(release)
+	waitQueued(t, f.s.inFlight, 2)
+	f.s.inFlight.release()
+	statuses := map[int]int{}
+	for i := 0; i < 2; i++ {
+		rr := <-results
+		statuses[rr.Code]++
+	}
+	if statuses[http.StatusOK] != 1 || statuses[http.StatusTooManyRequests] != 1 {
+		t.Fatalf("concurrent requests with one token = %v, want one 200 and one 429", statuses)
+	}
+}
+
+func TestRecommendationPreflightRefusesConcurrentOverload(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	f.s.recommendationPreflight = newInFlightBound(1, 0, time.Second)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	f.s.recommendationAbsent = func() { close(entered); <-release }
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request did not enter preflight")
+	}
+	requireBusy(t, postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body))
+	close(release)
+	if rr := <-first; rr.Code != http.StatusOK {
+		t.Fatalf("admitted request = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestRecommendationPreflightAbsorbsAnAccountBurst sends one Account's
+// resilience burst at one instant. While preflight is slow, the burst waits
+// rather than being refused busy, and the allowance alone answers it.
+func TestRecommendationPreflightAbsorbsAnAccountBurst(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const burst = 30
+	release := make(chan struct{})
+	f.s.recommendationAbsent = func() { <-release }
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	results := make(chan *httptest.ResponseRecorder, burst)
+	for i := 0; i < burst; i++ {
+		go func() { results <- postRecsAsPluginKeyed(f.s, token, uuid.NewString(), body) }()
+	}
+	waitQueued(t, f.s.recommendationPreflight, burst-recommendationPreflightRequests)
+	close(release)
+	statuses := map[int]int{}
+	for i := 0; i < burst; i++ {
+		statuses[(<-results).Code]++
+	}
+	want := recommendationLimiterConfig.Burst
+	if statuses[http.StatusOK] != want || statuses[http.StatusTooManyRequests] != burst-want {
+		t.Fatalf("burst statuses = %v, want %d 200 and %d 429", statuses, want, burst-want)
+	}
+}
+
+// TestRecommendationWaitingForWorkLeavesPreflight: a request that passed its
+// allowance check waits for a work slot outside the preflight lane, so another
+// Account's spent allowance is still refused 429 rather than busy.
+func TestRecommendationWaitingForWorkLeavesPreflight(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	a := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	b := issuePluginBearer(t, f.s, f.b, "recommendations:read")
+	f.s.recommendationPreflight = newInFlightBound(1, 0, time.Second)
+	f.s.inFlight = newInFlightBound(1, 1, 5*time.Second)
+	f.s.inFlight.slots <- struct{}{}
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		if !f.s.limits.recommend.Take(string(recOwnerB), time.Now()).Allowed {
+			t.Fatal("could not spend B's allowance")
+		}
+	}
+	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() { waiting <- postRecsAsPluginKeyed(f.s, a, uuid.NewString(), body) }()
+	waitQueued(t, f.s.inFlight, 1)
+	if rr := postRecsAsPluginKeyed(f.s, b, uuid.NewString(), body); rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
+		t.Fatalf("spent Account while another waits for work = %d, Retry-After %q: %s", rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+	}
+	f.s.inFlight.release()
+	if rr := <-waiting; rr.Code != http.StatusOK {
+		t.Fatalf("waiting request = %d: %s", rr.Code, rr.Body.String())
 	}
 }
 
