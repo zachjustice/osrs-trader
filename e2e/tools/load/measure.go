@@ -741,9 +741,6 @@ func evaluate(r results) report {
 			}
 			n, p95 := len(latencies), percentile(latencies, 0.95)
 			observed := fmt.Sprintf("%s over %d requests", msString(p95), n)
-			if n < endpointMinRequests {
-				observed = fmt.Sprintf("%d requests, fewer than %d", n, endpointMinRequests)
-			}
 			if len(e.Kinds) > 1 {
 				observed += " (" + mixList(mix) + ")"
 			}

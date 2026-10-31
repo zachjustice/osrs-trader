@@ -232,8 +232,8 @@ func TestAnEndpointWithFewRequestsIsNotMeasured(t *testing.T) {
 		r.Samples = append(r.Samples, sample{At: 200*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(10)})
 	}
 	g := endpointGate(t, evaluate(r), phaseSoak, taxConfigEndpoint)
-	if g.Verdict != verdictNotMeasured || !strings.Contains(g.Observed, "19 requests") {
-		t.Errorf("tax-config with 19 requests = %s (%s), want NOT MEASURED with the count", g.Verdict, g.Observed)
+	if g.Verdict != verdictNotMeasured || g.Observed != "10.0 ms over 19 requests" {
+		t.Errorf("tax-config with 19 requests = %s (%s), want NOT MEASURED with p95 and count", g.Verdict, g.Observed)
 	}
 }
 

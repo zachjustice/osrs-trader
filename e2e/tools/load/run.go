@@ -242,14 +242,6 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 		addPhase(phaseResilience, opts.Resilience, opts.Abusive)
 		addPhase(phaseRecovery, opts.Recovery, warm)
 	}
-	phaseOf := func(at time.Duration) phase {
-		for p, iv := range r.Phases {
-			if at >= iv.From && at < iv.To {
-				return p
-			}
-		}
-		return phaseRecovery
-	}
 	for p, iv := range r.Phases {
 		fmt.Fprintf(log, "%-10s %s - %s\n", p, iv.From, iv.To)
 	}
@@ -354,14 +346,9 @@ dispatch:
 		go func(e event) {
 			defer func() { <-inflight; requests.Done() }()
 			a := byIndex[e.Account]
-			x := sample{Phase: phaseOf(e.At), Planned: e.Kind, Source: e.Source, Account: e.Account}
-			if e.Source == sourceAbusive {
-				x.Batch = e.Seq/30 + 1
-			}
 			req, k, err := a.request(e)
-			x.Kind = k
 			start := time.Now()
-			x.At = start.Sub(t0)
+			x := startedSample(e, k, t0, start, r.Phases)
 			if err == nil {
 				var resp response
 				resp, err = a.do(a.plugin, req)
@@ -415,6 +402,26 @@ dispatch:
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
 	out.Results, out.Report = r, evaluate(r)
 	return out, nil
+}
+
+// startedSample assigns the phase at the request's actual start, which may
+// cross a boundary after its planned event time when dispatch falls behind.
+func startedSample(e event, k kind, loadStarted, start time.Time, phases map[phase]interval) sample {
+	at := start.Sub(loadStarted)
+	x := sample{At: at, Planned: e.Kind, Kind: k, Source: e.Source, Account: e.Account}
+	for p, iv := range phases {
+		if at >= iv.From && at < iv.To {
+			x.Phase = p
+			break
+		}
+	}
+	if x.Phase == "" {
+		x.Phase = phaseRecovery
+	}
+	if e.Source == sourceAbusive {
+		x.Batch = e.Seq/30 + 1
+	}
+	return x
 }
 
 // memoryLog records the server's resident and swapped memory from the start

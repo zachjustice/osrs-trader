@@ -109,6 +109,30 @@ func TestNextCycleStartFollowsTheSchedulerTicker(t *testing.T) {
 	}
 }
 
+func TestDelayedRequestUsesItsStartPhaseForGateAndRequestCount(t *testing.T) {
+	r := baseline()
+	for i := 0; i < 19; i++ {
+		r.Samples = append(r.Samples, sample{At: 100*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(10)})
+	}
+	loadStarted := time.Date(2026, 10, 31, 14, 0, 0, 0, time.UTC)
+	e := event{At: 99 * s, Kind: kindTaxConfig, Source: sourceTaxConfig}
+	x := startedSample(e, kindTaxConfig, loadStarted, loadStarted.Add(100*s), r.Phases)
+	x.Status, x.Latency = 200, ms(900)
+	r.Samples = append(r.Samples, x)
+	// Two slow requests put the nearest-rank p95 above the endpoint budget.
+	r.Samples = append(r.Samples, sample{At: 120 * s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(900)})
+	rep := evaluate(r)
+	if x.At != 100*s || x.Phase != phaseSoak {
+		t.Errorf("delayed request = %+v, want a soak request at the boundary", x)
+	}
+	if g := endpointGate(t, rep, phaseSoak, taxConfigEndpoint); g.Verdict != verdictFail || g.Observed != "900.0 ms over 21 requests" {
+		t.Errorf("soak tax-config gate = %s (%s), want FAIL at 900ms over 21 requests", g.Verdict, g.Observed)
+	}
+	if got := rep.ByKind[phaseSoak][kindTaxConfig].N; got != 21 {
+		t.Errorf("soak tax-config count = %d, want 21", got)
+	}
+}
+
 func TestMemoryLogMarksSetupSamplesBeforeLoad(t *testing.T) {
 	clock := time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
 	rss := int64(100)
