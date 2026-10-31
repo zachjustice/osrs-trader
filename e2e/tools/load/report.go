@@ -76,7 +76,8 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("| Peak resident plus swapped memory during setup | %s |\n", setupPeak)
 	p("| Peak resident plus swapped memory under load | %s |\n", memoryString(rep.LoadPeak))
-	p("| Soak resident plus swapped memory, first -> last | %s -> %s (%+.1f%%) |\n", mibString(rep.BaselineKiB), mibString(rep.FinalKiB), rep.Growth*100)
+	p("| Soak resident plus swapped memory, first -> last | %s at %s -> %s at %s |\n", mibString(rep.First.total()), rep.First.At.Round(time.Second), mibString(rep.Last.total()), rep.Last.At.Round(time.Second))
+	p("| Soak resident plus swapped memory, compared for growth | %s |\n", growthSamples(rep))
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
 	if local {
 		p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
@@ -213,6 +214,15 @@ func counts(m map[string]int) string {
 		s = append(s, fmt.Sprintf("%s %d", k, m[k]))
 	}
 	return strings.Join(s, ", ")
+}
+
+// growthSamples names the samples the growth gate compared, which are
+// the first and last outside a scheduler cycle or the backup.
+func growthSamples(rep report) string {
+	if rep.GrowthFrom == rep.GrowthTo {
+		return "not measured: no two soak samples outside a scheduler cycle or the backup"
+	}
+	return fmt.Sprintf("%s at %s -> %s at %s (%+.1f%%)", mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), rep.Growth*100)
 }
 
 func durations(ds []time.Duration) string {

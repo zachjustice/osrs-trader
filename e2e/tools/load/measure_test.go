@@ -227,6 +227,85 @@ func TestMemoryGatesBoundPeakAndPostWarmupGrowth(t *testing.T) {
 	}
 }
 
+// cycleSoak is baseline with its soak's ends inside scheduler cycles, so
+// its first and last memory samples catch a cycle's lift. floor gives the
+// memory between cycles at each sample time.
+func cycleSoak(floor func(at time.Duration) int64) results {
+	r := baseline()
+	r.Pipelines = nil
+	r.Completions = []completion{
+		{At: 106 * s, StartedAt: 95 * s, CompletedAt: 105 * s, Scheduler: "ok"},
+		{At: 406 * s, StartedAt: 395 * s, CompletedAt: 405 * s, Scheduler: "ok"},
+		{At: 701 * s, StartedAt: 685 * s, CompletedAt: 700 * s, Scheduler: "ok"},
+	}
+	r.Backup = &backupRun{Start: 395 * s, End: 410 * s}
+	busy := []interval{{95 * s, 105 * s}, {395 * s, 410 * s}, {685 * s, 700 * s}}
+	r.RSS = []rssSample{{At: 90 * s, KiB: 150_000}}
+	for at := 100 * s; at < 700*s; at += 10 * s {
+		kib := floor(at)
+		for _, b := range busy {
+			// A cycle's lift outlasts it by a few seconds.
+			if at >= b.From && at <= b.To+20*s {
+				kib = 300_000
+			}
+		}
+		if at == 100*s {
+			kib = 200_000
+		}
+		r.RSS = append(r.RSS, rssSample{At: at, KiB: kib})
+	}
+	r.RSS = append(r.RSS, rssSample{At: 750 * s, KiB: 220_000})
+	return r
+}
+
+// TestMemoryGrowthComparesSamplesOutsideCyclesAndTheBackup: the soak's
+// first and last samples land in cycles, so comparing them reads +50%; the
+// floor between cycles is flat, so the gate passes and names what it compared.
+func TestMemoryGrowthComparesSamplesOutsideCyclesAndTheBackup(t *testing.T) {
+	rep := evaluate(cycleSoak(func(time.Duration) int64 { return 150_000 }))
+	g := gateNamed(t, rep.Gates, gateMemoryGrowth)
+	if g.Verdict != verdictPass {
+		t.Errorf("flat floor = %s (%s)", g.Verdict, g.Observed)
+	}
+	if want := "+0.0% (146.5 MiB at 2m20s -> 146.5 MiB at 11m20s, outside scheduler cycles and the backup)"; !strings.HasPrefix(g.Observed, want) {
+		t.Errorf("observed %q, want prefix %q", g.Observed, want)
+	}
+	if rep.First.total() != 200_000 || rep.Last.total() != 300_000 {
+		t.Errorf("first -> last = %d -> %d KiB, want 200000 -> 300000", rep.First.total(), rep.Last.total())
+	}
+}
+
+// TestMemoryGrowthFailsWhenTheFloorBetweenCyclesRises: endpoints inside
+// cycles read the same, but the floor rose 20%.
+func TestMemoryGrowthFailsWhenTheFloorBetweenCyclesRises(t *testing.T) {
+	r := cycleSoak(func(at time.Duration) int64 { return 150_000 + int64((at-100*s)/s)*50 })
+	r.RSS[1].KiB = 300_000
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictFail {
+		t.Errorf("rising floor = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
+// TestMemoryGrowthNeedsASettledSampleAtEachEnd: a soak whose samples all
+// fall in or just after a cycle or the backup, or that has only one
+// settled sample, cannot say whether memory grew.
+func TestMemoryGrowthNeedsASettledSampleAtEachEnd(t *testing.T) {
+	r := cycleSoak(func(time.Duration) int64 { return 150_000 })
+	var lifted []rssSample
+	for _, m := range r.RSS {
+		if m.KiB != 150_000 {
+			lifted = append(lifted, m)
+		}
+	}
+	r.RSS = lifted
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+		t.Errorf("no settled sample = %s (%s)", g.Verdict, g.Observed)
+	}
+	r.RSS = append(r.RSS, rssSample{At: 300 * s, KiB: 150_000})
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+		t.Errorf("one settled sample = %s (%s)", g.Verdict, g.Observed)
+	}
+}
+
 // TestSetupMemoryIsReportedButNotGated: a setup sample far above the
 // ceiling names its step in the report, while every memory gate still judges
 // only what load did.

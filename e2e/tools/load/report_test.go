@@ -178,3 +178,24 @@ func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}
 }
+
+func TestWriteReportShowsTheSoakEndsAndTheSamplesComparedForGrowth(t *testing.T) {
+	r := cycleSoak(func(time.Duration) int64 { return 150_000 })
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Soak resident plus swapped memory, first -> last | 195.3 MiB at 1m40s -> 293.0 MiB at 11m30s |",
+		"| Soak resident plus swapped memory, compared for growth | 146.5 MiB at 2m20s -> 146.5 MiB at 11m20s (+0.0%) |",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+
+	r.RSS = r.RSS[:2]
+	got.Reset()
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	if want := "| Soak resident plus swapped memory, compared for growth | not measured: no two soak samples outside a scheduler cycle or the backup |"; !strings.Contains(got.String(), want) {
+		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	}
+}

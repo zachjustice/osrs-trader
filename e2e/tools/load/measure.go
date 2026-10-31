@@ -42,6 +42,10 @@ const (
 	quoteBurst       = 30
 	quoteRefill      = time.Minute / 90
 	quoteSlowBurst   = 3 * quoteRefill // a burst slower than this was not isolated
+	// memorySettle is how long after a scheduler cycle or the backup ends
+	// that the growth gate still ignores memory: the process takes some
+	// seconds to fall back to its floor.
+	memorySettle = 30 * time.Second
 	// latencyWindow is short enough to point at a moment in the host's logs
 	// and long enough to hold a request mix.
 	latencyWindow = 10 * time.Second
@@ -239,8 +243,13 @@ type report struct {
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
 	Peak, ResiliencePeak, SetupPeak, LoadPeak rssSample
-	BaselineKiB, FinalKiB                     int64
-	Growth                                    float64
+	// First and Last are the soak's first and last samples. GrowthFrom and
+	// GrowthTo are the first and last outside a scheduler cycle or the
+	// backup and its settling margin, which the growth gate compares: a
+	// cycle lifts memory for a minute, so the soak's ends would judge where
+	// the boundaries fell rather than whether memory grew.
+	First, Last, GrowthFrom, GrowthTo rssSample
+	Growth                            float64
 
 	CycleDurations   []time.Duration
 	CompletionGaps   []time.Duration
@@ -522,22 +531,45 @@ func evaluate(r results) report {
 		rep.Peak, peakSwapUnknown = peakIn(phaseWarmup, phaseSoak)
 		soak := r.Phases[phaseSoak]
 		soakSwapUnknown := false
+		settled := 0
 		for _, m := range r.RSS {
-			if m.At >= soak.From && m.At < soak.To {
-				if rep.BaselineKiB == 0 {
-					rep.BaselineKiB = m.total()
-				}
-				rep.FinalKiB = m.total()
-				soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
+			if m.At < soak.From || m.At >= soak.To {
+				continue
 			}
+			if rep.First == (rssSample{}) {
+				rep.First = m
+			}
+			rep.Last = m
+			busy := false
+			for _, o := range overlaps {
+				if m.At >= o.From && m.At <= o.To+memorySettle {
+					busy = true
+					break
+				}
+			}
+			if busy {
+				continue
+			}
+			if settled == 0 {
+				rep.GrowthFrom = m
+			}
+			rep.GrowthTo = m
+			settled++
+			soakSwapUnknown = soakSwapUnknown || m.SwapUnknown
 		}
-		if rep.BaselineKiB > 0 {
-			rep.Growth = float64(rep.FinalKiB-rep.BaselineKiB) / float64(rep.BaselineKiB)
+		growthMeasured := settled >= 2 && rep.GrowthFrom.total() > 0
+		if growthMeasured {
+			rep.Growth = float64(rep.GrowthTo.total()-rep.GrowthFrom.total()) / float64(rep.GrowthFrom.total())
+		}
+		growth := "no two soak samples outside a scheduler cycle or the backup"
+		if growthMeasured {
+			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
+				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
 		}
 		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
 			measured(r.RSSAvailable && rep.Peak.total() > 0, rep.Peak.total() <= memoryLimitKiB))
-		add(profileRepresentative, gateMemoryGrowth, "<= 10%", fmt.Sprintf("%+.1f%% (%s -> %s)%s", rep.Growth*100, mibString(rep.BaselineKiB), mibString(rep.FinalKiB), residentAlone(soakSwapUnknown)),
-			measured(r.RSSAvailable && rep.BaselineKiB > 0, rep.Growth <= memoryGrowthMax))
+		add(profileRepresentative, gateMemoryGrowth, "<= 10%", growth,
+			measured(r.RSSAvailable && growthMeasured, rep.Growth <= memoryGrowthMax))
 
 		cyclesOK := true
 		for _, d := range rep.CycleDurations {
