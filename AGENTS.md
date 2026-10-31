@@ -14,6 +14,7 @@ operations (ADR 0019).
 - Package invariants: package doc comments.
 - API contracts: Swagger under `internal/tradelog/web/docs/`, then the handler.
 - Frontend work: [`web/AGENTS.md`](web/AGENTS.md).
+- RuneLite plugin work: [`runelite-plugin/AGENTS.md`](runelite-plugin/AGENTS.md).
 - e2e and manual QA: [`e2e/README.md`](e2e/README.md).
 - Deployment: [`docs/deployment.md`](docs/deployment.md).
 - Ticket creation, updates, labels, relationships and scheduling:
@@ -56,9 +57,9 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # see e2e/README.md
 - **Merging to `main` deploys to production** (live Stripe, real Accounts) once
   CI passes, including unattended merges by `ticket-afk.sh`
   ([`docs/deployment.md`](docs/deployment.md#pushed-deploys)).
-- **Manual QA:** `cd e2e && go run ./tools/qa` uses production at
-  https://flip.zachjustice.dev (live Stripe, real Accounts). Nothing serves flip
-  locally; `flip web` has no test mode.
+- **Manual QA:** `cd e2e && go run ./tools/qa` starts a disposable local
+  deployment with the production configuration; `flip web` has no test mode.
+  https://flip.zachjustice.dev is production (live Stripe, real Accounts).
 
 ## Workflow
 

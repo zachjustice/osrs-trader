@@ -116,9 +116,13 @@ func dirExists(path string) bool {
 }
 
 // Env returns the base environment every CLI/server invocation gets:
-// os.Environ() plus the hermeticity seams (FLIP_API_BASE, FLIP_NOW) and
-// display/locale pins (COLUMNS, NO_COLOR) and HOME repointed at the workdir
-// (the plugin's Offer History File resolves under $HOME/.runelite/flipcopilot/).
+// os.Environ() plus the hermeticity seams (FLIP_API_BASE, FLIP_NOW), display
+// pins (COLUMNS, NO_COLOR, TERM) and HOME repointed at the workdir, where tests
+// plant an earlier Plugin's Offer History File to prove nothing reads it.
+//
+// flip prints no terminal styling today. The display pins, the color
+// variables isolatedEnvVars drops and StripANSI keep a developer's shell from
+// changing a result if its output ever gains styling.
 func (w *Workdir) Env(apiBase string, now float64) []string {
 	env := filterEnv(os.Environ(), isolatedEnvVars)
 	env = append(env,
@@ -126,14 +130,6 @@ func (w *Workdir) Env(apiBase string, now float64) []string {
 		"FLIP_NOW="+formatNow(now),
 		"COLUMNS=200",
 		"NO_COLOR=1",
-		// rich decides on styling BEFORE it checks NO_COLOR: FORCE_COLOR (and
-		// CLICOLOR_FORCE) make it emit SGR codes even into a pipe. A developer
-		// with FORCE_COLOR set in their shell would otherwise get a different
-		// suite result than one without -- and the failure mode is nasty,
-		// because rich styles numbers separately from the words around them
-		// ("700 committed" arrives as "\x1b[1;2m700\x1b[0m\x1b[2m committed"),
-		// so a correct line fails a contiguous-substring assertion. TERM=dumb
-		// is the belt to filterEnv's braces.
 		"TERM=dumb",
 		"HOME="+w.Dir,
 	)
@@ -167,9 +163,9 @@ func filterEnv(env []string, drop []string) []string {
 	return out
 }
 
-// ansiPattern matches ANSI escape sequences: SGR/CSI styling and the OSC 8
-// hyperlinks rich wraps item names in. Stripped from captured output so tests
-// assert on what a human reads, not on rich's byte-level styling decisions.
+// ansiPattern matches ANSI escape sequences: SGR/CSI styling and OSC 8
+// hyperlinks. Stripped from captured output so tests assert on what a human
+// reads.
 var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
 
 // StripANSI removes escape sequences from s.
@@ -319,10 +315,7 @@ func result(t *testing.T, cmd *exec.Cmd, err error, stdout, stderr *bytes.Buffer
 			t.Fatalf("exec %v: %v (stderr: %s)", cmd.Args, err, stderr.String())
 		}
 	}
-	// Strip styling before handing output to assertions. Even with
-	// FORCE_COLOR filtered and TERM=dumb, a future rich/typer version could
-	// still decide to style; a black-box test should assert on the text a
-	// human reads either way.
+	// Strip styling before handing output to assertions (see Env).
 	return Result{
 		Stdout:   StripANSI(stdout.String()),
 		Stderr:   StripANSI(stderr.String()),

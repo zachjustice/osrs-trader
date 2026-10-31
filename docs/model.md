@@ -130,7 +130,7 @@ normalized client input but excludes server history, so a retry after history
 advances replays the original stored response bytes instead of recomputing.
 
 Plugin delivery and refresh cadence belong to the Plugin
-(`offers/EvidenceDelivery.java`, `runelite-plugin/AGENTS.md`), and the request
+(`runelite-plugin/.../offers/EvidenceDelivery.java`), and the request
 and response contracts to the Swagger under `internal/tradelog/web/docs/`.
 
 ## Feedback and replay

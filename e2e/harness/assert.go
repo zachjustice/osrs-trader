@@ -31,7 +31,7 @@ func approximatelyEqual(got, want, eps float64) bool {
 
 // ApproxEqual fails the test unless |got-want| <= eps. Use this instead of
 // exact float equality for anything computed via quantile estimators,
-// Wilson bounds, etc. against a golden -- the e2e bar is "ordering +
+// Wilson bounds, etc. against a pinned expectation -- the e2e bar is "ordering +
 // tolerance," never byte-equality, since floating point arithmetic can
 // legitimately diverge in the last few bits depending on evaluation order.
 func ApproxEqual(t *testing.T, got, want, eps float64, msgAndArgs ...string) {

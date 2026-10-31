@@ -201,8 +201,7 @@ skip pointer's candidate.
 
 **Fill (plugin action)**:
 Writing a suggested value into an open Price or Quantity Prompt, run only
-from a hotkey press or button click. Distinct from an order "filling" on
-the Grand Exchange.
+from a hotkey press. Distinct from an order "filling" on the Grand Exchange.
 _Avoid_: auto-fill
 
 **Focus**:

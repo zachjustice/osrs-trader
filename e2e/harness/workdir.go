@@ -48,10 +48,8 @@ type Config struct {
 }
 
 // SuiteTradeHorizonMinutes is the trade-horizon tier every acceptance test
-// runs under unless it names its own. 480 minutes is 4h/4h, which keeps the
-// suite's BUY window at the 4h the goldens were originally baselined under;
-// the 50/50 tier split means the old 36h sell window is no longer
-// expressible at all.
+// runs under unless it names its own. 480 minutes is 4h/4h: the suite's
+// pinned market expectations were captured under a 4h BUY window.
 const SuiteTradeHorizonMinutes = 480
 
 // Workdir is a sandboxed CWD for one test: config.yaml, data/, .cache/, and
@@ -116,8 +114,8 @@ func (w *Workdir) WriteConfig(t *testing.T, cfg Config) {
 		fmt.Fprintf(&b, "members: %s\n", strconv.FormatBool(*cfg.Members))
 	}
 	// The suite pins its OWN operating point rather than inheriting
-	// internal/config's shipped tier list: the goldens are a function of
-	// the window, so a change to the shipped default (which is a strategy
+	// internal/config's shipped tier list: the pinned expectations are a
+	// function of the window, so a change to the shipped default (which is a strategy
 	// decision, made via /tune) must not silently re-mean every acceptance
 	// expectation. SuiteTradeHorizonMinutes is that pin.
 	tiers := cfg.TradeHorizonMinutes

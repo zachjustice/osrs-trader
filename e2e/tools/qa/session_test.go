@@ -33,8 +33,8 @@ import (
 // over real authenticated TLS SMTP -- that points back at this very
 // deployment, so a QA operator can click it.
 //
-// It compiles ./cmd/flip and requires web/dist, exactly as the compiled-server
-// page-navigation test in this suite already does (see e2e/README.md).
+// It needs a flip binary with web/dist beside it: FLIP_BIN, else it builds
+// bin/flip (see e2e/README.md).
 func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
 	session, err := startSession(options{Log: io.Discard})
 	if err != nil {
