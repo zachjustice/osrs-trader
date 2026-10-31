@@ -72,11 +72,15 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30 \
             "deploy@$DEPLOY_HOST" readlink /opt/flip)"
-          if deploy/shipped-changes.sh "$(basename "$release")" "$COMMIT"; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          set +e
+          deploy/shipped-changes.sh "$(basename "$release")" "$COMMIT"
+          changes_status=$?
+          set -e
+          case "$changes_status" in
+            0) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$changes_status" ;;
+          esac
 
       # These persistent runners share Go's local caches (pr-ci.yml).
       - name: Set up Go

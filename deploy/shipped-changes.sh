@@ -12,10 +12,11 @@
 # installed by hand, a history the clone lacks) answers 0: an unnecessary
 # deploy costs a restart, a skipped one leaves a change undeployed.
 #
-# What ships is what deploy.yml puts in the release: the server and website
-# sources, the go modules, and the Caddyfile, its pin and the units. Tests and
-# notes beside them do not reach the host. Extra paths only cost a restart, so
-# keep this list at least as wide as the release.
+# What ships is what deploy.yml puts in the release: the website, go modules,
+# Caddyfile, its pin and units, and the source input to the one binary it
+# builds. Tests and notes beside them do not reach the host. Derive the Go
+# package closure instead of treating all of internal/ and cmd/ as shipped:
+# research commands share that tree but are not present in bin/flip.
 set -euo pipefail
 
 [[ $# -eq 2 ]] || { echo "usage: shipped-changes.sh DEPLOYED COMMIT" >&2; exit 2; }
@@ -27,13 +28,62 @@ if [[ ! "$deployed" =~ ^[0-9a-f]{7,40}$ ]] || ! git cat-file -e "$deployed^{comm
   exit 0
 fi
 
-changed="$(git diff --name-only "$deployed" "$commit" -- \
-  cmd internal go.mod go.sum web \
-  deploy/Caddyfile deploy/validate-caddy.sh deploy/systemd \
-  ':(exclude,glob)**/*_test.go' \
-  ':(exclude,glob)web/**/*.test.*' \
-  ':(exclude)web/tests' \
-  ':(exclude,glob)web/**/*.md')"
+root="$(git rev-parse --show-toplevel)"
+# Match the Linux binary deploy.yml builds, rather than the runner's native
+# target. A failure here must fail the workflow; treating an unknown build
+# graph as an empty change set could leave production behind.
+go_dirs_output="$(GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f '{{if not .Standard}}{{.Dir}}{{"\n"}}{{end}}' ./cmd/flip)"
+embedded_files_output="$(GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f '{{if not .Standard}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{end}}' ./cmd/flip)"
+root="$(cd "$root" && pwd -P)"
+go_dirs=()
+embedded_files=("")
+while IFS= read -r dir; do
+  [[ -n "$dir" ]] && go_dirs+=("$(cd "$dir" && pwd -P)")
+done <<< "$go_dirs_output"
+while IFS= read -r file; do
+  [[ -n "$file" ]] && embedded_files+=("$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")")
+done <<< "$embedded_files_output"
+
+is_shipped_go_source() {
+  local path="$1" dir embedded
+  [[ "$path" != */testdata/* && "$path" != *_test.go ]] || return 1
+
+  case "$path" in
+    *.go|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.s|*.S|*.syso) ;;
+    *)
+      for embedded in "${embedded_files[@]}"; do
+        [[ "$embedded" == "$root/$path" ]] && return 0
+      done
+      return 1
+      ;;
+  esac
+
+  for dir in "${go_dirs[@]}"; do
+    [[ "$dir" == "$root"/* ]] || continue
+    [[ "$path" == "${dir#"$root/"}/"* ]] && return 0
+  done
+  return 1
+}
+
+is_shipped_path() {
+  local path="$1"
+  case "$path" in
+    go.mod|go.sum|deploy/Caddyfile|deploy/validate-caddy.sh|deploy/systemd/*) return 0 ;;
+    web/tests/*|web/*.test.*|web/**/*.test.*) return 1 ;;
+    # Markdown under web/public is copied to web/dist by Vite. Other Markdown
+    # under web is documentation and does not reach the release.
+    web/*.md|web/**/*.md) [[ "$path" == web/public/* ]] || return 1; return 0 ;;
+    web/*) return 0 ;;
+  esac
+  is_shipped_go_source "$path"
+}
+
+changed_output="$(git diff --name-only "$deployed" "$commit")"
+changed=""
+while IFS= read -r path; do
+  is_shipped_path "$path" || continue
+  changed+="${changed:+$'\\n'}$path"
+done <<< "$changed_output"
 
 if [[ -z "$changed" ]]; then
   echo "deploy: nothing that ships changed between $deployed and $commit; skipping"

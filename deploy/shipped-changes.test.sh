@@ -13,11 +13,16 @@ trap 'rm -rf "$WORK"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
 cd "$WORK"
 git init -q -b main .
-mkdir -p cmd/flip internal/x web/src web/tests deploy/systemd deploy/env docs
-for f in cmd/flip/main.go internal/x/x.go internal/x/x_test.go go.mod go.sum web/src/app.tsx \
-  web/src/app.test.tsx web/index.html web/AGENTS.md web/tests/a.pw.ts deploy/Caddyfile \
+mkdir -p cmd/flip cmd/profile internal/x/testdata web/src web/public web/tests deploy/systemd deploy/env docs
+printf 'module example.test/flip\n\ngo 1.25.0\n' > go.mod
+printf 'package main\n\nimport "example.test/flip/internal/x"\n\nfunc main() { _ = x.Value }\n' > cmd/flip/main.go
+printf 'package x\n\nconst Value = 1\n' > internal/x/x.go
+printf 'package x\n' > internal/x/x_test.go
+printf 'package main\n\nfunc main() {}\n' > cmd/profile/main.go
+for f in go.sum web/src/app.tsx web/public/license.md web/src/app.test.tsx web/index.html web/AGENTS.md \
+  web/tests/a.pw.ts deploy/Caddyfile \
   deploy/validate-caddy.sh deploy/systemd/flip-web.service deploy/deploy-release.sh \
-  deploy/env/web.env.example docs/deployment.md e2e.txt; do
+  deploy/env/web.env.example docs/deployment.md e2e.txt internal/x/testdata/case.json; do
   echo base > "$f"
 done
 git add -A && git commit -q -m base
@@ -31,7 +36,10 @@ check() {
   git reset -q --hard "$base"
   for file in "$@"; do
     mkdir -p "$(dirname "$file")"
-    echo "changed $name" >> "$file"
+    case "$file" in
+      *.go|go.mod) printf '\n// changed %s\n' "$name" >> "$file" ;;
+      *) echo "changed $name" >> "$file" ;;
+    esac
   done
   git add -A && git commit -q -m "$name"
   if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then got=deploy; else got=skip; fi
@@ -44,8 +52,18 @@ check() {
 }
 
 check 'server source' deploy internal/x/x.go
-check 'new server source' deploy internal/y/y.go
+check 'unbuilt server source' skip internal/y/y.go
 check 'command source' deploy cmd/flip/main.go
+git reset -q --hard "$base"
+printf 'package x\n' > internal/x/new.go
+git add -A && git commit -q -m 'new dependency source'
+if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
+  printf 'ok   new dependency source: deploy\n'
+else
+  printf 'FAIL new dependency source: expected deploy\n'; failures=$((failures + 1))
+fi
+check 'CLI-only command source' skip cmd/profile/main.go
+check 'dependency testdata fixture' skip internal/x/testdata/case.json
 check 'go.mod' deploy go.mod
 check 'go.sum' deploy go.sum
 check 'website source' deploy web/src/app.tsx
@@ -59,6 +77,7 @@ check 'Go test' skip internal/x/x_test.go
 check 'website test' skip web/src/app.test.tsx
 check 'website browser test' skip web/tests/a.pw.ts
 check 'website notes' skip web/AGENTS.md
+check 'website public Markdown asset' deploy web/public/license.md
 check 'docs' skip docs/deployment.md
 check 'deploy script not in the release' skip deploy/deploy-release.sh
 check 'env example' skip deploy/env/web.env.example
@@ -97,6 +116,19 @@ for deployed in "" not-a-commit "$(printf 'f%.0s' {1..40})" "$changed-x"; do
     printf 'FAIL unknown deployed commit %q: expected deploy\n' "$deployed"; failures=$((failures + 1))
   fi
 done
+
+# A valid deployed commit combined with an invalid comparison commit makes git
+# diff fail. The workflow must distinguish that error from exit 1 (no changes).
+if "$SCRIPT" "$base" "$(printf 'f%.0s' {1..40})" >/dev/null 2>&1; then
+  printf 'FAIL invalid comparison commit: expected git diff failure\n'; failures=$((failures + 1))
+else
+  status=$?
+  if [[ $status -eq 1 ]]; then
+    printf 'FAIL invalid comparison commit: got skip exit 1\n'; failures=$((failures + 1))
+  else
+    printf 'ok   invalid comparison commit: git diff failed with %d\n' "$status"
+  fi
+fi
 
 if [[ $failures -ne 0 ]]; then
   printf '%d failure(s)\n' "$failures"
