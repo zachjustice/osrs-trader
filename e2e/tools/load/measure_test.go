@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"math/rand/v2"
 	"slices"
@@ -343,8 +344,15 @@ func TestMemoryGrowthNeedsEligibleSamplesNearBothSoakEnds(t *testing.T) {
 			r.Backup = nil
 			r.RSS = tc.rss
 
-			if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
+			rep := evaluate(r)
+			if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured {
 				t.Errorf("growth without an endpoint sample = %s (%s)", g.Verdict, g.Observed)
+			}
+			var got bytes.Buffer
+			writeReport(&got, &runOutput{Results: r, Report: rep})
+			const want = "| Soak resident plus swapped memory, compared for growth | not measured: no eligible soak sample near each end outside a scheduler cycle or the backup |"
+			if !strings.Contains(got.String(), want) {
+				t.Errorf("report does not contain %q:\n%s", want, got.String())
 			}
 		})
 	}

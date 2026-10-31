@@ -250,6 +250,7 @@ type report struct {
 	// the boundaries fell rather than whether memory grew.
 	First, Last, GrowthFrom, GrowthTo rssSample
 	Growth                            float64
+	GrowthMeasured                    bool
 
 	CycleDurations   []time.Duration
 	CompletionGaps   []time.Duration
@@ -565,19 +566,19 @@ func evaluate(r results) report {
 				hasLate = true
 			}
 		}
-		growthMeasured := settled >= 2 && hasEarly && hasLate && rep.GrowthFrom.total() > 0
-		if growthMeasured {
+		rep.GrowthMeasured = r.RSSAvailable && settled >= 2 && hasEarly && hasLate && rep.GrowthFrom.total() > 0
+		if rep.GrowthMeasured {
 			rep.Growth = float64(rep.GrowthTo.total()-rep.GrowthFrom.total()) / float64(rep.GrowthFrom.total())
 		}
 		growth := "no eligible soak sample near each end outside a scheduler cycle or the backup"
-		if growthMeasured {
+		if rep.GrowthMeasured {
 			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
 				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
 		}
 		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
 			measured(r.RSSAvailable && rep.Peak.total() > 0, rep.Peak.total() <= memoryLimitKiB))
 		add(profileRepresentative, gateMemoryGrowth, "<= 10%", growth,
-			measured(r.RSSAvailable && growthMeasured, rep.Growth <= memoryGrowthMax))
+			measured(rep.GrowthMeasured, rep.Growth <= memoryGrowthMax))
 
 		cyclesOK := true
 		for _, d := range rep.CycleDurations {

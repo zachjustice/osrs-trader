@@ -219,7 +219,7 @@ func counts(m map[string]int) string {
 // growthSamples names the samples the growth gate compared, which are
 // the first and last outside a scheduler cycle or the backup.
 func growthSamples(rep report) string {
-	if rep.GrowthFrom == rep.GrowthTo {
+	if !rep.GrowthMeasured {
 		return "not measured: no eligible soak sample near each end outside a scheduler cycle or the backup"
 	}
 	return fmt.Sprintf("%s at %s -> %s at %s (%+.1f%%)%s", mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), rep.Growth*100, residentAlone(rep.GrowthFrom.SwapUnknown || rep.GrowthTo.SwapUnknown))
