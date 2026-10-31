@@ -72,6 +72,9 @@ test('cancellation keeps two Characters active until the exact paid boundary, th
   await openBillingTask(page, 'Renewal')
   await page.getByRole('button', { name: 'Review cancelling renewal' }).click()
   await page.getByRole('button', { name: 'Cancel renewal' }).click()
+  await expect(
+    page.getByText('Renewal will stop at the end of your paid period.'),
+  ).toBeVisible()
   const plan = z
     .object({
       future: z.object({
