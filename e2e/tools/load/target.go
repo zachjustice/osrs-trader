@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // credential is one Test Account, as `flip accounts create-test` prints it.
@@ -51,6 +52,10 @@ type target interface {
 	memory() (rssSample, error)
 	// serverLog is the server's log since the run began.
 	serverLog() (string, error)
+	// slowRequestClockOffset is the host clock minus the harness clock,
+	// sampled immediately before the load begins. Server log timestamps use
+	// the former, while phase boundaries use the latter.
+	slowRequestClockOffset() (time.Duration, error)
 	backup() (string, error)
 	integrity() (string, error)
 	host() hostInfo
@@ -185,6 +190,24 @@ func (r *remote) memory() (rssSample, error) {
 
 func (r *remote) serverLog() (string, error) {
 	return r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
+}
+
+// slowRequestClockOffset samples the host time over the same SSH connection
+// used to read its log. The host's answer occurred somewhere in the command's
+// round trip, so the harness midpoint is the least biased local comparison.
+func (r *remote) slowRequestClockOffset() (time.Duration, error) {
+	before := time.Now()
+	out, err := r.run("date +%s%N")
+	after := time.Now()
+	if err != nil {
+		return 0, fmt.Errorf("read the host's clock near load start: %w", err)
+	}
+	nanos, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse the host's clock near load start: %w", err)
+	}
+	midpoint := before.Add(after.Sub(before) / 2)
+	return time.Duration(nanos - midpoint.UnixNano()), nil
 }
 
 // backup runs the host's own scheduled backup unit, so the overlap measured

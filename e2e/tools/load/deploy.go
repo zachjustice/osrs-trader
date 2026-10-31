@@ -399,6 +399,10 @@ func (d *deployment) serverLog() (string, error) {
 	return string(mustRead(d.serverLogPath)), nil
 }
 
+// slowRequestClockOffset is zero because a local deployment and its harness
+// read the same machine clock.
+func (d *deployment) slowRequestClockOffset() (time.Duration, error) { return 0, nil }
+
 func isBusy(s string) bool {
 	s = strings.ToLower(s)
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")

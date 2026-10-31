@@ -129,6 +129,8 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("\n")
 
+	writeSlowRequests(p, r, rep)
+
 	if w := rep.SlowestWindow; w != nil {
 		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup); %s\n\n",
 			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, mixList(w.Mix))
@@ -168,6 +170,47 @@ func writeReport(w io.Writer, out *runOutput) {
 		p("\nLatency includes the network round trip from this machine to the host; run from a machine in the host's region to judge the server.\n")
 	}
 }
+
+// writeSlowRequests sets out, for each gated endpoint in soak and recovery,
+// how the server says its slow requests divided their time between waiting
+// for a slot and running.
+func writeSlowRequests(p func(string, ...any), r results, rep report) {
+	p("Slow requests by endpoint, from the server's log of each request over 250 ms (p50 / p95; waiting for a work slot, for a Recommendation's preflight slot, and running):\n\n")
+	if r.ServerLogUnobserved != "" {
+		p("Not measured: %s\n\n", r.ServerLogUnobserved)
+		return
+	}
+	if r.SlowRequestsUnobserved != "" {
+		p("Not measured: %s\n\n", r.SlowRequestsUnobserved)
+		return
+	}
+	if len(rep.Slow) == 0 {
+		p("Not measured: this run had no soak or recovery phase.\n\n")
+		return
+	}
+	p("| Phase | Endpoint | Slow requests | Work-slot wait | Preflight wait | Running |\n|---|---|---|---|---|---|\n")
+	for _, lp := range latencyPhases {
+		byPath, ok := rep.Slow[lp.Phase]
+		if !ok {
+			continue
+		}
+		for _, e := range endpoints {
+			s := byPath[e.Path]
+			if s.N == 0 {
+				p("| %s | %s | 0 | - | - | - |\n", lp.Phase, e.Path)
+				continue
+			}
+			preflight := "-"
+			if s.Preflight {
+				preflight = spreadString(s.PreflightWait)
+			}
+			p("| %s | %s | %d | %s | %s | %s |\n", lp.Phase, e.Path, s.N, spreadString(s.WorkWait), preflight, spreadString(s.Run))
+		}
+	}
+	p("\n")
+}
+
+func spreadString(s spread) string { return msString(s.P50) + " / " + msString(s.P95) }
 
 // overall is a profile's verdict: FAIL if any gate failed, PASS only if
 // every gate was measured and passed.

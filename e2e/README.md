@@ -419,6 +419,14 @@ wrapper first back up a schema-current journal of the host's size when it is
 called as `journal backup`. The harness times both as one backup, run at the
 unit's priority.
 
+Every report also reads the server log's `slow request` lines, which flip
+web writes for each request over 250 ms. For each endpoint in soak and
+recovery it gives the number of slow requests and the p50 and p95 of their
+wait for a work slot, a Recommendation's wait for a preflight slot, and their
+running time, so a slow endpoint shows whether it queued or worked. A request
+is placed by its arrival time in the line. Without the server log (`-url`
+without `-ssh`) the section says it was not measured.
+
 Every report, local or `-url`, lists the server log's `market pass` lines:
 one per scheduler cycle, naming how long each stage took. A seeded
 `market.db` has no hourly rollup yet. The first cycle builds all 168 hours,
@@ -490,8 +498,8 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
   `-tick-seconds` must match the host's `FLIP_MARKET_TICK_SECONDS` (default
   300), even with `-smoke`.
 - **Host-side measures** go over root SSH (key-based, one multiplexed
-  connection): resident and swapped memory of the `flip-web` unit, database-busy lines in
-  its journal, the soak's backup through `flip-backup.service`, the
+  connection): resident and swapped memory of the `flip-web` unit, database-busy
+  and slow-request lines in its journal, the soak's backup through `flip-backup.service`, the
   post-resilience `PRAGMA integrity_check`, and the host description. Without
   `-ssh` each is `NOT MEASURED`.
 - **Full market pipelines** are always `NOT MEASURED`: the host's Wiki traffic

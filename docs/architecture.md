@@ -175,6 +175,11 @@ verifying; personal data needs `VerifiedBrowser`.
   (`response_deadline.go`), so Caddy's 30-second `response_header_timeout`
   never turns slow work into a 504. The late handler keeps its in-flight slot
   until it returns; its writes are discarded.
+- **Slow requests say where they waited.** A request `SecureHandler()` takes
+  over 250 ms to answer logs one `slow request` line (`request_timing.go`):
+  its route pattern, status, arrival, total, wait for a work slot, a
+  Recommendation's preflight wait, and the running time left. It never names
+  the path, so no Account, Character or query value reaches the log.
 
 ## Market path
 

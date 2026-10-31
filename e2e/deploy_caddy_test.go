@@ -351,7 +351,8 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpAddr, httpsAddr := harness.FreeLoopbackAddr(t), harness.FreeLoopbackAddr(t)
+	httpAddr, httpsAddr, releasePorts := reserveCaddyPorts(t)
+	t.Cleanup(releasePorts)
 	_, httpPort, _ := net.SplitHostPort(httpAddr)
 	_, httpsPort, _ := net.SplitHostPort(httpsAddr)
 	dir := t.TempDir()
@@ -378,6 +379,7 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 	}
 	var output strings.Builder
 	cmd.Stdout, cmd.Stderr = &output, &output
+	releasePorts()
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -418,6 +420,45 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 			t.Fatalf("caddy never proxied to flip web (last error %v):\n%s", err, output.String())
 		}
 	}
+}
+
+// Caddy listens on wildcard TCP ports and also starts a UDP listener for
+// HTTP/3. Keep all three ports reserved while preparing its config so a
+// TCP-only free-port check cannot select a port already in use over UDP.
+func reserveCaddyPorts(t *testing.T) (httpAddr, httpsAddr string, release func()) {
+	t.Helper()
+	httpListener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpPort := fmt.Sprint(httpListener.Addr().(*net.TCPAddr).Port)
+	for range 50 {
+		httpsListener, err := net.Listen("tcp", ":0")
+		if err != nil {
+			httpListener.Close()
+			t.Fatal(err)
+		}
+		httpsPort := fmt.Sprint(httpsListener.Addr().(*net.TCPAddr).Port)
+		udpListener, err := net.ListenPacket("udp", ":"+httpsPort)
+		if err != nil {
+			httpsListener.Close()
+			continue
+		}
+		released := false
+		release = func() {
+			if released {
+				return
+			}
+			released = true
+			udpListener.Close()
+			httpsListener.Close()
+			httpListener.Close()
+		}
+		return net.JoinHostPort("127.0.0.1", httpPort), net.JoinHostPort("127.0.0.1", httpsPort), release
+	}
+	httpListener.Close()
+	t.Fatal("could not reserve a Caddy HTTPS port free for both TCP and UDP")
+	return "", "", nil
 }
 
 // do sends a GET for host, which the client dials on Caddy's HTTP or HTTPS
