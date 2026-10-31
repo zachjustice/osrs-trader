@@ -24,18 +24,17 @@ import (
 const baseURL = "https://prices.runescape.wiki/api/v1/osrs"
 const userAgent = "osrs-trader-e2e-capture/1.0 (github.com/zachjustice/osrs-trader; contact: claude@zachjustice.dev)"
 
-// The ~60 hand-picked item ids, each chosen to exercise one interesting
-// evaluate()/tax()/prefilter path per the plan (i-want-to-re-write-cozy-
-// whisper.md, "Fixtures"). Comments mark WHY each special one is here; the
-// rest are liquid mainstays that give `run`'s shortlist real candidates to
+// The hand-picked item ids, each special one chosen to exercise one
+// evaluate/tax/prefilter path. Comments mark WHY each special one is here;
+// the rest are liquid mainstays that give the shortlist real candidates to
 // rank.
 var itemIDs = []int{
 	// -- special cases (each exercises a specific rule) --
-	554,   // Fire rune: dense/cheap, price < 50gp -> untaxed (internal/taxes TAX_MIN_PRICE)
+	554,   // Fire rune: dense/cheap, price < 50gp -> untaxed (taxes.TaxMinPrice)
 	561,   // Nature rune: dense/cheap, liquid mainstay
 	9731,  // Mind shield: thin/expensive
-	558,   // Mind rune: tax.DEFAULT_EXEMPT_IDS (tax-exempt)
-	13190, // Old school bond: tax.DEFAULT_EXEMPT_IDS, members-gated, very high price
+	558,   // Mind rune: taxes.DefaultExemptIDs (tax-exempt)
+	13190, // Old school bond: taxes.DefaultExemptIDs, members-gated, very high price
 	20997, // Twisted bow: very high price -> exercises the 5,000,000 tax cap per unit
 	315,   // Shrimps: sub-50gp, F2P, tax-exempt (untaxed via price floor too)
 	11212, // Infernal cape: members-only, thin/expensive market

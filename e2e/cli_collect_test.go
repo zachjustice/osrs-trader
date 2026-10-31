@@ -50,8 +50,8 @@ func TestCollectStatusEmptyDB(t *testing.T) {
 // buckets with an actual trade were captured) must produce the exact
 // derived counts internal/store computes: window_count/expected_window_count/
 // coverage/row_count/gaps_24h. These numbers were captured once against a
-// known-good run (see the comment on ApproxEqual below) and are pinned here
-// as the golden -- any change to DerivedCoverageSummary's arithmetic should
+// known-good run (see the comment on ApproxEqual below) and are pinned
+// here -- any change to DerivedCoverageSummary's arithmetic should
 // show up as a diff here.
 func TestCollectStatusSeededDB(t *testing.T) {
 	t.Parallel()

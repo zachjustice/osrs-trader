@@ -73,7 +73,7 @@ type gradeJSONOut struct {
 }
 
 // TestGradeEmptyJournal: a fresh journal.db with no Recommendations at all must report
-// "No journaled suggestions found" (Rich mode) and exit 0 -- "nothing to
+// "No journaled suggestions found" in text mode and exit 0 -- "nothing to
 // grade yet" is not an error. --json must still emit a complete, valid
 // object ({"rows":[],"calibration":[],"pending":0}), not skip output, so a
 // scripted caller never has to special-case an empty journal by parse
