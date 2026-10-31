@@ -385,6 +385,17 @@ and copy the `-market-db` file onto the VM's own disk, because SQLite cannot
 open it from a read-only mount. The VM needs Go for the harness's own
 `go build ./tools/qa` and `go tool age-keygen`.
 
+A local backup runs at the CPU and I/O priority `deploy/systemd/flip-backup.service`
+gives the host's (`nice`, and `ionice` where the host has it). The harness
+refuses a unit setting it cannot reproduce. The harness's own journal holds a
+few hundred kilobytes against the host's hundreds of megabytes, so its backup
+lasts under a second. The report gives the p95 of requests during the backup
+beside the overlap gate, which pools it with cycles. To overlap a
+production-sized backup, have the `-bin`
+wrapper first back up a schema-current journal of the host's size when it is
+called as `journal backup`. The harness times both as one backup, run at the
+unit's priority.
+
 Every report, local or `-url`, lists the server log's `market pass` lines:
 one per scheduler cycle, naming how long each stage took.
 

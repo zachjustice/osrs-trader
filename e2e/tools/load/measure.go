@@ -230,6 +230,11 @@ type report struct {
 
 	SoakNormalP95, SoakOverlapP95 time.Duration
 	SoakNormalN, SoakOverlapN     int
+	// SoakBackup is the soak's requests during the backup, whether or not a
+	// cycle ran too. The overlap gate pools both, so this says whether a
+	// slow overlap came from the backup.
+	SoakBackupP95 time.Duration
+	SoakBackupN   int
 
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
@@ -343,11 +348,13 @@ func evaluate(r results) report {
 	}
 	// A failed backup may never have touched the journal, so its interval
 	// is not known contention.
+	var backup *interval
 	if r.Backup != nil && r.Backup.Err == "" {
-		overlaps = append(overlaps, interval{r.Backup.Start, r.Backup.End})
+		backup = &interval{r.Backup.Start, r.Backup.End}
+		overlaps = append(overlaps, *backup)
 	}
 
-	var normal, overlap []time.Duration
+	var normal, overlap, duringBackup []time.Duration
 	if soak, ok := r.Phases[phaseSoak]; ok {
 		windows := map[int]*window{}
 		windowLatencies := map[int][]time.Duration{}
@@ -366,6 +373,9 @@ func evaluate(r results) report {
 				overlap = append(overlap, x.Latency)
 			} else {
 				normal = append(normal, x.Latency)
+			}
+			if backup != nil && backup.contains(x.At) {
+				duringBackup = append(duringBackup, x.Latency)
 			}
 			i := int((x.At - soak.From) / latencyWindow)
 			w := windows[i]
@@ -392,6 +402,7 @@ func evaluate(r results) report {
 	}
 	rep.SoakNormalP95, rep.SoakNormalN = percentile(normal, 0.95), len(normal)
 	rep.SoakOverlapP95, rep.SoakOverlapN = percentile(overlap, 0.95), len(overlap)
+	rep.SoakBackupP95, rep.SoakBackupN = percentile(duringBackup, 0.95), len(duringBackup)
 
 	errorsIn := func(phases ...phase) (fiveXX, busy int) {
 		for _, x := range r.Samples {
