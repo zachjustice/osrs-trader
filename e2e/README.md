@@ -324,6 +324,33 @@ pipeline counts, gates and any measure it could not take. Include that output
 verbatim in the release rehearsal. A failed gate exits nonzero; `NOT MEASURED`
 needs operator review. `-keep` retains the disposable workdir for inspection.
 
+Latency is gated per endpoint, in the soak and again in recovery, over every
+request in the phase, whatever else ran on the host at the time: someone
+waiting on a request cannot tell whether a scheduler cycle, a backup or a
+`flip collect` run is under way. Each gate holds its endpoint's p95 to a
+budget:
+
+| Endpoint | p95 budget |
+|---|---|
+| `POST /api/characters/{character}/recommendations` | 500 ms |
+| `POST /api/characters/{character}/decisions` | 250 ms |
+| `GET /api/characters/{character}/quote/{item}` | 250 ms |
+| `GET /api/characters/{character}/last-buy/{item}` | 250 ms |
+| `POST /api/characters/{character}/offer-observations` | 250 ms |
+| `GET /api/characters/{character}/slots` | 250 ms |
+| `GET /api/tax-config` | 250 ms |
+
+Recommendations get more because they are the only request that scores.
+Evidence and slot-change requests share `/offer-observations` and its gate;
+the per-request-type table says which of them was slow. An endpoint with
+fewer than 20 requests in a phase reads `NOT MEASURED` with its count. The
+harness sends a Decision only once its Account has had a Recommendation with
+an item; until then a planned Decision goes out as a Recommendation and is
+timed as one, and the report counts those per phase. The soak's p95 during a
+scheduler cycle or backup, its p95 during the backup and its slowest window
+are diagnostic measures without a verdict. The resilience gates are not a
+latency benchmark.
+
 The resilience run then probes the production on-demand Quote allowance of
 90 per minute with burst 30 while a second Account sends an intended Plugin
 Quote. From a full bucket it sends Quotes until the first refusal, which must
@@ -347,7 +374,8 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md
 
 The smoke run checks the harness path in a few minutes. Its shortened window
 may contain no fake Wiki pipeline cache miss or request during the brief
-backup, so the overlap p95 can correctly say `NOT MEASURED`. Use the default
+backup, so the overlap p95 can correctly be listed as not measured, and its
+three Accounts may send too few requests for some endpoint gates. Use the default
 run for the release result.
 
 ### At production market scale
@@ -385,7 +413,7 @@ gives the host's (`nice`, and `ionice` where the host has it). The harness
 refuses a unit setting it cannot reproduce. The harness's own journal holds a
 few hundred kilobytes against the host's hundreds of megabytes, so its backup
 lasts under a second. The report gives the p95 of requests during the backup
-beside the overlap gate, which pools it with cycles. To overlap a
+beside the overlap measure, which pools it with cycles. To overlap a
 production-sized backup, have the `-bin`
 wrapper first back up a schema-current journal of the host's size when it is
 called as `journal backup`. The harness times both as one backup, run at the

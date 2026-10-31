@@ -60,7 +60,6 @@ func writeReport(w io.Writer, out *runOutput) {
 	p("\n")
 
 	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
-	p("| p95 latency, soak, normal | %s (%d requests) |\n", msString(rep.SoakNormalP95), rep.SoakNormalN)
 	p("| p95 latency, soak, during scheduler cycle or backup | %s (%d requests) |\n", msString(rep.SoakOverlapP95), rep.SoakOverlapN)
 	if r.Backup != nil && r.Backup.Err == "" {
 		p("| p95 latency, soak, during the backup | %s (%d requests) |\n", msString(rep.SoakBackupP95), rep.SoakBackupN)
@@ -70,6 +69,7 @@ func writeReport(w io.Writer, out *runOutput) {
 			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])
 		}
 	}
+	p("| Planned Decisions sent as Recommendations, no advice with an item yet | %s |\n", decisionsSent(rep))
 	setupPeak := "not measured"
 	if rep.SetupPeak.Step != "" {
 		setupPeak = fmt.Sprintf("%s (%s)", memoryString(rep.SetupPeak), rep.SetupPeak.Step)
@@ -223,6 +223,22 @@ func growthSamples(rep report) string {
 		return "not measured: " + rep.GrowthUnmeasured
 	}
 	return fmt.Sprintf("%s at %s -> %s at %s (%+.1f%%)%s", mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), rep.Growth*100, residentAlone(rep.GrowthFrom.SwapUnknown || rep.GrowthTo.SwapUnknown))
+}
+
+// decisionsSent says, phase by phase, how many planned Decisions went out
+// as Recommendations: those are timed on the Recommendation endpoint, so
+// the Decision endpoint's gate saw fewer requests than were planned.
+func decisionsSent(rep report) string {
+	var s []string
+	for _, ph := range phaseOrder {
+		if n := rep.DecisionsPlanned[ph]; n > 0 {
+			s = append(s, fmt.Sprintf("%s %d of %d", ph, rep.DecisionsAsRecommendations[ph], n))
+		}
+	}
+	if len(s) == 0 {
+		return "no Decisions planned"
+	}
+	return strings.Join(s, "; ")
 }
 
 func durations(ds []time.Duration) string {
