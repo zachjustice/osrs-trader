@@ -358,6 +358,35 @@ func TestMemoryGrowthNeedsEligibleSamplesNearBothSoakEnds(t *testing.T) {
 	}
 }
 
+func TestMemoryGrowthReportsPartialRSSFailureOverValidEndpoints(t *testing.T) {
+	r := baseline()
+	r.RSSAvailable = false
+	r.RSSError = "could not read the server's resident set: connection reset"
+
+	rep := evaluate(r)
+	if rep.GrowthFrom.total() != 200_000 || rep.GrowthTo.total() != 210_000 {
+		t.Fatalf("growth endpoints = %d -> %d KiB, want 200000 -> 210000", rep.GrowthFrom.total(), rep.GrowthTo.total())
+	}
+	const want = "not measured: resident memory over time unavailable: could not read the server's resident set: connection reset"
+	if g := gateNamed(t, rep.Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured || g.Observed != want {
+		t.Errorf("growth gate = %s (%q), want NOT MEASURED (%q)", g.Verdict, g.Observed, want)
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: rep})
+	if row := "| Soak resident plus swapped memory, compared for growth | " + want + " |"; !strings.Contains(got.String(), row) {
+		t.Errorf("report does not contain %q:\n%s", row, got.String())
+	}
+}
+
+func TestMemoryGrowthReportsAZeroEligibleBaseline(t *testing.T) {
+	r := baseline()
+	r.RSS[1].KiB = 0
+
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictNotMeasured || g.Observed != "not measured: no positive eligible soak baseline outside a scheduler cycle or the backup" {
+		t.Errorf("growth with a zero baseline = %s (%q)", g.Verdict, g.Observed)
+	}
+}
+
 // TestSetupMemoryIsReportedButNotGated: a setup sample far above the
 // ceiling names its step in the report, while every memory gate still judges
 // only what load did.

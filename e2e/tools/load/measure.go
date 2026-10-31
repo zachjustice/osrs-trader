@@ -251,6 +251,10 @@ type report struct {
 	First, Last, GrowthFrom, GrowthTo rssSample
 	Growth                            float64
 	GrowthMeasured                    bool
+	// GrowthUnmeasured names why the growth gate could not compare its
+	// eligible endpoint samples. It is set by evaluate so the gate and the
+	// rendered measure describe the same missing evidence.
+	GrowthUnmeasured string
 
 	CycleDurations   []time.Duration
 	CompletionGaps   []time.Duration
@@ -566,11 +570,20 @@ func evaluate(r results) report {
 				hasLate = true
 			}
 		}
-		rep.GrowthMeasured = r.RSSAvailable && settled >= 2 && hasEarly && hasLate && rep.GrowthFrom.total() > 0
+		switch {
+		case !r.RSSAvailable:
+			rep.GrowthUnmeasured = "resident memory over time unavailable: " + orUnknown(r.RSSError)
+		case settled < 2 || !hasEarly || !hasLate:
+			rep.GrowthUnmeasured = "no eligible soak sample near each end outside a scheduler cycle or the backup"
+		case rep.GrowthFrom.total() <= 0:
+			rep.GrowthUnmeasured = "no positive eligible soak baseline outside a scheduler cycle or the backup"
+		default:
+			rep.GrowthMeasured = true
+		}
 		if rep.GrowthMeasured {
 			rep.Growth = float64(rep.GrowthTo.total()-rep.GrowthFrom.total()) / float64(rep.GrowthFrom.total())
 		}
-		growth := "no eligible soak sample near each end outside a scheduler cycle or the backup"
+		growth := "not measured: " + rep.GrowthUnmeasured
 		if rep.GrowthMeasured {
 			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
 				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
