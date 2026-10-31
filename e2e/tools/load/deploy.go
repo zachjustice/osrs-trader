@@ -331,9 +331,16 @@ func (d *deployment) backup() (string, error) {
 // own priority shares the CPU with it, so without the unit's priority a local
 // run would measure an overlap production never sees. Only
 // the settings the unit uses are reproduced; any other value is refused
-// rather than measured wrongly. A host without ionice, as macOS, keeps the
-// CPU priority alone.
+// rather than measured wrongly. macOS has no ionice, so it keeps the CPU
+// priority alone; Linux must have ionice to reproduce the unit's idle I/O
+// scheduling.
 func backupPriority(unit string, lookPath func(string) (string, error)) ([]string, error) {
+	return backupPriorityForOS(unit, runtime.GOOS, lookPath)
+}
+
+// backupPriorityForOS makes the host-specific ionice rule explicit so its
+// Linux and macOS behavior can be tested on either platform.
+func backupPriorityForOS(unit, goos string, lookPath func(string) (string, error)) ([]string, error) {
 	var prefix []string
 	for _, line := range strings.Split(unit, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -355,7 +362,14 @@ func backupPriority(unit string, lookPath func(string) (string, error)) ([]strin
 			if value != "idle" {
 				return nil, fmt.Errorf("IOSchedulingClass=%s: only idle is reproduced locally", value)
 			}
-			if ionice, err := lookPath("ionice"); err == nil {
+			ionice, err := lookPath("ionice")
+			if err != nil {
+				if goos != "darwin" {
+					return nil, fmt.Errorf("the unit sets IOSchedulingClass=idle but this %s host has no ionice: %w", goos, err)
+				}
+				continue
+			}
+			if ionice != "" {
 				prefix = append(prefix, ionice, "-c", "3")
 			}
 		}

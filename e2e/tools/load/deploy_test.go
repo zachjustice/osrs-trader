@@ -23,18 +23,19 @@ func TestLocalBackupRunsAtTheUnitsPriority(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
+		goos     string
 		unit     string
 		lookPath func(string) (string, error)
 		want     []string
 	}{
-		{"nice and idle I/O", unit, both, []string{"/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c", "3"}},
+		{"nice and idle I/O", "linux", unit, both, []string{"/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c", "3"}},
 		// macOS has nice but no ionice; the CPU share is what one vCPU contends for.
-		{"no ionice on this host", unit, noIonice, []string{"/usr/bin/nice", "-n", "19"}},
-		{"unit sets neither", "[Service]\nType=oneshot\n", both, nil},
-		{"commented out", "[Service]\n# Nice=19\n;IOSchedulingClass=idle\n", both, nil},
+		{"macOS without ionice", "darwin", unit, noIonice, []string{"/usr/bin/nice", "-n", "19"}},
+		{"unit sets neither", "linux", "[Service]\nType=oneshot\n", both, nil},
+		{"commented out", "linux", "[Service]\n# Nice=19\n;IOSchedulingClass=idle\n", both, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := backupPriority(tc.unit, tc.lookPath)
+			got, err := backupPriorityForOS(tc.unit, tc.goos, tc.lookPath)
 			if err != nil || !slices.Equal(got, tc.want) {
 				t.Errorf("backupPriority = %q, %v, want %q", got, err, tc.want)
 			}
@@ -54,9 +55,10 @@ func TestLocalBackupRefusesAPriorityItCannotReproduce(t *testing.T) {
 		{"nice out of range", "Nice=20\n", "Nice=20", both},
 		{"other I/O class", "IOSchedulingClass=best-effort\n", "IOSchedulingClass=best-effort", both},
 		{"no nice on this host", "Nice=19\n", "nice", func(string) (string, error) { return "", errors.New("not found") }},
+		{"Linux without ionice", "IOSchedulingClass=idle\n", "ionice", func(string) (string, error) { return "", errors.New("not found") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := backupPriority(tc.unit, tc.lookPath)
+			got, err := backupPriorityForOS(tc.unit, "linux", tc.lookPath)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("backupPriority = %q, %v, want an error naming %q", got, err, tc.want)
 			}

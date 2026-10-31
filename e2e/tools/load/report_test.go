@@ -54,6 +54,44 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 	}
 }
 
+func TestWriteReportRendersBackupLatencyOnlyForASuccessfulBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backup  *backupRun
+		wantRow bool
+	}{
+		{
+			name:    "successful backup",
+			backup:  &backupRun{Start: 400 * s, End: 409 * s},
+			wantRow: true,
+		},
+		{
+			name:   "failed backup",
+			backup: &backupRun{Start: 400 * s, End: 409 * s, Err: "exit status 1"},
+		},
+		{name: "missing backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseline()
+			r.Backup = tc.backup
+			if r.Backup != nil && r.Backup.Err == "" {
+				for i := range r.Samples {
+					if r.Backup.Start <= r.Samples[i].At && r.Samples[i].At <= r.Backup.End {
+						r.Samples[i].Latency = ms(900)
+					}
+				}
+			}
+
+			var got bytes.Buffer
+			writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+			const row = "| p95 latency, soak, during the backup | 900.0 ms (10 requests) |"
+			if strings.Contains(got.String(), row) != tc.wantRow {
+				t.Errorf("report contains backup row = %t, want %t:\n%s", strings.Contains(got.String(), row), tc.wantRow, got.String())
+			}
+		})
+	}
+}
+
 func TestWriteReportPreservesMarketPassTimestamps(t *testing.T) {
 	r := baseline()
 	r.MarketPasses = []string{
