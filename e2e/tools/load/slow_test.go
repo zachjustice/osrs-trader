@@ -70,9 +70,9 @@ func TestSlowRequestsUseTheHostClockOffsetAtAPhaseBoundary(t *testing.T) {
 	r.LoadStarted = slowStarted
 	// The host is two seconds ahead. This request began just before the
 	// soak/resilience boundary, although its host-clock timestamp is after it.
-	r.SlowRequestClockOffset = 2 * s
+	r.HostClockOffset = 2 * s
 	r.SlowRequests = []slowRequest{{
-		Start:    slowStarted.Add(699*s + 900*time.Millisecond + r.SlowRequestClockOffset),
+		Start:    slowStarted.Add(699*s + 900*time.Millisecond + r.HostClockOffset),
 		Route:    "GET /api/tax-config",
 		WorkWait: ms(300),
 		Run:      ms(10),

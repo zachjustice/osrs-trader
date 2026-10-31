@@ -52,10 +52,14 @@ type target interface {
 	memory() (rssSample, error)
 	// serverLog is the server's log since the run began.
 	serverLog() (string, error)
-	// slowRequestClockOffset is the host clock minus the harness clock,
-	// sampled immediately before the load begins. Server log timestamps use
-	// the former, while phase boundaries use the latter.
-	slowRequestClockOffset() (time.Duration, error)
+	// hostClockOffset is the host clock minus the harness clock,
+	// sampled immediately before the load begins. Server log and systemd
+	// journal timestamps use the former, while phase boundaries use the
+	// latter.
+	hostClockOffset() (time.Duration, error)
+	// collectorRuns are the host's `flip collect` runs that can overlap the
+	// run, on the host's clock.
+	collectorRuns() ([]collectorRun, error)
 	backup() (string, error)
 	integrity() (string, error)
 	host() hostInfo
@@ -64,13 +68,14 @@ type target interface {
 
 // The production host's layout (docs/deployment.md, deploy/systemd).
 const (
-	remoteWorkDir    = "/var/lib/flip"
-	remoteJournal    = remoteWorkDir + "/data/journal.db"
-	remoteFlip       = "/opt/flip/bin/flip"
-	remoteWebUnit    = "flip-web"
-	remoteBackupUnit = "flip-backup.service"
-	adminEmailEnv    = "FLIP_LOAD_ADMIN_EMAIL"
-	adminPasswordEnv = "FLIP_LOAD_ADMIN_PASSWORD"
+	remoteWorkDir     = "/var/lib/flip"
+	remoteJournal     = remoteWorkDir + "/data/journal.db"
+	remoteFlip        = "/opt/flip/bin/flip"
+	remoteWebUnit     = "flip-web"
+	remoteBackupUnit  = "flip-backup.service"
+	remoteCollectUnit = "flip-collect.service"
+	adminEmailEnv     = "FLIP_LOAD_ADMIN_EMAIL"
+	adminPasswordEnv  = "FLIP_LOAD_ADMIN_PASSWORD"
 )
 
 // operatorIdx marks the operator's own Account, which is not one of the
@@ -192,10 +197,10 @@ func (r *remote) serverLog() (string, error) {
 	return r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
 }
 
-// slowRequestClockOffset samples the host time over the same SSH connection
+// hostClockOffset samples the host time over the same SSH connection
 // used to read its log. The host's answer occurred somewhere in the command's
 // round trip, so the harness midpoint is the least biased local comparison.
-func (r *remote) slowRequestClockOffset() (time.Duration, error) {
+func (r *remote) hostClockOffset() (time.Duration, error) {
 	before := time.Now()
 	out, err := r.run("date +%s%N")
 	after := time.Now()
@@ -208,6 +213,17 @@ func (r *remote) slowRequestClockOffset() (time.Duration, error) {
 	}
 	midpoint := before.Add(after.Sub(before) / 2)
 	return time.Duration(nanos - midpoint.UnixNano()), nil
+}
+
+// collectorRuns reads the collector unit's runs from the host's journal over
+// the same connection as the server log. A run can still be active when SSH
+// opens, so retain its start job for the collector's whole timeout.
+func (r *remote) collectorRuns() ([]collectorRun, error) {
+	out, err := r.run(collectorJournal(r.started - int64(collectorTimeout/time.Second)))
+	if err != nil {
+		return nil, err
+	}
+	return collectorRunsFrom(out)
 }
 
 // backup runs the host's own scheduled backup unit, so the overlap measured

@@ -71,13 +71,14 @@ func (f fakeTarget) administrator([]*account) (*account, func() error, error) {
 func (f fakeTarget) wiki() *shiftedWiki         { return nil }
 func (f fakeTarget) memory() (rssSample, error) { return rssSample{}, errNeedsSSH }
 func (f fakeTarget) serverLog() (string, error) { return "", errNeedsSSH }
-func (f fakeTarget) slowRequestClockOffset() (time.Duration, error) {
+func (f fakeTarget) hostClockOffset() (time.Duration, error) {
 	return 0, errNeedsSSH
 }
-func (f fakeTarget) backup() (string, error)    { return "", errNeedsSSH }
-func (f fakeTarget) integrity() (string, error) { return "", errNeedsSSH }
-func (f fakeTarget) host() hostInfo             { return hostInfo{} }
-func (f fakeTarget) stop(bool)                  {}
+func (f fakeTarget) collectorRuns() ([]collectorRun, error) { return nil, errNeedsSSH }
+func (f fakeTarget) backup() (string, error)                { return "", errNeedsSSH }
+func (f fakeTarget) integrity() (string, error)             { return "", errNeedsSSH }
+func (f fakeTarget) host() hostInfo                         { return hostInfo{} }
+func (f fakeTarget) stop(bool)                              {}
 
 // TestAnInterruptedRunStillSignsEveryAccountOut: an interrupt ends the run
 // before any load, and the Test Accounts it signed in are signed out, so a

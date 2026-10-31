@@ -46,7 +46,7 @@ func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T)
 		"| soak | recommendation | 5 | 800.0 ms | 200 x5 |",
 		"| resilience | recommendation | 89 | 50.0 ms | 200 x83, 429 x6 |",
 		"| recovery | quote | 40 | 30.0 ms | 200 x40 |",
-		"Slowest 10s soak window: 8m40s - 8m50s into the load, from 2026-10-27T14:08:40Z; p95 800.0 ms over 15 requests (0 during a scheduler cycle or backup); last-buy 10, recommendation 5",
+		"Slowest 10s soak window: 8m40s - 8m50s into the load, from 2026-10-27T14:08:40Z; p95 800.0 ms over 15 requests (0 during a scheduler cycle or backup, 0 during a `flip collect` run); last-buy 10, recommendation 5",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())

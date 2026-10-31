@@ -57,6 +57,7 @@ func writeReport(w io.Writer, out *runOutput) {
 	if r.Backup != nil {
 		p("- `flip journal backup` ran %s into the run for %s: %s\n", r.Backup.Start.Round(time.Second), (r.Backup.End - r.Backup.Start).Round(time.Millisecond), orUnknown(firstNonEmpty(r.Backup.Err, r.Backup.Line)))
 	}
+	writeCollectorRuns(p, r, rep)
 	p("\n")
 
 	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
@@ -64,6 +65,14 @@ func writeReport(w io.Writer, out *runOutput) {
 	if r.Backup != nil && r.Backup.Err == "" {
 		p("| p95 latency, soak, during the backup | %s (%d requests) |\n", msString(rep.SoakBackupP95), rep.SoakBackupN)
 	}
+	collector := fmt.Sprintf("%s (%d requests)", msString(rep.SoakCollectorP95), rep.SoakCollectorN)
+	switch {
+	case r.CollectorUnobserved != "":
+		collector = "not observed: " + r.CollectorUnobserved
+	case rep.SoakCollectorN == 0:
+		collector = "no soak request fell during one"
+	}
+	p("| p95 latency, soak, during a `flip collect` run | %s |\n", collector)
 	for _, ph := range phaseOrder {
 		if _, ok := r.Phases[ph]; ok {
 			p("| p95 latency, %s | %s (%d requests) |\n", ph, msString(rep.P95[ph]), rep.Counts[ph])
@@ -132,8 +141,12 @@ func writeReport(w io.Writer, out *runOutput) {
 	writeSlowRequests(p, r, rep)
 
 	if w := rep.SlowestWindow; w != nil {
-		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup); %s\n\n",
-			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, mixList(w.Mix))
+		collector := fmt.Sprintf(", %d during a `flip collect` run", w.Collector)
+		if r.CollectorUnobserved != "" {
+			collector = "; `flip collect` runs not observed"
+		}
+		p("Slowest %s soak window: %s - %s into the load, from %s; p95 %s over %d requests (%d during a scheduler cycle or backup%s); %s\n\n",
+			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, collector, mixList(w.Mix))
 	}
 
 	for _, profile := range []string{profileRepresentative, profileResilience} {
@@ -168,6 +181,30 @@ func writeReport(w io.Writer, out *runOutput) {
 		p("\nThe fake Wiki counts a pipeline only when the wiki client's five-minute cache misses, so a tick it answered from cache is a completed cycle with no counted pipeline; that can undercount pipelines but never invents an Account-triggered one.\n")
 	} else {
 		p("\nLatency includes the network round trip from this machine to the host; run from a machine in the host's region to judge the server.\n")
+	}
+}
+
+// writeCollectorRuns lists each `flip collect` run that overlapped the load,
+// from load start on the harness's clock, as the slowest window is.
+func writeCollectorRuns(p func(string, ...any), r results, rep report) {
+	switch {
+	case r.CollectorUnobserved != "":
+		p("- `flip collect` runs: not observed: %s\n", r.CollectorUnobserved)
+		return
+	case len(rep.CollectorRuns) == 0:
+		p("- `flip collect` ran no run in the load window\n")
+		return
+	}
+	p("- `flip collect` ran %d times in the load window:\n", len(rep.CollectorRuns))
+	for _, c := range rep.CollectorRuns {
+		took := fmt.Sprintf("for %s", (c.To - c.From).Round(time.Millisecond))
+		switch {
+		case c.Running:
+			took = "still running when read"
+		case c.Result != "done":
+			took += ", " + orUnknown(c.Result)
+		}
+		p("  - %s into the load (%s) %s\n", c.From.Round(time.Second), c.Wall.Format(time.RFC3339), took)
 	}
 }
 

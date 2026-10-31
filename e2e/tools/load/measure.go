@@ -219,10 +219,10 @@ type results struct {
 	MarketPasses []string
 	// SlowRequests are the server log's lines for requests over 250 ms.
 	SlowRequests []slowRequest
-	// SlowRequestClockOffset is the host clock minus the harness clock,
-	// measured near LoadStarted. Slow-request starts come from the host's
-	// clock, while phase boundaries come from the harness's.
-	SlowRequestClockOffset time.Duration
+	// HostClockOffset is the host clock minus the harness clock,
+	// measured near LoadStarted. Slow-request starts and collector runs come
+	// from the host's clock, while phase boundaries come from the harness's.
+	HostClockOffset time.Duration
 	// Each names why the target could not take that host-side measure at
 	// all; empty when it was taken or attempted.
 	BackupUnobserved    string
@@ -231,6 +231,11 @@ type results struct {
 	// SlowRequestsUnobserved says why the server log could be read but its
 	// timestamps could not be aligned to the harness's phase boundaries.
 	SlowRequestsUnobserved string
+	// CollectorRuns are the host's `flip collect` runs from its systemd
+	// journal, on the host's clock; CollectorUnobserved says why they could
+	// not be read.
+	CollectorRuns       []collectorRun
+	CollectorUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -266,6 +271,9 @@ type window struct {
 	N        int
 	Mix      map[kind]int
 	Overlap  int // requests during a scheduler cycle or backup
+	// Collector is the requests during a `flip collect` run, which Overlap
+	// does not count.
+	Collector int
 }
 
 type report struct {
@@ -289,6 +297,13 @@ type report struct {
 	// slow overlap came from the backup.
 	SoakBackupP95 time.Duration
 	SoakBackupN   int
+	// CollectorRuns are the `flip collect` runs that overlap the load, and
+	// SoakCollector the soak's requests during one. Both are diagnostic:
+	// unlike a cycle or the backup, a collector run never excuses a memory
+	// sample from the growth gate.
+	CollectorRuns    []collectorSpan
+	SoakCollectorP95 time.Duration
+	SoakCollectorN   int
 
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
@@ -442,7 +457,11 @@ func evaluate(r results) report {
 		overlaps = append(overlaps, *backup)
 	}
 
-	var overlap, duringBackup []time.Duration
+	if r.CollectorUnobserved == "" {
+		rep.CollectorRuns = collectorSpans(r, observedUntil)
+	}
+
+	var overlap, duringBackup, duringCollector []time.Duration
 	if soak, ok := r.Phases[phaseSoak]; ok {
 		windows := map[int]*window{}
 		windowLatencies := map[int][]time.Duration{}
@@ -463,6 +482,10 @@ func evaluate(r results) report {
 			if backup != nil && backup.contains(x.At) {
 				duringBackup = append(duringBackup, x.Latency)
 			}
+			inCollector := slices.ContainsFunc(rep.CollectorRuns, func(c collectorSpan) bool { return c.contains(x.At) })
+			if inCollector {
+				duringCollector = append(duringCollector, x.Latency)
+			}
 			i := int((x.At - soak.From) / latencyWindow)
 			w := windows[i]
 			if w == nil {
@@ -474,6 +497,9 @@ func evaluate(r results) report {
 			w.Mix[x.Kind]++
 			if inOverlap {
 				w.Overlap++
+			}
+			if inCollector {
+				w.Collector++
 			}
 			windowLatencies[i] = append(windowLatencies[i], x.Latency)
 		}
@@ -488,6 +514,7 @@ func evaluate(r results) report {
 	}
 	rep.SoakOverlapP95, rep.SoakOverlapN = percentile(overlap, 0.95), len(overlap)
 	rep.SoakBackupP95, rep.SoakBackupN = percentile(duringBackup, 0.95), len(duringBackup)
+	rep.SoakCollectorP95, rep.SoakCollectorN = percentile(duringCollector, 0.95), len(duringCollector)
 
 	errorsIn := func(phases ...phase) (fiveXX, busy int) {
 		for _, x := range r.Samples {
@@ -563,6 +590,9 @@ func evaluate(r results) report {
 		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.SlowRequestsUnobserved)
 	} else {
 		rep.Slow = summarizeSlow(r)
+	}
+	if r.CollectorUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "`flip collect` runs: "+r.CollectorUnobserved)
 	}
 	if resilience && r.IntegrityUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
