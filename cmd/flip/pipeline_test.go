@@ -9,6 +9,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -92,6 +94,7 @@ func tickInputs(t *testing.T) *snapshot.Inputs {
 	in := &snapshot.Inputs{
 		Now:          tickNow,
 		Measurements: evaluate.MeasurePrefilter(mapping, oneHour, nil),
+		Listed:       listedOf(mapping, oneHour),
 		Series:       map[int64]snapshot.Series{},
 		Latest:       map[int64]evaluate.Latest{},
 	}
@@ -106,6 +109,16 @@ func tickInputs(t *testing.T) *snapshot.Inputs {
 		in.Latest[m.ID] = evaluate.Latest{High: &hi, Low: &lo, HighTS: &ts, LowTS: &ts}
 	}
 	return in
+}
+
+// listedOf is every mapping item's Prefilter measurement with no stored
+// history, as fetchStage measures it.
+func listedOf(mapping []evaluate.MappingItem, oneHour map[int64]evaluate.OneHourSnapshot) []evaluate.PrefilterMeasurement {
+	listed := make([]evaluate.PrefilterMeasurement, len(mapping))
+	for i, item := range mapping {
+		listed[i] = evaluate.MeasureItem(item, nil, oneHour)
+	}
+	return listed
 }
 
 type scoreKey struct {
@@ -216,10 +229,17 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 		},
 	}
 
-	snaps, err := market.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes)
-	if err != nil {
-		t.Fatalf("ScoreTiers: %v", err)
+	g := market.Cycle(context.Background(), 7, cfg.TradeHorizonMinutes)
+	if g.Err != nil {
+		t.Fatalf("Cycle: %v", g.Err)
 	}
+	if g.Number != 7 || g.StartedAtMs == 0 || g.CompletedAtMs < g.StartedAtMs {
+		t.Errorf("generation %d ran %d..%d, want number 7 and its own start and completion", g.Number, g.StartedAtMs, g.CompletedAtMs)
+	}
+	if !reflect.DeepEqual(g.Listed, in.Listed) {
+		t.Errorf("generation listed %d measurements, want the fetch's %d", len(g.Listed), len(in.Listed))
+	}
+	snaps := g.Snapshots
 	if fetches != 1 {
 		t.Errorf("market fetches per tick = %d, want 1", fetches)
 	}
@@ -248,8 +268,8 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 
 	boom := errors.New("wiki unreachable")
 	failing := &marketScorer{cfg: cfg, fetch: func(context.Context) (*snapshot.Inputs, error) { return nil, boom }}
-	if _, err := failing.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); !errors.Is(err, boom) {
-		t.Errorf("a failed fetch = %v, want it reported", err)
+	if g := failing.Cycle(context.Background(), 8, cfg.TradeHorizonMinutes); !errors.Is(g.Err, boom) || g.Snapshots != nil || g.Number != 8 {
+		t.Errorf("a failed fetch = generation %d %v with %d snapshots, want its cause and none", g.Number, g.Err, len(g.Snapshots))
 	}
 
 	// fetchStage keeps a per-item Wiki failure out of Inputs. The scheduler
@@ -266,7 +286,7 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 			return evaluate.EvaluateGlobal(item, s5m, s1h, latest, c, now)
 		},
 	}
-	if _, err := partialMarket.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err == nil {
+	if g := partialMarket.Cycle(context.Background(), 9, cfg.TradeHorizonMinutes); g.Err == nil {
 		t.Error("partial market inputs scored successfully, want an incomplete-timeseries failure")
 	}
 	if partialScores != 0 {
@@ -276,13 +296,12 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 
 // TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline is the
 // on-demand contract: one item's own fetch and one model pass under
-// the global profile and the tier's windows, returning the Prefilter evidence
-// an Account's checks read, and nothing else -- no tick fetch, no other
-// item, no published Snapshot.
+// the global profile and the tier's windows, and nothing else -- no tick
+// fetch, no other item, no published Snapshot.
 func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T) {
 	cfg := tickConfig()
 	in := tickInputs(t)
-	mapping, oneHour := tickMapping()
+	mapping, _ := tickMapping()
 	var item evaluate.MappingItem
 	for _, m := range mapping {
 		if m.ID == freeItemID {
@@ -302,9 +321,7 @@ func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T)
 			if id != freeItemID {
 				return nil, nil
 			}
-			return &itemInputs{
-				Item: item, OneHour: oneHour, Series: in.Series[id], Latest: in.Latest[id], Now: tickNow,
-			}, nil
+			return &itemInputs{Item: item, Series: in.Series[id], Latest: in.Latest[id], Now: tickNow}, nil
 		},
 		score: func(meta evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
 			scores++
@@ -322,9 +339,6 @@ func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T)
 	}
 	if got.Evaluation.Item.ID != freeItemID || got.Evaluation.Best == nil || got.ScoredAtMs != int64(tickNow*1000) {
 		t.Errorf("evaluation = %+v scored at %d", got.Evaluation, got.ScoredAtMs)
-	}
-	if got.Measurement.ID != freeItemID || got.Measurement.Limit != 10_000 || len(got.Measurement.Hours) == 0 {
-		t.Errorf("measurement = %+v, want the item's own retained evidence", got.Measurement)
 	}
 	if scores != 1 || len(fetched) != 1 {
 		t.Errorf("scored %d times over %d item fetches, want exactly one of each", scores, len(fetched))
@@ -356,7 +370,7 @@ func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T)
 // Mapping is authoritative for existence even when a bulk price endpoint
 // happens to fail during an on-demand lookup.
 func TestFetchItemStageUnknownItemIgnoresUnrelatedPriceFailure(t *testing.T) {
-	for _, failed := range []string{"/latest", "/1h"} {
+	for _, failed := range []string{"/latest"} {
 		t.Run(failed, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// A body that is not a {"data": ...} object fails on the
@@ -406,8 +420,8 @@ func TestProductionTickLogsEachStage(t *testing.T) {
 	var lines []string
 	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	market := &marketScorer{cfg: cfg, logf: logf, fetch: func(context.Context) (*snapshot.Inputs, error) { return in, nil }}
-	if _, err := market.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err != nil {
-		t.Fatalf("ScoreTiers: %v", err)
+	if g := market.Cycle(context.Background(), 1, cfg.TradeHorizonMinutes); g.Err != nil {
+		t.Fatalf("Cycle: %v", g.Err)
 	}
 	if len(lines) != 1 {
 		t.Fatalf("logged %d lines for one tick, want 1: %q", len(lines), lines)
@@ -426,10 +440,104 @@ func TestProductionTickLogsEachStage(t *testing.T) {
 	failing := &marketScorer{cfg: cfg, logf: logf, fetch: func(context.Context) (*snapshot.Inputs, error) {
 		return nil, errors.New("wiki unreachable")
 	}}
-	if _, err := failing.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err == nil {
+	if g := failing.Cycle(context.Background(), 2, cfg.TradeHorizonMinutes); g.Err == nil {
 		t.Fatal("a failed fetch scored")
 	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "market pass failed in ") || strings.Contains(lines[0], "score ") {
 		t.Errorf("failed tick logged %q, want one failed line with no score stage", lines)
+	}
+}
+
+// fakeMarketWiki serves /mapping, /latest, /1h and empty timeseries for
+// mapping, with oneHour as the /1h snapshot.
+func fakeMarketWiki(t *testing.T, mapping []evaluate.MappingItem, oneHour map[int64]evaluate.OneHourSnapshot) *httptest.Server {
+	t.Helper()
+	type row struct {
+		ID      int64  `json:"id"`
+		Name    string `json:"name"`
+		Limit   *int64 `json:"limit"`
+		Members bool   `json:"members"`
+	}
+	rows := make([]row, len(mapping))
+	for i, m := range mapping {
+		rows[i] = row{m.ID, m.Name, m.Limit, m.Members}
+	}
+	type hour struct {
+		AvgHighPrice    *float64 `json:"avgHighPrice"`
+		AvgLowPrice     *float64 `json:"avgLowPrice"`
+		HighPriceVolume float64  `json:"highPriceVolume"`
+		LowPriceVolume  float64  `json:"lowPriceVolume"`
+	}
+	hours := map[string]hour{}
+	for id, h := range oneHour {
+		hours[fmt.Sprint(id)] = hour{h.AvgHighPrice, h.AvgLowPrice, h.HighPriceVolume, h.LowPriceVolume}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		switch r.URL.Path {
+		case "/mapping":
+			body = rows
+		case "/latest":
+			body = map[string]any{"data": map[string]any{}}
+		case "/1h":
+			body = map[string]any{"data": hours}
+		case "/timeseries":
+			body = map[string]any{"data": []any{}}
+		default:
+			t.Errorf("unexpected fetch %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// A cycle measures every item /mapping lists, not only the ones the global
+// Prefilter admits, so an on-demand Quote of any listed item finds its
+// evidence in the generation: here an item outside the /1h snapshot and an
+// item with a zero buy limit, neither of which the Prefilter admits.
+func TestFetchStageMeasuresEveryListedItem(t *testing.T) {
+	mapping, oneHour := tickMapping()
+	mapping = append(mapping,
+		evaluate.MappingItem{ID: 565, Name: "Unpriced", Limit: limitOf(100)},
+		evaluate.MappingItem{ID: 566, Name: "Zero limit", Limit: limitOf(0)},
+	)
+	oneHour[566] = oneHour[freeItemID]
+	t.Setenv("FLIP_API_BASE", fakeMarketWiki(t, mapping, oneHour).URL)
+	cfg := tickConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.DBPath = filepath.Join(t.TempDir(), "market.db")
+
+	in, err := fetchStage(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("fetchStage: %v", err)
+	}
+	if len(in.Measurements) != 4 {
+		t.Errorf("admitted %d items, want the 4 the global Prefilter keeps", len(in.Measurements))
+	}
+	if want := listedOf(mapping, oneHour); !reflect.DeepEqual(in.Listed, want) {
+		t.Errorf("listed = %+v\nwant every mapping item measured: %+v", in.Listed, want)
+	}
+}
+
+// The on-demand fetch reads only the wiki: the item's Prefilter measurement
+// is the generation's, so no market.db is opened (or created) for it.
+func TestFetchItemStageOpensNoMarketDB(t *testing.T) {
+	mapping, oneHour := tickMapping()
+	t.Setenv("FLIP_API_BASE", fakeMarketWiki(t, mapping, oneHour).URL)
+	cfg := tickConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.DBPath = filepath.Join(t.TempDir(), "data", "market.db")
+
+	in, err := fetchItemStage(context.Background(), cfg, freeItemID)
+	if err != nil || in == nil || in.Item.ID != freeItemID {
+		t.Fatalf("fetchItemStage = %+v, %v", in, err)
+	}
+	if _, err := os.Stat(filepath.Dir(cfg.DBPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("market.db's directory exists after an on-demand fetch (stat err %v)", err)
 	}
 }

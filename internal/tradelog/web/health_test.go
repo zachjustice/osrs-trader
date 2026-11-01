@@ -32,7 +32,12 @@ type healthMarket struct {
 	fail        atomic.Bool
 }
 
-func (m *healthMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+func (m *healthMarket) Cycle(_ context.Context, number uint64, tiers []int) snapshot.Generation {
+	snaps, err := m.scoreTiers(tiers)
+	return cycleOf(number, snaps, nil, err)
+}
+
+func (m *healthMarket) scoreTiers(tiers []int) ([]*snapshot.Snapshot, error) {
 	m.scores.Add(1)
 	if m.fail.Load() {
 		return nil, errors.New("wiki unreachable")
@@ -437,17 +442,16 @@ func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
 		}
 		return got
 	}
-	started := time.Now().UnixMilli()
-	s.recordTick(1, started, []*snapshot.Snapshot{snap(300)}, nil)
-	s.recordTick(2, started, []*snapshot.Snapshot{snap(100)}, nil)
+	s.recordTick(cycleOf(1, []*snapshot.Snapshot{snap(300)}, nil, nil))
+	s.recordTick(cycleOf(2, []*snapshot.Snapshot{snap(100)}, nil, nil))
 	if got := s.lastTick.observedAtMs; got != 100_000 {
 		t.Errorf("older successful tick observation = %d, want 100000", got)
 	}
-	s.recordTick(3, started, nil, errors.New("market unavailable"))
+	s.recordTick(cycleOf(3, nil, nil, errors.New("market unavailable")))
 	if got := s.lastTick.observedAtMs; got != 100_000 {
 		t.Errorf("failed tick observation = %d, want retained 100000", got)
 	}
-	s.recordTick(4, started, []*snapshot.Snapshot{snap(0)}, nil)
+	s.recordTick(cycleOf(4, []*snapshot.Snapshot{snap(0)}, nil, nil))
 	if got := s.lastTick.observedAtMs; got != 0 {
 		t.Errorf("unobserved successful tick observation = %d, want 0", got)
 	}

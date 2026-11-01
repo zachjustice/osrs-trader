@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 // MaxAgeIntervals is how many scheduler intervals a generation stays
@@ -48,24 +50,56 @@ func (e *UnavailableError) Error() string {
 
 func (e *UnavailableError) Unwrap() error { return e.Cause }
 
-// generation is one tick's published outcome. Exactly one of three shapes:
-// a complete set of snapshots (one per configured tier), a failed tick
-// (err), or a partial one (partial). It is never modified once stored.
+// Generation is one scheduler cycle's whole output, and the whole interface
+// between the scorer and the requests that read it (ADR 0021): Store installs
+// it whole, and Recommendations, Quotes and GET /health read nothing about
+// the market that it does not hold.
+//
+// Its outcome is one of three. A failed cycle carries its cause in Err. A
+// scored cycle carries exactly one Snapshot per configured tier. Any other
+// set of Snapshots -- a nil entry, a missing tier, a tier given twice -- is a
+// partial cycle, and Store publishes none of its tiers.
+type Generation struct {
+	// Number orders generations: Store drops one that is not newer than its
+	// current generation, and the on-demand Quote cache is keyed by it.
+	Number uint64
+	// StartedAtMs and CompletedAtMs are when the cycle began and ended, in
+	// wall-clock Unix milliseconds.
+	StartedAtMs   int64
+	CompletedAtMs int64
+	// Snapshots is each tier's Snapshot; ignored when Err is set.
+	Snapshots []*Snapshot
+	// Err is a failed cycle's cause.
+	Err error
+	// Listed is the Prefilter measurement of every item the cycle's
+	// /mapping listed (evaluate.MeasureItem), not only the global
+	// Prefilter's admitted set: an on-demand Quote of an item outside every
+	// Snapshot reads its evidence from here rather than from market.db.
+	// Install takes ownership of the slice; see View.Measurement.
+	Listed []evaluate.PrefilterMeasurement
+}
+
+// generation is an installed Generation. Exactly one of three shapes: a
+// complete set of snapshots (one per configured tier), a failed tick (err),
+// or a partial one (partial). It is never modified once stored.
 type generation struct {
 	number    uint64
 	snapshots map[int]*Snapshot
 	err       error
 	partial   bool
+	// listed and listedByID are Generation.Listed and its index by item id.
+	listed     []evaluate.PrefilterMeasurement
+	listedByID map[int64]int
 }
 
 // Store holds the current generation of Market Snapshots. Retention is
-// bounded to that one generation: publishing replaces it whole, so an
+// bounded to that one generation: installing replaces it whole, so an
 // older generation lives only as long as a reader still holds it.
 //
-// Publication is atomic across tiers. A generation is installed with one
+// Installation is atomic across tiers. A generation is installed with one
 // pointer store, and View reads it with one pointer load, so a reader of
 // several tiers through one View can never see tiers from different ticks.
-// Publishers are serialized and ordered by generation number: a tick whose
+// Installs are serialized and ordered by generation number: a tick whose
 // number is not newer than the current generation's -- because a later
 // tick already published or failed -- discards its result.
 type Store struct {
@@ -92,46 +126,49 @@ func NewStore(tiers []int, interval time.Duration, nowMs func() int64) *Store {
 	return s
 }
 
-// Publish installs tick gen's snapshots as the current generation and
-// reports whether it did. It returns false, changing nothing, when gen is
-// not newer than the current generation.
+// Install makes g the current generation and reports whether it did. It
+// returns false, changing nothing, when g is not newer than the current
+// generation.
 //
-// The set must hold exactly one Snapshot per configured tier. A nil entry,
-// a missing tier, or a tier given twice makes the whole tick partial: none
-// of its tiers are published, and every lookup reports ReasonPartialTick
-// until a later tick succeeds. A Snapshot for an unconfigured tier is
-// ignored.
-func (s *Store) Publish(gen uint64, snapshots []*Snapshot) bool {
-	g := &generation{number: gen, snapshots: make(map[int]*Snapshot, len(s.tiers))}
+// A failed g drops the previous generation's snapshots: a failed scheduler
+// is unhealthy, and its last scores are not served. A partial g publishes
+// none of its tiers, and every lookup reports ReasonPartialTick until a later
+// tick succeeds. A Snapshot for an unconfigured tier is ignored.
+func (s *Store) Install(g Generation) bool {
+	installed := &generation{number: g.Number, err: g.Err, listed: g.Listed,
+		listedByID: make(map[int64]int, len(g.Listed))}
+	for i, m := range g.Listed {
+		installed.listedByID[m.ID] = i
+	}
+	if g.Err == nil {
+		installed.snapshots, installed.partial = s.tierSet(g.Number, g.Snapshots)
+	}
+	return s.install(installed)
+}
+
+// tierSet indexes snapshots by configured tier, stamped with gen, or reports
+// the set partial when it is not exactly one Snapshot per configured tier.
+func (s *Store) tierSet(gen uint64, snapshots []*Snapshot) (map[int]*Snapshot, bool) {
+	byTier := make(map[int]*Snapshot, len(s.tiers))
+	partial := false
 	for _, snap := range snapshots {
 		if snap == nil {
-			g.partial = true
+			partial = true
 			continue
 		}
 		if _, ok := s.tiers[snap.tier]; !ok {
 			continue
 		}
-		if _, dup := g.snapshots[snap.tier]; dup {
-			g.partial = true
+		if _, dup := byTier[snap.tier]; dup {
+			partial = true
 			continue
 		}
-		g.snapshots[snap.tier] = snap.withGeneration(gen)
+		byTier[snap.tier] = snap.withGeneration(gen)
 	}
-	if len(g.snapshots) != len(s.tiers) {
-		g.partial = true
+	if partial || len(byTier) != len(s.tiers) {
+		return nil, true
 	}
-	if g.partial {
-		g.snapshots = nil
-	}
-	return s.install(g)
-}
-
-// Fail records that tick gen failed with err before it could score. Like
-// Publish it is ignored, returning false, when gen is not newer than the
-// current generation. The previous generation's snapshots are dropped: a
-// failed scheduler is unhealthy, and its last scores are not served.
-func (s *Store) Fail(gen uint64, err error) bool {
-	return s.install(&generation{number: gen, err: err})
+	return byTier, false
 }
 
 func (s *Store) install(g *generation) bool {
@@ -195,4 +232,19 @@ func (v View) Lookup(tier int) (*Snapshot, error) {
 		return unavailable(ReasonStale, nil)
 	}
 	return snap, nil
+}
+
+// Measurement returns a deep copy of itemID's Prefilter measurement in the
+// viewed generation (Generation.Listed). It reports false before the first
+// generation and for an item that generation did not measure -- one /mapping
+// did not list when the cycle ran.
+func (v View) Measurement(itemID int64) (evaluate.PrefilterMeasurement, bool) {
+	if v.g == nil {
+		return evaluate.PrefilterMeasurement{}, false
+	}
+	i, ok := v.g.listedByID[itemID]
+	if !ok {
+		return evaluate.PrefilterMeasurement{}, false
+	}
+	return v.g.listed[i].Clone(), true
 }

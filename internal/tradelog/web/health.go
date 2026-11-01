@@ -68,25 +68,26 @@ type tickRecord struct {
 	observedAtMs  int64
 }
 
-// recordTick notes tick gen's outcome unless a newer tick already did.
-func (s *Server) recordTick(gen uint64, startedAtMs int64, snaps []*snapshot.Snapshot, err error) {
+// recordTick notes installed generation g's outcome unless a newer
+// generation's install already did.
+func (s *Server) recordTick(g snapshot.Generation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if gen <= s.lastTick.gen {
+	if g.Number <= s.lastTick.gen {
 		return
 	}
 	rec := s.lastTick
-	rec.gen, rec.doneAtMs, rec.failed = gen, snapshotClockMs(), err != nil
-	rec.startedAtMs, rec.completedAtMs = startedAtMs, time.Now().UnixMilli()
-	if err == nil {
+	rec.gen, rec.doneAtMs, rec.failed = g.Number, snapshotClockMs(), g.Err != nil
+	rec.startedAtMs, rec.completedAtMs = g.StartedAtMs, g.CompletedAtMs
+	if g.Err == nil {
 		rec.observedAtMs = 0
-	}
-	for _, snap := range snaps {
-		if snap == nil {
-			continue
+		for _, snap := range g.Snapshots {
+			if snap == nil {
+				continue
+			}
+			rec.scoredAtMs = max(rec.scoredAtMs, snap.GeneratedAtMs())
+			rec.observedAtMs = max(rec.observedAtMs, snap.LatestObservedAtMs())
 		}
-		rec.scoredAtMs = max(rec.scoredAtMs, snap.GeneratedAtMs())
-		rec.observedAtMs = max(rec.observedAtMs, snap.LatestObservedAtMs())
 	}
 	s.lastTick = rec
 }

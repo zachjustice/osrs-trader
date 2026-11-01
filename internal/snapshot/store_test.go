@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 var testTiers = []int{30, 60, 240}
@@ -23,6 +25,16 @@ func tierSet(generatedAtMs int64, tiers ...int) []*Snapshot {
 		out[i] = New(tier, generatedAtMs, measurements(), evaluations())
 	}
 	return out
+}
+
+// publish installs a cycle that produced snapshots; fail installs one
+// that failed with err.
+func publish(s *Store, gen uint64, snapshots []*Snapshot) bool {
+	return s.Install(Generation{Number: gen, Snapshots: snapshots})
+}
+
+func fail(s *Store, gen uint64, err error) bool {
+	return s.Install(Generation{Number: gen, Err: err})
 }
 
 func wantReason(t *testing.T, s *Store, tier int, want Reason) {
@@ -61,7 +73,7 @@ func TestLookupReportsEveryUnavailableReason(t *testing.T) {
 		}
 	})
 
-	if !s.Publish(1, tierSet(generatedAt, testTiers...)) {
+	if !publish(s, 1, tierSet(generatedAt, testTiers...)) {
 		t.Fatal("first publish discarded")
 	}
 	t.Run("missing tier", func(t *testing.T) {
@@ -84,7 +96,7 @@ func TestLookupReportsEveryUnavailableReason(t *testing.T) {
 
 	t.Run("scheduler error", func(t *testing.T) {
 		boom := errors.New("wiki unreachable")
-		if !s.Fail(2, boom) {
+		if !fail(s, 2, boom) {
 			t.Fatal("Fail discarded")
 		}
 		for _, tier := range testTiers {
@@ -97,14 +109,14 @@ func TestLookupReportsEveryUnavailableReason(t *testing.T) {
 	})
 
 	t.Run("recovers on the next good tick", func(t *testing.T) {
-		if !s.Publish(3, tierSet(generatedAt, testTiers...)) {
+		if !publish(s, 3, tierSet(generatedAt, testTiers...)) {
 			t.Fatal("publish discarded")
 		}
 		wantAvailable(t, s, 240, 3)
 	})
 
 	t.Run("partial tick", func(t *testing.T) {
-		if !s.Publish(4, tierSet(generatedAt, 30, 60)) {
+		if !publish(s, 4, tierSet(generatedAt, 30, 60)) {
 			t.Fatal("partial publish discarded")
 		}
 		// Every tier is withheld, including the two the tick did produce:
@@ -116,7 +128,7 @@ func TestLookupReportsEveryUnavailableReason(t *testing.T) {
 			5: append(tierSet(generatedAt, testTiers...), nil),
 			6: append(tierSet(generatedAt, testTiers...), tierSet(generatedAt, 60)...),
 		} {
-			s.Publish(gen, set)
+			publish(s, gen, set)
 		}
 		wantReason(t, s, 60, ReasonPartialTick)
 	})
@@ -126,26 +138,26 @@ func TestOvertakenTickDiscardsItsResult(t *testing.T) {
 	clock := &testClock{}
 	s := NewStore(testTiers, testInterval, clock.now)
 
-	if !s.Publish(2, tierSet(0, testTiers...)) {
+	if !publish(s, 2, tierSet(0, testTiers...)) {
 		t.Fatal("tick 2 discarded")
 	}
-	if s.Publish(1, tierSet(0, testTiers...)) {
+	if publish(s, 1, tierSet(0, testTiers...)) {
 		t.Error("tick 1 published over tick 2")
 	}
-	if s.Fail(1, errors.New("late failure")) {
+	if fail(s, 1, errors.New("late failure")) {
 		t.Error("tick 1's failure replaced tick 2")
 	}
-	if s.Publish(2, tierSet(0, testTiers...)) {
+	if publish(s, 2, tierSet(0, testTiers...)) {
 		t.Error("tick 2 published twice")
 	}
 	wantAvailable(t, s, 60, 2)
 
 	// A newer failure does replace it, and an older success cannot undo
 	// that.
-	if !s.Fail(3, errors.New("boom")) {
+	if !fail(s, 3, errors.New("boom")) {
 		t.Fatal("tick 3's failure discarded")
 	}
-	if s.Publish(2, tierSet(0, testTiers...)) {
+	if publish(s, 2, tierSet(0, testTiers...)) {
 		t.Error("tick 2 published over tick 3's failure")
 	}
 	wantReason(t, s, 60, ReasonSchedulerError)
@@ -204,7 +216,7 @@ func TestPublicationRacingReadersNeverMixesGenerations(t *testing.T) {
 		go func(p int) {
 			defer pubs.Done()
 			for gen := uint64(p + 1); gen <= generations; gen += 4 {
-				s.Publish(gen, tierSet(int64(gen), testTiers...))
+				publish(s, gen, tierSet(int64(gen), testTiers...))
 			}
 		}(p)
 	}
@@ -214,5 +226,52 @@ func TestPublicationRacingReadersNeverMixesGenerations(t *testing.T) {
 
 	if got := s.View().Generation(); got != generations {
 		t.Errorf("final generation = %d, want %d", got, generations)
+	}
+}
+
+// A generation's listed measurements are what an on-demand Quote reads for
+// an item outside every Snapshot: each generation answers with its own, and
+// an item it did not measure, or any item before the first generation, has
+// none.
+func TestViewMeasurementReadsTheInstalledGenerationsListedItems(t *testing.T) {
+	clock := &testClock{}
+	s := NewStore(testTiers, testInterval, clock.now)
+	if _, ok := s.View().Measurement(561); ok {
+		t.Error("an item is measured before the first generation")
+	}
+
+	listed := func(limit int64) []evaluate.PrefilterMeasurement {
+		return []evaluate.PrefilterMeasurement{
+			{ID: 561, Name: "Nature rune", Limit: limit, PrefilterPath: "1h", Hours: []evaluate.HourMeasurement{{Spread: 3, Vol: 900}}},
+			{ID: 314, Name: "Feather", Limit: 30_000, PrefilterPath: "1h"},
+		}
+	}
+	if !s.Install(Generation{Number: 1, Snapshots: tierSet(0, testTiers...), Listed: listed(18_000)}) {
+		t.Fatal("generation 1 discarded")
+	}
+	first := s.View()
+	got, ok := first.Measurement(561)
+	if !ok || got.Limit != 18_000 || len(got.Hours) != 1 || got.Hours[0].Vol != 900 {
+		t.Fatalf("Measurement(561) = %+v, %v; want generation 1's", got, ok)
+	}
+	got.Hours[0].Vol = 0
+	if again, _ := first.Measurement(561); again.Hours[0].Vol != 900 {
+		t.Error("a caller's write reached the installed measurement")
+	}
+	if _, ok := first.Measurement(2); ok {
+		t.Error("an item generation 1 did not list is measured")
+	}
+
+	if !s.Install(Generation{Number: 2, Snapshots: tierSet(0, testTiers...), Listed: listed(25_000)[:1]}) {
+		t.Fatal("generation 2 discarded")
+	}
+	if got, ok := s.View().Measurement(561); !ok || got.Limit != 25_000 {
+		t.Errorf("Measurement(561) after generation 2 = %+v, %v; want generation 2's", got, ok)
+	}
+	if _, ok := s.View().Measurement(314); ok {
+		t.Error("generation 2 answers for an item only generation 1 measured")
+	}
+	if got, _ := first.Measurement(561); got.Limit != 18_000 {
+		t.Errorf("a View of generation 1 changed to %+v", got)
 	}
 }

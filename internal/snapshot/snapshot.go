@@ -19,8 +19,14 @@
 // The one thing a Snapshot writes later is its cache of rankings derived
 // from those measurements (admissions), behind its own lock.
 //
-// Store publishes one tick's snapshots, for every tier, as one generation
-// and answers whether a tier's snapshot is currently usable. See store.go.
+// Store installs one scheduler cycle's Generation -- every tier's Snapshot
+// and every listed item's Prefilter measurement -- as one unit and answers
+// whether a tier's snapshot is currently usable. See store.go. The one
+// slice Store does not copy on the way in is Generation.Listed: it holds
+// the measurement of every item the market lists, several times the
+// admitted set, and copying it would double a cycle's largest allocation in
+// the request process. Install takes ownership instead, and readers still
+// get a deep copy.
 package snapshot
 
 import (
@@ -41,11 +47,14 @@ type Series struct {
 // horizon-independent half of a tick. Measurements are the Prefilter's
 // evidence under the global admission profile (evaluate.MeasurePrefilter),
 // in mapping order and untruncated; Series and Latest are keyed by item id
-// for the items whose history was fetched. Now is the instant every tier
-// is scored at, in Unix seconds.
+// for the items whose history was fetched. Listed is the measurement of
+// every item /mapping lists (evaluate.MeasureItem), admitted or not, which
+// Score does not read: the cycle carries it into its Generation. Now is the
+// instant every tier is scored at, in Unix seconds.
 type Inputs struct {
 	Now          float64
 	Measurements []evaluate.PrefilterMeasurement
+	Listed       []evaluate.PrefilterMeasurement
 	Series       map[int64]Series
 	Latest       map[int64]evaluate.Latest
 }

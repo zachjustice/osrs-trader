@@ -71,11 +71,7 @@ func (g *gatedEvaluator) evaluate(ctx context.Context, itemID int64, tier int) (
 
 // gatedScore is the one market fact an evaluation of (itemID, tier) yields.
 func gatedScore(itemID int64, tier int) *ItemScore {
-	return &ItemScore{
-		Evaluation:  recEvaluation(itemID, false, 2000, 300, tier),
-		Measurement: recMeasurement(itemID, false, 2000, 2400),
-		ScoredAtMs:  recScoreMs + int64(tier),
-	}
+	return &ItemScore{Evaluation: recEvaluation(itemID, false, 2000, 300, tier), ScoredAtMs: recScoreMs + int64(tier)}
 }
 
 func (g *gatedEvaluator) awaitEntered(t *testing.T, n int) {
@@ -174,12 +170,11 @@ func TestQuoteEvaluationsCoalesceIdenticalMisses(t *testing.T) {
 	}
 	first.Evaluation.Best.Buy = -1
 	first.Evaluation.Checks[0].Passed = false
-	first.Measurement.Hours[0].Vol = -1
 	second, err := q.get(context.Background(), 1, 30, 561)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Evaluation.Best.Buy != 2000 || !second.Evaluation.Checks[0].Passed || second.Measurement.Hours[0].Vol == -1 {
+	if second.Evaluation.Best.Buy != 2000 || !second.Evaluation.Checks[0].Passed {
 		t.Errorf("a caller's mutation reached the cache: %+v", second.Evaluation.Best)
 	}
 	if got := g.calls.Load(); got != 1 {

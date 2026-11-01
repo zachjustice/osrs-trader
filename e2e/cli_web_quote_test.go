@@ -16,6 +16,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -306,6 +307,44 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 	recs := mustRecommend(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000000,"slots":8}`)
 	if want := []int64{recWater, recEarth, recArrow, recScales}; !slices.Equal(recs.ids(), want) {
 		t.Errorf("Recommendation items = %v after quoting items outside the Prefilter, want %v", recs.ids(), want)
+	}
+}
+
+// An on-demand Quote opens no market.db: once a generation is installed, an
+// item outside the Snapshot takes its Prefilter evidence from that
+// generation, so removing market.db changes neither whether nor how it is
+// priced, and nothing recreates the file.
+func TestWebQuoteOnDemandNeedsNoMarketDB(t *testing.T) {
+	t.Parallel()
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	proc := startRecommendationsWeb(t, w, fw.BaseURL())
+	a := loginFollowing(t, proc, recEmailA)
+	waitForQuoteSnapshot(t, a, proc.BaseURL)
+
+	if _, err := os.Stat(w.DBPath()); err != nil {
+		t.Fatalf("the first tick left no market.db to remove: %v", err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(w.DBPath() + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if got := fw.TimeseriesRequests(quoteNature, "5m"); got != 0 {
+		t.Fatalf("Nature rune's history was fetched %d times before market.db was removed, want an evaluation after", got)
+	}
+
+	outside := mustQuote(t, a, proc.BaseURL, quoteNature, quoteOpen)
+	if outside.Name != "Nature rune" || outside.rejection() != "prefilter" || outside.Buy == nil || *outside.Buy != 144 ||
+		*outside.Sell != 150 || *outside.FullQty != 18_000 || *outside.Qty != 6_944 || !outside.LiveCapped ||
+		outside.RemainingBuyLimit != 18_000 {
+		t.Errorf("outside-Prefilter item without market.db = %+v, want the same Quote as with it", outside)
+	}
+	if got := fw.TimeseriesRequests(quoteNature, "5m"); got != 1 {
+		t.Errorf("Nature rune's history fetched %d times, want one on-demand evaluation", got)
+	}
+	if _, err := os.Stat(w.DBPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("market.db exists again after an on-demand Quote (stat err %v)", err)
 	}
 }
 

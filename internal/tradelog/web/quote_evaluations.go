@@ -19,7 +19,7 @@ package web
 //     already cached is evicted, so no Account's requests can push out a
 //     fact another Account is being served;
 //   - rotates whenever a newer generation is seen -- RunMarketTick rotates
-//     it after every tick, published or failed -- so nothing outlives the
+//     it on every install, scored, failed or partial -- so nothing outlives the
 //     market generation it was evaluated in. A miss still in flight across a
 //     rotation completes for its own waiters but is not retained.
 //
@@ -225,9 +225,5 @@ func (s *ItemScore) clone() *ItemScore {
 	if s == nil {
 		return nil
 	}
-	return &ItemScore{
-		Evaluation:  s.Evaluation.Clone(),
-		Measurement: s.Measurement.Clone(),
-		ScoredAtMs:  s.ScoredAtMs,
-	}
+	return &ItemScore{Evaluation: s.Evaluation.Clone(), ScoredAtMs: s.ScoredAtMs}
 }
