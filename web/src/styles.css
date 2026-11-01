@@ -847,3 +847,84 @@
     scroll-behavior: auto !important;
   }
 }
+
+@layer components {
+  .page-wide {
+    @apply max-w-content w-full min-w-0;
+  }
+  .billing-facts {
+    @apply grid gap-6 border-b border-line pb-7 mb-6;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  }
+  .billing-facts dt {
+    @apply text-muted text-sm mb-3;
+  }
+  .billing-facts dd {
+    @apply text-2xl font-semibold m-0;
+  }
+  .billing-facts p {
+    @apply text-muted text-sm font-normal mt-2 mb-0;
+  }
+  .billing-settings-title {
+    @apply pt-5;
+  }
+  .account-section .billing-task {
+    @apply rounded-none border-0 border-b border-line bg-transparent;
+  }
+  .account-section .billing-task summary {
+    @apply grid items-center gap-3 px-0 py-5 font-normal;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+    list-style: none;
+  }
+  .billing-task summary::-webkit-details-marker {
+    display: none;
+  }
+  .billing-task summary span {
+    @apply text-muted;
+  }
+  .billing-task summary span:last-child {
+    @apply text-gold;
+  }
+  .billing-editor {
+    @apply grid gap-7 pb-6;
+  }
+  .billing-capacities {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: 0.75rem;
+  }
+  .billing-capacity {
+    @apply inline-flex items-center gap-2 border border-line rounded-md px-3 py-3 cursor-pointer;
+    white-space: nowrap;
+  }
+  .billing-capacity:has(:checked) {
+    @apply border-gold bg-panel;
+  }
+  .dialog {
+    @apply bg-panel text-ink border border-line rounded-panel p-6;
+    margin: auto;
+    width: min(36rem, calc(100% - 2rem));
+    max-height: calc(100% - 2rem);
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  .dialog::backdrop {
+    background: rgb(0 0 0 / 65%);
+  }
+  .dialog .button {
+    @apply mt-4 mr-3 max-w-full;
+  }
+  @media (max-width: 40rem) {
+    .account-section .billing-task summary {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .billing-task summary span:nth-child(2) {
+      grid-column: 1;
+      grid-row: 2;
+    }
+    .billing-task summary span:last-child {
+      grid-column: 2;
+      grid-row: 1 / 3;
+    }
+  }
+}

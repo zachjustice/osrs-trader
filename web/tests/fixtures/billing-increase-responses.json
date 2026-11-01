@@ -1,9 +1,125 @@
 {
+  "cancelled_account": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 300,
+      "billing_notice": null,
+      "capacity": 5,
+      "future": {
+        "capacity": 3,
+        "effective_at_ms": 1790000000000,
+        "interval": "monthly",
+        "kept_characters": [],
+        "renew": false
+      },
+      "future_revision": 9,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid"
+    }
+  },
+  "cancelled_increase": {
+    "status": 200,
+    "body": {
+      "amount_cents": 297,
+      "currency": "usd",
+      "current_capacity": 5,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 7,
+      "scheduled_future": 3,
+      "scheduled_kept_characters": []
+    }
+  },
+  "cancelled_price": {
+    "status": 200,
+    "body": {
+      "amount_cents": 200,
+      "characters": 3,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "monthly"
+    }
+  },
+  "combined_change_account": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 300,
+      "billing_notice": null,
+      "capacity": 5,
+      "future": {
+        "capacity": 3,
+        "effective_at_ms": 1790000000000,
+        "interval": "annual",
+        "kept_characters": [],
+        "renew": true
+      },
+      "future_revision": 5,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid"
+    }
+  },
+  "combined_change_increase": {
+    "status": 200,
+    "body": {
+      "amount_cents": 297,
+      "currency": "usd",
+      "current_capacity": 5,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 7,
+      "scheduled_future": 3,
+      "scheduled_kept_characters": []
+    }
+  },
+  "combined_change_price": {
+    "status": 200,
+    "body": {
+      "amount_cents": 2000,
+      "characters": 3,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "annual"
+    }
+  },
+  "increase_completed": {
+    "status": 200,
+    "body": {
+      "current_capacity": 5,
+      "increase_id": "12345678-1234-4234-8234-123456789abc",
+      "resulting_capacity": 5,
+      "status": "completed"
+    }
+  },
   "increase_expired": {
     "status": 422,
     "body": {
       "code": "invalid_increase",
       "detail": "Refresh the proration quote and try again."
+    }
+  },
+  "increase_failed": {
+    "status": 200,
+    "body": {
+      "current_capacity": 3,
+      "increase_id": "12345678-1234-4234-8234-123456789abc",
+      "resulting_capacity": 5,
+      "status": "failed"
     }
   },
   "increase_pending": {
@@ -43,6 +159,156 @@
       "resulting_capacity": 3,
       "scheduled_future": null,
       "scheduled_kept_characters": []
+    }
+  },
+  "interval_change_account": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 300,
+      "billing_notice": null,
+      "capacity": 5,
+      "future": {
+        "capacity": 5,
+        "effective_at_ms": 1790000000000,
+        "interval": "annual",
+        "kept_characters": [],
+        "renew": true
+      },
+      "future_revision": 3,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid"
+    }
+  },
+  "interval_change_increase": {
+    "status": 200,
+    "body": {
+      "amount_cents": 297,
+      "currency": "usd",
+      "current_capacity": 5,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 7,
+      "scheduled_future": 5,
+      "scheduled_kept_characters": []
+    }
+  },
+  "interval_change_price": {
+    "status": 200,
+    "body": {
+      "amount_cents": 3000,
+      "characters": 5,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "annual"
+    }
+  },
+  "no_schedule_account": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 300,
+      "billing_notice": null,
+      "capacity": 5,
+      "future_revision": 2,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid"
+    }
+  },
+  "no_schedule_increase": {
+    "status": 200,
+    "body": {
+      "amount_cents": 297,
+      "currency": "usd",
+      "current_capacity": 5,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 7,
+      "scheduled_future": null,
+      "scheduled_kept_characters": []
+    }
+  },
+  "no_schedule_price": {
+    "status": 200,
+    "body": {
+      "amount_cents": 400,
+      "characters": 7,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "monthly"
+    }
+  },
+  "recurring_preview": {
+    "status": 200,
+    "body": {
+      "amount_cents": 200,
+      "characters": 3,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "monthly"
+    }
+  },
+  "reduction_account": {
+    "status": 200,
+    "body": {
+      "allowance": {
+        "limit": 10,
+        "uses": 0,
+        "window_end_ms": null
+      },
+      "amount_cents": 300,
+      "billing_notice": null,
+      "capacity": 5,
+      "future": {
+        "capacity": 3,
+        "effective_at_ms": 1790000000000,
+        "interval": "monthly",
+        "kept_characters": [],
+        "renew": true
+      },
+      "future_revision": 7,
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "plan": "paid"
+    }
+  },
+  "reduction_increase": {
+    "status": 200,
+    "body": {
+      "amount_cents": 297,
+      "currency": "usd",
+      "current_capacity": 5,
+      "effective": "after payment confirmation",
+      "interval": "monthly",
+      "period_end_ms": 1790000000000,
+      "proration_date": 1790000000,
+      "resulting_capacity": 7,
+      "scheduled_future": 3,
+      "scheduled_kept_characters": []
+    }
+  },
+  "reduction_price": {
+    "status": 200,
+    "body": {
+      "amount_cents": 200,
+      "characters": 3,
+      "currency": "usd",
+      "effective": "after payment confirmation",
+      "interval": "monthly"
     }
   }
 }

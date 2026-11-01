@@ -8,9 +8,13 @@ type Capacity = 1 | 3 | 5 | 7
 type BillingInterval = 'monthly' | 'annual'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
+import { Dialog } from '../../ui/Dialog'
+import type { ReactNode } from 'react'
 import { Page } from '../../ui/Page'
 
 const capacities: Capacity[] = [1, 3, 5, 7]
+const count = (capacity: number) =>
+  `${capacity} ${capacity === 1 ? 'Character' : 'Characters'}`
 const money = (cents: number) => '$' + (cents / 100).toFixed(2)
 
 export function Billing({
@@ -177,6 +181,10 @@ function BillingChoices({
   onContext: (handle: string) => void
   onCheckout: (url: string) => void
 }) {
+  const [completedCapacity, setCompletedCapacity] = useState<number | null>(
+    null,
+  )
+  const [review, setReview] = useState(false)
   const [characters, setCharacters] = useState<Capacity>(initialCharacters)
   const [interval, setInterval] = useState<BillingInterval>(initialInterval)
   const [activeContext, setActiveContext] = useState(context)
@@ -191,7 +199,6 @@ function BillingChoices({
     lifetime.current = controller
     return () => controller.abort()
   }, [])
-  const preview = useQuery(session.billingPreviewOptions(characters, interval))
   const account = useQuery({
     ...session.billingOptions(),
     enabled: status === 'verified',
@@ -200,6 +207,11 @@ function BillingChoices({
     ...session.charactersOptions(),
     enabled: status === 'verified',
   })
+  const preview = useQuery({
+    ...session.billingPreviewOptions(characters, interval),
+    enabled: status === 'verified' && account.data?.plan === 'free',
+  })
+
   function changeCapacity(value: Capacity) {
     setCharacters(value)
     setActiveContext(null)
@@ -215,6 +227,10 @@ function BillingChoices({
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting.current || lifetime.current?.signal.aborted) return
+    if (status === 'verified' && !review) {
+      setReview(true)
+      return
+    }
     submitting.current = true
     setPending(true)
     setFailure('')
@@ -265,13 +281,23 @@ function BillingChoices({
   const grace = account.data?.renewal_grace
   // A second Subscription would bill twice; paying the overdue renewal is
   // what restores the plan.
-  const showForm = status !== 'verified' || (confirmedFree && !grace)
+  const showForm =
+    status !== 'verified' ||
+    (confirmedFree && !grace && !account.data?.pending_purchase_id)
   return (
-    <Page title="Character membership" eyebrow="PLAN AND BILLING">
-      <p className="page-intro">
-        Choose space for the Characters you play. Paid capacity replaces your
-        free Character slot and gives those Characters unlimited buy advice.
-      </p>
+    <Page title="Your plan" eyebrow="PLAN AND BILLING" wide>
+      {completedCapacity !== null ? (
+        <Dialog
+          title={`You’ve enabled ${count(completedCapacity)}`}
+          onClose={() => setCompletedCapacity(null)}
+          dismissLabel="Done"
+        >
+          <p role="status">
+            Payment confirmed. Your {count(completedCapacity)} are ready for
+            unlimited buy advice.
+          </p>
+        </Dialog>
+      ) : null}
       {status === 'pending' ? (
         <Notice>
           Verify your email to complete your purchase. Your choice will be here
@@ -288,6 +314,11 @@ function BillingChoices({
       ) : null}
       {status === 'verified' && account.isError ? (
         <Notice tone="error">
+          {account.data
+            ? 'Billing summary is stale. Last received ' +
+              new Date(account.dataUpdatedAt).toLocaleString() +
+              '. '
+            : ''}
           {safeMessage(account.error)}{' '}
           <Button
             variant="secondary"
@@ -307,26 +338,70 @@ function BillingChoices({
           onCheckout={onCheckout}
         />
       ) : null}
+      {account.data?.pending_increase_id ? (
+        <Notice>
+          Payment pending. Your {account.data.capacity} current slots stay
+          available. The increase appears here after Stripe confirms it.
+        </Notice>
+      ) : account.data?.billing_notice?.kind === 'payment_failed' ? (
+        <Notice tone="error">
+          Payment failed. Your current slots remain available. Try again.
+        </Notice>
+      ) : null}
+      {account.data?.pending_purchase_id ? (
+        <Notice>
+          Payment pending.{' '}
+          <a
+            href={
+              '/billing?purchase=' +
+              encodeURIComponent(account.data.pending_purchase_id)
+            }
+          >
+            Check your purchase
+          </a>
+        </Notice>
+      ) : null}
       {paid ? (
         <section className="account-section" aria-label="Current membership">
-          <h2>Current plan</h2>
-          <p>
-            {account.data?.capacity} Character slots · {account.data?.interval}{' '}
-            · {money(account.data?.amount_cents ?? 0)} per period
-          </p>
-          {linked.data ? (
-            <p>
-              {linked.data.slots_assigned} occupied ·{' '}
-              {Math.max(
-                0,
-                linked.data.slot_capacity - linked.data.slots_assigned,
-              )}{' '}
-              available
-            </p>
-          ) : null}
-          <p>
-            Empty purchased slots remain on your bill until you change capacity.
-          </p>
+          <dl className="billing-facts">
+            <div>
+              <dt>Current plan</dt>
+              <dd>
+                {count(account.data?.capacity ?? 1)}
+                <p>Unlimited buy advice</p>
+              </dd>
+            </div>
+            <div>
+              <dt>Recurring price</dt>
+              <dd>
+                {money(account.data?.amount_cents ?? 0)} /{' '}
+                {account.data?.interval === 'annual' ? 'year' : 'month'}
+                <p>{account.data?.interval} billing</p>
+              </dd>
+            </div>
+            <div>
+              <dt>
+                {account.data?.future?.renew === false
+                  ? 'Paid access ends'
+                  : 'Next renewal'}
+              </dt>
+              <dd>
+                {account.data?.period_end_ms
+                  ? new Date(account.data.period_end_ms).toLocaleDateString()
+                  : 'Not scheduled'}
+                {linked.data ? (
+                  <p>
+                    {linked.data.slots_assigned} occupied ·{' '}
+                    {Math.max(
+                      0,
+                      linked.data.slot_capacity - linked.data.slots_assigned,
+                    )}{' '}
+                    available
+                  </p>
+                ) : null}
+              </dd>
+            </div>
+          </dl>
           {account.data?.restored ? (
             <p>
               Your overdue payment restored this plan. It covers{' '}
@@ -347,107 +422,147 @@ function BillingChoices({
               :{' '}
               {account.data.future.renew
                 ? `${account.data.future.capacity} Character slots · ${account.data.future.interval}`
-                : 'renewal stops; paid access ends'}
+                : 'renewal stops; paid access ends. Your Primary Character moves to the free slot; other Characters become inactive'}
               {account.data.future.kept_characters.length > 0
                 ? ` · Keeping ${account.data.future.kept_characters.map((character) => character.display_label).join(', ')}`
                 : ''}
               .
             </p>
-          ) : account.data?.period_end_ms ? (
-            <p>
-              Next renewal{' '}
-              {new Date(account.data.period_end_ms).toLocaleDateString()}.
-            </p>
           ) : null}
-          <RenewalControl
-            session={session}
-            renew={account.data?.future?.renew ?? true}
-            onChanged={() => {
-              account.refetch().catch(() => {})
-            }}
-          />
-          <IntervalControl
-            session={session}
-            current={account.data?.interval ?? 'monthly'}
-            future={
-              account.data?.future?.interval ??
-              account.data?.interval ??
-              'monthly'
-            }
-            onChanged={() => {
-              account.refetch().catch(() => {})
-            }}
-          />
-          {account.data &&
-          capacities.some((value) => value < (account.data.capacity ?? 0)) ? (
-            <ReductionControl
-              session={session}
-              capacity={account.data.capacity ?? 1}
-              scheduledCapacity={account.data.future?.capacity}
-              scheduledIDs={
-                account.data.future?.kept_characters.map(
-                  (character) => character.character_id,
-                ) ?? []
-              }
-              targets={(linked.data?.characters ?? []).map((character) => ({
-                id: character.character_id,
-                label: character.display_label,
-              }))}
-              onChanged={() => {
-                account.refetch().catch(() => {})
-                linked.refetch().catch(() => {})
-                for (const value of capacities.filter(
-                  (value) => value > (account.data?.capacity ?? 0),
-                )) {
-                  session.invalidateIncreasePreview(value).catch(() => {})
+          <h2 className="billing-settings-title">Plan settings</h2>
+          {!grace ? (
+            <BillingTask
+              title="Character capacity"
+              detail="Add now or reduce at renewal"
+              initiallyOpen={context !== null}
+            >
+              {paid &&
+              !grace &&
+              account.data &&
+              (account.data.capacity ?? 0) < 7 ? (
+                <IncreasePacks
+                  key={account.data.capacity ?? 0}
+                  session={session}
+                  capacity={account.data.capacity ?? 0}
+                  {...(context
+                    ? {
+                        initialCharacters,
+                        initialTargetCharacterId: targetCharacterId,
+                      }
+                    : {})}
+                  interval={account.data.interval ?? 'monthly'}
+                  future={account.data.future}
+                  pendingIncrease={account.data.pending_increase_id ?? ''}
+                  billingNotice={account.data.billing_notice?.kind ?? ''}
+                  targets={(linked.data?.characters ?? [])
+                    .filter((character) => character.slot_kind === null)
+                    .map((character) => ({
+                      id: character.character_id,
+                      label: character.display_label,
+                    }))}
+                  onCompleted={setCompletedCapacity}
+                  onChanged={() => {
+                    account.refetch().catch(() => {})
+                    linked.refetch().catch(() => {})
+                  }}
+                />
+              ) : null}
+              {!grace &&
+              account.data &&
+              capacities.some(
+                (value) => value < (account.data.capacity ?? 0),
+              ) ? (
+                <details>
+                  <summary>Reduce at renewal</summary>
+                  <div className="billing-editor">
+                    <ReductionControl
+                      session={session}
+                      capacity={account.data.capacity ?? 1}
+                      scheduledCapacity={account.data.future?.capacity}
+                      scheduledIDs={
+                        account.data.future?.kept_characters.map(
+                          (character) => character.character_id,
+                        ) ?? []
+                      }
+                      targets={(linked.data?.characters ?? []).map(
+                        (character) => ({
+                          id: character.character_id,
+                          label: character.display_label,
+                        }),
+                      )}
+                      onChanged={() => {
+                        account.refetch().catch(() => {})
+                        linked.refetch().catch(() => {})
+                        for (const value of capacities.filter(
+                          (value) => value > (account.data?.capacity ?? 0),
+                        )) {
+                          session
+                            .invalidateIncreasePreview(value)
+                            .catch(() => {})
+                        }
+                      }}
+                    />
+                  </div>
+                </details>
+              ) : null}
+            </BillingTask>
+          ) : null}
+          {!grace ? (
+            <BillingTask
+              title="Billing schedule"
+              detail="Pay monthly or annually"
+            >
+              {' '}
+              <IntervalControl
+                session={session}
+                current={account.data?.interval ?? 'monthly'}
+                future={
+                  account.data?.future?.interval ??
+                  account.data?.interval ??
+                  'monthly'
                 }
-              }}
-            />
+                onChanged={() => {
+                  account.refetch().catch(() => {})
+                }}
+              />
+            </BillingTask>
           ) : null}
-          <Portal session={session} onCheckout={onCheckout} />
-        </section>
-      ) : null}
-      {paid && !grace && account.data && (account.data.capacity ?? 0) < 7 ? (
-        <IncreasePacks
-          key={account.data.capacity ?? 0}
-          session={session}
-          capacity={account.data.capacity ?? 0}
-          {...(context
-            ? { initialCharacters, initialTargetCharacterId: targetCharacterId }
-            : {})}
-          interval={account.data.interval ?? 'monthly'}
-          pendingIncrease={account.data.pending_increase_id ?? ''}
-          billingNotice={account.data.billing_notice?.kind ?? ''}
-          targets={(linked.data?.characters ?? [])
-            .filter((character) => character.slot_kind === null)
-            .map((character) => ({
-              id: character.character_id,
-              label: character.display_label,
-            }))}
-          onChanged={() => {
-            account.refetch().catch(() => {})
-            linked.refetch().catch(() => {})
-          }}
-        />
-      ) : null}
-      {account.data?.pending_purchase_id ? (
-        <Notice>
-          Payment pending.{' '}
-          <a
-            href={
-              '/billing?purchase=' +
-              encodeURIComponent(account.data.pending_purchase_id)
+          <BillingTask
+            title="Payment details & invoices"
+            detail="Manage in Stripe"
+          >
+            <Portal session={session} onCheckout={onCheckout} />
+          </BillingTask>
+          <BillingTask
+            title="Renewal"
+            detail={
+              account.data?.future?.renew === false
+                ? 'Cancelled · resume anytime'
+                : 'Automatic · cancel anytime'
             }
           >
-            Check your purchase
-          </a>
-        </Notice>
+            {' '}
+            <RenewalControl
+              session={session}
+              renew={account.data?.future?.renew ?? true}
+              onChanged={() => {
+                account.refetch().catch(() => {})
+              }}
+            />
+          </BillingTask>
+        </section>
       ) : null}
       {linked.data?.characters.length === 0 ? (
         <Notice>
           To use your Character slots, open RuneLite on your desktop, log in to
           a Character and use the flip Plugin’s Connect action.
         </Notice>
+      ) : null}
+      {confirmedFree && !grace ? (
+        <section className="billing-free" aria-label="Current membership">
+          <h2>Free tier</h2>
+          <p>1 Character · $0 · limited buy advice</p>
+        </section>
       ) : null}
       {showForm ? (
         <form
@@ -458,12 +573,9 @@ function BillingChoices({
         >
           <fieldset className="grid gap-3">
             <legend className="font-semibold">Character capacity</legend>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="billing-capacities">
               {capacities.map((capacity) => (
-                <label
-                  key={capacity}
-                  className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
-                >
+                <label key={capacity} className="billing-capacity">
                   <input
                     type="radio"
                     name="capacity"
@@ -540,9 +652,30 @@ function BillingChoices({
             >
               {status === 'anonymous'
                 ? 'Continue to signup'
-                : 'Continue to Stripe Checkout'}
+                : 'Review purchase'}
             </Button>
           </div>
+          {review && offer ? (
+            <Dialog
+              title="Review purchase"
+              pending={pending}
+              onClose={() => setReview(false)}
+            >
+              <p>
+                {count(offer.characters)} · {money(offer.amount_cents)}{' '}
+                {offer.interval === 'annual' ? 'each year' : 'each month'}.
+              </p>
+              <p>
+                First charge today in Stripe Checkout. Paid capacity replaces
+                your free Character slot. Access starts after payment
+                confirmation.
+              </p>
+              {failure ? <Notice tone="error">{failure}</Notice> : null}
+              <Button type="submit" pending={pending}>
+                Continue to Stripe Checkout
+              </Button>
+            </Dialog>
+          ) : null}
         </form>
       ) : null}
     </Page>
@@ -658,10 +791,7 @@ function ReductionControl({
         <legend className="font-semibold">Next period capacity</legend>
         <div className="flex flex-wrap gap-3">
           {options.map((value) => (
-            <label
-              key={value}
-              className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
-            >
+            <label key={value} className="billing-capacity">
               <input
                 type="radio"
                 name="reduction-capacity"
@@ -672,7 +802,7 @@ function ReductionControl({
                   setPreview(null)
                 }}
               />
-              {value} Characters
+              {count(value)}
             </label>
           ))}
         </div>
@@ -709,7 +839,7 @@ function ReductionControl({
           onClick={() => previewChoice(false)}
           pending={pending}
         >
-          Preview capacity reduction
+          Review reduction
         </Button>
         {scheduledCapacity !== undefined && scheduledCapacity < capacity ? (
           <Button
@@ -718,12 +848,17 @@ function ReductionControl({
             onClick={() => previewChoice(true)}
             pending={pending}
           >
-            Preview clearing reduction
+            Review removing reduction
           </Button>
         ) : null}
       </div>
+      {pending && !preview ? <p role="status">Preparing review…</p> : null}
       {preview ? (
-        <div aria-live="polite" className="grid gap-2">
+        <Dialog
+          title="Review capacity change"
+          pending={pending}
+          onClose={() => setPreview(null)}
+        >
           <p>
             Current: {preview.result.current_capacity} Character slots ·{' '}
             {money(preview.result.current_amount_cents)} per{' '}
@@ -744,12 +879,19 @@ function ReductionControl({
               : 'No Characters selected'}
             .
           </p>
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
+          <p>
+            Characters not kept become inactive at the effective date. History
+            remains available. Reassigning a purchased Character slot starts a
+            new reassignment cooldown when it was last held by another
+            Character.
+          </p>
           <Button type="button" onClick={confirm} pending={pending}>
             {preview.choice.clear
-              ? 'Confirm clearing reduction'
-              : 'Confirm capacity reduction'}
+              ? 'Remove scheduled reduction'
+              : 'Schedule reduction'}
           </Button>
-        </div>
+        </Dialog>
       ) : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
       {success ? <Notice>{success}</Notice> : null}
@@ -838,7 +980,7 @@ function IntervalControl({
           onClick={() => showPreview('monthly')}
           pending={pending}
         >
-          Preview monthly billing
+          Review monthly billing
         </Button>
         <Button
           type="button"
@@ -846,11 +988,16 @@ function IntervalControl({
           onClick={() => showPreview('annual')}
           pending={pending}
         >
-          Preview annual billing
+          Review annual billing
         </Button>
       </div>
+      {pending && !preview ? <p role="status">Preparing review…</p> : null}
       {preview ? (
-        <div aria-live="polite" className="grid gap-2">
+        <Dialog
+          title="Review billing schedule"
+          pending={pending}
+          onClose={() => setPreview(null)}
+        >
           <p>
             Current: {preview.current_capacity} Character slots ·{' '}
             {preview.current_interval} · {money(preview.current_amount_cents)}{' '}
@@ -865,10 +1012,11 @@ function IntervalControl({
               : 'if renewal resumes; renewal remains stopped'}
             .
           </p>
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
           <Button type="button" onClick={confirm} pending={pending}>
             Schedule {preview.future_interval} billing
           </Button>
-        </div>
+        </Dialog>
       ) : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
       {success ? <Notice>{success}</Notice> : null}
@@ -951,10 +1099,15 @@ function RenewalControl({
         onClick={showPreview}
         pending={pending}
       >
-        {choice ? 'Preview resuming renewal' : 'Preview stopping renewal'}
+        {choice ? 'Review resuming renewal' : 'Review cancelling renewal'}
       </Button>
+      {pending && !preview ? <p role="status">Preparing review…</p> : null}
       {preview ? (
-        <div aria-live="polite" className="grid gap-2">
+        <Dialog
+          title="Review renewal"
+          pending={pending}
+          onClose={() => setPreview(null)}
+        >
           <p>
             Current: {preview.current_capacity} Character slots ·{' '}
             {preview.current_interval} · {money(preview.current_amount_cents)}{' '}
@@ -967,12 +1120,21 @@ function RenewalControl({
               : 'paid access ends and the Primary Character moves to the free slot'}
             .
           </p>
+          {preview.renew ? (
+            <p>
+              Recurring charge: {money(preview.future_amount_cents)}{' '}
+              {preview.future_interval}.
+            </p>
+          ) : (
+            <p>
+              Other Characters become inactive; their history remains available.
+            </p>
+          )}
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
           <Button type="button" onClick={confirm} pending={pending}>
-            {preview.renew
-              ? 'Confirm resuming renewal'
-              : 'Confirm stopping renewal'}
+            {preview.renew ? 'Resume renewal' : 'Cancel renewal'}
           </Button>
-        </div>
+        </Dialog>
       ) : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
       {success ? <Notice>{success}</Notice> : null}
@@ -986,10 +1148,12 @@ function IncreasePacks({
   initialCharacters,
   initialTargetCharacterId,
   interval,
+  future,
   pendingIncrease,
   billingNotice,
   targets,
   onChanged,
+  onCompleted,
 }: {
   session: AccountSession
   capacity: number
@@ -997,10 +1161,14 @@ function IncreasePacks({
   initialCharacters?: Capacity | undefined
   initialTargetCharacterId?: string | undefined
   interval: BillingInterval
+  future?:
+    | { capacity: Capacity; interval: BillingInterval; renew: boolean }
+    | undefined
   pendingIncrease: string
   billingNotice: string
   targets: { id: string; label: string }[]
   onChanged: () => void
+  onCompleted: (capacity: number) => void
 }) {
   const options = capacities.filter((value) => value > capacity)
   const [characters, setCharacters] = useState<Capacity>(
@@ -1008,6 +1176,14 @@ function IncreasePacks({
       ? initialCharacters
       : (options[0] ?? 7),
   )
+  const [review, setReview] = useState(false)
+  const renewalCancelled = future?.renew === false
+  const renewalCapacity = future?.capacity ?? characters
+  const renewalInterval = future?.interval ?? interval
+  const recurring = useQuery({
+    ...session.billingPreviewOptions(renewalCapacity, renewalInterval),
+    enabled: !renewalCancelled,
+  })
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
   const [result, setResult] = useState('')
@@ -1038,6 +1214,15 @@ function IncreasePacks({
       quote.isFetching
     )
       return
+    if (!review) {
+      setReview(true)
+      return
+    }
+    if (
+      !renewalCancelled &&
+      (!recurring.data || recurring.isError || recurring.isFetching)
+    )
+      return
     if (failedAfterPending) {
       key.current = crypto.randomUUID()
       submittedDate.current = null
@@ -1062,6 +1247,10 @@ function IncreasePacks({
             key.current = crypto.randomUUID()
             submittedDate.current = null
           }
+          if (response.status === 'completed') {
+            setReview(false)
+            onCompleted(response.resulting_capacity)
+          }
           setResult(
             response.status === 'completed'
               ? 'Payment confirmed. Your additional Character slots are ready.'
@@ -1069,6 +1258,7 @@ function IncreasePacks({
                 ? 'Payment failed. Your current Character slots remain available. Try again.'
                 : 'Payment pending. Your current Character slots remain available while Stripe confirms the invoice.',
           )
+          setReview(false)
           onChanged()
         },
         (error: unknown) => {
@@ -1089,20 +1279,16 @@ function IncreasePacks({
   }
   return (
     <form
-      className="account-section grid gap-4"
+      className="grid gap-4"
       aria-label="Add Character packs"
       onSubmit={submit}
     >
-      <h2>Add Character packs</h2>
-      <p>Increase your current {interval} membership.</p>
+      <h3>Increase capacity</h3>
       <fieldset className="grid gap-3" disabled={pendingIncrease !== ''}>
         <legend className="font-semibold">Resulting capacity</legend>
         <div className="flex flex-wrap gap-3">
           {options.map((value) => (
-            <label
-              key={value}
-              className="flex items-center gap-2 border border-slate-600 rounded-md px-3 py-3 cursor-pointer"
-            >
+            <label key={value} className="billing-capacity">
               <input
                 type="radio"
                 name="increase-capacity"
@@ -1140,12 +1326,7 @@ function IncreasePacks({
           </select>
         </label>
       ) : null}
-      {pendingIncrease ? (
-        <Notice>
-          Payment pending. Your {capacity} current slots stay available. The
-          increase appears here after Stripe confirms it.
-        </Notice>
-      ) : quote.isPending ? (
+      {pendingIncrease ? null : quote.isPending ? (
         <p role="status">Checking prorated amount…</p>
       ) : quote.data ? (
         <section aria-live="polite">
@@ -1199,22 +1380,14 @@ function IncreasePacks({
           </button>
         </Notice>
       ) : null}
-      {billingNotice === 'payment_failed' &&
-      !pendingIncrease &&
-      (!result || failedAfterPending) ? (
-        <Notice tone="error">
-          Payment failed. Your current slots remain available. Try again.
-        </Notice>
-      ) : null}
       {result && !failedAfterPending ? (
         <Notice tone={result.startsWith('Payment failed.') ? 'error' : 'info'}>
           {result}
         </Notice>
       ) : null}
-      {failure ? <Notice tone="error">{failure}</Notice> : null}
+      {failure && !review ? <Notice tone="error">{failure}</Notice> : null}
       <Button
         type="submit"
-        pending={pending}
         disabled={
           pendingIncrease !== '' ||
           !quote.data ||
@@ -1222,8 +1395,105 @@ function IncreasePacks({
           quote.isError
         }
       >
-        Confirm prorated increase
+        Review increase
       </Button>
+      {review && quote.data ? (
+        <Dialog
+          title="Review increase"
+          pending={pending}
+          onClose={() => setReview(false)}
+        >
+          {quote.isError ? (
+            <Notice tone="error">
+              Quote is stale. Last received{' '}
+              {new Date(quote.dataUpdatedAt).toLocaleString()}.{' '}
+              {safeMessage(quote.error)}{' '}
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  quote.refetch().catch(() => {})
+                }}
+              >
+                Retry quote
+              </Button>
+            </Notice>
+          ) : null}
+          <p>
+            {count(quote.data.resulting_capacity)} ·{' '}
+            {money(quote.data.amount_cents)} due now after credits.
+          </p>
+          <p>
+            Effective after payment confirmation. Current period ends{' '}
+            {new Date(quote.data.period_end_ms).toLocaleDateString()}.
+          </p>
+          {renewalCancelled ? (
+            <p>
+              Renewal remains cancelled. Paid access ends at the end of the
+              current period.
+            </p>
+          ) : (
+            <>
+              <p>At renewal: {count(renewalCapacity)}.</p>
+              {recurring.isError ? (
+                <Notice tone="error">
+                  Recurring price unavailable.{' '}
+                  {recurring.data
+                    ? 'Last received ' +
+                      new Date(recurring.dataUpdatedAt).toLocaleString() +
+                      '. '
+                    : ''}
+                  {safeMessage(recurring.error)}{' '}
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      recurring.refetch().catch(() => {})
+                    }}
+                  >
+                    Retry price
+                  </Button>
+                </Notice>
+              ) : null}
+              {recurring.data ? (
+                <p>
+                  Recurring charge: {money(recurring.data.amount_cents)}{' '}
+                  {recurring.data.interval}.
+                </p>
+              ) : !recurring.isError ? (
+                <p role="status">Checking recurring charge…</p>
+              ) : null}
+            </>
+          )}
+          {!renewalCancelled && quote.data.scheduled_future !== null ? (
+            <p>
+              Scheduled capacity remains {count(quote.data.scheduled_future)} at
+              renewal
+              {quote.data.scheduled_kept_characters.length
+                ? ' · Keeping ' +
+                  quote.data.scheduled_kept_characters
+                    .map((character) => character.display_label)
+                    .join(', ')
+                : ''}
+              .
+            </p>
+          ) : null}
+          {failure ? <Notice tone="error">{failure}</Notice> : null}
+          <Button
+            type="submit"
+            pending={pending}
+            disabled={
+              pendingIncrease !== '' ||
+              !quote.data ||
+              quote.isFetching ||
+              quote.isError ||
+              (!renewalCancelled &&
+                (recurring.isError || recurring.isFetching || !recurring.data))
+            }
+          >
+            Pay {money(quote.data.amount_cents)} and enable{' '}
+            {count(quote.data.resulting_capacity)}
+          </Button>
+        </Dialog>
+      ) : null}
     </form>
   )
 }
@@ -1297,5 +1567,32 @@ function Portal({
       </Button>
       {failure ? <Notice tone="error">{failure}</Notice> : null}
     </div>
+  )
+}
+
+function BillingTask({
+  title,
+  detail,
+  initiallyOpen = false,
+  children,
+}: {
+  title: string
+  detail: string
+  initiallyOpen?: boolean
+  children: ReactNode
+}) {
+  return (
+    <details
+      className="billing-task"
+      name="billing-task"
+      open={initiallyOpen || undefined}
+    >
+      <summary>
+        <strong>{title}</strong>
+        <span>{detail}</span>
+        <span aria-hidden="true">↗</span>
+      </summary>
+      <div className="billing-editor">{children}</div>
+    </details>
   )
 }

@@ -1,3 +1,4 @@
+import { openBillingTask } from './billing-helpers'
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
@@ -23,6 +24,9 @@ test('monthly membership previews annual charge, schedules one future and renews
   await page.goto('/billing')
   await page.getByLabel('3 Characters').check()
   await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
+  await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
   await page.getByRole('button', { name: 'Pay', exact: true }).click()
@@ -30,9 +34,10 @@ test('monthly membership previews annual charge, schedules one future and renews
   await page.getByRole('link', { name: 'View plan and billing' }).click()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots · monthly')
+  ).toContainText('3 Characters')
 
-  await page.getByRole('button', { name: 'Preview annual billing' }).click()
+  await openBillingTask(page, 'Billing schedule')
+  await page.getByRole('button', { name: 'Review annual billing' }).click()
   await expect(
     page.getByText(/3 Character slots.*\$20\.00 annual at renewal/),
   ).toBeVisible()
@@ -88,5 +93,11 @@ test('monthly membership previews annual charge, schedules one future and renews
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots · annual · $20.00 per period')
+  ).toContainText('3 Characters')
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('$20.00 / year')
+  await expect(
+    page.getByRole('region', { name: 'Current membership' }),
+  ).toContainText('annual billing')
 })

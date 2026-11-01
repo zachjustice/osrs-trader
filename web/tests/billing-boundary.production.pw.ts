@@ -1,3 +1,4 @@
+import { openBillingTask } from './billing-helpers'
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
@@ -32,6 +33,9 @@ test('cancellation keeps two Characters active until the exact paid boundary, th
   await page.goto('/billing')
   await page.getByLabel('3 Characters').check()
   await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
+  await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
   await page.getByRole('button', { name: 'Pay', exact: true }).click()
@@ -39,7 +43,7 @@ test('cancellation keeps two Characters active until the exact paid boundary, th
   await page.getByRole('link', { name: 'View plan and billing' }).click()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots')
+  ).toContainText('3 Characters')
 
   const bearer = await pluginBearer(page, request)
   await detectCharacter(request, bearer, {
@@ -65,8 +69,12 @@ test('cancellation keeps two Characters active until the exact paid boundary, th
   ).toHaveLength(2)
 
   await page.goto('/billing')
-  await page.getByRole('button', { name: 'Preview stopping renewal' }).click()
-  await page.getByRole('button', { name: 'Confirm stopping renewal' }).click()
+  await openBillingTask(page, 'Renewal')
+  await page.getByRole('button', { name: 'Review cancelling renewal' }).click()
+  await page.getByRole('button', { name: 'Cancel renewal' }).click()
+  await expect(
+    page.getByText('Renewal will stop at the end of your paid period.'),
+  ).toBeVisible()
   const plan = z
     .object({
       future: z.object({
@@ -87,7 +95,7 @@ test('cancellation keeps two Characters active until the exact paid boundary, th
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots')
+  ).toContainText('3 Characters')
 
   await writeFile(clockFile, String(boundary))
   expect(

@@ -42,7 +42,22 @@ export default defineConfig({
   ],
   // Maps are uploaded to the error reporting provider; they are not
   // referenced from the bundles and the Go server does not serve them.
-  build: { sourcemap: 'hidden' },
+  build: {
+    sourcemap: 'hidden',
+    // Keep the shared React runtime out of the growing application chunk.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react',
+              test: /node_modules\/(react|react-dom|scheduler)\//,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     watch: { usePolling: true },
     proxy: { '/api': 'http://127.0.0.1:8000' },

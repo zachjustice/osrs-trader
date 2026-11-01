@@ -1,3 +1,4 @@
+import { inspectBilling, openBillingTask } from './billing-helpers'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
 import { mailedLink } from './qa'
@@ -18,14 +19,23 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   const email = 'purchase@example.com'
   const password = 'purchase browser journey password'
   await page.goto('/billing')
-  await expect(
-    page.getByRole('heading', { name: 'Character membership' }),
-  ).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your plan' })).toBeVisible()
+  await inspectBilling(page, 'free')
+  for (const label of [
+    '1 Character',
+    '3 Characters',
+    '5 Characters',
+    '7 Characters',
+  ]) {
+    await page.getByLabel(label, { exact: true }).check()
+    await expect(page.getByLabel(label, { exact: true })).toBeChecked()
+  }
+  await inspectBilling(page, 'seven-characters')
   await page.getByLabel('3 Characters').check()
   await page.getByLabel('Annual · pay for 10 months').check()
   await expect(page.getByText('$20.00 each year')).toBeVisible()
   await expect(
-    page.getByRole('region', { name: 'Character membership' }),
+    page.getByRole('region', { name: 'Your plan' }),
   ).not.toContainText('quantity')
   await page.getByRole('button', { name: 'Continue to signup' }).click()
   await expect(
@@ -58,6 +68,9 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await expect(
     page.getByText(/open RuneLite on your desktop, log in to a Character/),
   ).toBeVisible()
+  await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
   await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
@@ -99,7 +112,9 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await page.getByRole('link', { name: 'View plan and billing' }).click()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots')
+  ).toContainText('3 Characters')
+  await inspectBilling(page, 'paid')
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByRole('form', { name: 'Add Character packs' }),
   ).toContainText('Scheduled future: no change scheduled')
@@ -108,10 +123,22 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
       /Prorated increase after credits: .* for the rest of this annual period/,
     ),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await openBillingTask(page, 'Character capacity')
+  await page.getByRole('button', { name: 'Review increase' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Review increase' }),
+  ).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Review increase' }),
+  ).toBeFocused()
+  await page.getByRole('button', { name: 'Review increase' }).click()
+  await page.getByRole('button', { name: /Pay .*and enable/ }).click()
   await expect(
     page.getByText(/Payment pending. Your 3 current slots stay available/),
   ).toBeVisible()
+  await inspectBilling(page, 'pending-payment')
   const whilePending = await page.request.get('/api/billing')
   expect(
     z.object({ capacity: z.number() }).parse(await whilePending.json())
@@ -135,22 +162,24 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('5 Character slots')
+  ).toContainText('5 Characters')
   const afterUpgrade = await page.request.get('/api/billing')
   expect(
     z.object({ capacity: z.number() }).parse(await afterUpgrade.json())
       .capacity,
   ).toBe(5)
-  await page.getByRole('button', { name: 'Preview stopping renewal' }).click()
+  await openBillingTask(page, 'Renewal')
+  await page.getByRole('button', { name: 'Review cancelling renewal' }).click()
   await expect(
     page.getByText(
       /paid access ends and the Primary Character moves to the free slot/,
     ),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'Confirm stopping renewal' }).click()
+  await page.getByRole('button', { name: 'Cancel renewal' }).click()
   await expect(
     page.getByText(/Renewal will stop at the end of your paid period/),
   ).toBeVisible()
+  await inspectBilling(page, 'cancelled-renewal')
   const canceled = await page.request.get('/api/billing')
   expect(
     z
@@ -161,11 +190,13 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
       .parse(await canceled.json()).future.renew,
   ).toBe(false)
   await page.reload()
+  await openBillingTask(page, 'Renewal')
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
   ).toContainText('renewal stops; paid access ends')
-  await page.getByRole('button', { name: 'Preview resuming renewal' }).click()
-  await page.getByRole('button', { name: 'Confirm resuming renewal' }).click()
+  await openBillingTask(page, 'Renewal')
+  await page.getByRole('button', { name: 'Review resuming renewal' }).click()
+  await page.getByRole('button', { name: 'Resume renewal' }).click()
   await expect(page.getByText('Renewal will continue.')).toBeVisible()
   const resumed = await page.request.get('/api/billing')
   expect(
@@ -199,20 +230,27 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page
+    .getByRole('button', { name: 'Review purchase', exact: true })
+    .click()
+  await page
     .getByRole('button', { name: 'Continue to Stripe Checkout' })
     .click()
   await page.getByRole('button', { name: 'Pay', exact: true }).click()
   await expect(page.getByText(/Your payment is confirmed/)).toBeVisible()
   await page.getByRole('link', { name: 'View plan and billing' }).click()
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByText(
       /Prorated increase after credits: .* for the rest of this monthly period/,
     ),
   ).toBeVisible()
+  await openBillingTask(page, 'Character capacity')
   await expect(
     page.getByRole('form', { name: 'Add Character packs' }),
   ).toContainText('Resulting capacity: 3')
-  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await openBillingTask(page, 'Character capacity')
+  await page.getByRole('button', { name: 'Review increase' }).click()
+  await page.getByRole('button', { name: /Pay .*and enable/ }).click()
   await expect(
     page.getByText(/Payment pending. Your 1 current slots stay available/),
   ).toBeVisible()
@@ -231,13 +269,15 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('1 Character slots')
+  ).toContainText('1 Character')
   const billing = await page.request.get('/api/billing')
   expect(
     z.object({ capacity: z.literal(1) }).parse(await billing.json()).capacity,
   ).toBe(1)
+  await openBillingTask(page, 'Character capacity')
   await expect(page.getByText(/Payment failed/)).toBeVisible()
-  await page.getByRole('button', { name: 'Confirm prorated increase' }).click()
+  await page.getByRole('button', { name: 'Review increase' }).click()
+  await page.getByRole('button', { name: /Pay .*and enable/ }).click()
   await expect(
     page.getByText(/Payment pending. Your 1 current slots stay available/),
   ).toBeVisible()
@@ -252,5 +292,5 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Current membership' }),
-  ).toContainText('3 Character slots')
+  ).toContainText('3 Characters')
 })
