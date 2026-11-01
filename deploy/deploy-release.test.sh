@@ -41,7 +41,9 @@ fi
 if [[ "$1" == daemon-reload && "${FAIL_RELOAD:-}" == daemon-reload ]]; then
   exit 1
 fi
-if [[ "$1" == restart && "$2" == flip-web.service ]]; then
+# FAIL_RESTART_UNIT (default flip-web.service) fails to restart while a release
+# named in FAIL_RESTART_RELEASES is linked.
+if [[ "$1" == restart && "$2" == "${FAIL_RESTART_UNIT:-flip-web.service}" ]]; then
   serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
   [[ " ${FAIL_RESTART_RELEASES:-} " == *" $serving "* ]] && exit 1
 fi
@@ -58,11 +60,11 @@ if [[ "$1" == start && "$2" == *.timer ]]; then
   [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
   : > "$HOST/active-$2"
 fi
-if [[ "$1" == disable && "$2" == *.timer ]]; then
+if [[ "$1" == disable ]]; then
   [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
   rm -f "$HOST/enabled-$2"
 fi
-if [[ "$1" == enable && "$2" == *.timer ]]; then
+if [[ "$1" == enable ]]; then
   [[ -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] || exit 5
   : > "$HOST/enabled-$2"
 fi
@@ -932,6 +934,84 @@ check "exit status" "$STATUS" 1
 check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
 check "previous web service restarted despite systemd reload failure" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
 check "previous web service health checked" "$(grep -c '^curl' "$CALLS")" 1
+
+# A second long-running service, the way #511's scorer ships beside flip-web.
+add_scorer() {
+  printf '[Unit]\nDescription=scorer\n\n[Service]\nType=simple\nExecStart=/opt/flip/bin/flip score\n\n[Install]\nWantedBy=multi-user.target\n' > "$1/flip-scorer.service"
+}
+add_scorer_to_release() { edit_release "$(declare -f add_scorer); add_scorer deploy/systemd"; }
+
+new_host
+stage_upload
+add_scorer_to_release
+CURL_CODES=200 run_deploy "release with two long-running services"
+check "exit status" "$STATUS" 0
+check "both services restart on the new release, then health is polled" \
+  "$(grep '^systemctl restart\|^curl' "$CALLS" | sed 's/^\(curl\).*/\1/' | tr '\n' '|' | sed 's/|$//')" \
+  "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|curl"
+check "oneshot services and Caddy are not restarted" "$(calls 'systemctl restart \(flip-collect\|flip-backup\|caddy\)')" ""
+check "a newly shipped service is enabled" "$(timer_enabled flip-scorer.service)" "yes"
+check "it is enabled after the daemon-reload" "$(calls 'systemctl \(daemon-reload\|enable flip-scorer\)')" \
+  "systemctl daemon-reload @$NEW|systemctl enable flip-scorer.service @$NEW"
+
+# An installed scorer the operator disabled stays disabled.
+new_host
+add_scorer "$HOST/etc/systemd"
+printf '# operator edit\n' >> "$HOST/etc/systemd/flip-scorer.service"
+stage_upload
+add_scorer_to_release
+CURL_CODES=200 run_deploy "installed disabled service"
+check "exit status" "$STATUS" 0
+check "a deliberately disabled service stays disabled" "$(timer_enabled flip-scorer.service)" "no"
+check "it is not enabled" "$(calls 'systemctl enable flip-scorer')" ""
+check "the unit is reinstalled" "$(calls 'systemctl daemon-reload')" "systemctl daemon-reload @$NEW"
+
+for unit in flip-scorer.service flip-web.service; do
+  new_host
+  stage_upload
+  add_scorer_to_release
+  FAIL_RESTART_UNIT=$unit FAIL_RESTART_RELEASES="$NEW" CURL_CODES=200 run_deploy "two services, $unit restart fails"
+  check "exit status" "$STATUS" 1
+  check_match "rolls back" "$OUT" "$NEW could not restart ${unit%.service}; rolled back to $CUR, which is healthy"
+  check "symlink is back on the previous release" "$(target)" "$CUR"
+  check "never probes the failed new restart" "$(grep -c '^curl' "$CALLS")" 1
+done
+
+new_host
+stage_upload
+add_scorer_to_release
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback from two services to one"
+check "exit status" "$STATUS" 1
+check_match "rolls back" "$OUT" "$NEW failed its health check; rolled back to $CUR, which is healthy"
+check "the extra unit is removed" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")" "no"
+check "the extra service is stopped and disabled before the remaining one restarts" \
+  "$(calls 'systemctl \(stop flip-scorer\|disable\|daemon-reload\|restart\)')" \
+  "systemctl daemon-reload @$NEW|systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|systemctl stop flip-scorer.service @$CUR|systemctl disable flip-scorer.service @$CUR|systemctl daemon-reload @$CUR|systemctl restart flip-web.service @$CUR"
+
+# The host already runs the scorer, enabled; the new release drops it.
+new_host
+for r in "$OLD" "$PREV" "$CUR"; do add_scorer "$HOST/releases/$r/deploy/systemd"; done
+add_scorer "$HOST/etc/systemd"
+: > "$HOST/enabled-flip-scorer.service"
+stage_upload
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of a removed service"
+check "exit status" "$STATUS" 1
+check_match "rolls back" "$OUT" "rolled back to $CUR, which is healthy"
+check "removed service unit restored" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")" "yes"
+check "removed service enabled again" "$(timer_enabled flip-scorer.service)" "yes"
+check "removed service stopped and disabled, then re-enabled and restarted" \
+  "$(calls 'systemctl \(stop\|disable\|enable\|restart\) flip-scorer')" \
+  "systemctl stop flip-scorer.service @$NEW|systemctl disable flip-scorer.service @$NEW|systemctl enable flip-scorer.service @$CUR|systemctl restart flip-scorer.service @$CUR"
+
+new_host
+for r in "$OLD" "$PREV" "$CUR"; do add_scorer "$HOST/releases/$r/deploy/systemd"; done
+add_scorer "$HOST/etc/systemd"
+stage_upload
+add_scorer_to_release
+SCHEMA_VERSIONS="36 37" UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "two services, schema advanced"
+check "exit status" "$STATUS" 1
+check "both services restarted on the selected release after quiescence" "$(calls 'systemctl restart')" \
+  "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW"
 
 echo
 if [[ $FAILURES -gt 0 ]]; then
