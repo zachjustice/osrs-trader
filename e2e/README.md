@@ -187,8 +187,12 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a f
 
 By default it loads a disposable `tools/qa` deployment with the fake Wiki and
 never opens the operator's journal. Its memory samples are `flip web`'s and
-the scorer's together, since the cycle's peak moved to the scorer but stays on
-the host. `-keep` keeps the workdir for inspection.
+the scorer's together, on either target, since the cycle's peak moved to the
+scorer but stays on the host. The memory gates judge each sample's sum, and the
+report lists each process beside it. A sample that cannot read both processes
+leaves the memory gates `NOT MEASURED`. Scheduler cycles and their
+`market pass` lines come from the scorer's output. `-keep` keeps the workdir
+for inspection.
 A smoke run may not measure the overlap p95, and its three Accounts may send
 too few requests for some endpoint gates. Use the default run for the release
 result.
@@ -286,9 +290,11 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
 ```
 
 - `-ssh` (root, key-based) provisions the Test Accounts on the host and takes
-  the host-side measures: memory, database-busy and slow-request log lines,
-  `flip collect` runs from `flip-collect.service`, the backup, the integrity
-  check and the host description. Without it, pass `-accounts-file` with
+  the host-side measures: `flip-web`'s and `flip-scorer`'s memory,
+  database-busy and slow-request log lines, scheduler cycles and their
+  `market pass` lines from `flip-scorer.service`, `flip collect` runs from
+  `flip-collect.service`, the backup, the integrity check and the host
+  description. Without it, pass `-accounts-file` with
   earlier `flip accounts create-test` output, and the host measures report
   `NOT MEASURED`. Collector runs are diagnostics only: they excuse no request
   or memory sample.

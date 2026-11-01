@@ -66,16 +66,3 @@ func TestSeedMarketShiftsTheWindowByWholeHours(t *testing.T) {
 		t.Errorf("seeded rows = %+v, want %+v", got, want)
 	}
 }
-
-func TestMarketPassesReadsEachCycleLine(t *testing.T) {
-	log := "[server] 2026/10/29 11:19:10 flip web: market pass scored in 10.489s: bulk fetch 22ms, score 480m 2.216s\n" +
-		"[server] 2026/10/29 11:20:00 flip web: POST /api/recommendations 429\n" +
-		"[server] 2026/10/29 11:24:10 flip web: market pass failed in 1s: bulk fetch 1s\n"
-	want := []string{
-		"[server] 2026/10/29 11:19:10 flip web: market pass scored in 10.489s: bulk fetch 22ms, score 480m 2.216s",
-		"[server] 2026/10/29 11:24:10 flip web: market pass failed in 1s: bulk fetch 1s",
-	}
-	if got := marketPasses(log); !reflect.DeepEqual(got, want) {
-		t.Errorf("marketPasses = %q, want %q", got, want)
-	}
-}

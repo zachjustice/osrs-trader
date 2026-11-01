@@ -82,13 +82,18 @@ func writeReport(w io.Writer, out *runOutput) {
 	p("| Planned Decisions sent as Recommendations, no advice with an item yet | %s |\n", decisionsSent(rep))
 	setupPeak := "not measured"
 	if rep.SetupPeak.Step != "" {
-		setupPeak = fmt.Sprintf("%s (%s)", memoryString(rep.SetupPeak), rep.SetupPeak.Step)
+		setupPeak = fmt.Sprintf("%s%s (%s)", memoryString(rep.SetupPeak), processes(rep.SetupPeak), rep.SetupPeak.Step)
 	}
 	p("| Peak resident plus swapped memory during setup | %s |\n", setupPeak)
-	p("| Peak resident plus swapped memory under load | %s |\n", memoryString(rep.LoadPeak))
+	p("| Peak resident plus swapped memory under load | %s%s |\n", memoryString(rep.LoadPeak), processes(rep.LoadPeak))
 	p("| Soak resident plus swapped memory, first -> last | %s at %s -> %s at %s%s |\n", mibString(rep.First.total()), rep.First.At.Round(time.Second), mibString(rep.Last.total()), rep.Last.At.Round(time.Second), residentAlone(rep.First.SwapUnknown || rep.Last.SwapUnknown))
 	p("| Soak resident plus swapped memory, compared for growth | %s |\n", growthSamples(rep))
 	p("| Scheduler cycles completed | %d; timed durations %s; gaps %s |\n", len(r.Completions), durations(rep.CycleDurations), durations(rep.CompletionGaps))
+	scorerCycles := strconv.Itoa(len(r.ScorerCycles))
+	if r.ScorerLogUnobserved != "" {
+		scorerCycles = "not measured: " + r.ScorerLogUnobserved
+	}
+	p("| Scheduler cycles in the scorer's log | %s |\n", scorerCycles)
 	if local {
 		p("| Full market pipelines at the fake Wiki | %d (%d not explained by a scheduler cycle) |\n", rep.PipelineCount, rep.AccountPipelines)
 		p("| Fake Wiki requests | %s |\n", counts(r.WikiRequests))
@@ -104,23 +109,23 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("| Journal integrity after resilience | %s |\n\n", integrity)
 
-	if len(r.MarketPasses) > 0 {
-		p("Scheduler cycle stages from the server log, in order:\n\n```\n")
-		for _, line := range r.MarketPasses {
-			p("%s\n", line)
+	if len(r.ScorerCycles) > 0 {
+		p("Scheduler cycle stages from the scorer's log, in order:\n\n```\n")
+		for _, c := range r.ScorerCycles {
+			p("%s\n", c.Line)
 		}
 		p("```\n\n")
 	}
 
-	p("Resident plus swapped memory over time (MiB), from load start; setup samples come before it:\n\n```\n")
+	p("Resident plus swapped memory over time (MiB), from load start, as the sum = flip web + flip scorer; setup samples come before it:\n\n```\n")
 	underLoad := slices.DeleteFunc(slices.Clone(r.RSS), func(m rssSample) bool { return m.Step != "" })
 	for _, m := range r.RSS {
 		if m.Step != "" {
-			p("%7s %7.1f  before load: %s\n", m.At.Round(10*time.Millisecond), float64(m.total())/1024, m.Step)
+			p("%7s %s  before load: %s\n", m.At.Round(10*time.Millisecond), sumOfProcesses(m), m.Step)
 		}
 	}
 	for i, m := range underLoad {
-		p("%7s %7.1f", m.At.Round(time.Second), float64(m.total())/1024)
+		p("%7s %s", m.At.Round(time.Second), sumOfProcesses(m))
 		if i%4 == 3 || i == len(underLoad)-1 {
 			p("\n")
 		} else {
@@ -246,6 +251,17 @@ func writeSlowRequests(p func(string, ...any), r results, rep report) {
 		}
 	}
 	p("\n")
+}
+
+// processes names each process's share of a sample's sum.
+func processes(m rssSample) string {
+	return fmt.Sprintf("; flip web %s, flip scorer %s", mibString(m.Web.total()), mibString(m.Scorer.total()))
+}
+
+// sumOfProcesses is one memory sample's sum and its two parts, in MiB.
+func sumOfProcesses(m rssSample) string {
+	mib := func(kib int64) float64 { return float64(kib) / 1024 }
+	return fmt.Sprintf("%6.1f = %5.1f + %5.1f", mib(m.total()), mib(m.Web.total()), mib(m.Scorer.total()))
 }
 
 func spreadString(s spread) string { return msString(s.P50) + " / " + msString(s.P95) }

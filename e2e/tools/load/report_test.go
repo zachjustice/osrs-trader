@@ -97,17 +97,69 @@ func TestWriteReportRendersBackupLatencyOnlyForASuccessfulBackup(t *testing.T) {
 	}
 }
 
-func TestWriteReportPreservesMarketPassTimestamps(t *testing.T) {
+// TestWriteReportListsTheScorersCycles: the cycle lines come from the
+// scorer's log with their log timestamps, and a scorer log that could not be
+// read says why rather than reading as no cycles.
+func TestWriteReportListsTheScorersCycles(t *testing.T) {
 	r := baseline()
-	r.MarketPasses = []string{
-		"[server] 2026/10/29 11:24:10 flip web: market pass scored in 1s: score 900ms",
+	r.ScorerCycles = []scorerCycle{
+		{Line: "2026/10/29 11:24:10 flip scorer: market pass scored in 1s: score 900ms"},
+		{Line: "2026/10/29 11:29:10 flip scorer: market pass failed in 2s: bulk fetch 2s"},
 	}
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
-
-	if want := "[server] 2026/10/29 11:24:10 flip web: market pass scored in 1s: score 900ms"; !strings.Contains(got.String(), want) {
-		t.Errorf("report does not contain %q:\n%s", want, got.String())
+	for _, want := range []string{
+		"| Scheduler cycles in the scorer's log | 2 |",
+		"Scheduler cycle stages from the scorer's log, in order:\n\n```\n" +
+			"2026/10/29 11:24:10 flip scorer: market pass scored in 1s: score 900ms\n" +
+			"2026/10/29 11:29:10 flip scorer: market pass failed in 2s: bulk fetch 2s\n```",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
 	}
+
+	r.ScorerCycles, r.ScorerLogUnobserved = nil, "needs -ssh to the host as root"
+	got.Reset()
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Scheduler cycles in the scorer's log | not measured: needs -ssh to the host as root |",
+		"- scheduler cycles in the scorer's log: needs -ssh to the host as root",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+}
+
+// TestWriteReportShowsEachProcessAndTheSum: every sample and each peak
+// names flip web's and the scorer's memory beside the sum the gates judge.
+func TestWriteReportShowsEachProcessAndTheSum(t *testing.T) {
+	r := baseline()
+	r.RSS = []rssSample{
+		withAt(bothProcesses(processMemory{KiB: 150 * 1024}, processMemory{KiB: 40 * 1024}), -60*s, setupSignIn),
+		withAt(bothProcesses(processMemory{KiB: 160 * 1024, SwapKiB: 10 * 1024}, processMemory{KiB: 30 * 1024}), 101*s, ""),
+		withAt(bothProcesses(processMemory{KiB: 170 * 1024}, processMemory{KiB: 280 * 1024, SwapKiB: 20 * 1024}), 350*s, ""),
+		withAt(bothProcesses(processMemory{KiB: 165 * 1024}, processMemory{KiB: 35 * 1024}), 690*s, ""),
+	}
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
+	for _, want := range []string{
+		"| Peak resident plus swapped memory during setup | 190.0 MiB (190.0 MiB resident + 0.0 MiB swapped); flip web 150.0 MiB, flip scorer 40.0 MiB (" + setupSignIn + ") |",
+		"| Peak resident plus swapped memory under load | 470.0 MiB (450.0 MiB resident + 20.0 MiB swapped); flip web 170.0 MiB, flip scorer 300.0 MiB |",
+		"as the sum = flip web + flip scorer",
+		"\n  -1m0s  190.0 = 150.0 +  40.0  before load: " + setupSignIn + "\n",
+		"\n  1m41s  200.0 = 170.0 +  30.0     5m50s  470.0 = 170.0 + 300.0    11m30s  200.0 = 165.0 +  35.0\n",
+	} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("report does not contain %q:\n%s", want, got.String())
+		}
+	}
+}
+
+func withAt(m rssSample, at time.Duration, step string) rssSample {
+	m.At, m.Step = at, step
+	return m
 }
 
 func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
@@ -120,11 +172,11 @@ func TestWriteReportShowsTheSetupPeakAndMarksSetupSamples(t *testing.T) {
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 
 	for _, want := range []string{
-		"| Peak resident plus swapped memory during setup | 544.2 MiB (544.2 MiB resident + 0.0 MiB swapped) (" + setupSignIn + ") |",
-		"| Peak resident plus swapped memory under load | 214.8 MiB (214.8 MiB resident + 0.0 MiB swapped) |",
-		"\n -1m10s   100.0  before load: " + setupProvision + "\n",
-		"\n  -1m0s   544.2  before load: " + setupSignIn + "\n",
-		"\n  1m30s    97.7     1m41s   195.3",
+		"| Peak resident plus swapped memory during setup | 544.2 MiB (544.2 MiB resident + 0.0 MiB swapped); flip web 0.0 MiB, flip scorer 0.0 MiB (" + setupSignIn + ") |",
+		"| Peak resident plus swapped memory under load | 214.8 MiB (214.8 MiB resident + 0.0 MiB swapped);",
+		"\n -1m10s  100.0 =   0.0 +   0.0  before load: " + setupProvision + "\n",
+		"\n  -1m0s  544.2 =   0.0 +   0.0  before load: " + setupSignIn + "\n",
+		"\n  1m30s   97.7 =   0.0 +   0.0     1m41s  195.3",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())
@@ -148,7 +200,7 @@ func TestWriteReportResilienceOnlyIncludesWarmupInDisplayedLoadPeak(t *testing.T
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: rep})
 	for _, want := range []string{
-		"| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped) |",
+		"| Peak resident plus swapped memory under load | 390.6 MiB (390.6 MiB resident + 0.0 MiB swapped);",
 		"| Soak resident plus swapped memory, compared for growth | not measured: no representative soak in this run |",
 	} {
 		if !strings.Contains(got.String(), want) {
@@ -167,11 +219,11 @@ func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 	for _, want := range []string{
-		"| Peak resident plus swapped memory during setup | 320.0 MiB (300.0 MiB resident + 20.0 MiB swapped) (" + setupSignIn + ") |",
-		"| Peak resident plus swapped memory under load | 642.0 MiB (449.0 MiB resident + 193.0 MiB swapped) |",
+		"| Peak resident plus swapped memory during setup | 320.0 MiB (300.0 MiB resident + 20.0 MiB swapped);",
+		"| Peak resident plus swapped memory under load | 642.0 MiB (449.0 MiB resident + 193.0 MiB swapped);",
 		"| Soak resident plus swapped memory, first -> last | 642.0 MiB at 1m41s -> 400.0 MiB at 11m30s; swapped memory unknown, judged on resident memory alone |",
 		"| Soak resident plus swapped memory, compared for growth | 642.0 MiB at 1m41s -> 400.0 MiB at 11m30s (-37.7%); swapped memory unknown, judged on resident memory alone |",
-		"\n  1m41s   642.0",
+		"\n  1m41s  642.0 =",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())
@@ -181,7 +233,7 @@ func TestWriteReportShowsResidentAndSwappedMemoryAtEachPeak(t *testing.T) {
 	r.RSS = []rssSample{{At: 101 * s, KiB: 400 * 1024, SwapUnknown: true}}
 	got.Reset()
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
-	if want := "| Peak resident plus swapped memory under load | 400.0 MiB (400.0 MiB resident + unknown swapped) |"; !strings.Contains(got.String(), want) {
+	if want := "| Peak resident plus swapped memory under load | 400.0 MiB (400.0 MiB resident + unknown swapped);"; !strings.Contains(got.String(), want) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}
 }

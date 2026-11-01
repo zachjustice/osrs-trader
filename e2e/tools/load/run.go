@@ -394,12 +394,18 @@ dispatch:
 	if log, err := tg.serverLog(); err != nil {
 		r.ServerLogUnobserved = err.Error()
 	} else {
-		r.ServerBusyLines, r.MarketPasses = countBusy(log), marketPasses(log)
+		r.ServerBusyLines = countBusy(log)
 		if hostClockErr != nil {
 			r.SlowRequestsUnobserved = hostClockErr.Error()
 		} else {
 			r.SlowRequests = slowRequests(log)
 		}
+	}
+	// Scorer log timestamps are the host's, placed through the same offset.
+	if hostClockErr != nil {
+		r.ScorerLogUnobserved = hostClockErr.Error()
+	} else if r.ScorerCycles, err = tg.scorerCycles(); err != nil {
+		r.ScorerLogUnobserved = err.Error()
 	}
 	// Read after the load, so a run that started near its end has ended or
 	// is marked still running.
@@ -490,15 +496,18 @@ func (m *memoryLog) setStep(next string) {
 	m.step = next
 }
 
-// endStep samples the current setup step as it ends; a failed read is left
-// to the periodic sampler to report.
+// endStep samples the current setup step as it ends. Like periodic samples,
+// it retries a transient read error; an exhausted retry makes memory
+// unavailable because the omitted boundary sample could have held the peak.
 func (m *memoryLog) endStep() {
 	taken := m.capture()
 	if taken.step == "" {
 		return
 	}
-	if mem, err := m.read(); err == nil {
+	if mem, err := twice(m.read); err == nil {
 		m.record(taken, mem)
+	} else {
+		m.recordReadFailure(err)
 	}
 }
 
@@ -537,23 +546,33 @@ func (m *memoryLog) sampleOnce() error {
 	return err
 }
 
+// recordReadFailure makes memory unavailable for the rest of a run. A later
+// successful read cannot fill the missing interval, which might contain a
+// peak, so it must not make the measurement available again.
+func (m *memoryLog) recordReadFailure(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err == "" {
+		m.err = "could not read the server's resident set: " + err.Error()
+	}
+	m.available = false
+}
+
 // sample reads memory every period until stop. One failed read
 // leaves the record unavailable, since the gap could have held the peak.
 func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
 	if _, err := twice(m.read); err != nil {
-		m.mu.Lock()
-		m.err = err.Error()
-		m.mu.Unlock()
+		m.recordReadFailure(err)
 		return
 	}
 	m.mu.Lock()
-	m.available = true
+	if m.err == "" {
+		m.available = true
+	}
 	m.mu.Unlock()
 	every(period, stop, func() {
 		if err := m.sampleOnce(); err != nil {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.available, m.err = false, "could not read the server's resident set: "+err.Error()
+			m.recordReadFailure(err)
 		}
 	})
 }
