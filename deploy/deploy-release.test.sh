@@ -957,12 +957,14 @@ check "it is enabled after the daemon-reload" "$(calls 'systemctl \(daemon-reloa
 # An installed scorer the operator disabled stays disabled.
 new_host
 add_scorer "$HOST/etc/systemd"
+printf '# operator edit\n' >> "$HOST/etc/systemd/flip-scorer.service"
 stage_upload
 add_scorer_to_release
 CURL_CODES=200 run_deploy "installed disabled service"
 check "exit status" "$STATUS" 0
 check "a deliberately disabled service stays disabled" "$(timer_enabled flip-scorer.service)" "no"
 check "it is not enabled" "$(calls 'systemctl enable flip-scorer')" ""
+check "the unit is reinstalled" "$(calls 'systemctl daemon-reload')" "systemctl daemon-reload @$NEW"
 
 for unit in flip-scorer.service flip-web.service; do
   new_host
