@@ -290,6 +290,38 @@ func TestAFailedReadLeavesMemoryUnavailable(t *testing.T) {
 	<-done
 }
 
+// TestMemoryLogKeepsSetupBoundaryFailure checks that a failure which happens
+// only while closing a setup step is not hidden by later periodic reads.
+func TestMemoryLogKeepsSetupBoundaryFailure(t *testing.T) {
+	var reads atomic.Int64
+	m := newMemoryLog(func() (rssSample, error) {
+		if reads.Add(1) <= 2 {
+			return rssSample{}, errors.New("flip scorer: no such process")
+		}
+		return bothProcesses(processMemory{KiB: 100}, processMemory{KiB: 200}), nil
+	})
+	m.setStep(setupProvision)
+	m.endStep() // retries twice, and both setup-boundary reads fail.
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { m.sample(time.Hour, stop); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for reads.Load() < 4 { // initial read, then the immediate periodic read.
+		if time.Now().After(deadline) {
+			t.Fatal("later periodic reads did not succeed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stop)
+	<-done
+
+	_, available, msg := m.result()
+	if available || !strings.Contains(msg, "flip scorer: no such process") {
+		t.Errorf("result = available %t, error %q; want unavailable setup-boundary failure", available, msg)
+	}
+}
+
 func TestParseProcStatusReadsResidentAndSwappedMemory(t *testing.T) {
 	status := "Name:\tflip\nVmPeak:\t 1500000 kB\nVmRSS:\t  459776 kB\nRssAnon:\t  400000 kB\nVmSwap:\t  197468 kB\nThreads:\t12\n"
 	got, err := parseProcStatus(status)

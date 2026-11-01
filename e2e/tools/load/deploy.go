@@ -414,7 +414,11 @@ func (d *deployment) serverLog() (string, error) {
 // scorerCycles are the scorer's, from its output in the same log; the
 // harness reads the clock the scorer logged with.
 func (d *deployment) scorerCycles() ([]scorerCycle, error) {
-	return scorerCyclesFromOutput(string(mustRead(d.serverLogPath)), time.Local), nil
+	log, err := os.ReadFile(d.serverLogPath)
+	if err != nil {
+		return nil, err
+	}
+	return scorerCyclesFromOutput(string(log), time.Local), nil
 }
 
 // hostClockOffset is zero because a local deployment and its harness

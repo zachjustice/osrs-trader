@@ -101,6 +101,13 @@ func TestLocalScorerCyclesComeFromTheScorersOutput(t *testing.T) {
 	}
 }
 
+func TestLocalScorerCyclesReturnLogReadError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing-server.log")
+	if _, err := (&deployment{serverLogPath: path}).scorerCycles(); err == nil {
+		t.Fatal("scorerCycles succeeded for a missing server log")
+	}
+}
+
 // TestScorerCyclesMarkCyclesWithoutAdministratorHealth: with no
 // administrator sign-in there are no health completions, and the scorer's
 // log alone keeps the growth gate from comparing samples inside cycles. The
