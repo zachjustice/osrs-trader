@@ -13,12 +13,13 @@ package web
 //   - coalesces identical concurrent misses into one evaluation
 //     (singleflight), whichever Accounts asked;
 //   - runs at most quoteEvaluationConcurrency evaluations at once across the
-//     Server, so on-demand Quotes cannot starve the scheduler's own fetches;
+//     Server, so on-demand Quotes put a bounded load on the wiki API the
+//     scorer also fetches from;
 //   - retains at most quoteCacheMaxEntries results per generation. A full
 //     generation still answers every miss, it just retains no more: nothing
 //     already cached is evicted, so no Account's requests can push out a
 //     fact another Account is being served;
-//   - rotates whenever a newer generation is seen -- RunMarketTick rotates
+//   - rotates whenever a newer generation is seen -- LoadGeneration rotates
 //     it on every install, scored, failed or partial -- so nothing outlives the
 //     market generation it was evaluated in. A miss still in flight across a
 //     rotation completes for its own waiters but is not retained.

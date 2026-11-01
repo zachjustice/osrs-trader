@@ -1,10 +1,11 @@
 package harness
 
-// scorer.go starts `flip scorer` by itself: the market scorer that publishes
-// each generation to a file (ADR 0021). A test observes it only from outside
-// the process -- what it logs and the highest generation number it records
-// beside the generation file -- because this module never imports flip's
-// packages to decode a generation.
+// scorer.go starts `flip scorer`, the market scorer that publishes each
+// generation to a file (ADR 0021): beside `flip web` (StartWeb) or by itself
+// (StartScorer). A test observes it only from outside the process -- what it
+// logs and the highest generation number it records beside the generation
+// file, or what `flip web` serves from it -- because this module never
+// imports flip's packages to decode a generation.
 
 import (
 	"errors"
@@ -40,6 +41,13 @@ func (w *Workdir) StartScorer(t *testing.T, apiBase string, now float64, env map
 	for k, v := range env {
 		cmdEnv = replaceEnv(cmdEnv, k, v)
 	}
+	return w.startScorer(t, cmdEnv)
+}
+
+// startScorer starts `flip scorer` in this workdir under the complete
+// environment cmdEnv.
+func (w *Workdir) startScorer(t *testing.T, cmdEnv []string) *ScorerProcess {
+	t.Helper()
 	out := &hermetic.LockedBuffer{}
 	proc, err := hermetic.StartWeb(hermetic.WebOptions{
 		Argv: append(append([]string{}, flipBin()...), "scorer"),

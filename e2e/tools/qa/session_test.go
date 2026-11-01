@@ -142,6 +142,45 @@ func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
 	}
 }
 
+// TestSessionRunsTheScorerBesideFlipWeb: the deployment is the two processes
+// production runs. The scorer publishes into the session's own workdir, even
+// with a generation directory inherited from the developer's shell, and flip
+// web installs what it publishes. main_test's closed FLIP_API_BASE makes that
+// a failed generation, which is installed like any other.
+func TestSessionRunsTheScorerBesideFlipWeb(t *testing.T) {
+	inherited := t.TempDir()
+	t.Setenv("FLIP_GENERATION_DIR", inherited)
+	session, err := startSession(options{Log: io.Discard})
+	if err != nil {
+		t.Fatalf("startSession: %v", err)
+	}
+	t.Cleanup(session.close)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(session.serverOut.String(), "flip web: installed generation 1") {
+		if time.Now().After(deadline) {
+			t.Fatalf("flip web never installed the scorer's first generation:\n%s", session.serverOut.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if out := session.serverOut.String(); !strings.Contains(out, "flip scorer: published generation 1: failed") {
+		t.Errorf("the scorer did not report its generation:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(session.Dir, "data", "generations", "current")); err != nil {
+		t.Errorf("no generation in the session's workdir: %v", err)
+	}
+	if entries, err := os.ReadDir(inherited); err != nil || len(entries) != 0 {
+		t.Errorf("the inherited generation directory holds %v (%v), want nothing", entries, err)
+	}
+
+	session.close()
+	select {
+	case <-session.scorer.Exited():
+	default:
+		t.Error("close() left the scorer running")
+	}
+}
+
 // TestSessionKeepsTheWorkdirWhenAsked covers the one reason to keep a QA
 // run's journal: inspecting it with sqlite3 after the fact.
 func TestSessionKeepsTheWorkdirWhenAsked(t *testing.T) {

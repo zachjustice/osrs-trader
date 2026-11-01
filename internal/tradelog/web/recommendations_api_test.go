@@ -262,8 +262,8 @@ func seedRecPreferences(t *testing.T, journalPath string, owner auth.UserID, ver
 
 func (f *recFixture) tick(t *testing.T) {
 	t.Helper()
-	if err := f.s.RunMarketTick(context.Background()); err != nil {
-		t.Fatalf("RunMarketTick: %v", err)
+	if err := runCycle(t, f.s, f.market); err != nil {
+		t.Fatalf("runCycle: %v", err)
 	}
 }
 
@@ -577,7 +577,7 @@ func TestRecommendationsAnswer503WhenNoSnapshotIsUsable(t *testing.T) {
 
 	boom := errors.New("wiki unreachable")
 	f.market.fail.Store(&boom)
-	if err := f.s.RunMarketTick(context.Background()); !errors.Is(err, boom) {
+	if err := runCycle(t, f.s, f.market); !errors.Is(err, boom) {
 		t.Fatalf("failing tick = %v", err)
 	}
 	unavailable("after a failed tick", string(snapshot.ReasonSchedulerError))

@@ -24,11 +24,12 @@ type reporter interface {
 	ready(environment) error
 	// mail is called once per captured message; n counts from 1.
 	mail(n int, msg hermetic.Message) error
-	// serverOutput is new lines from the server process.
+	// serverOutput is new lines from the server and scorer processes.
 	serverOutput(lines []string) error
-	// exited is called when the server process went away on its own, with
-	// whatever it printed that serverOutput has not yet delivered.
-	exited(remaining string) error
+	// exited is called when process, flip web or flip scorer, went away on
+	// its own, with whatever the two printed that serverOutput has not yet
+	// delivered.
+	exited(process, remaining string) error
 	// stopping is called on a clean, requested shutdown.
 	stopping() error
 }
@@ -77,8 +78,8 @@ func (h humanReporter) serverOutput(lines []string) error {
 	return nil
 }
 
-func (h humanReporter) exited(remaining string) error {
-	_, err := fmt.Fprintf(h.w, "\nflip web exited.\n%s\n", remaining)
+func (h humanReporter) exited(process, remaining string) error {
+	_, err := fmt.Fprintf(h.w, "\n%s exited.\n%s\n", process, remaining)
 	return err
 }
 
@@ -174,7 +175,7 @@ func (j *jsonReporter) serverOutput(lines []string) error {
 	return nil
 }
 
-func (j *jsonReporter) exited(remaining string) error {
+func (j *jsonReporter) exited(_, remaining string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if remaining = strings.TrimRight(remaining, "\n"); remaining == "" {

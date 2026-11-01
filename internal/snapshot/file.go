@@ -161,7 +161,25 @@ func LastPublished(dir string) (uint64, error) {
 // share one decoded copy, which is safe because a Snapshot never writes
 // them.
 func LoadGeneration(dir string) (Generation, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, generationFileName))
+	f, err := os.Open(GenerationPath(dir))
+	if err != nil {
+		return Generation{}, err
+	}
+	defer f.Close()
+	return ReadGeneration(f)
+}
+
+// GenerationPath is the file in dir that holds the current generation. A
+// publication replaces it with a new file rather than rewriting it, so a
+// reader that opened it keeps reading the generation it opened.
+func GenerationPath(dir string) string { return filepath.Join(dir, generationFileName) }
+
+// ReadGeneration reads one whole generation file from r, refusing what
+// LoadGeneration refuses. A reader that opens GenerationPath itself can
+// judge, from the file it holds, whether it has read that generation
+// before.
+func ReadGeneration(r io.Reader) (Generation, error) {
+	raw, err := io.ReadAll(r)
 	if err != nil {
 		return Generation{}, err
 	}

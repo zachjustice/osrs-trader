@@ -5952,15 +5952,17 @@ paths:
         when the server''s already-open journal answers a read at this build''s schema
         version within one second; a journal the server has not opened, or one that
         is locked, slow or unusable, is unavailable. The status is 503 when the journal
-        is unavailable, when the scheduler has not completed a tick within two Market
-        Snapshot intervals (or its newest tick failed, or none has completed since
-        startup), or when any configured tier''s Market Snapshot is unusable by the
-        same rule Recommendations apply; the public body does not say which. Unconfigured
-        mail never changes the status. The probe never fetches the market, scores,
-        writes or opens a database file. Times are Unix milliseconds, null when unknown;
-        tick_started_at_ms and tick_completed_at_ms use wall time to measure the newest
-        completed cycle, including a cache-served one. Any query parameter or body
-        is 422. Every response is Cache-Control: no-store.'
+        is unavailable, when the scheduler is unhealthy (no market generation from
+        the scorer has been installed within two Market Snapshot intervals, the newest
+        installed generation is a failed cycle, or none has loaded since startup;
+        an unreadable generation installs nothing), or when any configured tier''s
+        Market Snapshot is unusable by the same rule Recommendations apply; the public
+        body does not say which. Unconfigured mail never changes the status. The probe
+        never fetches the market, scores, writes or opens a database or generation
+        file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and
+        tick_completed_at_ms use the scorer''s wall time to measure the cycle that
+        produced the newest installed generation, including a cache-served one. Any
+        query parameter or body is 422. Every response is Cache-Control: no-store.'
       produces:
       - application/json
       responses:
@@ -5973,8 +5975,8 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "503":
-          description: the journal, scheduler or Market Snapshots are unhealthy; an
-            administrator's admin detail names which
+          description: the journal, the scorer's generations or the Market Snapshots
+            are unhealthy; an administrator's admin detail names which
           schema:
             $ref: '#/definitions/web.HealthDoc'
       summary: Report server health

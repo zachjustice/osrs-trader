@@ -32,10 +32,11 @@ import (
 // process-wide owner this command could be pointed at. journal.db opens
 // at startup so GET /health can report it, and retries on the next request
 // that needs it if that fails (see tlweb.NewServer); nothing imports a local
-// file. The background scheduler is ownerless: each
-// tick fetches the market once and publishes a shared Market Snapshot per
-// tier (marketScorer), reading and writing no journal row, and
-// POST /api/recommendations derives each caller's Recommendations from it.
+// file. It scores no market and opens no market.db (ADR 0021): flip scorer
+// publishes each ownerless generation into FLIP_GENERATION_DIR, flip web
+// installs it (tlweb.StartGenerationLoader), and POST /api/recommendations
+// derives each caller's Recommendations from its Market Snapshots. Only an
+// on-demand Quote fetches and scores, one item at a time.
 //
 // Settings come from FLIP_WEB_* environment variables through
 // tlweb.LoadSecurityConfig rather than flags, because flags are visible in a
@@ -62,8 +63,10 @@ func newWebCmd() *cobra.Command {
 			"Account's own profile and email-address change, and its offer ledger: its " +
 			"offers, its last buy prices, and its " +
 			"flip-classification overrides, its Personal preferences and Recommendations, " +
-			"protected page shells, and administrator-only Swagger. A background scheduler " +
-			"refreshes the shared market snapshots Recommendations are derived from. " +
+			"protected page shells, and administrator-only Swagger. Recommendations are derived " +
+			"from the market generations flip scorer publishes into FLIP_GENERATION_DIR " +
+			"(default " + defaultGenerationDir + "); flip web loads the newest at startup and " +
+			"installs each replacement within seconds, and scores no market itself. " +
 			"Every other route is denied until its own " +
 			"owning feature lands. Personal routes serve the authenticated caller's " +
 			"Account only, so this command takes no --user. Configured entirely through " +
@@ -116,7 +119,7 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	// The resolved operator configuration supplies the trade-horizon tiers
-	// GET /api/preferences offers and the scheduler scores, and the Personal
+	// GET /api/preferences offers and the generations are scored at, and the Personal
 	// preferences template new Accounts copy. A configuration that cannot
 	// seed a valid record fails closed here, before any port is bound,
 	// rather than at the first registration.
@@ -148,7 +151,8 @@ func runWeb(cmd *cobra.Command) error {
 		Billing:        billingClient,
 		JournalPath:    journal.DefaultJournalPath,
 		Cfg:            cfg,
-		Market:         &marketScorer{cfg: cfg, logf: prefixedLogf("flip web: ")},
+		Market:         &marketScorer{cfg: cfg},
+		GenerationDir:  generationDir(),
 		MarketInterval: marketTickSeam(),
 	})
 	defer srv.Close()
@@ -167,10 +171,12 @@ func runWeb(cmd *cobra.Command) error {
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// The scheduler publishes shared Market Snapshots and nothing else: it
-	// reads and writes no journal row, so it needs no owner.
-	stopScheduler := srv.StartScheduler(ctx)
-	defer stopScheduler()
+	// The loader installs shared Market Snapshots and nothing else: it reads
+	// and writes no journal row, so it needs no owner. It loads the current
+	// generation before returning, so the first request after a restart is
+	// answered from it.
+	stopLoader := srv.StartGenerationLoader(ctx)
+	defer stopLoader()
 	stopBilling := srv.StartBillingReconciler(ctx)
 	defer stopBilling()
 	go func() {
@@ -198,9 +204,9 @@ func runWeb(cmd *cobra.Command) error {
 
 // marketTickSeam reads FLIP_MARKET_TICK_SECONDS, a hermetic e2e seam like
 // FLIP_NOW and FLIP_API_BASE rather than a configuration option: a positive
-// whole number of seconds replaces the production scheduler's tick cadence
-// (and with it the Snapshot freshness limit), so a black-box test can watch
-// a real tick happen. Unset, empty or malformed is zero -- the default
+// whole number of seconds replaces the scorer's cycle cadence and, in flip
+// web, the Snapshot freshness limit, so a black-box test can watch a real
+// cycle happen. Both processes must be given the same value. Unset, empty or malformed is zero -- the default
 // cadence -- because a test seam must never be why a production run fails.
 func marketTickSeam() time.Duration {
 	n, err := strconv.Atoi(os.Getenv("FLIP_MARKET_TICK_SECONDS"))

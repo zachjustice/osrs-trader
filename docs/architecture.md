@@ -9,9 +9,11 @@ consequential choices in [ADR 0013](adr/0013-account-scoped-typescript-frontend.
 
 ```
 cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, marketScorer)
+   │         flip scorer runs the market cycle; flip web serves (two processes)
    │
    ├─ internal/tradelog/web ─ HTTP: route policy, Principals, handlers
-   │     takes a Market value from cmd/flip, so it never imports the fetch pipeline
+   │     installs generation files from flip scorer; takes a one-item Market
+   │     from cmd/flip for on-demand Quotes, so it never imports the pipeline
    │
    ├─ market side                       personal side
    │  wiki → series → estimators        journal  (every journal.db query)
@@ -184,10 +186,14 @@ verifying; personal data needs `VerifiedBrowser`.
 ## Market path
 
 ```
-tick (no owner, no journal)
+flip scorer cycle (its own process; no owner, no journal)
   fetch once → score each tier under snapshot.MarketConfig (Account values cleared)
   → one snapshot.Generation: every tier's Snapshot and every listed item's
-    Prefilter measurement → snapshot.Store installs it whole
+    Prefilter measurement → one file, FLIP_GENERATION_DIR/current
+
+flip web loader (no fetch, no model pass, no market.db)
+  at startup, then a poll a second → read the replaced file
+  → snapshot.Store installs it whole, rotating the on-demand Quote cache
 
 request (no fetch, no model pass)
   Store.Lookup(tier) → deep copy → Snapshot.Recommend(preferences, Portfolio)
@@ -201,14 +207,19 @@ completion times, each tier's Snapshot, and the Prefilter measurement of every
 item `/mapping` lists, not only the roughly 1,000 the Prefilter admits.
 Recommendations, Quotes and `/health` read the installed generation.
 
-The market is scored once per tick for everyone; a request only filters and
+The market is scored once per cycle for everyone; a request only filters and
 allocates, and because the Snapshot is scored with every Account value
 cleared, no Account can remove another's candidates. A tier whose latest score is more than twice
 `MarketSnapshotIntervalSeconds` old answers 503 rather than serve stale prices.
+`flip web` judges that by its own copy of the interval and its own clock, so a
+stopped or starved scorer needs no signal: its last generation goes stale.
 
 `GET /health` answers 503 by that same rule, and also when the journal or
 scheduler is unhealthy, so a monitor sees unavailable exactly when
-Recommendations are. It reads only state the server already holds, so polling
+Recommendations are. The scheduler condition keeps its name from when `flip
+web` scored in-process: it is unhealthy when no generation has been installed
+within two intervals, the newest installed generation is a failed cycle, or
+none has loaded since startup. It reads only state the server already holds, so polling
 it cannot fetch, score, write or spend the upstream budget. For the same
 reason it never opens journal.db itself, which is why `flip web` opens the
 journal at startup instead of on first use.
@@ -226,13 +237,13 @@ values. The cache never evicts on another Account's traffic.
 
 ### The scorer
 
-`flip scorer` runs the same cycle outside `flip web`
-([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)). `flip web` still
-runs its own scheduler and reads no generation file yet. The scorer runs until
-SIGINT or SIGTERM, starts a cycle at once and then one every
-`MarketSnapshotIntervalSeconds`, and logs the same `market pass` stage line.
-It resolves the operator configuration `flip web` does, needs no `FLIP_WEB_*`
-setting and never opens `journal.db`.
+`flip scorer` runs the cycle outside `flip web`
+([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)), as its own
+process and service. It runs until SIGINT or SIGTERM, starts a cycle at once
+and then one every `MarketSnapshotIntervalSeconds`, and logs a `market pass`
+stage line per cycle. It resolves the operator configuration `flip web` does,
+needs no `FLIP_WEB_*` setting and never opens `journal.db`. `flip web` runs no
+cycle and opens no `market.db`.
 
 Each generation, scored, failed or partial, replaces one file, `current`, in
 the directory `FLIP_GENERATION_DIR` names (default `data/generations`, relative
@@ -253,6 +264,13 @@ goes to a temporary file in the same directory, is synced and is renamed over
   version, a truncated file, trailing bytes and a payload that fails its
   checksum. `snapshot` owns the format because it holds the Snapshot's
   unexported fields; it still imports neither `journal` nor `preferences`.
+- **`flip web` loads before it serves.** It reads the current generation at
+  startup, so a restart answers Recommendations at once while that generation
+  is fresh, and then notices a replaced file within a second by its identity,
+  size and time. A refused file installs nothing and is logged once; the
+  installed generation ages out under the two-interval rule, as if the scorer
+  had stopped. A generation numbered no higher than the installed one is
+  ignored and logged.
 
 Repeated polls of one Snapshot are graded as one Exposure: they are copies of
 one test of the strategy, not independent samples.
@@ -271,12 +289,12 @@ enters only through the run-once `cmd/import-offer-history`.
 
 ## Deployment configuration
 
-Production is one host with Caddy in front of one `flip web` per journal, as
-systemd services ([`deployment.md`](deployment.md)): one failure domain,
-recovered from the hourly encrypted off-host backup.
+Production is one host with Caddy in front of one `flip web` per journal and
+one `flip scorer` beside it, as systemd services ([`deployment.md`](deployment.md)):
+one failure domain, recovered from the hourly encrypted off-host backup.
 
 - **`FLIP_GENERATION_DIR` is the generation directory** for `flip scorer`
-  and, once it reads generations, `flip web`. It is an environment variable
+  and `flip web`. It is an environment variable
   rather than a `config.yaml` key because the two processes may run as
   different users with different working directories, and both units must name
   the same absolute path.
@@ -321,5 +339,6 @@ recovered from the hourly encrypted off-host backup.
   golden, and the Plugin DTO goldens bind server responses to the Java DTOs, so
   either side changing alone fails a test.
 - **Hermetic seams** (`FLIP_API_BASE`, `FLIP_NOW`, `FLIP_MARKET_TICK_SECONDS`)
-  are for tests, not configuration. e2e points `flip web` at a closed port
-  unless a test supplies a fake market API, so no test reaches the real wiki.
+  are for tests, not configuration. e2e starts `flip scorer` beside `flip web`
+  under the same seams and points both at a closed port unless a test supplies
+  a fake market API, so no test reaches the real wiki.

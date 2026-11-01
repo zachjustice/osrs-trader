@@ -58,6 +58,7 @@ type deployment struct {
 	JournalPath string
 	FlipBin     string
 	ServerPID   int
+	ScorerPID   int
 	Wiki        *shiftedWiki
 	TickSeconds int
 
@@ -169,7 +170,8 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	case <-time.After(5 * time.Minute):
 		return nil, errors.New("the QA launcher was not ready after 5 minutes")
 	}
-	d.ServerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin))
+	d.ServerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin), "web")
+	d.ScorerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin), "scorer")
 	// Prepared now so a measured backup times the backup alone.
 	if d.kit, err = d.prepareBackup(); err != nil {
 		return nil, fmt.Errorf("prepare the backup: %w", err)
@@ -186,7 +188,7 @@ func (d *deployment) host() hostInfo        { return describeHost(localRunner, d
 func (d *deployment) rootCAs() *x509.CertPool { return d.roots }
 
 func (d *deployment) describe() string {
-	return fmt.Sprintf("`tools/qa` compiled HTTPS `flip web` (%s) at %s, fake Wiki", d.FlipBin, d.BaseURL)
+	return fmt.Sprintf("`tools/qa` compiled HTTPS `flip web` and `flip scorer` (%s) at %s, fake Wiki", d.FlipBin, d.BaseURL)
 }
 
 // testAccounts provisions through the deployment's own binary, beside the
@@ -213,11 +215,23 @@ func (d *deployment) administrator(accounts []*account) (*account, func() error,
 	return accounts[0], func() error { return nil }, nil
 }
 
+// memory is flip web's and the scorer's together: the cycle's peak moved to
+// the scorer but stays on the same host (ADR 0021), so a gate on flip web
+// alone would pass only because it stopped seeing the cycle.
 func (d *deployment) memory() (rssSample, error) {
-	if d.ServerPID == 0 {
-		return rssSample{}, errors.New("the flip web process was not found under the QA launcher")
+	if d.ServerPID == 0 || d.ScorerPID == 0 {
+		return rssSample{}, errors.New("the flip web or flip scorer process was not found under the QA launcher")
 	}
-	return processMemory(d.ServerPID)
+	web, err := processMemory(d.ServerPID)
+	if err != nil {
+		return rssSample{}, err
+	}
+	scorer, err := processMemory(d.ScorerPID)
+	if err != nil {
+		return rssSample{}, err
+	}
+	return rssSample{KiB: web.KiB + scorer.KiB, SwapKiB: web.SwapKiB + scorer.SwapKiB,
+		SwapUnknown: web.SwapUnknown || scorer.SwapUnknown}, nil
 }
 
 func (d *deployment) stop(keep bool) {
@@ -414,9 +428,10 @@ func isBusy(s string) bool {
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")
 }
 
-// marketPasses are the server's per-tick stage lines (cmd/flip's
-// marketScorer), preserving the log timestamp so cycles can be correlated
-// with a resilience phase.
+// marketPasses are the scorer's per-cycle stage lines (cmd/flip's
+// marketScorer), which the QA launcher interleaves with the server's output,
+// preserving the log timestamp so cycles can be correlated with a resilience
+// phase.
 func marketPasses(log string) []string {
 	var out []string
 	for _, line := range strings.Split(log, "\n") {
@@ -437,25 +452,26 @@ func countBusy(log string) int {
 	return n
 }
 
-// childPID finds the process named name whose parent is ppid, through ps,
-// which every supported host has.
-func childPID(ppid int, name string) (int, error) {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,comm=").Output()
+// childPID finds the process running name's subcommand whose parent is
+// ppid, through ps, which every supported host has. The QA launcher runs
+// `flip scorer` beside `flip web`, so the binary's name alone is ambiguous.
+func childPID(ppid int, name, subcommand string) (int, error) {
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,args=").Output()
 	if err != nil {
 		return 0, err
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 3 {
+		if len(f) < 4 {
 			continue
 		}
 		pid, _ := strconv.Atoi(f[0])
 		parent, _ := strconv.Atoi(f[1])
-		if parent == ppid && filepath.Base(f[2]) == name {
+		if parent == ppid && filepath.Base(f[2]) == name && f[3] == subcommand {
 			return pid, nil
 		}
 	}
-	return 0, fmt.Errorf("no %s process under %d", name, ppid)
+	return 0, fmt.Errorf("no %s %s process under %d", name, subcommand, ppid)
 }
 
 // processMemory reads one process's resident and swapped memory from

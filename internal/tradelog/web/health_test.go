@@ -127,8 +127,8 @@ func adminDetail(t *testing.T, p healthProbe) map[string]any {
 }
 
 func TestHealthShowsAdminDetailOnlyToACurrentAdministratorBrowser(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	admin := healthLogin(t, s, "40404040-4040-4040-8040-404040404040", "active", true, auth.RoleAdmin)
@@ -187,8 +187,8 @@ func TestHealthShowsAdminDetailOnlyToACurrentAdministratorBrowser(t *testing.T) 
 }
 
 func TestHealthMailConfigurationIsReportedButNeverChangesTheStatus(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	admin := healthLogin(t, s, "43434343-4343-4343-8343-434343434343", "active", true, auth.RoleAdmin)
@@ -213,7 +213,7 @@ func TestHealthReadinessFollowsEachConditionAndRecovers(t *testing.T) {
 	admin := healthLogin(t, s, "44444444-4444-4444-8444-444444444444", "active", true, auth.RoleAdmin)
 	anon := newAuthClient(t, s)
 	interval := MarketSnapshotIntervalSeconds * time.Second
-	tick := func() { _ = s.RunMarketTick(context.Background()) }
+	tick := func() { _ = runCycle(t, s, market) }
 
 	expect := func(step string, status int, component, state string) {
 		t.Helper()
@@ -282,8 +282,8 @@ func TestHealthReadinessFollowsEachConditionAndRecovers(t *testing.T) {
 }
 
 func TestHealthBoundsASlowJournal(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.OpenJournal(); err != nil {
@@ -312,8 +312,8 @@ func TestHealthBoundsASlowJournal(t *testing.T) {
 }
 
 func TestHealthCookieNeverOpensJournal(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	admin := healthLogin(t, s, "45454545-4545-4545-8545-454545454545", "active", true, auth.RoleAdmin)
@@ -335,8 +335,8 @@ func TestHealthCookieNeverOpensJournal(t *testing.T) {
 }
 
 func TestHealthCookieReturnsPublicBodyWhileJournalBlocked(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	admin := healthLogin(t, s, "46464646-4646-4646-8646-464646464646", "active", true, auth.RoleAdmin)
@@ -368,8 +368,8 @@ func TestHealthCookieReturnsPublicBodyWhileJournalBlocked(t *testing.T) {
 }
 
 func TestHealthOverlappingProbesShareSuccessfulJournalRead(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.OpenJournal(); err != nil {
@@ -442,17 +442,17 @@ func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
 		}
 		return got
 	}
-	s.recordTick(cycleOf(1, []*snapshot.Snapshot{snap(300)}, nil, nil))
-	s.recordTick(cycleOf(2, []*snapshot.Snapshot{snap(100)}, nil, nil))
-	if got := s.lastTick.observedAtMs; got != 100_000 {
+	s.recordGeneration(cycleOf(1, []*snapshot.Snapshot{snap(300)}, nil, nil))
+	s.recordGeneration(cycleOf(2, []*snapshot.Snapshot{snap(100)}, nil, nil))
+	if got := s.lastGeneration.observedAtMs; got != 100_000 {
 		t.Errorf("older successful tick observation = %d, want 100000", got)
 	}
-	s.recordTick(cycleOf(3, nil, nil, errors.New("market unavailable")))
-	if got := s.lastTick.observedAtMs; got != 100_000 {
+	s.recordGeneration(cycleOf(3, nil, nil, errors.New("market unavailable")))
+	if got := s.lastGeneration.observedAtMs; got != 100_000 {
 		t.Errorf("failed tick observation = %d, want retained 100000", got)
 	}
-	s.recordTick(cycleOf(4, []*snapshot.Snapshot{snap(0)}, nil, nil))
-	if got := s.lastTick.observedAtMs; got != 0 {
+	s.recordGeneration(cycleOf(4, []*snapshot.Snapshot{snap(0)}, nil, nil))
+	if got := s.lastGeneration.observedAtMs; got != 0 {
 		t.Errorf("unobserved successful tick observation = %d, want 0", got)
 	}
 }
@@ -462,7 +462,7 @@ func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
 // and no fetch or scoring pass runs however often it is asked.
 func TestHealthNeverOpensTheJournalOrRunsTheMarket(t *testing.T) {
 	s, market := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	anon := newAuthClient(t, s)
@@ -491,8 +491,8 @@ func TestHealthNeverOpensTheJournalOrRunsTheMarket(t *testing.T) {
 }
 
 func TestHealthRefusesQueryAndBody(t *testing.T) {
-	s, _ := healthServer(t)
-	if err := s.RunMarketTick(context.Background()); err != nil {
+	s, market := healthServer(t)
+	if err := runCycle(t, s, market); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.OpenJournal(); err != nil {
