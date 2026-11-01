@@ -40,6 +40,7 @@ func main() {
 		newCalibrateFillCmd(),
 		newBacktestCmd(),
 		newWebCmd(),
+		newScorerCmd(),
 		newAccountsCmd(),
 		newJournalCmd(),
 	)

@@ -2,7 +2,8 @@ package hermetic
 
 // web.go supervises one compiled `flip web` process: start it, wait until it
 // answers, tell a caller what it printed, and stop it the way a terminal
-// would.
+// would. The harness supervises `flip scorer` with it too: only the
+// readiness probe differs.
 //
 // It lives here rather than in either caller because both need exactly this
 // and neither needs it differently. The e2e harness wraps it per test
@@ -152,6 +153,15 @@ func (p *WebProcess) Stop() {
 		_ = p.cmd.Process.Kill()
 		<-p.exited
 	}
+}
+
+// Signal sends sig to the live process, so a caller can stop it the way a
+// service manager would (SIGTERM) rather than the way Stop does.
+func (p *WebProcess) Signal(sig os.Signal) error {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return fmt.Errorf("no process to signal")
+	}
+	return p.cmd.Process.Signal(sig)
 }
 
 // Stdout and Stderr return everything the process has written to each stream

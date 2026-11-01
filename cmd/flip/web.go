@@ -148,7 +148,7 @@ func runWeb(cmd *cobra.Command) error {
 		Billing:        billingClient,
 		JournalPath:    journal.DefaultJournalPath,
 		Cfg:            cfg,
-		Market:         &marketScorer{cfg: cfg, logf: log.Printf},
+		Market:         &marketScorer{cfg: cfg, logf: prefixedLogf("flip web: ")},
 		MarketInterval: marketTickSeam(),
 	})
 	defer srv.Close()

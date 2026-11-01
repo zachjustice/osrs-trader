@@ -178,8 +178,9 @@ type marketScorer struct {
 	// fetchItem is EvaluateItem's one-item fetch; nil selects production's
 	// fetchItemStage.
 	fetchItem func(ctx context.Context, itemID int64) (*itemInputs, error)
-	// logf, if non-nil, receives one line per tick naming how long each
-	// stage took, so a slow cycle on the host says where its time went.
+	// logf, if non-nil, receives one "market pass" line per tick naming how
+	// long each stage took, so a slow cycle on the host says where its time
+	// went. The caller's logf names the process.
 	logf func(format string, args ...any)
 }
 
@@ -202,7 +203,7 @@ func (m *marketScorer) scoreTiers(ctx context.Context, tiers []int) (snaps []*sn
 			if err != nil {
 				outcome = "failed"
 			}
-			m.logf("flip web: market pass %s in %s: %s", outcome, timer.total(), timer)
+			m.logf("market pass %s in %s: %s", outcome, timer.total(), timer)
 		}()
 	}
 	fetch, score := m.fetch, m.score
