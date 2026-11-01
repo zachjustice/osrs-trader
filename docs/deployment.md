@@ -203,8 +203,11 @@ and delayed starts without waiting for a real deployment.
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
 off-host backup, switches releases, installs changed config and restarts
-`flip-web`. It leaves env files untouched and waits up to three minutes for
-readiness through local Caddy. Successful deploys retain the serving release
+every long-running service the release ships: its `flip-*` units that are not
+`Type=oneshot`, today only `flip-web`. It leaves env files untouched and waits
+up to three minutes for readiness through local Caddy. A failed restart rolls
+back like a failed health check; a rollback stops and disables any service the
+previous release does not ship before restarting that release's services. Successful deploys retain the serving release
 and its predecessor, recorded in `.previous-release`.
 
 ## Planned maintenance

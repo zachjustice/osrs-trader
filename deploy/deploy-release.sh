@@ -18,6 +18,11 @@
 # systemd or Caddy reloads only when its files changed; a rollback reinstalls
 # what the previous release ran with. Env files are never touched.
 #
+# Every long-running service the release ships (its flip-* units that are not
+# oneshot) restarts before the health check, and any that fails to restart
+# rolls the release back. Removing such a service, forward or in a rollback,
+# stops and disables it first.
+#
 # The publishing backup runs before anything changes, so the newest backup
 # always predates any schema upgrade the new binary makes. A release that
 # fails its health check is rolled back only while the journal's schema
@@ -48,9 +53,10 @@ OWN_LOCK=0
 TIMERS_STOPPED=0
 COLLECT_TIMER_WAS_ACTIVE=0
 BACKUP_TIMER_WAS_ACTIVE=0
-REMOVED_TIMERS=()
-REMOVED_TIMER_ACTIVE=()
-REMOVED_TIMER_ENABLED=()
+REMOVED_UNITS=()
+REMOVED_UNIT_ACTIVE=()
+REMOVED_UNIT_ENABLED=()
+RESTART_FAILED=""
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -241,6 +247,35 @@ snapshot_legacy_host_files() {
   log "recorded the host's units and Caddyfile in $previous"
 }
 
+# The release's long-running services: its flip-* units that are not oneshot.
+# Caddy is reloaded, never restarted, by a deploy. A release that recorded no
+# units predates any service but flip-web.
+long_running_services() {
+  local dir="$1" file
+  if [[ ! -d "$dir/systemd" ]]; then
+    printf 'flip-web.service\n'
+    return
+  fi
+  for file in "$dir"/systemd/flip-*.service; do
+    [[ -f "$file" ]] || continue
+    grep -Eq '^[[:space:]]*Type[[:space:]]*=[[:space:]]*oneshot[[:space:]]*$' "$file" && continue
+    basename "$file"
+  done
+}
+
+# Restarts every long-running service DIR ships, stopping at the first that
+# fails; RESTART_FAILED names it for the caller's message.
+restart_services() {
+  local dir="$1" name
+  RESTART_FAILED=""
+  for name in $(long_running_services "$dir"); do
+    if ! systemctl restart "$name"; then
+      RESTART_FAILED="${name%.service}"
+      return 1
+    fi
+  done
+}
+
 # Reconcile the names owned by the selected and displaced releases. Removing a
 # name from a release removes its host file as surely as changing its contents.
 install_host_files() {
@@ -257,11 +292,22 @@ install_host_files() {
         case "$state" in active|inactive|failed) ;; *) status=1; continue ;; esac
         case "$enabled" in enabled|disabled) ;; *) status=1; continue ;; esac
         log "$name was $state and $enabled before removal"
-        REMOVED_TIMERS+=("$name")
-        REMOVED_TIMER_ACTIVE+=("$state")
-        REMOVED_TIMER_ENABLED+=("$enabled")
+        REMOVED_UNITS+=("$name")
+        REMOVED_UNIT_ACTIVE+=("$state")
+        REMOVED_UNIT_ENABLED+=("$enabled")
         if [[ "$state" == active ]] && ! systemctl stop "$name"; then status=1; continue; fi
         if [[ "$enabled" == enabled ]] && ! systemctl disable "$name"; then status=1; continue; fi
+      elif [[ $'\n'"$(long_running_services "$displaced")"$'\n' == *$'\n'"$name"$'\n'* ]]; then
+        # A service may be mid-restart rather than settled, so it is stopped
+        # and disabled whatever its state. Only its enablement is recorded:
+        # a rollback restarts the services it ships anyway.
+        enabled="$(systemctl is-enabled "$name" 2>/dev/null || true)"
+        log "$name was $enabled before removal"
+        REMOVED_UNITS+=("$name")
+        REMOVED_UNIT_ACTIVE+=("")
+        REMOVED_UNIT_ENABLED+=("$enabled")
+        systemctl stop "$name" || { status=1; continue; }
+        systemctl disable "$name" || { status=1; continue; }
       fi
       if rm -f "$UNIT_DIR/$name"; then units_changed=1; else status=1; fi
     done
@@ -286,17 +332,17 @@ install_host_files() {
   return "$status"
 }
 
-# Puts back the run state of the first COUNT removed timers: the ones the failed
+# Puts back the run state of the first COUNT removed units: the ones the failed
 # release removed, not the ones its rollback removes.
-restore_removed_timers() {
+restore_removed_units() {
   local count="$1" i name status=0
   for ((i=0; i<count; i++)); do
-    name="${REMOVED_TIMERS[i]}"
+    name="${REMOVED_UNITS[i]}"
     [[ -e "$UNIT_DIR/$name" ]] || { status=1; continue; }
-    if [[ "${REMOVED_TIMER_ENABLED[i]}" == enabled ]]; then
+    if [[ "${REMOVED_UNIT_ENABLED[i]}" == enabled ]]; then
       systemctl enable "$name" || status=1
     fi
-    if [[ "${REMOVED_TIMER_ACTIVE[i]}" == active ]]; then
+    if [[ "${REMOVED_UNIT_ACTIVE[i]}" == active ]]; then
       systemctl start "$name" || status=1
     fi
   done
@@ -348,10 +394,6 @@ previous_release() {
   printf '%s' "$previous"
 }
 
-restart_web() {
-  systemctl restart flip-web.service
-}
-
 # Stop timer activations first, then wait for every process that can run the
 # new binary to exit before observing the final committed schema version.
 quiesce_release() {
@@ -397,10 +439,10 @@ restore_host_files() {
 
 fail_after_restarting_selected_release() {
   local commit="$1" message="$2"
-  if ! restart_web; then
-    fail "$message; could not restart flip-web on $commit after quiescence"
+  if ! restart_services "$RELEASES/$commit/deploy"; then
+    fail "$message; could not restart $RESTART_FAILED on $commit after quiescence"
   fi
-  fail "$message; restarted flip-web on $commit after quiescence"
+  fail "$message; restarted the services of $commit after quiescence"
 }
 
 # Called once the new release fails to restart or pass health, with the schema
@@ -422,23 +464,23 @@ roll_back() {
   fi
   log "journal schema version $before unchanged; rolling back to $previous"
   swap_symlink "$RELEASES/$previous"
-  removed=${#REMOVED_TIMERS[@]}
+  removed=${#REMOVED_UNITS[@]}
   restore_host_files "$previous" "$commit" || restore_failed=1
-  restore_removed_timers "$removed" || restore_failed=1
-  if ! restart_web; then
+  restore_removed_units "$removed" || restore_failed=1
+  if ! restart_services "$RELEASES/$previous/deploy"; then
     if [[ $restore_failed -eq 1 ]]; then
-      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile and could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile and could not restart $RESTART_FAILED. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
     fi
-    fail "$commit $reason; the rollback to $previous could not restart flip-web. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+    fail "$commit $reason; the rollback to $previous could not restart $RESTART_FAILED. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   if ! wait_healthy "$host"; then
     if [[ $restore_failed -eq 1 ]]; then
-      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; flip-web restarted but /health is unhealthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; its services restarted but /health is unhealthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
     fi
     fail "$commit $reason and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   if [[ $restore_failed -eq 1 ]]; then
-    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; flip-web restarted and /health is healthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; its services restarted and /health is healthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   fail "$commit $reason; rolled back to $previous, which is healthy"
 }
@@ -524,13 +566,13 @@ main() {
     log "release symlink now on $commit (previous: $previous)"
   fi
 
-  # Units land before the restart so flip-web starts under the release's own.
+  # Units land before the restart so each service starts under the release's own.
   install_host_files "$release/deploy" "${previous:+$RELEASES/$previous/deploy}" ||
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not install its units and Caddyfile"
-  if ! restart_web; then
-    roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart flip-web"
+  if ! restart_services "$release/deploy"; then
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart $RESTART_FAILED"
   fi
-  log "restarted flip-web; waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
+  log "restarted $(long_running_services "$release/deploy" | tr '\n' ' ' | sed 's/ $//'); waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
   wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host" "failed its health check"
 
   prune "$commit" "$previous"
