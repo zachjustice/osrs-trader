@@ -48,10 +48,14 @@ type target interface {
 	administrator(accounts []*account) (*account, func() error, error)
 	// wiki is the fake Wiki the local target serves, nil for a remote one.
 	wiki() *shiftedWiki
-	// memory reads the server process's resident and swapped memory.
+	// memory reads flip web's and the scorer's resident and swapped memory,
+	// failing unless it reads both.
 	memory() (rssSample, error)
 	// serverLog is the server's log since the run began.
 	serverLog() (string, error)
+	// scorerCycles are the scorer's cycles since the run began, from its own
+	// log, on the host's clock.
+	scorerCycles() ([]scorerCycle, error)
 	// hostClockOffset is the host clock minus the harness clock,
 	// sampled immediately before the load begins. Server log and systemd
 	// journal timestamps use the former, while phase boundaries use the
@@ -72,6 +76,7 @@ const (
 	remoteJournal     = remoteWorkDir + "/data/journal.db"
 	remoteFlip        = "/opt/flip/bin/flip"
 	remoteWebUnit     = "flip-web"
+	remoteScorerUnit  = "flip-scorer"
 	remoteBackupUnit  = "flip-backup.service"
 	remoteCollectUnit = "flip-collect.service"
 	adminEmailEnv     = "FLIP_LOAD_ADMIN_EMAIL"
@@ -185,16 +190,59 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 	return admin, admin.logout, nil
 }
 
+// memory reads both units' main processes in one round trip, so the two
+// readings are one moment's. A unit with no main process (MainPID 0) fails
+// the read, as an unreadable status file does.
 func (r *remote) memory() (rssSample, error) {
-	out, err := r.run(fmt.Sprintf(`cat "/proc/$(systemctl show -p MainPID --value %s)/status"`, remoteWebUnit))
+	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do pid=$(systemctl show -p MainPID --value "$unit") && [ "$pid" != 0 ] && echo "== $unit" && cat "/proc/$pid/status" || { echo "$unit has no readable main process" >&2; exit 1; }; done`, remoteWebUnit, remoteScorerUnit))
 	if err != nil {
 		return rssSample{}, err
 	}
-	return parseProcStatus(out)
+	return parseUnitStatuses(out)
+}
+
+// parseUnitStatuses reads the "== <unit>" sections memory prints, each
+// followed by that unit's /proc/<pid>/status, and requires both units.
+func parseUnitStatuses(out string) (rssSample, error) {
+	sections := map[string]string{}
+	unit := ""
+	for _, line := range strings.Split(out, "\n") {
+		if name, ok := strings.CutPrefix(line, "== "); ok {
+			unit = strings.TrimSpace(name)
+			sections[unit] = ""
+			continue
+		}
+		if unit != "" {
+			sections[unit] += line + "\n"
+		}
+	}
+	var both [2]processMemory
+	for i, name := range []string{remoteWebUnit, remoteScorerUnit} {
+		status, ok := sections[name]
+		if !ok {
+			return rssSample{}, fmt.Errorf("no memory read for %s", name)
+		}
+		m, err := parseProcStatus(status)
+		if err != nil {
+			return rssSample{}, fmt.Errorf("%s: %w", name, err)
+		}
+		both[i] = m
+	}
+	return bothProcesses(both[0], both[1]), nil
 }
 
 func (r *remote) serverLog() (string, error) {
 	return r.run(fmt.Sprintf("journalctl -u %s --since @%d -o cat --no-pager", remoteWebUnit, r.started))
+}
+
+// scorerCycles reads the scorer unit's journal over the same connection as
+// flip web's log.
+func (r *remote) scorerCycles() ([]scorerCycle, error) {
+	out, err := r.run(scorerJournal(r.started))
+	if err != nil {
+		return nil, err
+	}
+	return scorerCyclesFromJournal(out)
 }
 
 // hostClockOffset samples the host time over the same SSH connection

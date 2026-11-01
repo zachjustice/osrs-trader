@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,6 +75,9 @@ func (f fakeTarget) administrator([]*account) (*account, func() error, error) {
 func (f fakeTarget) wiki() *shiftedWiki         { return nil }
 func (f fakeTarget) memory() (rssSample, error) { return rssSample{}, errNeedsSSH }
 func (f fakeTarget) serverLog() (string, error) { return "", errNeedsSSH }
+func (f fakeTarget) scorerCycles() ([]scorerCycle, error) {
+	return nil, errNeedsSSH
+}
 func (f fakeTarget) hostClockOffset() (time.Duration, error) {
 	return 0, errNeedsSSH
 }
@@ -253,15 +257,48 @@ func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
 	}
 }
 
+// TestAFailedReadLeavesMemoryUnavailable: a read that cannot reach one of
+// the two processes records no sample, and the record is unavailable, so
+// the memory gates are not measured rather than judged on a smaller sum.
+func TestAFailedReadLeavesMemoryUnavailable(t *testing.T) {
+	var reads atomic.Int64
+	m := newMemoryLog(func() (rssSample, error) {
+		if reads.Add(1) == 1 {
+			return bothProcesses(processMemory{KiB: 100}, processMemory{KiB: 200}), nil
+		}
+		return rssSample{}, errors.New("flip scorer: no such process")
+	})
+	m.beginLoad()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { m.sample(time.Hour, stop); close(done) }()
+	deadline := time.Now().Add(10 * s)
+	for {
+		samples, available, msg := m.result()
+		if msg != "" {
+			if available || len(samples) != 0 || !strings.Contains(msg, "flip scorer: no such process") {
+				t.Errorf("result = %v, %t, %q; want no sample, unavailable, and the scorer named", samples, available, msg)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed read was never recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stop)
+	<-done
+}
+
 func TestParseProcStatusReadsResidentAndSwappedMemory(t *testing.T) {
 	status := "Name:\tflip\nVmPeak:\t 1500000 kB\nVmRSS:\t  459776 kB\nRssAnon:\t  400000 kB\nVmSwap:\t  197468 kB\nThreads:\t12\n"
 	got, err := parseProcStatus(status)
-	if want := (rssSample{KiB: 459776, SwapKiB: 197468}); err != nil || got != want {
+	if want := (processMemory{KiB: 459776, SwapKiB: 197468}); err != nil || got != want {
 		t.Errorf("parseProcStatus = %+v, %v; want %+v", got, err, want)
 	}
 
 	got, err = parseProcStatus("VmRSS:\t 1000 kB\n")
-	if want := (rssSample{KiB: 1000, SwapUnknown: true}); err != nil || got != want {
+	if want := (processMemory{KiB: 1000, SwapUnknown: true}); err != nil || got != want {
 		t.Errorf("no VmSwap = %+v, %v; want %+v", got, err, want)
 	}
 

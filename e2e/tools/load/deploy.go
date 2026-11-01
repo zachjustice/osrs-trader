@@ -215,23 +215,21 @@ func (d *deployment) administrator(accounts []*account) (*account, func() error,
 	return accounts[0], func() error { return nil }, nil
 }
 
-// memory is flip web's and the scorer's together: the cycle's peak moved to
-// the scorer but stays on the same host (ADR 0021), so a gate on flip web
-// alone would pass only because it stopped seeing the cycle.
+// memory reads flip web and the scorer, both of which the QA launcher must
+// have started.
 func (d *deployment) memory() (rssSample, error) {
 	if d.ServerPID == 0 || d.ScorerPID == 0 {
 		return rssSample{}, errors.New("the flip web or flip scorer process was not found under the QA launcher")
 	}
-	web, err := processMemory(d.ServerPID)
+	web, err := readProcess(d.ServerPID)
 	if err != nil {
-		return rssSample{}, err
+		return rssSample{}, fmt.Errorf("flip web: %w", err)
 	}
-	scorer, err := processMemory(d.ScorerPID)
+	scorer, err := readProcess(d.ScorerPID)
 	if err != nil {
-		return rssSample{}, err
+		return rssSample{}, fmt.Errorf("flip scorer: %w", err)
 	}
-	return rssSample{KiB: web.KiB + scorer.KiB, SwapKiB: web.SwapKiB + scorer.SwapKiB,
-		SwapUnknown: web.SwapUnknown || scorer.SwapUnknown}, nil
+	return bothProcesses(web, scorer), nil
 }
 
 func (d *deployment) stop(keep bool) {
@@ -413,6 +411,12 @@ func (d *deployment) serverLog() (string, error) {
 	return string(mustRead(d.serverLogPath)), nil
 }
 
+// scorerCycles are the scorer's, from its output in the same log; the
+// harness reads the clock the scorer logged with.
+func (d *deployment) scorerCycles() ([]scorerCycle, error) {
+	return scorerCyclesFromOutput(string(mustRead(d.serverLogPath)), time.Local), nil
+}
+
 // hostClockOffset is zero because a local deployment and its harness
 // read the same machine clock.
 func (d *deployment) hostClockOffset() (time.Duration, error) { return 0, nil }
@@ -426,20 +430,6 @@ func (d *deployment) collectorRuns() ([]collectorRun, error) {
 func isBusy(s string) bool {
 	s = strings.ToLower(s)
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")
-}
-
-// marketPasses are the scorer's per-cycle stage lines (cmd/flip's
-// marketScorer), which the QA launcher interleaves with the server's output,
-// preserving the log timestamp so cycles can be correlated with a resilience
-// phase.
-func marketPasses(log string) []string {
-	var out []string
-	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, "market pass ") {
-			out = append(out, line)
-		}
-	}
-	return out
 }
 
 func countBusy(log string) int {
@@ -474,27 +464,27 @@ func childPID(ppid int, name, subcommand string) (int, error) {
 	return 0, fmt.Errorf("no %s %s process under %d", name, subcommand, ppid)
 }
 
-// processMemory reads one process's resident and swapped memory from
+// readProcess reads one process's resident and swapped memory from
 // /proc on Linux. Elsewhere, as on macOS, ps reports only the resident set,
 // so swapped memory is unknown rather than zero.
-func processMemory(pid int) (rssSample, error) {
+func readProcess(pid int) (processMemory, error) {
 	if status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
 		return parseProcStatus(string(status))
 	} else if runtime.GOOS == "linux" {
-		return rssSample{}, err
+		return processMemory{}, err
 	}
 	out, err := exec.Command("ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
-		return rssSample{}, err
+		return processMemory{}, err
 	}
 	kib, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	return rssSample{KiB: kib, SwapUnknown: true}, err
+	return processMemory{KiB: kib, SwapUnknown: true}, err
 }
 
 // parseProcStatus takes VmRSS and VmSwap from a Linux /proc/<pid>/status.
 // A kernel that omits VmSwap leaves swapped memory unknown.
-func parseProcStatus(status string) (rssSample, error) {
-	var m rssSample
+func parseProcStatus(status string) (processMemory, error) {
+	var m processMemory
 	var rss, swap bool
 	for _, line := range strings.Split(status, "\n") {
 		key, value, ok := strings.Cut(line, ":")
@@ -503,11 +493,11 @@ func parseProcStatus(status string) (rssSample, error) {
 		}
 		f := strings.Fields(value)
 		if len(f) != 2 || f[1] != "kB" {
-			return rssSample{}, fmt.Errorf("unexpected %s line %q", key, line)
+			return processMemory{}, fmt.Errorf("unexpected %s line %q", key, line)
 		}
 		kib, err := strconv.ParseInt(f[0], 10, 64)
 		if err != nil {
-			return rssSample{}, fmt.Errorf("unexpected %s line %q: %w", key, line, err)
+			return processMemory{}, fmt.Errorf("unexpected %s line %q: %w", key, line, err)
 		}
 		if key == "VmRSS" {
 			m.KiB, rss = kib, true
@@ -516,7 +506,7 @@ func parseProcStatus(status string) (rssSample, error) {
 		}
 	}
 	if !rss {
-		return rssSample{}, errors.New("no VmRSS line in the process status")
+		return processMemory{}, errors.New("no VmRSS line in the process status")
 	}
 	m.SwapUnknown = !swap
 	return m, nil

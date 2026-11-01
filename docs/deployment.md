@@ -36,9 +36,9 @@ Each process has its own soft Go heap limit, and the host's 1 GiB holds both.
 cycle, then inside `flip web`, added roughly 135–230 MiB to its resident
 memory (150–165 MiB between cycles, 299–383 MiB inside them). Moving the
 cycle out leaves `flip web` a heap sized for requests but frees nothing on
-the host, so a memory gate counts both processes; the local `tools/load`
-deployment samples their sum. The figures below predate the split and measure
-`flip web` with the cycle inside it.
+the host, so a memory gate counts both processes: `tools/load` samples both
+units' memory, or both local processes', and gates their sum. The figures below
+predate the split and measure `flip web` with the cycle inside it.
 
 `flip-web.service` sets `GOMEMLIMIT=430MiB`, a soft limit on the Go runtime's
 memory. The host has 1 GiB and the load rehearsal's memory gate is 512 MiB.
@@ -149,7 +149,8 @@ weights on the host (#506).
 Every cycle logs one `flip scorer: market pass` line naming how long
 each stage took: bulk fetch, Prefilter history, Prefilter, timeseries fetch,
 series, and scoring at each tier, then `flip scorer: published generation N`.
-`tools/load` reports those lines. Read them first when a cycle runs long.
+`tools/load` reports those lines from `flip-scorer.service`'s journal. Read them
+first when a cycle runs long.
 
 A cycle's own cost is CPU, memory and disk, never the journal. With a
 production-sized market (about 1,060 admitted items and 3.65M `five_minute`

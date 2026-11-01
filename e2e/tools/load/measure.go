@@ -129,7 +129,10 @@ func (i interval) contains(at time.Duration) bool { return at >= i.From && at <=
 // falls in no phase; Step names the setup step it was taken in. KiB is
 // resident memory and SwapKiB what the host swapped out: a host short of
 // memory could otherwise pass the memory gates by swapping, so the gates
-// judge their sum.
+// judge their sum. Both are flip web's and the scorer's together, which Web
+// and Scorer hold apart: the cycle's peak moved to the scorer but stays on
+// the same host (ADR 0021), so a gate on flip web alone would pass only
+// because it stopped seeing the cycle.
 type rssSample struct {
 	At      time.Duration
 	KiB     int64
@@ -137,10 +140,26 @@ type rssSample struct {
 	// SwapUnknown marks a host that cannot report swapped memory, such as
 	// macOS; its total is resident memory alone.
 	SwapUnknown bool
+	Web, Scorer processMemory
 	Step        string
 }
 
-func (m rssSample) total() int64 { return m.KiB + m.SwapKiB }
+// processMemory is one process's resident and swapped memory.
+type processMemory struct {
+	KiB, SwapKiB int64
+	SwapUnknown  bool
+}
+
+func (m rssSample) total() int64     { return m.KiB + m.SwapKiB }
+func (p processMemory) total() int64 { return p.KiB + p.SwapKiB }
+
+// bothProcesses is one sample from flip web's and the scorer's readings,
+// which each read must supply: a sample missing either would be a smaller
+// sum, not a smaller footprint.
+func bothProcesses(web, scorer processMemory) rssSample {
+	return rssSample{KiB: web.KiB + scorer.KiB, SwapKiB: web.SwapKiB + scorer.SwapKiB,
+		SwapUnknown: web.SwapUnknown || scorer.SwapUnknown, Web: web, Scorer: scorer}
+}
 
 // The setup steps a resident memory sample can fall in, in run order.
 const (
@@ -214,9 +233,11 @@ type results struct {
 	Backup          *backupRun
 	Integrity       string
 	ServerBusyLines int
-	// MarketPasses are the server log's scheduler stage timings, one line
-	// per cycle.
-	MarketPasses []string
+	// ScorerCycles are the scorer log's cycles, one per `market pass` line,
+	// on the host's clock; ScorerLogUnobserved says why they could not be
+	// read.
+	ScorerCycles        []scorerCycle
+	ScorerLogUnobserved string
 	// SlowRequests are the server log's lines for requests over 250 ms.
 	SlowRequests []slowRequest
 	// HostClockOffset is the host clock minus the harness clock,
@@ -457,6 +478,11 @@ func evaluate(r results) report {
 		overlaps = append(overlaps, *backup)
 	}
 
+	// The scorer's own log marks its cycles even where administrator health
+	// is not read.
+	if r.ScorerLogUnobserved == "" {
+		overlaps = append(overlaps, scorerIntervals(r)...)
+	}
 	if r.CollectorUnobserved == "" {
 		rep.CollectorRuns = collectorSpans(r, observedUntil)
 	}
@@ -590,6 +616,9 @@ func evaluate(r results) report {
 		rep.NotTaken = append(rep.NotTaken, "where slow requests spent their time: "+r.SlowRequestsUnobserved)
 	} else {
 		rep.Slow = summarizeSlow(r)
+	}
+	if r.ScorerLogUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "scheduler cycles in the scorer's log: "+r.ScorerLogUnobserved)
 	}
 	if r.CollectorUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "`flip collect` runs: "+r.CollectorUnobserved)

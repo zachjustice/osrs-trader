@@ -394,12 +394,18 @@ dispatch:
 	if log, err := tg.serverLog(); err != nil {
 		r.ServerLogUnobserved = err.Error()
 	} else {
-		r.ServerBusyLines, r.MarketPasses = countBusy(log), marketPasses(log)
+		r.ServerBusyLines = countBusy(log)
 		if hostClockErr != nil {
 			r.SlowRequestsUnobserved = hostClockErr.Error()
 		} else {
 			r.SlowRequests = slowRequests(log)
 		}
+	}
+	// Scorer log timestamps are the host's, placed through the same offset.
+	if hostClockErr != nil {
+		r.ScorerLogUnobserved = hostClockErr.Error()
+	} else if r.ScorerCycles, err = tg.scorerCycles(); err != nil {
+		r.ScorerLogUnobserved = err.Error()
 	}
 	// Read after the load, so a run that started near its end has ended or
 	// is marked still running.

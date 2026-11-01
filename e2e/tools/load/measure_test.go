@@ -567,6 +567,42 @@ func TestMemoryGatesCountSwappedMemory(t *testing.T) {
 	}
 }
 
+// TestMemoryGatesJudgeBothProcessesTogether: neither flip web nor the
+// scorer alone passes 512 MiB, but their sum in one sample does, and the
+// peak is the sample with the highest sum rather than either process's own.
+func TestMemoryGatesJudgeBothProcessesTogether(t *testing.T) {
+	mib := func(web, scorer int64) rssSample {
+		return bothProcesses(processMemory{KiB: web * 1024}, processMemory{KiB: scorer * 1024})
+	}
+	r := baseline()
+	r.RSS = []rssSample{
+		withAt(mib(400, 50), 90*s, ""),   // flip web's own peak
+		withAt(mib(200, 330), 101*s, ""), // the scorer mid-cycle
+		withAt(mib(210, 40), 690*s, ""),
+		withAt(mib(220, 300), 750*s, ""), // resilience
+	}
+	rep := evaluate(r)
+	if rep.Peak != r.RSS[1] {
+		t.Errorf("peak = %+v, want the soak's first sample", rep.Peak)
+	}
+	for _, name := range []string{gateMemoryPeak, gateResMemory} {
+		if g := gateNamed(t, rep.Gates, name); g.Verdict != verdictFail {
+			t.Errorf("%s = %s (%s), want FAIL on the sum", name, g.Verdict, g.Observed)
+		}
+	}
+	if g := gateNamed(t, rep.Gates, gateMemoryPeak); g.Observed != "530.0 MiB (530.0 MiB resident + 0.0 MiB swapped)" {
+		t.Errorf("peak observed %q, want the sum", g.Observed)
+	}
+
+	// flip web holds still while the scorer's floor rises 20%.
+	r = baseline()
+	r.RSS[1] = withAt(mib(150, 50), 101*s, "")
+	r.RSS[2] = withAt(mib(150, 90), 690*s, "")
+	if g := gateNamed(t, evaluate(r).Gates, gateMemoryGrowth); g.Verdict != verdictFail {
+		t.Errorf("growth in the scorer alone = %s (%s), want FAIL", g.Verdict, g.Observed)
+	}
+}
+
 // TestMemoryGatesSayWhenSwappedMemoryIsUnknown: a host that cannot report
 // swapped memory is judged on resident memory alone, and says so.
 func TestMemoryGatesSayWhenSwappedMemoryIsUnknown(t *testing.T) {

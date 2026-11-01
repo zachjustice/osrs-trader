@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,5 +78,56 @@ func TestRepositoryBackupUnitYieldsToFlipWeb(t *testing.T) {
 	got, err := backupPriority(string(unit), both)
 	if err != nil || len(got) == 0 {
 		t.Errorf("backupPriority(%s) = %q, %v, want a lowered priority", remoteBackupUnit, got, err)
+	}
+}
+
+// TestLocalMemoryReadsBothProcesses: locally the sampler reads flip web's
+// and the scorer's processes; this test process stands in for both.
+func TestLocalMemoryReadsBothProcesses(t *testing.T) {
+	got, err := (&deployment{ServerPID: os.Getpid(), ScorerPID: os.Getpid()}).memory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Web.KiB <= 0 || got.Scorer.KiB <= 0 || got.KiB != got.Web.KiB+got.Scorer.KiB {
+		t.Errorf("memory = %+v, want the sum of two positive readings", got)
+	}
+}
+
+// TestLocalMemoryFailsWithoutBothProcesses: a scorer that was never found
+// or has exited fails the sample rather than leaving flip web's alone.
+func TestLocalMemoryFailsWithoutBothProcesses(t *testing.T) {
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]*deployment{
+		"never found": {ServerPID: os.Getpid()},
+		"exited":      {ServerPID: os.Getpid(), ScorerPID: exited.Process.Pid},
+	} {
+		if got, err := d.memory(); err == nil {
+			t.Errorf("%s: memory = %+v, want an error", name, got)
+		}
+	}
+}
+
+// TestChildPIDTellsSubcommandsApart: the QA launcher runs one binary as
+// both `web` and `scorer`, so each is found by its subcommand.
+func TestChildPIDTellsSubcommandsApart(t *testing.T) {
+	var pids []int
+	for _, arg := range []string{"30", "31"} {
+		cmd := exec.Command("sleep", arg)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		pids = append(pids, cmd.Process.Pid)
+	}
+	for i, arg := range []string{"30", "31"} {
+		if got, err := childPID(os.Getpid(), "sleep", arg); err != nil || got != pids[i] {
+			t.Errorf("childPID(sleep %s) = %d, %v, want %d", arg, got, err, pids[i])
+		}
+	}
+	if _, err := childPID(os.Getpid(), "sleep", "32"); err == nil {
+		t.Error("childPID found a subcommand nothing runs")
 	}
 }
