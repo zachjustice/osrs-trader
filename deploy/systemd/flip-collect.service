@@ -1,6 +1,8 @@
 # One pass of the market collector: fills market.db's missing 5-minute
 # windows. flip-collect.timer runs it; market.db is an ownerless cache the
-# collector can always rebuild, so it is never backed up.
+# collector can always rebuild, so it is never backed up. It runs as
+# flip-market with flip-scorer.service, whose cycles write market.db's hourly
+# rollup; deploy-release.sh reads where market.db lives from this unit.
 [Unit]
 Description=flip market collector
 After=network-online.target
@@ -8,16 +10,18 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=flip
-Group=flip
-WorkingDirectory=/var/lib/flip
+User=flip-market
+Group=flip-market
+# data/market.db and .cache resolve here.
+WorkingDirectory=/var/lib/flip-market
 ExecStart=/opt/flip/bin/flip collect
 TimeoutStartSec=4min
 UMask=0077
 
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/flip
+ReadWritePaths=/var/lib/flip-market
+InaccessiblePaths=-/var/lib/flip -/etc/flip
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

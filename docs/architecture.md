@@ -46,6 +46,16 @@ owning package (`store`, `journal`) composes every query against it, so owner
 scoping is checkable in one package. `cmd/misses` and `cmd/profile` open
 `market.db` directly; that is debt, not a pattern to extend.
 
+In production the boundary is also a Unix one
+([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)). `flip scorer` and
+`flip collect` run as the `flip-market` user, which owns `market.db`, their
+wiki cache and the generation directory, and cannot read `flip`'s state:
+`journal.db`, its pre-upgrade copies and the Deletion receipt ledger. `flip
+web` runs as `flip`, opens no `market.db`, and can read the generation
+directory but not write it. The release declares the market user and its
+directories in `deploy/sysusers.d` and `deploy/tmpfiles.d`
+([deployment](deployment.md#host-setup)).
+
 Opening an older journal upgrades it after a checked backup
 ([ADR 0011](adr/0011-upgrade-journal-on-open.md)). A pre-Character journal
 holding trades refuses instead, and its error names the `flip journal upgrade`

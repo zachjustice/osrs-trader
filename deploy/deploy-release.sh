@@ -18,6 +18,16 @@
 # systemd or Caddy reloads only when its files changed; a rollback reinstalls
 # what the previous release ran with. Env files are never touched.
 #
+# The release declares the users and directories its units run as and in
+# (deploy/sysusers.d, deploy/tmpfiles.d). Every deploy applies them, which is
+# idempotent, before it installs a unit that names them. market.db lives where
+# the collector unit runs: data/market.db under its WorkingDirectory, owned by
+# its User and Group. When the release's collector runs elsewhere than the
+# installed one, the deploy stops the timers and services and moves market.db,
+# with its WAL and shared-memory files, under the new owner before installing
+# the units; a rollback moves it back the same way. Once it is in place, a
+# later deploy moves nothing.
+#
 # Every long-running service the release ships (its flip-* units that are not
 # oneshot) restarts before the health check, and any that fails to restart
 # rolls the release back. Removing such a service, forward or in a rollback,
@@ -41,6 +51,10 @@ CADDY="${FLIP_DEPLOY_CADDY:-/usr/local/bin/caddy}"
 CADDY_ENV="${FLIP_DEPLOY_CADDY_ENV:-/etc/caddy/caddy.env}"
 CADDYFILE="${FLIP_DEPLOY_CADDYFILE:-/etc/caddy/Caddyfile}"
 UNIT_DIR="${FLIP_DEPLOY_UNIT_DIR:-/etc/systemd/system}"
+SYSUSERS_DIR="${FLIP_DEPLOY_SYSUSERS_DIR:-/etc/sysusers.d}"
+TMPFILES_DIR="${FLIP_DEPLOY_TMPFILES_DIR:-/etc/tmpfiles.d}"
+# Prefixes the paths units name, so the tests can root them in a scratch host.
+UNIT_ROOT="${FLIP_DEPLOY_UNIT_ROOT:-}"
 # flip web loads the scorer's last generation at startup, and the scorer runs a
 # cycle at startup, so a 503 this long after a restart is a real failure
 # rather than a market that has not loaded yet: even a host's first scorer
@@ -59,6 +73,9 @@ REMOVED_UNITS=()
 REMOVED_UNIT_ACTIVE=()
 REMOVED_UNIT_ENABLED=()
 RESTART_FAILED=""
+MARKET_FROM=""
+MARKET_TO=""
+MARKET_OWNER=""
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -365,6 +382,111 @@ restore_removed_units() {
   return "$status"
 }
 
+# The release's user and directory declarations, reconciled with the host like
+# its units and then applied. systemd-sysusers leaves an existing user alone
+# and systemd-tmpfiles corrects a directory's mode and owner, so both run on
+# every deploy, not only when a file changed. Users come first: the
+# directories name them. A rollback removes a declaration the previous release
+# lacks but keeps the users and directories it made; that release's units name
+# none of them.
+install_declarations() {
+  local src="$1" displaced="${2:-}" kind dir file name status=0
+  local -a sysusers=() tmpfiles=()
+  for kind in sysusers.d tmpfiles.d; do
+    dir="$SYSUSERS_DIR"
+    [[ "$kind" == tmpfiles.d ]] && dir="$TMPFILES_DIR"
+    if [[ -n "$displaced" ]]; then
+      for file in "$displaced/$kind"/*.conf; do
+        [[ -f "$file" ]] || continue
+        name="$(basename "$file")"
+        [[ -e "$src/$kind/$name" || ! -e "$dir/$name" ]] && continue
+        log "removing $dir/$name"
+        rm -f "$dir/$name" || status=1
+      done
+    fi
+    for file in "$src/$kind"/*.conf; do
+      [[ -f "$file" ]] || continue
+      name="$(basename "$file")"
+      if ! cmp -s "$file" "$dir/$name"; then
+        log "installing $dir/$name"
+        { mkdir -p "$dir" && place_file "$file" "$dir/$name"; } || return 1
+      fi
+      if [[ "$kind" == sysusers.d ]]; then sysusers+=("$dir/$name"); else tmpfiles+=("$dir/$name"); fi
+    done
+  done
+  if [[ ${#sysusers[@]} -gt 0 ]]; then
+    systemd-sysusers "${sysusers[@]}" || return 1
+  fi
+  if [[ ${#tmpfiles[@]} -gt 0 ]]; then
+    systemd-tmpfiles --create "${tmpfiles[@]}" || return 1
+  fi
+  return "$status"
+}
+
+# The last value UNIT gives KEY, the one systemd uses.
+unit_setting() {
+  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+
+# Prints "PATH OWNER" for the collector unit UNIT: data/market.db under its
+# working directory, and its User:Group. The scorer runs beside it, so the
+# collector, which every release ships, says where both expect market.db.
+# Fails for a missing unit or one that names no working directory or user.
+market_db() {
+  local unit="$1" workdir user group
+  [[ -f "$unit" ]] || return 1
+  workdir="$(unit_setting "$unit" WorkingDirectory)"
+  user="$(unit_setting "$unit" User)"
+  group="$(unit_setting "$unit" Group)"
+  [[ "$workdir" == /* && -n "$user" ]] || return 1
+  printf '%s %s:%s\n' "$UNIT_ROOT$workdir/data/market.db" "$user" "${group:-$user}"
+}
+
+# Succeeds when market.db must move for DIR's collector to find it, setting
+# MARKET_FROM, MARKET_TO and MARKET_OWNER. It is looked for where the
+# installed collector runs, then where DISPLACED's does: a deploy that failed
+# before installing its units has moved nothing yet. A market.db already in
+# place, or none anywhere, needs no move; the collector starts a missing one.
+market_db_move_due() {
+  local dir="$1" displaced="${2:-}" line target owner candidate source
+  MARKET_FROM="" MARKET_TO="" MARKET_OWNER=""
+  line="$(market_db "$dir/systemd/flip-collect.service")" || return 1
+  read -r target owner <<< "$line"
+  [[ -e "$target" ]] && return 1
+  for candidate in "$UNIT_DIR/flip-collect.service" ${displaced:+"$displaced/systemd/flip-collect.service"}; do
+    line="$(market_db "$candidate")" || continue
+    read -r source _ <<< "$line"
+    [[ "$source" != "$target" && -e "$source" ]] || continue
+    MARKET_FROM="$source" MARKET_TO="$target" MARKET_OWNER="$owner"
+    return 0
+  done
+  return 1
+}
+
+# Moves market.db, with its WAL and shared-memory files, to where DIR's
+# collector runs and gives them its owner. Only while quiesced: a process
+# with market.db open would keep writing the moved file under its old owner.
+# The database moves first, so a WAL a failure leaves behind stays beside the
+# copy a rollback moves back. A WAL or shared-memory file at both ends belongs
+# to two databases, and SQLite would replay the wrong one: that refuses
+# before anything moves.
+move_market_db() {
+  local suffix
+  market_db_move_due "$1" "${2:-}" || return 0
+  for suffix in -wal -shm; do
+    if [[ -e "$MARKET_FROM$suffix" && -e "$MARKET_TO$suffix" ]]; then
+      log "both $MARKET_FROM$suffix and $MARKET_TO$suffix exist; keep the one beside a database and remove the other"
+      return 1
+    fi
+  done
+  log "moving $MARKET_FROM with its WAL and shared-memory files to $MARKET_TO, owned by $MARKET_OWNER"
+  for suffix in "" -wal -shm; do
+    [[ -e "$MARKET_FROM$suffix" ]] || continue
+    mv "$MARKET_FROM$suffix" "$MARKET_TO$suffix" || return 1
+    chown "$MARKET_OWNER" "$MARKET_TO$suffix" || return 1
+  done
+}
+
 # rename(2) replaces the symlink in one step, so /opt/flip never disappears
 # under a timer that starts mid-deploy. GNU mv spells "replace the link, do not
 # descend into it" -T; BSD mv, where the tests run, spells it -h.
@@ -432,8 +554,10 @@ quiesce_release() {
     esac
   done
   TIMERS_STOPPED=1
-  for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
-    [[ "$unit" == *.timer && ! -e "$UNIT_DIR/$unit" ]] && continue
+  # A unit the host does not have runs nothing; a host before the scorer has
+  # no flip-scorer.service.
+  for unit in flip-collect.timer flip-backup.timer flip-scorer.service flip-web.service flip-collect.service flip-backup.service; do
+    [[ -e "$UNIT_DIR/$unit" ]] || continue
     systemctl stop "$unit" || return 1
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     case "$state" in
@@ -449,8 +573,15 @@ restore_host_files() {
     log "$previous has no recorded units or Caddyfile"
     return 1
   fi
-  log "reinstalling the units and Caddyfile $previous ran with"
-  install_host_files "$RELEASES/$previous/deploy" "$RELEASES/$failed/deploy"
+  local status=0
+  log "reinstalling the declarations, market.db location, units and Caddyfile $previous ran with"
+  install_declarations "$RELEASES/$previous/deploy" "$RELEASES/$failed/deploy" || status=1
+  if ! move_market_db "$RELEASES/$previous/deploy" "$RELEASES/$failed/deploy"; then
+    log "could not move market.db back to where $previous's collector runs"
+    status=1
+  fi
+  install_host_files "$RELEASES/$previous/deploy" "$RELEASES/$failed/deploy" || status=1
+  return "$status"
 }
 
 fail_after_restarting_selected_release() {
@@ -485,18 +616,18 @@ roll_back() {
   restore_removed_units "$removed" || restore_failed=1
   if ! restart_services "$RELEASES/$previous/deploy"; then
     if [[ $restore_failed -eq 1 ]]; then
-      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile and could not restart $RESTART_FAILED. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+      fail "$commit $reason; the rollback to $previous could not restore its declarations, market.db, units and Caddyfile and could not restart $RESTART_FAILED. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
     fi
     fail "$commit $reason; the rollback to $previous could not restart $RESTART_FAILED. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   if ! wait_healthy "$host"; then
     if [[ $restore_failed -eq 1 ]]; then
-      fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; its services restarted but /health is unhealthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+      fail "$commit $reason; the rollback to $previous could not restore its declarations, market.db, units and Caddyfile; its services restarted but /health is unhealthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
     fi
     fail "$commit $reason and the rollback to $previous is also unhealthy; not retrying. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   if [[ $restore_failed -eq 1 ]]; then
-    fail "$commit $reason; the rollback to $previous could not reinstall its units and Caddyfile; its services restarted and /health is healthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
+    fail "$commit $reason; the rollback to $previous could not restore its declarations, market.db, units and Caddyfile; its services restarted and /health is healthy. The release symlink is on $previous (docs/deployment.md, Failed deploys)"
   fi
   fail "$commit $reason; rolled back to $previous, which is healthy"
 }
@@ -582,8 +713,22 @@ main() {
     log "release symlink now on $commit (previous: $previous)"
   fi
 
+  local displaced="${previous:+$RELEASES/$previous/deploy}"
+  # The users and directories exist before a unit names them, and market.db is
+  # where the release's collector looks before its units are installed: a
+  # timer firing the new collector first would start an empty one there.
+  install_declarations "$release/deploy" "$displaced" ||
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not apply its user and directory declarations"
+  if market_db_move_due "$release/deploy" "$displaced"; then
+    log "stopping the timers and services to move market.db"
+    quiesce_release ||
+      roll_back "$commit" "$previous" "$schema_before" "$host" "could not stop the timers and services to move market.db"
+    move_market_db "$release/deploy" "$displaced" ||
+      roll_back "$commit" "$previous" "$schema_before" "$host" "could not move market.db"
+  fi
+
   # Units land before the restart so each service starts under the release's own.
-  install_host_files "$release/deploy" "${previous:+$RELEASES/$previous/deploy}" ||
+  install_host_files "$release/deploy" "$displaced" ||
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not install its units and Caddyfile"
   if ! restart_services "$release/deploy"; then
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart $RESTART_FAILED"

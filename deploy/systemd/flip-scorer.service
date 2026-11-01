@@ -1,8 +1,8 @@
 # flip scorer: scores the market at startup and every five minutes, and
 # publishes each generation into FLIP_GENERATION_DIR, where flip-web installs
-# it (ADR 0021, docs/deployment.md). It never opens journal.db. For now it runs
-# as flip with flip-web's working directory, so data/market.db stays where the
-# collector writes it; #512 moves it and market.db to their own user.
+# it (ADR 0021, docs/deployment.md). It runs as flip-market, beside
+# flip-collect.service, so it cannot read journal.db or anything else of flip's
+# (deploy/sysusers.d, deploy/tmpfiles.d).
 [Unit]
 Description=flip market scorer
 After=network-online.target
@@ -10,12 +10,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=flip
-Group=flip
-# data/market.db and .cache resolve here.
-WorkingDirectory=/var/lib/flip
-# flip-web.service names the same directory.
-Environment=FLIP_GENERATION_DIR=/var/lib/flip/data/generations
+User=flip-market
+Group=flip-market
+# data/market.db and .cache resolve here, where flip-collect.service runs too.
+WorkingDirectory=/var/lib/flip-market
+# flip-web.service names the same directory. Its setgid bit and the umask
+# below leave each generation readable, not writable, by the flip group.
+Environment=FLIP_GENERATION_DIR=/var/lib/flip-generations
 # A soft Go heap limit of its own, apart from flip-web's. In the 2026-10-31
 # soak the cycle, then inside flip-web, added roughly 135-230 MiB to its
 # resident memory; this covers that with headroom (docs/deployment.md#memory).
@@ -33,11 +34,14 @@ Restart=on-failure
 RestartSec=5s
 # SIGTERM cancels a cycle in progress, which publishes nothing.
 TimeoutStopSec=15s
-UMask=0077
+UMask=0027
 
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/flip
+ReadWritePaths=/var/lib/flip-market /var/lib/flip-generations
+# The file modes already close these to flip-market; this keeps them closed if
+# a mode drifts.
+InaccessiblePaths=-/var/lib/flip -/etc/flip
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

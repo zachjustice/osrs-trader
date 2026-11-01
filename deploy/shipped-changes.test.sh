@@ -78,6 +78,8 @@ check 'Caddyfile' deploy deploy/Caddyfile
 check 'Caddy pin' deploy deploy/validate-caddy.sh
 check 'systemd unit' deploy deploy/systemd/flip-web.service
 check 'new systemd unit' deploy deploy/systemd/flip-new.timer
+check 'user declaration' deploy deploy/sysusers.d/flip-market.conf
+check 'directory declaration' deploy deploy/tmpfiles.d/flip-market.conf
 check 'one shipped file among unshipped ones' deploy docs/deployment.md internal/x/x.go
 check 'Go test' skip internal/x/x_test.go
 check 'website test' skip web/src/app.test.tsx
