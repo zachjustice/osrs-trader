@@ -27,6 +27,10 @@
 // admitted set, and copying it would double a cycle's largest allocation in
 // the request process. Install takes ownership instead, and readers still
 // get a deep copy.
+//
+// PublishGeneration and LoadGeneration write and read one Generation as one
+// file, the interface between the scorer process and flip web (ADR 0021).
+// See file.go.
 package snapshot
 
 import (
@@ -190,21 +194,35 @@ func MarketConfig(cfg *config.Config, tier int) (*config.Config, error) {
 // keeps ownership of its arguments; nothing it does to them afterwards
 // reaches the Snapshot.
 func New(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasurement, evaluations []evaluate.Evaluation) *Snapshot {
+	ms := make([]evaluate.PrefilterMeasurement, len(measurements))
+	for i, m := range measurements {
+		ms[i] = m.Clone()
+	}
+	evs := make([]evaluate.Evaluation, len(evaluations))
+	for i, ev := range evaluations {
+		evs[i] = ev.Clone()
+	}
+	return own(tier, generatedAtMs, ms, evs)
+}
+
+// own builds a Snapshot that takes ownership of measurements and
+// evaluations without copying them: the caller must never write them
+// again, and may share them only with other Snapshots, which never do.
+// LoadGeneration uses it for slices it has just decoded.
+func own(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasurement, evaluations []evaluate.Evaluation) *Snapshot {
 	s := &Snapshot{
 		tier:          tier,
 		generatedAtMs: generatedAtMs,
-		measurements:  make([]evaluate.PrefilterMeasurement, len(measurements)),
-		evaluations:   make([]evaluate.Evaluation, len(evaluations)),
+		measurements:  measurements,
+		evaluations:   evaluations,
 		byID:          make(map[int64]int, len(evaluations)),
 		measuredByID:  make(map[int64]int, len(measurements)),
 		admissions:    &admissions{byFloor: map[float64]*admission{}},
 	}
 	for i, m := range measurements {
-		s.measurements[i] = m.Clone()
 		s.measuredByID[m.ID] = i
 	}
 	for i, ev := range evaluations {
-		s.evaluations[i] = ev.Clone()
 		s.byID[ev.Item.ID] = i
 	}
 	return s

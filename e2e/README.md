@@ -56,6 +56,10 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
   Snapshots, pass a `FakeWiki`'s `BaseURL` and the capture's `FLIP_NOW`
   (`cli_web_recommendations_test.go`). For a second tick, set
   `FLIP_MARKET_TICK_SECONDS` to a few seconds (`cli_web_quote_cache_test.go`).
+- `StartScorer` starts `flip scorer` by itself in the workdir. This module
+  cannot decode a generation, so assert on the scorer's log and on
+  `PublishedGeneration`, the highest number recorded beside the generation
+  file (`cli_scorer_test.go`).
 - Pin `FLIP_NOW` to the capture time (`marketFixtureNow`) for anything that
   reads the recorded market, because staleness and coverage gates depend on
   it.

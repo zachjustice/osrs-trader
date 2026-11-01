@@ -224,6 +224,36 @@ On-demand Quotes for items outside the Snapshot share one cache keyed by
 copy, so one Account's warm entry answers another with that Account's own
 values. The cache never evicts on another Account's traffic.
 
+### The scorer
+
+`flip scorer` runs the same cycle outside `flip web`
+([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)). `flip web` still
+runs its own scheduler and reads no generation file yet. The scorer runs until
+SIGINT or SIGTERM, starts a cycle at once and then one every
+`MarketSnapshotIntervalSeconds`, and logs the same `market pass` stage line.
+It resolves the operator configuration `flip web` does, needs no `FLIP_WEB_*`
+setting and never opens `journal.db`.
+
+Each generation, scored, failed or partial, replaces one file, `current`, in
+the directory `FLIP_GENERATION_DIR` names (default `data/generations`, relative
+to the working directory). Both processes find it through that one variable,
+so moving it is a change to both service units and none to the code. A write
+goes to a temporary file in the same directory, is synced and is renamed over
+`current`, so a reader sees one whole generation or the one before.
+
+- **Numbers never repeat.** `published`, beside `current`, holds the highest
+  number ever published, written before the generation itself. A restarted
+  scorer continues from it, and refuses to start when it cannot read it rather
+  than guess low.
+- **A shutdown is not a failed market.** A cycle cut short by the scorer's own
+  signal publishes nothing, so a restart leaves the last generation current.
+- **The file names its format version**: a codec revision and a digest of the
+  encoded types' layout, so a field added to an Evaluation changes the version
+  without anyone remembering to. `snapshot.LoadGeneration` refuses an unknown
+  version, a truncated file, trailing bytes and a payload that fails its
+  checksum. `snapshot` owns the format because it holds the Snapshot's
+  unexported fields; it still imports neither `journal` nor `preferences`.
+
 Repeated polls of one Snapshot are graded as one Exposure: they are copies of
 one test of the strategy, not independent samples.
 
@@ -245,6 +275,11 @@ Production is one host with Caddy in front of one `flip web` per journal, as
 systemd services ([`deployment.md`](deployment.md)): one failure domain,
 recovered from the hourly encrypted off-host backup.
 
+- **`FLIP_GENERATION_DIR` is the generation directory** for `flip scorer`
+  and, once it reads generations, `flip web`. It is an environment variable
+  rather than a `config.yaml` key because the two processes may run as
+  different users with different working directories, and both units must name
+  the same absolute path.
 - **`FLIP_WEB_*` fails closed before any side effect**: no journal opens and no
   listener binds on a missing or malformed setting. `flip web` serves only
   `SecureHandler()` and loopback relaxes nothing, so there is no development
