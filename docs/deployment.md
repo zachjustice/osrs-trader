@@ -31,148 +31,42 @@ answers 503 two intervals (ten minutes) after it was scored.
 
 ## Memory
 
-Each process has its own soft Go heap limit, and the host's 1 GiB holds both.
-`flip-scorer.service` sets `GOMEMLIMIT=320MiB`: in the 2026-10-31 soak the
-cycle, then inside `flip web`, added roughly 135–230 MiB to its resident
-memory (150–165 MiB between cycles, 299–383 MiB inside them). Moving the
-cycle out leaves `flip web` a heap sized for requests but frees nothing on
-the host, so a memory gate counts both processes: `tools/load` samples both
-units' memory, or both local processes', and gates their sum. The figures below
-predate the split and measure `flip web` with the cycle inside it.
+The 1 GiB host (2 GiB swap) holds `flip web` and the scorer, each under its
+own soft `GOMEMLIMIT` set in its unit. The load test's memory gate is 512 MiB,
+resident plus swapped, summed over both.
 
-`flip-web.service` sets `GOMEMLIMIT=430MiB`, a soft limit on the Go runtime's
-memory. The host has 1 GiB and the load rehearsal's memory gate is 512 MiB.
-Each sign-in's Argon2id hash allocates a 64 MiB buffer that is garbage once the
-hash returns. Without a limit the runtime keeps the heap those buffers inflated
-until a later collection and returns it only gradually: the 2026-10-27
-production smoke run measured 544 MiB just after setup, against about 142 MiB
-under load.
+- `flip web`, 430 MiB: about 140 MiB serving, plus headroom for simultaneous
+  sign-ins, whose 64 MiB Argon2id buffers are garbage once the hash returns.
+  Near the limit, the runtime reclaims them sooner. `web.env` can override
+  the value, because `EnvironmentFile` wins over `Environment`.
+- The scorer, 320 MiB: one cycle's working heap.
+- Memory beyond the limits is live request state. Unbounded concurrency on
+  one vCPU once grew it until the kernel OOM-killed `flip web` (#464). The
+  request cap in [architecture](architecture.md) ("Serving requests") bounds it.
 
-The value is that load figure, about 140 MiB, plus headroom for four
-simultaneous sign-ins, about 290 MiB. As the runtime nears the limit it
-collects sooner, so a burst's buffers are reclaimed instead of lingering.
-The limit is soft: if live memory ever exceeds it, the collector caps its own
-CPU use and the process grows past it rather than failing. Password-hash
-concurrency and cost are separate security decisions; this limit does not
-change them. `web.env` can override the value, since systemd lets
-`EnvironmentFile` settings win over `Environment`.
-
-A local smoke rehearsal on macOS (24 GiB) on 2026-10-28 measured, with
-resident memory of the `flip web` process. Run both commands from `e2e` to
-reproduce the comparison; the second applies the same runtime limit as the
-production service:
-
-```sh
-e2e/setup.sh
-cd e2e
-env -u GOMEMLIMIT FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-unlimited.md
-GOMEMLIMIT=430MiB FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke-limited.md
-```
-
-| Run | Setup peak | Load peak | Soak first -> last |
-|---|---|---|---|
-| No limit | 281.5 MiB | 460.8 MiB | 440.5 -> 454.9 MiB |
-| `GOMEMLIMIT=430MiB` | 281.7 MiB | 443.2 MiB | 433.8 -> 436.9 MiB |
-
-Both stay under 512 MiB locally, where the smoke run's three Accounts sign in
-without the production burst. Confirm the production setup peak with the next
-`-url` rehearsal against the host.
-
-The 2026-10-29 production rehearsal reached 512 MiB in the rate-limit-resilience
-phase while thousands of requests queued on the journal write lock. With
-Recommendations scored before that lock (#452) and fresh last-seen touches
-skipping it (#453), a local 25-Account `-profile resilience` run with
-`GOMEMLIMIT=430MiB` on the same macOS host answered resilience at 171 ms p95 and
-formed no queue. Its sampled resident peak was 498.5 MiB, but macOS did not
-report swapped memory, so that run could not establish the 512 MiB combined
-limit. `footprint -p <pid>` measured 95–110 MB through resilience, but does not
-replace the resident-plus-swapped measure.
-
-A second local 25-Account run used an Ubuntu 26.04 ARM64 VM (4 CPUs, 7.7 GiB
-memory, no configured swap) and the same `GOMEMLIMIT=430MiB` resilience profile.
-The load sampler read both `VmRSS` and `VmSwap` from `/proc/<pid>/status`. Setup
-peaked at 453.4 MiB resident plus 0.0 MiB swapped. The peak after load began was
-467.8 MiB resident plus 0.0 MiB swapped, still from the sign-ins. Linux RSS
-then fell to about 91 MiB before the resilience phase; its resilience and
-recovery peak was 125.4 MiB resident plus 0.0 MiB swapped. The combined-memory
-gate passed. This establishes the limit for that local VM run; the production
-host has different hardware and still needs its own rehearsal. The run's
-separate Recommendation 429 gate failed on one refusal within the allowance.
-The full report is in the PR body.
-
-The 2026-10-30 production rehearsal then failed that gate on the host itself
-at 686.0 MiB (512.3 MiB resident + 173.7 MiB swapped). Memory beyond
-`GOMEMLIMIT` was live: every request in progress held its goroutine,
-connection buffers and Snapshot copy. Because `database/sql` kept only two idle
-connections, each request beyond the second also opened its own SQLite
-connection. That connection reparsed the schema and kept a page cache in
-memory outside the Go heap. On one vCPU, requests arrived faster than they
-finished, so the number in progress grew until Caddy canceled them. A local
-Ubuntu 26.04 VM shaped like the host (1 vCPU, 882 MiB, swap, `GOMAXPROCS=1
-GOMEMLIMIT=430MiB`, the harness sharing it) reproduced this with the
-production-sized corpus. A minute into resilience it held 3,583 goroutines,
-about 2,000 open SQLite connections and 900 MiB resident plus swapped, and
-the kernel then OOM-killed `flip web` (#464).
-
-`flip web` now runs at most eight requests at once and refuses the excess
-with `503 server_busy` (docs/architecture.md, "Serving requests"). The journal
-keeps 16 idle connections for reuse. The same VM run then peaked at 280.0 MiB
-(191.5 MiB resident + 88.5 MiB swapped) during a scheduler cycle, and held
-145–170 MiB through the rest of resilience and recovery. It refused nothing
-and answered no 5xx. Its recovery p95 was 370 ms against the 250 ms gate; the
-warm-up p95 before any resilience traffic was already 407 ms on that VM. The
-next `-url` rehearsal confirms the production host.
+Open (#506): the sum passes the gate between cycles, at about 440 MiB, but
+not for 10–20 s after each publish, peaking at 594 MiB. At that moment
+`flip web` is installing the new generation while the scorer still holds its
+cycle's heap.
 
 ## Scheduler cycle
 
-`flip-scorer.service` runs the cycle at startup and every five minutes,
-outside `flip web`. It runs as `flip-market` in `/var/lib/flip-market`,
-beside the collector, because a cycle writes `market.db`'s hourly rollup as
-well as reading it. Both units name
-`FLIP_GENERATION_DIR=/var/lib/flip-generations`; `flip web` loads the
-newest generation there before it serves and installs each replacement within
-a second. A generation it cannot read (an unknown format version, a truncated
-or corrupt file) installs nothing and is logged as `flip web: refused
-generation file`; the installed one then ages out, so `/health` reports it
-like a stopped scorer.
+`flip-scorer.service` runs the cycle at startup and every five minutes. It
+runs as `flip-market`, beside the collector, because a cycle writes
+`market.db`'s hourly rollup. `flip web` loads the newest generation from
+`FLIP_GENERATION_DIR` before it serves, then installs each replacement within
+a second. An unreadable generation logs `flip web: refused generation file`
+and installs nothing. The installed generation then ages out, and `/health`
+reports a stopped scorer.
 
-The scorer's `CPUWeight=50`, half `flip-web`'s default, puts requests first
-while still giving a 55 s cycle a third of a saturated vCPU, about 165 s of
-the 300 s interval; the unit's comment holds the arithmetic. `Nice=19` would
-starve it under sustained load, and a cycle that misses its interval makes
-every Recommendation unavailable. The setting turns on systemd's CPU
-controller, under which services share the vCPU by weight and `Nice` orders
-only processes within one, so `flip-backup.service` yields to `flip web` by
-`CPUWeight=1` as well as `Nice=19`. The load test's cycle gate settles both
-weights on the host (#506).
+The units' `CPUWeight` comments explain how the CPU is shared. On the host,
+at `CPUWeight=50`, cycles under a saturating 25-Account load took 49–70 s of
+the 300 s interval (#506).
 
-Every cycle logs one `flip scorer: market pass` line naming how long
-each stage took: bulk fetch, Prefilter history, Prefilter, timeseries fetch,
-series, and scoring at each tier, then `flip scorer: published generation N`.
-`tools/load` reports those lines from `flip-scorer.service`'s journal. Read them
-first when a cycle runs long.
-
-A cycle's own cost is CPU, memory and disk, never the journal. With a
-production-sized market (about 1,060 admitted items and 3.65M `five_minute`
-rows in the 168-hour Prefilter window), a 25-Account resilience run on one P
-slowed every stage evenly, by about 1.45x. On the 1 GiB host the rest of a
-long cycle is memory and disk. The cycle allocates about 6 GiB, and on a
-swapping host each collection under `GOMEMLIMIT` touches swapped heap. The
-Prefilter history read must not make SQLite sort the window. An item-ordered
-read against the `(ts, item_id)` key spilled about 117 MB of sorted runs to
-temporary files every cycle. During the 2026-10-29 rehearsal those files
-shared the disk with 193 MiB of swap, and the cycle took 5m0.7s while the
-vCPU was 48% idle (#456). `e2e/README.md` describes how to rerun the local
-measurement.
-
-Prefilter history reads complete hours from `market.db`'s `hourly` rollup.
-Only the partial hours at the window's ends come from `five_minute`. Each
-cycle reads about a twelfth of the raw window, so the stage no longer depends
-on 80 MB of `five_minute` pages staying in page cache (#465). The first cycle
-on a `market.db` without the rollup rolls up all 168 hours at about the old
-read's cost. Later cycles roll up only the hour that has just closed, plus
-any hour `flip collect` has written into since. The rollup adds roughly a
-tenth of `five_minute`'s growth to the file.
+When a cycle runs long, read its `flip scorer: market pass` line in
+`flip-scorer.service`'s journal, which times each stage. A cycle costs CPU,
+memory and disk, never the journal. Past misses came from disk contention
+between swap and SQLite temporary files (#456).
 
 ## Pushed deploys
 
