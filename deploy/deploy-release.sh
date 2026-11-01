@@ -76,6 +76,8 @@ RESTART_FAILED=""
 MARKET_FROM=""
 MARKET_TO=""
 MARKET_OWNER=""
+PARTIAL_MARKET_FROM=""
+PARTIAL_MARKET_TO=""
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -442,49 +444,71 @@ market_db() {
   printf '%s %s:%s\n' "$UNIT_ROOT$workdir/data/market.db" "$user" "${group:-$user}"
 }
 
-# Succeeds when market.db must move for DIR's collector to find it, setting
-# MARKET_FROM, MARKET_TO and MARKET_OWNER. It is looked for where the
-# installed collector runs, then where DISPLACED's does: a deploy that failed
-# before installing its units has moved nothing yet. A market.db already in
-# place, or none anywhere, needs no move; the collector starts a missing one.
-market_db_move_due() {
-  local dir="$1" displaced="${2:-}" line target owner candidate source
-  MARKET_FROM="" MARKET_TO="" MARKET_OWNER=""
+# A path change requires quiescence even when the old database is absent now:
+# the running collector can create it before the stop completes.
+market_db_path_changes() {
+  local dir="$1" displaced="${2:-}" line target source
   line="$(market_db "$dir/systemd/flip-collect.service")" || return 1
-  read -r target owner <<< "$line"
-  [[ -e "$target" ]] && return 1
-  for candidate in "$UNIT_DIR/flip-collect.service" ${displaced:+"$displaced/systemd/flip-collect.service"}; do
-    line="$(market_db "$candidate")" || continue
+  read -r target _ <<< "$line"
+  if line="$(market_db "$UNIT_DIR/flip-collect.service")"; then
     read -r source _ <<< "$line"
-    [[ "$source" != "$target" && -e "$source" ]] || continue
-    MARKET_FROM="$source" MARKET_TO="$target" MARKET_OWNER="$owner"
-    return 0
-  done
-  return 1
+    [[ "$source" != "$target" ]] && return 0
+    [[ -e "$target" ]] && return 1
+  fi
+  [[ -n "$displaced" ]] || return 1
+  line="$(market_db "$displaced/systemd/flip-collect.service")" || return 1
+  read -r source _ <<< "$line"
+  [[ "$source" != "$target" ]]
 }
 
 # Moves market.db, with its WAL and shared-memory files, to where DIR's
 # collector runs and gives them its owner. Only while quiesced: a process
 # with market.db open would keep writing the moved file under its old owner.
 # The database moves first, so a WAL a failure leaves behind stays beside the
-# copy a rollback moves back. A WAL or shared-memory file at both ends belongs
-# to two databases, and SQLite would replay the wrong one: that refuses
-# before anything moves.
+# copy a rollback moves back. An existing destination database or sidecar may
+# belong to another SQLite database, so refuse before anything moves.
 move_market_db() {
-  local suffix
-  market_db_move_due "$1" "${2:-}" || return 0
-  for suffix in -wal -shm; do
-    if [[ -e "$MARKET_FROM$suffix" && -e "$MARKET_TO$suffix" ]]; then
-      log "both $MARKET_FROM$suffix and $MARKET_TO$suffix exist; keep the one beside a database and remove the other"
+  local dir="$1" displaced="${2:-}" line target owner candidate source suffix
+  MARKET_FROM="" MARKET_TO="" MARKET_OWNER=""
+  line="$(market_db "$dir/systemd/flip-collect.service")" || return 1
+  read -r target owner <<< "$line"
+  for candidate in "$UNIT_DIR/flip-collect.service" ${displaced:+"$displaced/systemd/flip-collect.service"}; do
+    line="$(market_db "$candidate")" || continue
+    read -r source _ <<< "$line"
+    if [[ "$source" == "$target" ]]; then
+      [[ -e "$target" ]] && return 0
+      continue
+    fi
+    [[ -e "$source" ]] || continue
+    if [[ -e "$target" ]]; then
+      log "both $source and $target exist; reconcile the databases before deploying"
       return 1
+    fi
+    MARKET_FROM="$source" MARKET_TO="$target" MARKET_OWNER="$owner"
+    break
+  done
+  [[ -n "$MARKET_FROM" ]] || return 0
+  for suffix in -wal -shm; do
+    if [[ -e "$MARKET_TO$suffix" ]]; then
+      # A failed move in this process can leave the database at the new path
+      # and its unmoved sidecars at the old one. They were checked before that
+      # move and belong to the database being returned by this rollback.
+      if [[ "$MARKET_FROM" != "$PARTIAL_MARKET_TO" || "$MARKET_TO" != "$PARTIAL_MARKET_FROM" ]]; then
+        log "$MARKET_TO$suffix exists; reconcile the destination sidecar before deploying"
+        return 1
+      fi
     fi
   done
   log "moving $MARKET_FROM with its WAL and shared-memory files to $MARKET_TO, owned by $MARKET_OWNER"
   for suffix in "" -wal -shm; do
     [[ -e "$MARKET_FROM$suffix" ]] || continue
     mv "$MARKET_FROM$suffix" "$MARKET_TO$suffix" || return 1
+    if [[ -z "$suffix" ]]; then
+      PARTIAL_MARKET_FROM="$MARKET_FROM" PARTIAL_MARKET_TO="$MARKET_TO"
+    fi
     chown "$MARKET_OWNER" "$MARKET_TO$suffix" || return 1
   done
+  PARTIAL_MARKET_FROM="" PARTIAL_MARKET_TO=""
 }
 
 # rename(2) replaces the symlink in one step, so /opt/flip never disappears
@@ -719,13 +743,13 @@ main() {
   # timer firing the new collector first would start an empty one there.
   install_declarations "$release/deploy" "$displaced" ||
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not apply its user and directory declarations"
-  if market_db_move_due "$release/deploy" "$displaced"; then
+  if market_db_path_changes "$release/deploy" "$displaced"; then
     log "stopping the timers and services to move market.db"
     quiesce_release ||
       roll_back "$commit" "$previous" "$schema_before" "$host" "could not stop the timers and services to move market.db"
-    move_market_db "$release/deploy" "$displaced" ||
-      roll_back "$commit" "$previous" "$schema_before" "$host" "could not move market.db"
   fi
+  move_market_db "$release/deploy" "$displaced" ||
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not move market.db"
 
   # Units land before the restart so each service starts under the release's own.
   install_host_files "$release/deploy" "$displaced" ||

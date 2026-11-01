@@ -252,8 +252,12 @@ are idempotent, so every deploy applies them before it installs a unit.
 `WorkingDirectory`, owned by its `User` and `Group`. When the release's
 collector runs somewhere other than the installed one, the deploy stops the
 timers and every `flip` service, moves `market.db` with its `-wal` and `-shm`
-files, gives them the new owner, and only then installs the units, so no timer
-can start an empty `market.db` in the new place. The first deploy of the market
+files if present, gives them the new owner, and only then installs the units,
+so no timer can start an empty `market.db` in the new place. It stops the
+services even if the old database is absent before the stop, since the
+collector may create it before exiting. If both paths contain a database, or
+the destination has a WAL or shared-memory file, the deploy requires manual
+reconciliation before moving anything. The first deploy of the market
 user moves it from `/var/lib/flip/data` to `/var/lib/flip-market/data`; later
 deploys find it in place and move nothing. The cutover's scorer publishes into
 an empty generation directory, so its health check waits for the first cycle.

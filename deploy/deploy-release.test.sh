@@ -54,6 +54,9 @@ if [[ "$1" == stop ]]; then
   [[ "$2" == *.timer && ! -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] && exit 5
   : > "$HOST/stopped-$2"
   [[ "$2" == *.timer ]] && rm -f "$HOST/active-$2"
+  if [[ "$2" == flip-collect.service && -n "${CREATE_MARKET_ON_COLLECT_STOP:-}" ]]; then
+    printf 'created during stop\n' > "$CREATE_MARKET_ON_COLLECT_STOP"
+  fi
   if [[ "$2" == flip-web.service && "${ADVANCE_SCHEMA_ON_WEB_STOP:-0}" == 1 ]]; then
     : > "$SCHEMA_ADVANCED"
   fi
@@ -1223,11 +1226,26 @@ echo stray > "$HOST/root$NEW_MARKET-wal"
 stage_upload
 CURL_CODES=200 run_deploy "cutover beside a stray WAL"
 check "exit status" "$STATUS" 1
-check_match "names both WALs" "$OUT" "both .*market.db-wal and .*market.db-wal exist"
+check_match "names the destination WAL" "$OUT" ".*market.db-wal exists; reconcile the destination sidecar"
 check_match "rolls back" "$OUT" "$NEW could not move market.db; rolled back to $CUR, which is healthy"
 check "nothing moved" "$(market_moves)" ""
 check "market.db untouched" "$(market_files "$OLD_MARKET")" "market.db market.db-wal market.db-shm"
 check "the stray WAL is left for the operator" "$(cat "$HOST/root$NEW_MARKET-wal")" "stray"
+
+for sidecar in wal shm; do
+  new_host
+  before_market_user
+  rm "$HOST/root$OLD_MARKET-$sidecar"
+  mkdir -p "$(dirname "$HOST/root$NEW_MARKET")"
+  printf 'orphan %s\n' "$sidecar" > "$HOST/root$NEW_MARKET-$sidecar"
+  stage_upload
+  CURL_CODES=200 run_deploy "cutover beside a destination-only $sidecar"
+  check "exit status" "$STATUS" 1
+  check_match "names the destination sidecar" "$OUT" "market.db-$sidecar exists; reconcile the destination sidecar"
+  check "nothing moved" "$(market_moves)" ""
+  check "source database remains" "$(cat "$HOST/root$OLD_MARKET")" "market.db"
+  check "destination sidecar remains" "$(cat "$HOST/root$NEW_MARKET-$sidecar")" "orphan $sidecar"
+done
 
 # The database moved but its WAL did not: the rollback reunites them.
 new_host
@@ -1253,6 +1271,18 @@ check_match "says what the rollback could not restore" "$OUT" \
 check "the previous units are back" "$(host_runs_as flip-collect.service)" "flip"
 check "the previous services restarted" "$(calls 'systemctl restart' | sed 's/.*|//')" "systemctl restart flip-web.service @$CUR"
 
+# The failed rollback left the destination database in place. If the old
+# collector creates another one, a retry must reject the two copies.
+printf 'new old-path database\n' > "$HOST/root$OLD_MARKET"
+: > "$CALLS"
+stage_upload
+CURL_CODES=200 run_deploy "retry after failed move back with two databases"
+check "exit status" "$STATUS" 1
+check_match "names both database paths" "$OUT" "both .*var/lib/flip/data/market.db and .*var/lib/flip-market/data/market.db exist; reconcile the databases"
+check "old database is preserved" "$(cat "$HOST/root$OLD_MARKET")" "new old-path database"
+check "destination database is preserved" "$(cat "$HOST/root$NEW_MARKET")" "market.db"
+check "nothing moved" "$(market_moves)" ""
+
 new_host
 before_market_user
 stage_upload
@@ -1269,8 +1299,20 @@ rm "$HOST/root$OLD_MARKET"*
 stage_upload
 CURL_CODES=200 run_deploy "cutover without a market.db"
 check "exit status" "$STATUS" 0
-check "nothing to move, so nothing stops" "$(calls 'systemctl stop') $(market_moves)" " "
+check "path change still stops the services" "$(calls 'systemctl stop flip-collect.service')" "systemctl stop flip-collect.service @$NEW"
+check "nothing moves" "$(market_moves)" ""
 check "the collector starts one as the market user" "$(host_runs_as flip-collect.service)" "flip-market"
+
+new_host
+before_market_user
+rm "$HOST/root$OLD_MARKET"*
+stage_upload
+CREATE_MARKET_ON_COLLECT_STOP="$HOST/root$OLD_MARKET" CURL_CODES=200 run_deploy "collector creates database while stopping"
+check "exit status" "$STATUS" 0
+check "newly created database moves" "$(market_files "$NEW_MARKET")" "created during stop - -"
+check "old path is empty" "$(market_files "$OLD_MARKET")" "- - -"
+check "move follows collector stop" "$(calls 'systemctl stop flip-collect.service\|mv .*market.db')" \
+  "systemctl stop flip-collect.service @$NEW|mv $HOST/root$OLD_MARKET $HOST/root$NEW_MARKET @$NEW"
 
 echo
 if [[ $FAILURES -gt 0 ]]; then
