@@ -11,8 +11,12 @@ host failure interrupt service.
 client ──HTTPS :443──▶ Caddy ──HTTPS 127.0.0.1:8443──▶ flip web
          HTTP :80 ──▶ Caddy: redirect to HTTPS               ▲ installs
                                                              │
-          flip scorer ──▶ /var/lib/flip/data/generations/current
+          flip scorer ──▶ /var/lib/flip-generations/current
 ```
+
+`flip scorer` and `flip collect` run as the `flip-market` user, apart from
+`flip web`'s `flip`, so the operating system keeps Account data out of the
+scoring code ([Host setup](#host-setup) lists what each user can reach).
 
 Set `FLIP_WEB_TRUSTED_PROXIES=127.0.0.1`. Local processes can forge forwarded
 addresses, so keep other applications off this host. Proxy rules live in the
@@ -122,9 +126,10 @@ next `-url` rehearsal confirms the production host.
 ## Scheduler cycle
 
 `flip-scorer.service` runs the cycle at startup and every five minutes,
-outside `flip web`. It runs as `flip` in `flip web`'s working directory, so
-`market.db` stays where the collector writes it. Both units name
-`FLIP_GENERATION_DIR=/var/lib/flip/data/generations`; `flip web` loads the
+outside `flip web`. It runs as `flip-market` in `/var/lib/flip-market`,
+beside the collector, because a cycle writes `market.db`'s hourly rollup as
+well as reading it. Both units name
+`FLIP_GENERATION_DIR=/var/lib/flip-generations`; `flip web` loads the
 newest generation there before it serves and installs each replacement within
 a second. A generation it cannot read (an unknown format version, a truncated
 or corrupt file) installs nothing and is logged as `flip web: refused
@@ -181,9 +186,9 @@ Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
    its path filters. One failing job means no deploy.
 2. Reads the commit the host is running (where `/opt/flip` points) and runs
    [`shipped-changes.sh`](../deploy/shipped-changes.sh). When no server or
-   website source, Go module file, Caddyfile, Caddy pin or unit differs from
-   that commit (tests and notes do not count), the run ends before any backup
-   or restart.
+   website source, Go module file, Caddyfile, Caddy pin, unit or user and
+   directory declaration differs from that commit (tests and notes do not
+   count), the run ends before any backup or restart.
 3. Otherwise builds, uploads and deploys as below.
 
 The comparison is with the deployed commit, not the previous push, so a run
@@ -239,7 +244,24 @@ and delayed starts without waiting for a real deployment.
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
-off-host backup, switches releases, installs changed config and restarts
+off-host backup and switches releases. It then installs the release's
+`sysusers.d` and `tmpfiles.d` declarations into `/etc` and applies them, which
+creates the market user and corrects its directories' modes and owners; both
+are idempotent, so every deploy applies them before it installs a unit.
+`market.db` lives at `data/market.db` under the collector unit's
+`WorkingDirectory`, owned by its `User` and `Group`. When the release's
+collector runs somewhere other than the installed one, the deploy stops the
+timers and every `flip` service, moves `market.db` with its `-wal` and `-shm`
+files if present, gives them the new owner, and only then installs the units,
+so no timer can start an empty `market.db` in the new place. It stops the
+services even if the old database is absent before the stop, since the
+collector may create it before exiting. If both paths contain a database, or
+the destination has a WAL or shared-memory file, the deploy requires manual
+reconciliation before moving anything. The first deploy of the market
+user moves it from `/var/lib/flip/data` to `/var/lib/flip-market/data`; later
+deploys find it in place and move nothing. The cutover's scorer publishes into
+an empty generation directory, so its health check waits for the first cycle.
+Next the deploy installs changed config and restarts
 every long-running service the release ships: its `flip-*` units that are not
 `Type=oneshot`, today `flip-scorer` and `flip-web`; a service new to the host is also
 enabled, while an installed one keeps its enablement. A restarted `flip web`
@@ -249,8 +271,12 @@ up to three minutes for readiness through local Caddy. A failed restart rolls
 back like a failed health check; a rollback stops and disables any service the
 previous release does not ship before restarting that release's services, so
 a rollback to a release without the scorer stops it and leaves that
-release's `flip web` scoring in-process, as it did before. Successful deploys retain the serving release
-and its predecessor, recorded in `.previous-release`.
+release's `flip web` scoring in-process, as it did before. A rollback to a
+release that runs the scorer as `flip` moves `market.db` back to
+`/var/lib/flip/data` as `flip`'s before it restarts that release, and removes
+the declarations; the market user and its directories stay, unused.
+Successful deploys retain the serving release and its predecessor, recorded in
+`.previous-release`.
 
 ## Planned maintenance
 
@@ -281,7 +307,10 @@ commit. Replace `HOST` with the public hostname and `COMMIT` with the release co
 Allow inbound TCP 80/443 and operator SSH access. Point DNS at the host
 before starting Caddy.
 
-1. **Accounts and directories.**
+1. **Accounts and directories.** `flip` runs `flip web` and the backup;
+   `flip-market` runs the scorer and the collector. The market user's
+   declarations, the same files every deploy applies, create it and its
+   directories:
 
    ```sh
    useradd --system --home /var/lib/flip --shell /usr/sbin/nologin flip
@@ -289,7 +318,25 @@ before starting Caddy.
    install -d -o flip -g flip -m 700 /var/lib/flip /var/lib/flip/data /var/lib/flip/deletions
    install -d -o caddy -g caddy -m 750 /var/lib/caddy /var/log/caddy
    install -d -m 755 /etc/flip /etc/caddy /opt/flip-releases
+   install -D -m 644 deploy/sysusers.d/flip-market.conf /etc/sysusers.d/flip-market.conf
+   install -D -m 644 deploy/tmpfiles.d/flip-market.conf /etc/tmpfiles.d/flip-market.conf
+   systemd-sysusers /etc/sysusers.d/flip-market.conf
+   systemd-tmpfiles --create /etc/tmpfiles.d/flip-market.conf
    ```
+
+   | Path | Owner, mode | Holds |
+   | --- | --- | --- |
+   | `/var/lib/flip` | `flip`, 700 | `journal.db`, its pre-upgrade copies, the Deletion receipt ledger, `flip web`'s wiki cache |
+   | `/var/lib/flip-market` | `flip-market`, 700 | `data/market.db` and the market processes' wiki cache, `.cache` |
+   | `/var/lib/flip-generations` | `flip-market:flip`, 2750 | the scorer's generations |
+
+   The market user cannot enter `/var/lib/flip`, and `flip` cannot enter
+   `/var/lib/flip-market`. The setgid generation directory gives each
+   generation the `flip` group, and the scorer's `UMask=0027` makes it
+   group-readable, so `flip web` reads generations but cannot write, replace or
+   remove one. The units repeat both boundaries with `InaccessiblePaths`.
+   The market processes read `config.yaml` from `/var/lib/flip-market`, if
+   one exists, and `flip web` from `/var/lib/flip`.
 
    Install Bash, curl, OpenSSL, `python3`, `sqlite3` and `lsof` if absent.
 

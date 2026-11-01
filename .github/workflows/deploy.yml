@@ -115,14 +115,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release/web"
           cp -R dist "$RUNNER_TEMP/release/web/dist"
 
-      # The units and Caddyfile ride in the release so one deploy changes the
-      # binary and its configuration together.
+      # The units, the users and directories they name, and the Caddyfile ride
+      # in the release so one deploy changes the binary and its configuration
+      # together.
       - name: Add the units and Caddyfile
         if: steps.plan.outputs.skip != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/release/deploy"
           cp deploy/Caddyfile deploy/validate-caddy.sh "$RUNNER_TEMP/release/deploy/"
           cp -R deploy/systemd "$RUNNER_TEMP/release/deploy/systemd"
+          cp -R deploy/sysusers.d "$RUNNER_TEMP/release/deploy/sysusers.d"
+          cp -R deploy/tmpfiles.d "$RUNNER_TEMP/release/deploy/tmpfiles.d"
 
       # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
       # an archive the host's tar unpacks.

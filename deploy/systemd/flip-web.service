@@ -14,8 +14,9 @@ User=flip
 Group=flip
 # data/journal.db and .cache resolve here.
 WorkingDirectory=/var/lib/flip
-# flip-scorer.service publishes into the same directory.
-Environment=FLIP_GENERATION_DIR=/var/lib/flip/data/generations
+# flip-scorer.service publishes into the same directory, which flip can read
+# but not write (deploy/tmpfiles.d).
+Environment=FLIP_GENERATION_DIR=/var/lib/flip-generations
 # FLIP_WEB_*, and FLIP_MAIL_*, FLIP_STRIPE_* and FLIP_ERROR_REPORTING_* where
 # used. Root-owned and private; systemd reads it before dropping to flip.
 EnvironmentFile=/etc/flip/web.env
@@ -33,6 +34,9 @@ UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/flip
+# The rest of the market user's: market.db and its wiki cache. Its mode
+# already closes it to flip.
+InaccessiblePaths=-/var/lib/flip-market
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

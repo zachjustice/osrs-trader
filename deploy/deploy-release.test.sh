@@ -6,8 +6,10 @@
 # these tests prove ordering: the backup ran before the swap, the restart after.
 #
 # caddy and systemd-analyze are stubbed too. The release carries the repository's
-# real Caddyfile, units and pinned Caddy version; each host starts with those
-# installed, so a case sees a reload only when it changes a file.
+# real Caddyfile, units, user and directory declarations and pinned Caddy
+# version; each host starts with those installed, so a case sees a reload only
+# when it changes a file. systemd-sysusers, systemd-tmpfiles and chown are
+# stubbed over a scratch root the units' paths resolve under.
 #
 # Run: bash deploy/deploy-release.test.sh
 set -uo pipefail
@@ -52,6 +54,9 @@ if [[ "$1" == stop ]]; then
   [[ "$2" == *.timer && ! -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] && exit 5
   : > "$HOST/stopped-$2"
   [[ "$2" == *.timer ]] && rm -f "$HOST/active-$2"
+  if [[ "$2" == flip-collect.service && -n "${CREATE_MARKET_ON_COLLECT_STOP:-}" ]]; then
+    printf 'created during stop\n' > "$CREATE_MARKET_ON_COLLECT_STOP"
+  fi
   if [[ "$2" == flip-web.service && "${ADVANCE_SCHEMA_ON_WEB_STOP:-0}" == 1 ]]; then
     : > "$SCHEMA_ADVANCED"
   fi
@@ -149,12 +154,55 @@ if [[ "$version" == error ]]; then
 fi
 printf '%s\n' "$version"
 STUB
+# Records each move of a market.db file; FAIL_MOVE names one whose move fails.
 cat > "$STUB_DIR/mv" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${FAIL_SWAP:-0}" == 1 && "$*" == *'.next.'* ]]; then
   exit 1
 fi
+if [[ "$1" == */market.db* ]]; then
+  printf 'mv %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+  [[ -n "${FAIL_MOVE:-}" && "$1" == */"$FAIL_MOVE" ]] && exit 1
+fi
 /bin/mv "$@"
+STUB
+# The tests do not run as root, so ownership is recorded, one "PATH<TAB>OWNER"
+# line per change, rather than changed.
+cat > "$STUB_DIR/chown" <<'STUB'
+#!/usr/bin/env bash
+printf 'chown %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+[[ -e "$2" ]] || exit 1
+printf '%s\t%s\n' "$2" "$1" >> "$HOST/owners"
+STUB
+# Like the real tools, these change nothing on a second run: a declared user
+# is added to $HOST/users once, and each declared directory is created under
+# the scratch root with its owner and mode recorded. A directory naming an
+# unknown user fails, as it does on the host.
+cat > "$STUB_DIR/systemd-sysusers" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemd-sysusers %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+[[ "${FAIL_SYSUSERS:-0}" == 1 ]] && exit 1
+for file in "$@"; do
+  while read -r type name _; do
+    [[ "$type" == u ]] || continue
+    grep -qx "$name" "$HOST/users" || printf '%s\n' "$name" >> "$HOST/users"
+  done < "$file"
+done
+STUB
+cat > "$STUB_DIR/systemd-tmpfiles" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemd-tmpfiles %s @%s\n' "$*" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+[[ "$1" == --create ]] || exit 1
+shift
+for file in "$@"; do
+  while read -r type path mode user group _; do
+    case "$type" in d | z) ;; *) continue ;; esac
+    grep -qx "$user" "$HOST/users" || { echo "unknown user $user" >&2; exit 1; }
+    [[ "$type" == d ]] && mkdir -p "$FLIP_DEPLOY_UNIT_ROOT$path"
+    [[ -e "$FLIP_DEPLOY_UNIT_ROOT$path" ]] || continue
+    printf '%s\t%s:%s %s\n' "$FLIP_DEPLOY_UNIT_ROOT$path" "$user" "$group" "$mode" >> "$HOST/owners"
+  done < "$file"
+done
 STUB
 # `caddy validate` fails like the real one without the host's settings, so a
 # pass proves caddy.env reached it. It must not be pointed at the real log.
@@ -192,7 +240,7 @@ if [[ "${INVALID_UNIT:-0}" == 1 ]]; then
   exit 0
 fi
 STUB
-chmod +x "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/sqlite3" "$STUB_DIR/mv" "$STUB_DIR/caddy" "$STUB_DIR/systemd-analyze"
+chmod +x "$STUB_DIR"/*
 
 PATH="$STUB_DIR:$PATH"
 export PATH
@@ -203,12 +251,13 @@ PREV=bbbbbbb
 CUR=ccccccc
 NEW=dddddddddddddddddddddddddddddddddddddddd
 
-# copy_deploy_files DIR -- the repository's Caddyfile, units and Caddy pin, in
-# the layout the release tarball carries.
+# copy_deploy_files DIR -- the repository's Caddyfile, units, declarations and
+# Caddy pin, in the layout the release tarball carries.
 copy_deploy_files() {
   mkdir -p "$1/systemd"
   cp "$SCRIPT_DIR/Caddyfile" "$SCRIPT_DIR/validate-caddy.sh" "$1/"
   cp "$SCRIPT_DIR"/systemd/* "$1/systemd/"
+  cp -R "$SCRIPT_DIR/sysusers.d" "$SCRIPT_DIR/tmpfiles.d" "$1/"
 }
 
 # new_host -- a fresh host: releases OLD (oldest), PREV and CUR, with the
@@ -226,6 +275,12 @@ new_host() {
   mkdir -p "$HOST/etc/caddy" "$HOST/etc/systemd"
   cp "$SCRIPT_DIR/Caddyfile" "$HOST/etc/caddy/Caddyfile"
   cp "$SCRIPT_DIR"/systemd/* "$HOST/etc/systemd/"
+  cp -R "$SCRIPT_DIR/sysusers.d" "$SCRIPT_DIR/tmpfiles.d" "$HOST/etc/"
+  # The paths the units name, with the market user's market.db in place.
+  mkdir -p "$HOST/root/var/lib/flip/data" "$HOST/root/var/lib/flip-market/data" "$HOST/root/var/lib/flip-generations"
+  printf 'flip\nflip-market\n' > "$HOST/users"
+  : > "$HOST/owners"
+  echo db > "$HOST/root/var/lib/flip-market/data/market.db"
   for timer in flip-collect.timer flip-backup.timer; do
     : > "$HOST/active-$timer"
     : > "$HOST/enabled-$timer"
@@ -242,6 +297,9 @@ new_host() {
   export FLIP_DEPLOY_CADDY_ENV="$HOST/etc/caddy/caddy.env"
   export FLIP_DEPLOY_CADDYFILE="$HOST/etc/caddy/Caddyfile"
   export FLIP_DEPLOY_UNIT_DIR="$HOST/etc/systemd"
+  export FLIP_DEPLOY_SYSUSERS_DIR="$HOST/etc/sysusers.d"
+  export FLIP_DEPLOY_TMPFILES_DIR="$HOST/etc/tmpfiles.d"
+  export FLIP_DEPLOY_UNIT_ROOT="$HOST/root"
   export CADDY_INSTALLED="$PINNED_CADDY"
   export FLIP_DEPLOY_HEALTH_TIMEOUT=5
   export FLIP_DEPLOY_HEALTH_INTERVAL=0.1
@@ -293,7 +351,7 @@ timer_enabled() { exists "$HOST/enabled-$1"; }
 quiesce_calls() {
   local unit
   printf '|systemctl is-active flip-collect.timer @%s|systemctl is-active flip-backup.timer @%s' "$NEW" "$NEW"
-  for unit in flip-collect.timer flip-backup.timer flip-web.service flip-collect.service flip-backup.service; do
+  for unit in flip-collect.timer flip-backup.timer flip-scorer.service flip-web.service flip-collect.service flip-backup.service; do
     printf '|systemctl stop %s @%s|systemctl is-active %s @%s' "$unit" "$NEW" "$unit" "$NEW"
   done
 }
@@ -336,6 +394,9 @@ check "symlink is on the new release" "$(target)" "$NEW"
 check "keeps the previous release, removes older ones" "$(releases)" "$CUR $NEW"
 check "backup ran on the old release, both services restart on the new" "$(calls systemctl)" \
   "systemctl start flip-backup.service @$CUR|$(restarts "$NEW")"
+check "the declarations apply before the restarts" "$(grep '^systemd-\(sysusers\|tmpfiles\)\|^systemctl restart' "$CALLS" | tr '\n' '|' | sed 's/|$//')" \
+  "systemd-sysusers $FLIP_DEPLOY_SYSUSERS_DIR/flip-market.conf @$NEW|systemd-tmpfiles --create $FLIP_DEPLOY_TMPFILES_DIR/flip-market.conf @$NEW|$(restarts "$NEW")"
+check "market.db, already the market user's, does not move" "$(calls 'mv\|chown')" ""
 check "the release holds the binary" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip"
 check "the release holds the website" "$(exists "$FLIP_DEPLOY_CURRENT/web/dist/index.html")" "yes"
 check "polled /health until it answered 200" "$(grep -c '^curl' "$CALLS")" 3
@@ -925,7 +986,7 @@ change_caddyfile
 FAIL_RELOAD=caddy.service CURL_CODES=200 run_deploy "Caddy reload fails"
 check "exit status" "$STATUS" 1
 check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
-check_match "says the rollback could not reinstall" "$OUT" "rollback to $CUR could not reinstall its units and Caddyfile"
+check_match "says the rollback could not reinstall" "$OUT" "rollback to $CUR could not restore its declarations, market.db, units and Caddyfile"
 check "symlink is on the previous release" "$(target)" "$CUR"
 check "previous services restarted despite Caddy reload failure" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
 check "previous web service health checked" "$(grep -c '^curl' "$CALLS")" 1
@@ -996,7 +1057,7 @@ check "the scorer unit is removed" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.
 check "the scorer is disabled" "$(timer_enabled flip-scorer.service)" "no"
 check "the scorer is stopped and disabled before flip-web alone restarts" \
   "$(calls 'systemctl \(stop flip-scorer\|disable\|daemon-reload\|restart\)')" \
-  "systemctl daemon-reload @$NEW|$(restarts "$NEW")|systemctl stop flip-scorer.service @$CUR|systemctl disable flip-scorer.service @$CUR|systemctl daemon-reload @$CUR|systemctl restart flip-web.service @$CUR"
+  "systemctl daemon-reload @$NEW|$(restarts "$NEW")|systemctl stop flip-scorer.service @$NEW|systemctl stop flip-scorer.service @$CUR|systemctl disable flip-scorer.service @$CUR|systemctl daemon-reload @$CUR|systemctl restart flip-web.service @$CUR"
 
 # The host runs the scorer, enabled; a new release drops it.
 new_host
@@ -1011,6 +1072,247 @@ check "removed service enabled again" "$(timer_enabled flip-scorer.service)" "ye
 check "removed service stopped and disabled, then re-enabled and restarted" \
   "$(calls 'systemctl \(stop\|disable\|enable\|restart\) flip-scorer')" \
   "systemctl stop flip-scorer.service @$NEW|systemctl disable flip-scorer.service @$NEW|systemctl enable flip-scorer.service @$CUR|systemctl restart flip-scorer.service @$CUR"
+
+# --- the market user --------------------------------------------------------
+
+OLD_MARKET=/var/lib/flip/data/market.db
+NEW_MARKET=/var/lib/flip-market/data/market.db
+
+# before_market_user -- a host whose releases, and installed units, run the
+# scorer and collector as flip in /var/lib/flip, with no declarations: the
+# releases before the market user. Its market.db, WAL and shared-memory file
+# are where that collector writes them, each holding its own name.
+before_market_user() {
+  local r file
+  for r in "$OLD" "$PREV" "$CUR"; do
+    rm -rf "$HOST/releases/$r/deploy/sysusers.d" "$HOST/releases/$r/deploy/tmpfiles.d"
+    as_flip "$HOST/releases/$r/deploy/systemd"
+  done
+  rm -rf "$FLIP_DEPLOY_SYSUSERS_DIR" "$FLIP_DEPLOY_TMPFILES_DIR" "$HOST/root/var/lib/flip-market" "$HOST/root/var/lib/flip-generations"
+  as_flip "$FLIP_DEPLOY_UNIT_DIR"
+  printf 'flip\n' > "$HOST/users"
+  for file in market.db market.db-wal market.db-shm; do
+    echo "$file" > "$HOST/root/var/lib/flip/data/$file"
+  done
+}
+as_flip() {
+  local file
+  for file in "$1"/flip-collect.service "$1"/flip-scorer.service; do
+    [[ -f "$file" ]] || continue
+    sed -e 's/^User=flip-market$/User=flip/' -e 's/^Group=flip-market$/Group=flip/' \
+      -e 's#^WorkingDirectory=/var/lib/flip-market$#WorkingDirectory=/var/lib/flip#' "$file" > "$file.flip"
+    /bin/mv "$file.flip" "$file"
+  done
+}
+# market_files PATH -- what each of PATH's three files holds, "-" for none.
+market_files() {
+  local suffix out=""
+  for suffix in "" -wal -shm; do
+    out+="$(cat "$HOST/root$1$suffix" 2>/dev/null || echo -) "
+  done
+  printf '%s' "${out% }"
+}
+# owners PATH -- the owner last recorded for each of PATH's three files.
+owners() {
+  local suffix out=""
+  for suffix in "" -wal -shm; do
+    out+="$(awk -F'\t' -v p="$HOST/root$1$suffix" '$1 == p { o = $2 } END { print (o == "" ? "-" : o) }' "$HOST/owners") "
+  done
+  printf '%s' "${out% }"
+}
+owner_of() { awk -F'\t' -v p="$HOST/root$1" '$1 == p { o = $2 } END { print o }' "$HOST/owners"; }
+# market_moves -- the market.db moves and ownership changes, in order.
+market_moves() { grep '^mv\|^chown' "$CALLS" | sed "s#$HOST/root##g; s/ @.*//" | tr '\n' '|' | sed 's/|$//'; }
+host_runs_as() { unit_user "$FLIP_DEPLOY_UNIT_DIR/$1"; }
+unit_user() { sed -n 's/^User=//p' "$1"; }
+moves_to() {
+  local from="$1" to="$2" owner="$3" suffix out=""
+  for suffix in "" -wal -shm; do
+    out+="mv $from$suffix $to$suffix|chown $owner $to$suffix|"
+  done
+  printf '%s' "${out%|}"
+}
+# 2750 needs the setgid bit: group-owned by flip, a generation is flip's to read.
+DIRECTORY_OWNERS="flip-market:flip-market 0700|flip-market:flip-market 0700|flip-market:flip-market 0700|flip-market:flip 2750|flip:flip 0700"
+directory_owners() {
+  local path out=""
+  for path in /var/lib/flip-market /var/lib/flip-market/data /var/lib/flip-market/.cache /var/lib/flip-generations /var/lib/flip; do
+    out+="$(owner_of "$path")|"
+  done
+  printf '%s' "${out%|}"
+}
+
+new_host
+before_market_user
+stage_upload
+CURL_CODES=200 run_deploy "cutover to the market user"
+check "exit status" "$STATUS" 0
+check "the market user is created" "$(tr '\n' ' ' < "$HOST/users")" "flip flip-market "
+check "the declarations are installed" \
+  "$(cat "$FLIP_DEPLOY_SYSUSERS_DIR/flip-market.conf" "$FLIP_DEPLOY_TMPFILES_DIR/flip-market.conf" | cksum)" \
+  "$(cat "$SCRIPT_DIR/sysusers.d/flip-market.conf" "$SCRIPT_DIR/tmpfiles.d/flip-market.conf" | cksum)"
+check "its directories are created with their owners and modes" "$(directory_owners)" "$DIRECTORY_OWNERS"
+check "market.db and its WAL and shared-memory files move" "$(market_files "$NEW_MARKET")" "market.db market.db-wal market.db-shm"
+check "none is left behind" "$(market_files "$OLD_MARKET")" "- - -"
+check "each moves once, then becomes the market user's" "$(market_moves)" \
+  "$(moves_to "$OLD_MARKET" "$NEW_MARKET" flip-market:flip-market)"
+check "the collector runs as the market user" "$(host_runs_as flip-collect.service)" "flip-market"
+check "the scorer runs as the market user" "$(host_runs_as flip-scorer.service)" "flip-market"
+check_match "users and directories, then quiescence, the move, the units and the restarts" "$(tr '\n' '|' < "$CALLS")" \
+  "systemd-sysusers [^|]*\|systemd-tmpfiles --create [^|]*\|systemctl is-active flip-collect.timer .*systemctl stop flip-scorer.service .*systemctl stop flip-web.service .*systemctl stop flip-collect.service .*\|mv [^|]*market.db .*\|systemctl daemon-reload @$NEW\|$(restarts "$NEW")\|curl .*\|$(restore_timer_calls "$NEW" | sed 's/^|//')$"
+check "the scorer and web are stopped before market.db moves" \
+  "$(grep '^systemctl stop\|^mv' "$CALLS" | sed 's/ @.*//; s/ .*market.db.*/ market.db/' | head -n 7 | tr '\n' '|')" \
+  "systemctl stop flip-collect.timer|systemctl stop flip-backup.timer|systemctl stop flip-scorer.service|systemctl stop flip-web.service|systemctl stop flip-collect.service|systemctl stop flip-backup.service|mv market.db|"
+check "both timers run again" "$(timer_active flip-collect.timer) $(timer_active flip-backup.timer)" "yes yes"
+
+: > "$CALLS"
+stage_upload
+CURL_CODES=200 run_deploy "second deploy of the cutover release" "$NEW"
+check "exit status" "$STATUS" 0
+check "nothing moves" "$(market_moves)" ""
+check "market.db stays the market user's" "$(market_files "$NEW_MARKET")" "market.db market.db-wal market.db-shm"
+check "no quiescence" "$(calls 'systemctl stop')" ""
+check "the declarations apply again" "$(calls 'systemd-\(sysusers\|tmpfiles\)' | sed "s#$HOST/etc/##g; s/ @[^|]*//g")" \
+  "systemd-sysusers sysusers.d/flip-market.conf|systemd-tmpfiles --create tmpfiles.d/flip-market.conf"
+check "and change nothing" "$(tr '\n' ' ' < "$HOST/users")$(directory_owners)" "flip flip-market $DIRECTORY_OWNERS"
+check "no unit reinstalled" "$(calls 'systemctl daemon-reload')" ""
+
+for failure in health scorer web; do
+  new_host
+  before_market_user
+  stage_upload
+  case "$failure" in
+  health) UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "cutover fails its health check" ;;
+  *) FAIL_RESTART_UNIT="flip-$failure.service" FAIL_RESTART_RELEASES="$NEW" CURL_CODES=200 run_deploy "cutover's flip-$failure fails to restart" ;;
+  esac
+  check "exit status" "$STATUS" 1
+  check_match "rolls back" "$OUT" "rolled back to $CUR, which is healthy"
+  check "symlink is back on the previous release" "$(target)" "$CUR"
+  check "market.db and its files are back" "$(market_files "$OLD_MARKET")" "market.db market.db-wal market.db-shm"
+  check "none is left in the market user's directory" "$(market_files "$NEW_MARKET")" "- - -"
+  check "with their old ownership" "$(owners "$OLD_MARKET")" "flip:flip flip:flip flip:flip"
+  check "moved there and back once" "$(market_moves)" \
+    "$(moves_to "$OLD_MARKET" "$NEW_MARKET" flip-market:flip-market)|$(moves_to "$NEW_MARKET" "$OLD_MARKET" flip:flip)"
+  check "the previous release's units are back" "$(host_runs_as flip-collect.service) $(host_runs_as flip-scorer.service)" "flip flip"
+  check "units are exactly the previous release's" "$(host_units)" \
+    "$(cd "$HOST/releases/$CUR/deploy/systemd" && cat $(ls | sort) | cksum)"
+  check "its declarations are removed" "$(ls -A "$FLIP_DEPLOY_SYSUSERS_DIR" "$FLIP_DEPLOY_TMPFILES_DIR" | grep -c conf)" 0
+  check_match "the failed release's scorer stops before market.db moves back, then the previous units load and restart" \
+    "$(tr '\n' '|' < "$CALLS")" \
+    "systemctl stop flip-scorer.service @$NEW\|.*\|mv [^|]*/var/lib/flip-market/data/market.db [^|]*\|.*systemctl daemon-reload @$CUR\|$(restarts "$CUR")\|"
+done
+
+stage_upload
+CURL_CODES=200 run_deploy "fixed redeploy after the cutover rolled back"
+check "exit status" "$STATUS" 0
+check "market.db moves again" "$(market_files "$NEW_MARKET")" "market.db market.db-wal market.db-shm"
+check "the market user's again" "$(owners "$NEW_MARKET")" "flip-market:flip-market flip-market:flip-market flip-market:flip-market"
+
+# The journal moved on: the release stays, and so does market.db.
+new_host
+before_market_user
+stage_upload
+FLIP_DEPLOY_HEALTH_TIMEOUT=1 SCHEMA_VERSIONS="36 37" CURL_CODES=503 run_deploy "cutover fails after the schema advanced"
+check "exit status" "$STATUS" 1
+check_match "not rolled back" "$OUT" "so it is not rolled back"
+check "market.db stays with the release's collector" "$(market_files "$NEW_MARKET")" "market.db market.db-wal market.db-shm"
+check "the release's units stay" "$(host_runs_as flip-collect.service)" "flip-market"
+
+# A WAL already in the market user's directory belongs to another database.
+new_host
+before_market_user
+mkdir -p "$HOST/root/var/lib/flip-market/data"
+echo stray > "$HOST/root$NEW_MARKET-wal"
+stage_upload
+CURL_CODES=200 run_deploy "cutover beside a stray WAL"
+check "exit status" "$STATUS" 1
+check_match "names the destination WAL" "$OUT" ".*market.db-wal exists; reconcile the destination sidecar"
+check_match "rolls back" "$OUT" "$NEW could not move market.db; rolled back to $CUR, which is healthy"
+check "nothing moved" "$(market_moves)" ""
+check "market.db untouched" "$(market_files "$OLD_MARKET")" "market.db market.db-wal market.db-shm"
+check "the stray WAL is left for the operator" "$(cat "$HOST/root$NEW_MARKET-wal")" "stray"
+
+for sidecar in wal shm; do
+  new_host
+  before_market_user
+  rm "$HOST/root$OLD_MARKET-$sidecar"
+  mkdir -p "$(dirname "$HOST/root$NEW_MARKET")"
+  printf 'orphan %s\n' "$sidecar" > "$HOST/root$NEW_MARKET-$sidecar"
+  stage_upload
+  CURL_CODES=200 run_deploy "cutover beside a destination-only $sidecar"
+  check "exit status" "$STATUS" 1
+  check_match "names the destination sidecar" "$OUT" "market.db-$sidecar exists; reconcile the destination sidecar"
+  check "nothing moved" "$(market_moves)" ""
+  check "source database remains" "$(cat "$HOST/root$OLD_MARKET")" "market.db"
+  check "destination sidecar remains" "$(cat "$HOST/root$NEW_MARKET-$sidecar")" "orphan $sidecar"
+done
+
+# The database moved but its WAL did not: the rollback reunites them.
+new_host
+before_market_user
+stage_upload
+FAIL_MOVE=market.db-wal CURL_CODES=200 run_deploy "cutover's move fails partway"
+check "exit status" "$STATUS" 1
+check_match "rolls back" "$OUT" "$NEW could not move market.db; rolled back to $CUR, which is healthy"
+check "market.db is back with its WAL" "$(market_files "$OLD_MARKET")" "market.db market.db-wal market.db-shm"
+check "the database's ownership is restored" "$(owner_of "$OLD_MARKET")" "flip:flip"
+check "the previous units stay" "$(host_runs_as flip-collect.service)" "flip"
+
+# The way back fails: the rollback still restores the units and restarts,
+# and says what it could not put back.
+new_host
+before_market_user
+stage_upload
+FAIL_MOVE=flip-market/data/market.db UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback cannot move market.db back"
+check "exit status" "$STATUS" 1
+check_match "names the move" "$OUT" "could not move market.db back to where $CUR's collector runs"
+check_match "says what the rollback could not restore" "$OUT" \
+  "the rollback to $CUR could not restore its declarations, market.db, units and Caddyfile; its services restarted and /health is healthy"
+check "the previous units are back" "$(host_runs_as flip-collect.service)" "flip"
+check "the previous services restarted" "$(calls 'systemctl restart' | sed 's/.*|//')" "systemctl restart flip-web.service @$CUR"
+
+# The failed rollback left the destination database in place. If the old
+# collector creates another one, a retry must reject the two copies.
+printf 'new old-path database\n' > "$HOST/root$OLD_MARKET"
+: > "$CALLS"
+stage_upload
+CURL_CODES=200 run_deploy "retry after failed move back with two databases"
+check "exit status" "$STATUS" 1
+check_match "names both database paths" "$OUT" "both .*var/lib/flip/data/market.db and .*var/lib/flip-market/data/market.db exist; reconcile the databases"
+check "old database is preserved" "$(cat "$HOST/root$OLD_MARKET")" "new old-path database"
+check "destination database is preserved" "$(cat "$HOST/root$NEW_MARKET")" "market.db"
+check "nothing moved" "$(market_moves)" ""
+
+new_host
+before_market_user
+stage_upload
+FAIL_SYSUSERS=1 CURL_CODES=200 run_deploy "cutover cannot create the market user"
+check "exit status" "$STATUS" 1
+check_match "rolls back" "$OUT" "$NEW could not apply its user and directory declarations; rolled back to $CUR, which is healthy"
+check "nothing moved" "$(market_moves)" ""
+check "market.db untouched" "$(market_files "$OLD_MARKET")" "market.db market.db-wal market.db-shm"
+check "no unit names an absent user" "$(host_runs_as flip-collect.service) $(host_runs_as flip-scorer.service)" "flip flip"
+
+new_host
+before_market_user
+rm "$HOST/root$OLD_MARKET"*
+stage_upload
+CURL_CODES=200 run_deploy "cutover without a market.db"
+check "exit status" "$STATUS" 0
+check "path change still stops the services" "$(calls 'systemctl stop flip-collect.service')" "systemctl stop flip-collect.service @$NEW"
+check "nothing moves" "$(market_moves)" ""
+check "the collector starts one as the market user" "$(host_runs_as flip-collect.service)" "flip-market"
+
+new_host
+before_market_user
+rm "$HOST/root$OLD_MARKET"*
+stage_upload
+CREATE_MARKET_ON_COLLECT_STOP="$HOST/root$OLD_MARKET" CURL_CODES=200 run_deploy "collector creates database while stopping"
+check "exit status" "$STATUS" 0
+check "newly created database moves" "$(market_files "$NEW_MARKET")" "created during stop - -"
+check "old path is empty" "$(market_files "$OLD_MARKET")" "- - -"
+check "move follows collector stop" "$(calls 'systemctl stop flip-collect.service\|mv .*market.db')" \
+  "systemctl stop flip-collect.service @$NEW|mv $HOST/root$OLD_MARKET $HOST/root$NEW_MARKET @$NEW"
 
 echo
 if [[ $FAILURES -gt 0 ]]; then
