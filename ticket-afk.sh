@@ -917,31 +917,34 @@ run_implement() {
 # The body is the one the implement agent wrote from the PR template, or the
 # bare template when it wrote none. Either way the template's placeholder issue
 # link is pointed at this ticket, and the body is made to close the ticket
-# because nothing else in the loop does. The attribution is added once.
+# because nothing else in the loop does. Only a closing keyword before this
+# ticket counts: a body that merely mentions #N would leave it open. The
+# attribution is added once.
 run_open_pr() {
-  local num="$1" wt="$2" title="$3" agent_body="$wt/$PR_BODY_PATH"
-  local body_file="$RUNNER_TEMP/pr-create-body.md"
+  local num="$1" wt="$2" title="$3" source_body="$wt/$PR_BODY_PATH"
+  local pr_body="$RUNNER_TEMP/pr-create-body.md"
   local attribution='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
+  local closes_ticket="(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+(#|(\[[^]]*\]\()?https://github\.com/$REPO/issues/)$num([^0-9]|$)"
   banner "$num" "open-pr"
-  if [[ ! -s "$agent_body" ]]; then
+  if [[ ! -s "$source_body" ]]; then
     log_say "  the implement agent left no PR body; opening with the bare template"
-    agent_body="$wt/.github/pull_request_template.md"
+    source_body="$wt/.github/pull_request_template.md"
   fi
-  if ! sed "s#/issues/NN)#/issues/$num)#" "$agent_body" > "$body_file"; then
-    PHASE_FAILURE="could not read a PR body for ticket/$num from $agent_body"
+  if ! sed "s#/issues/NN)#/issues/$num)#" "$source_body" > "$pr_body"; then
+    PHASE_FAILURE="could not read a PR body for ticket/$num from $source_body"
     return 1
   fi
-  if ! grep -qE -- "(issues/|#)$num([^0-9]|$)" "$body_file"; then
-    printf '\nCloses #%s.\n' "$num" >> "$body_file"
+  if ! grep -qiE -- "$closes_ticket" "$pr_body"; then
+    printf '\nCloses #%s.\n' "$num" >> "$pr_body"
   fi
-  if ! grep -qF -- "$attribution" "$body_file"; then
-    printf '\n%s\n' "$attribution" >> "$body_file"
+  if ! grep -qF -- "Generated with [Claude Code]" "$pr_body"; then
+    printf '\n%s\n' "$attribution" >> "$pr_body"
   fi
   push_branch "$wt" "$num" "could not push ticket/$num" -u || return 1
 
   # A draft, so neither this head nor the review/fix loop's pushes run CI.
   gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" --draft \
-    --title "$title" --body-file "$body_file" 2>&1 | tee -a "$LOG"
+    --title "$title" --body-file "$pr_body" 2>&1 | tee -a "$LOG"
   if [[ ${PIPESTATUS[0]} -eq 0 ]]; then
     return 0
   fi

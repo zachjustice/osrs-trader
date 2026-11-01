@@ -289,10 +289,11 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   exit 1
 fi
 # Whichever engine implements writes the PR body where the prompt says, and
-# drops the template's issue link while filling it in.
+# drops the template's issue link while filling it in, mentioning the ticket
+# only without a closing keyword.
 body_file="$(printf '%s' "$*" | grep -o 'PR body to `[^`]*`' | sed 's/PR body to `\(.*\)`/\1/')"
 if [[ -n "$body_file" ]]; then
-  printf '## Summary\n\nRenames the helper.\n\n## Verification\n\n- [x] stub checks\n' > "$body_file"
+  printf '## Summary\n\nRenames the helper #87 asked for.\n\n## Verification\n\n- [x] stub checks\n' > "$body_file"
 fi
 # FLOW_ABORT_REVIEW=1: every review reports it could not be carried out, the
 # way #439's did when codex's tool host timed out on every call. Claude prints
@@ -559,8 +560,9 @@ check "with no body from the agent, the PR body is the template" \
   diff -B <(grep -vF "issues/" "$REPO_DIR/.github/pull_request_template.md") \
     <(grep -vF -e "issues/" -e "Generated with" "$STATE/pr-body.md")
 check "the fallback to the template is logged" in_out "left no PR body"
-check "the template's issue link closes the ticket" \
-  grep -qF "Closes [issue](https://github.com/zachjustice/osrs-trader/issues/87)" "$STATE/pr-body.md"
+check "the template's issue link points at the ticket" grep -qF "/issues/87)" "$STATE/pr-body.md"
+check "the filled-in link closes the ticket without a second Closes line" \
+  test "$(grep -cF "Closes #87." "$STATE/pr-body.md")" -eq 0
 check "the ticket is not labelled for a human" not_in_rec "--add-label ready-for-human"
 
 printf '\n--- scenario 5: a real blocker after a partial commit ---\n'
@@ -717,8 +719,8 @@ check "the ticket merges" test "$FLOW_STATUS" -eq 0
 check "review and fix run on the draft, then one ready, one CI wait, merge" \
   test "$(phase_sequence)" = "implement,open-pr,review,fix,review,ready,wait-ci,merge"
 check "the PR is opened as a draft" grep -qE -- "^pr create .*--draft" "$RECORD"
-check "the PR body is the one the implement agent wrote" grep -qF "Renames the helper." "$STATE/pr-body.md"
-check "an agent's body that lost its issue link still closes the ticket" \
+check "the PR body is the one the implement agent wrote" grep -qF "Renames the helper" "$STATE/pr-body.md"
+check "an agent's body that only mentions the ticket still closes it" \
   grep -qxF "Closes #87." "$STATE/pr-body.md"
 check "the PR body carries the attribution once" \
   test "$(grep -c "Generated with \[Claude Code\]" "$STATE/pr-body.md")" -eq 1
