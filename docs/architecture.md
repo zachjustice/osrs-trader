@@ -186,12 +186,20 @@ verifying; personal data needs `VerifiedBrowser`.
 ```
 tick (no owner, no journal)
   fetch once → score each tier under snapshot.MarketConfig (Account values cleared)
-  → snapshot.Store publishes all tiers as one generation
+  → one snapshot.Generation: every tier's Snapshot and every listed item's
+    Prefilter measurement → snapshot.Store installs it whole
 
 request (no fetch, no model pass)
   Store.Lookup(tier) → deep copy → Snapshot.Recommend(preferences, Portfolio)
   → saved Recommendation and response bytes, one transaction
 ```
+
+A generation is everything a request reads about the market
+([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)): its number, its
+outcome (scored, failed with its cause, or partial), the cycle's start and
+completion times, each tier's Snapshot, and the Prefilter measurement of every
+item `/mapping` lists, not only the roughly 1,000 the Prefilter admits.
+Recommendations, Quotes and `/health` read the installed generation.
 
 The market is scored once per tick for everyone; a request only filters and
 allocates, and because the Snapshot is scored with every Account value
@@ -204,6 +212,12 @@ Recommendations are. It reads only state the server already holds, so polling
 it cannot fetch, score, write or spend the upstream budget. For the same
 reason it never opens journal.db itself, which is why `flip web` opens the
 journal at startup instead of on first use.
+
+An on-demand Quote for an item outside the Snapshot fetches that item's wiki
+data and runs its one-item model pass, but takes the item's Prefilter
+measurement from the same generation, so no Quote opens `market.db`. A listed
+item that generation did not measure, like one whose fetch failed, exists but
+answers 503 until a generation measures it.
 
 On-demand Quotes for items outside the Snapshot share one cache keyed by
 (generation, tier, item), never by Account. Personal checks run afterwards on a

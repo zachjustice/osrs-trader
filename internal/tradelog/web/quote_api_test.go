@@ -432,6 +432,41 @@ func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.
 	}
 }
 
+// An on-demand Quote takes the item's Prefilter evidence from the generation
+// it is priced against, not from market.db. A listed item that generation
+// did not measure answers exactly as a failed fetch does: it exists, but it
+// cannot be priced until a generation measures it.
+func TestQuoteOfAListedItemTheGenerationDoesNotMeasureAnswersAsAFailedFetch(t *testing.T) {
+	f := newRecFixture(t)
+	const query = "active_offers=[]&horizon=30&gold=1000000&slots=2"
+	f.tick(t)
+	upstream := errors.New("timeseries unreachable")
+	f.market.itemFail.Store(&upstream)
+	failed := getQuote(f.a, recOutside, query)
+	f.market.itemFail.Store(nil)
+	if failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("failed fetch = %d: %s", failed.Code, failed.Body.String())
+	}
+
+	f.market.unmeasured.Store(recOutside)
+	f.tick(t)
+	rr := getQuote(f.a, recOutside, query)
+	if rr.Code != failed.Code || rr.Body.String() != failed.Body.String() {
+		t.Errorf("unmeasured listed item = %d %s, want the failed fetch's %d %s",
+			rr.Code, rr.Body.String(), failed.Code, failed.Body.String())
+	}
+	if rr := getQuote(f.a, 999_999, query); rr.Code != http.StatusNotFound {
+		t.Errorf("unlisted item = %d, want 404 still: %s", rr.Code, rr.Body.String())
+	}
+
+	// The next generation that measures it prices it from that measurement.
+	f.market.unmeasured.Store(0)
+	f.tick(t)
+	if q := decodeQuote(t, getQuote(f.a, recOutside, query)); q.ItemID != recOutside || q.Rejected != nil || q.Buy == nil {
+		t.Errorf("measured again = %+v, want a priced Quote", q)
+	}
+}
+
 func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)

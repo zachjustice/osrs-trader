@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -24,7 +25,20 @@ type snapshotMarket struct {
 	skipped int // a tier this market produces no Snapshot for; 0 for none
 }
 
-func (m *snapshotMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+// cycleOf is a test Market's generation number: snapshots, or err when the
+// cycle failed, and the listed items' measurements, stamped as a cycle that
+// ran just now.
+func cycleOf(number uint64, snapshots []*snapshot.Snapshot, listed []evaluate.PrefilterMeasurement, err error) snapshot.Generation {
+	now := time.Now().UnixMilli()
+	return snapshot.Generation{Number: number, StartedAtMs: now, CompletedAtMs: now, Snapshots: snapshots, Err: err, Listed: listed}
+}
+
+func (m *snapshotMarket) Cycle(_ context.Context, number uint64, tiers []int) snapshot.Generation {
+	snaps, err := m.scoreTiers(tiers)
+	return cycleOf(number, snaps, nil, err)
+}
+
+func (m *snapshotMarket) scoreTiers(tiers []int) ([]*snapshot.Snapshot, error) {
 	if err := m.fail.Load(); err != nil {
 		return nil, *err
 	}

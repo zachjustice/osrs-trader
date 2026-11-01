@@ -71,12 +71,15 @@ type recMarket struct {
 	// return instead of a score.
 	itemCalls atomic.Int64
 	itemFail  atomic.Pointer[error]
+	// unmeasured is a listed item the generations leave out of their
+	// Prefilter measurements; 0 for none.
+	unmeasured atomic.Int64
 }
 
-func (m *recMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+func (m *recMarket) Cycle(_ context.Context, number uint64, tiers []int) snapshot.Generation {
 	m.calls.Add(1)
 	if err := m.fail.Load(); err != nil {
-		return nil, *err
+		return cycleOf(number, nil, nil, *err)
 	}
 	out := make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
@@ -86,7 +89,9 @@ func (m *recMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snap
 		}
 		out = append(out, snapshot.New(tier, recScoreMs, recMeasurements(), recEvaluations(tier)))
 	}
-	return out, nil
+	unmeasured := m.unmeasured.Load()
+	listed := slices.DeleteFunc(recListed(), func(measured evaluate.PrefilterMeasurement) bool { return measured.ID == unmeasured })
+	return cycleOf(number, out, listed, nil)
 }
 
 // EvaluateItem scores the items outside every Snapshot (recOutside,
@@ -98,7 +103,7 @@ func (m *recMarket) EvaluateItem(_ context.Context, itemID int64, tier int) (*It
 		return nil, *err
 	}
 	score := func(ev evaluate.Evaluation) *ItemScore {
-		return &ItemScore{Evaluation: ev, Measurement: recMeasurement(itemID, false, 2000, 2400), ScoredAtMs: recScoreMs + 1}
+		return &ItemScore{Evaluation: ev, ScoredAtMs: recScoreMs + 1}
 	}
 	switch itemID {
 	case recOutside:
@@ -115,10 +120,7 @@ func (m *recMarket) EvaluateItem(_ context.Context, itemID int64, tier int) (*It
 	case recZeroLimit:
 		ev := recEvaluation(recZeroLimit, true, 2000, 300, tier)
 		ev.Item.Limit = 0
-		measurement := recMeasurement(recZeroLimit, true, 2000, 2400)
-		measurement.Limit = 0
-		measurement.Hours = []evaluate.HourMeasurement{evaluate.MeasureHour(nil, nil, 0)}
-		return &ItemScore{Evaluation: ev, Measurement: measurement, ScoredAtMs: recScoreMs + 1}, nil
+		return score(ev), nil
 	}
 	return nil, nil
 }
@@ -128,6 +130,26 @@ func recMeasurement(id int64, members bool, low, high float64) evaluate.Prefilte
 		ID: id, Name: fmt.Sprintf("item-%d", id), Limit: 10_000, Members: members, PrefilterPath: "1h",
 		Hours: []evaluate.HourMeasurement{evaluate.MeasureHour(&high, &low, 100_000)},
 	}
+}
+
+// recListed is what every generation of recMarket measures: each Snapshot
+// item, each on-demand item, and the runs of further listed items
+// (7000-7099, 8000-8099) the on-demand cache tests quote.
+func recListed() []evaluate.PrefilterMeasurement {
+	listed := recMeasurements()
+	for _, id := range []int64{recOutside, recFixedFail, recNoPlan} {
+		listed = append(listed, recMeasurement(id, false, 2000, 2400))
+	}
+	zeroLimit := recMeasurement(recZeroLimit, true, 2000, 2400)
+	zeroLimit.Limit = 0
+	zeroLimit.Hours = []evaluate.HourMeasurement{evaluate.MeasureHour(nil, nil, 0)}
+	listed = append(listed, zeroLimit)
+	for _, first := range []int64{7000, 8000} {
+		for id := first; id < first+100; id++ {
+			listed = append(listed, recMeasurement(id, false, 2000, 2400))
+		}
+	}
+	return listed
 }
 
 func recMeasurements() []evaluate.PrefilterMeasurement {

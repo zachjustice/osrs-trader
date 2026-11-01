@@ -5,9 +5,9 @@ package main
 // prevents those consumers from drifting apart.
 //
 // A scheduler tick fetches once (fetchStage) and scores every configured
-// tier once into a shared Market Snapshot (marketScorer.ScoreTiers). The tick
-// reads and writes no Account data: an Account's shortlist is derived from a
-// Snapshot on request.
+// tier once into a shared Market Snapshot, all carried in one Generation
+// (marketScorer.Cycle). The tick reads and writes no Account data: an
+// Account's shortlist is derived from a Snapshot on request.
 
 import (
 	"context"
@@ -62,10 +62,11 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 // three concurrent bulk fetches (/mapping, /latest, /1h), the Prefilter's
 // measurements against market.db under the global admission profile
 // (evaluate.MeasurePrefilter: every members item, no blacklist, zero
-// floors, untruncated), the per-item timeseries fetch for every item that
-// admits, and series construction. The expensive half -- ~hundreds of HTTP
-// GETs and a multi-hour prefilter scan over market.db -- is
-// horizon-INDEPENDENT, while scoring is not: the Prefilter's gates are all
+// floors, untruncated), the same measurement of every listed item for
+// on-demand Quotes (Inputs.Listed), the per-item timeseries fetch for every
+// item that admits, and series construction. The expensive half --
+// ~hundreds of HTTP GETs and a multi-hour prefilter scan over market.db --
+// is horizon-INDEPENDENT, while scoring is not: the Prefilter's gates are all
 // per-hour-normalised and its lookback is the fixed
 // evaluate.PrefilterWindowHours constant, so one fetch serves every tier.
 //
@@ -127,6 +128,10 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	}
 	timer.mark("prefilter history")
 	measurements := evaluate.MeasurePrefilter(mapping, oneHour, hourly)
+	listed := make([]evaluate.PrefilterMeasurement, len(mapping))
+	for i, item := range mapping {
+		listed[i] = evaluate.MeasureItem(item, hourly[item.ID], oneHour)
+	}
 	timer.mark(fmt.Sprintf("prefilter %d of %d items", len(measurements), len(mapping)))
 
 	fetchIDs := make([]int, len(measurements))
@@ -139,6 +144,7 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	in := &snapshot.Inputs{
 		Now:          clock.Now(),
 		Measurements: measurements,
+		Listed:       listed,
 		Series:       make(map[int64]snapshot.Series, len(seriesMap)),
 		Latest:       make(map[int64]evaluate.Latest, len(seriesMap)),
 	}
@@ -177,9 +183,18 @@ type marketScorer struct {
 	logf func(format string, args ...any)
 }
 
-// ScoreTiers is one production tick: exactly one market fetch, then
-// snapshot.Score at every tier from those same inputs.
-func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) (snaps []*snapshot.Snapshot, err error) {
+// Cycle is one production scheduler cycle as generation number: exactly one
+// market fetch, snapshot.Score at every tier from those same inputs, and
+// every listed item's Prefilter measurement. A fetch that fails, or leaves
+// an admitted item without history, is a failed generation.
+func (m *marketScorer) Cycle(ctx context.Context, number uint64, tiers []int) snapshot.Generation {
+	g := snapshot.Generation{Number: number, StartedAtMs: time.Now().UnixMilli()}
+	g.Snapshots, g.Listed, g.Err = m.scoreTiers(ctx, tiers)
+	g.CompletedAtMs = time.Now().UnixMilli()
+	return g
+}
+
+func (m *marketScorer) scoreTiers(ctx context.Context, tiers []int) (snaps []*snapshot.Snapshot, listed []evaluate.PrefilterMeasurement, err error) {
 	timer := newStageTimer()
 	if m.logf != nil {
 		defer func() {
@@ -205,21 +220,21 @@ func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) (snaps []*sn
 	}
 	in, err := fetch(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if fetched, complete := completeTimeseries(in); !complete {
-		return nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", fetched, len(in.Measurements))
+		return nil, nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", fetched, len(in.Measurements))
 	}
 	snaps = make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
 		snap, err := snapshot.Score(*in, m.cfg, tier, score)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		snaps = append(snaps, snap)
 		timer.mark(fmt.Sprintf("score %dm", tier))
 	}
-	return snaps, nil
+	return snaps, in.Listed, nil
 }
 
 // stageTimer records consecutive stages of one tick: each mark closes the
@@ -255,8 +270,9 @@ func (t *stageTimer) String() string {
 
 // EvaluateItem is one on-demand model pass: the shared scoring primitive
 // (evaluate.EvaluateGlobal, under snapshot.MarketConfig for tier) over one
-// item's own fetch, with no Prefilter run, no other item fetched and nothing
-// published. (nil, nil) is an item the market does not list.
+// item's own fetch, with no Prefilter run, no other item fetched, no
+// market.db read and nothing published. (nil, nil) is an item the market
+// does not list.
 func (m *marketScorer) EvaluateItem(ctx context.Context, itemID int64, tier int) (*tlweb.ItemScore, error) {
 	fetch, score := m.fetchItem, m.score
 	if fetch == nil {
@@ -281,43 +297,36 @@ func (m *marketScorer) EvaluateItem(ctx context.Context, itemID int64, tier int)
 	}
 	meta := evaluate.ItemMeta{ID: in.Item.ID, Name: in.Item.Name, Limit: limit, Members: in.Item.Members}
 	ev := score(meta, in.Series.S5m, in.Series.S1h, &in.Latest, marketCfg, in.Now)
-	return &tlweb.ItemScore{
-		Evaluation:  ev,
-		Measurement: evaluate.MeasureItem(in.Item, in.Hourly, in.OneHour),
-		ScoredAtMs:  int64(in.Now * 1000),
-	}, nil
+	return &tlweb.ItemScore{Evaluation: ev, ScoredAtMs: int64(in.Now * 1000)}, nil
 }
 
 // itemInputs is everything one item's on-demand fetch yields: the one-item
-// counterpart of snapshot.Inputs.
+// counterpart of snapshot.Inputs, less the Prefilter measurement, which
+// comes from the current generation instead.
 type itemInputs struct {
 	Item   evaluate.MappingItem
-	Hourly []store.HourlyMetric
-	// OneHour is the whole /1h snapshot, read only for Item's entry.
-	OneHour map[int64]evaluate.OneHourSnapshot
-	Series  snapshot.Series
-	Latest  evaluate.Latest
-	Now     float64
+	Series snapshot.Series
+	Latest evaluate.Latest
+	Now    float64
 }
 
-// fetchItemStage is fetchStage for one item: the bulk /mapping, /latest and
-// /1h reads (the wiki client's own cache serves repeats), the item's stored
-// hourly history, and its two timeseries. It returns (nil, nil) for an id
-// /mapping does not list, and an error when the item is listed but its
-// history cannot be fetched -- the item exists, the answer is just not
-// available.
+// fetchItemStage is fetchStage for one item: the bulk /mapping and /latest
+// reads (the wiki client's own cache serves repeats) and its two
+// timeseries. It returns (nil, nil) for an id /mapping does not list, and an
+// error when the item is listed but its history cannot be fetched -- the
+// item exists, the answer is just not available. It opens no market.db: the
+// item's Prefilter measurement is the current generation's (ADR 0021).
 func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*itemInputs, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
 	}
-	var mappingRaw, latestRaw, oneHourRaw []byte
-	var errMapping, errLatest, errOneHour error
+	var mappingRaw, latestRaw []byte
+	var errMapping, errLatest error
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(2)
 	go func() { defer wg.Done(); mappingRaw, errMapping = wc.Mapping(ctx) }()
 	go func() { defer wg.Done(); latestRaw, errLatest = wc.Latest(ctx) }()
-	go func() { defer wg.Done(); oneHourRaw, errOneHour = wc.OneHour(ctx) }()
 	wg.Wait()
 	if errMapping != nil {
 		return nil, errMapping
@@ -339,29 +348,12 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 	if errLatest != nil {
 		return nil, errLatest
 	}
-	if errOneHour != nil {
-		return nil, errOneHour
-	}
 	latestMap, err := decodeLatest(latestRaw)
 	if err != nil {
 		return nil, err
 	}
-	oneHour, err := decodeOneHour(oneHourRaw)
-	if err != nil {
-		return nil, err
-	}
 
-	st, err := store.Open(cfg.DBPath)
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
 	now := clock.Now()
-	hourly, err := evaluate.PrefilterHistoryFor(st, now, []int64{itemID})
-	if err != nil {
-		return nil, err
-	}
-
 	seriesMap := wc.FetchAllTimeseries(ctx, []int{int(itemID)}, []string{"5m", "1h"})
 	r, ok := seriesMap[int(itemID)]
 	if !ok {
@@ -372,8 +364,7 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 		return nil, err
 	}
 	return &itemInputs{
-		Item: *item, Hourly: hourly[itemID], OneHour: oneHour,
-		Series: snapshot.Series{S5m: s5m, S1h: s1h}, Latest: buildLatest(latestMap, itemID), Now: now,
+		Item: *item, Series: snapshot.Series{S5m: s5m, S1h: s1h}, Latest: buildLatest(latestMap, itemID), Now: now,
 	}, nil
 }
 

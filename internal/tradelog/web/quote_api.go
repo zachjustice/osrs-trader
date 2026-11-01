@@ -16,7 +16,8 @@ package web
 // the item, otherwise Market.EvaluateItem: the same fetch and model pass for
 // that one item, cached for the Snapshot's generation, coalesced across
 // identical concurrent misses and bounded server-wide (quote_evaluations.go),
-// behind a per-Account allowance. Either way the answer is a request-owned
+// behind a per-Account allowance, beside the Prefilter measurement that same
+// generation made of the item, so no Quote reads market.db. Either way the answer is a request-owned
 // copy, the cache holds no Account data, and the personal half below is
 // applied to that copy alone -- nothing is
 // published into the Snapshot, so quoting an item never changes what a later
@@ -138,7 +139,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snap, err := s.snapshots.Lookup(req.tier)
+	view := s.snapshots.View()
+	snap, err := view.Lookup(req.tier)
 	if err != nil {
 		var unavailable *snapshot.UnavailableError
 		if errors.As(err, &unavailable) {
@@ -174,7 +176,16 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Unknown item id: "+strconv.FormatInt(req.itemID, 10))
 			return
 		}
-		ev, measurement, scoredAtMs = score.Evaluation, score.Measurement, score.ScoredAtMs
+		// The item's Prefilter evidence is the generation's own; a listed
+		// item that generation did not measure cannot be checked against
+		// this Account's profile, so it answers as a failed fetch does.
+		measured, ok := view.Measurement(req.itemID)
+		if !ok {
+			s.logger.Printf("flip web: generation %d holds no Prefilter measurement for listed item %d", view.Generation(), req.itemID)
+			writeError(w, http.StatusServiceUnavailable, "The item cannot be evaluated right now; retry shortly.")
+			return
+		}
+		ev, measurement, scoredAtMs = score.Evaluation, measured, score.ScoredAtMs
 	}
 
 	stored, err := j.Preferences().Get(r.Context())

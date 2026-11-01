@@ -24,7 +24,12 @@ var tierItems = map[int]int64{30: 30_001, 60: 60_001, 240: 240_001, 480: 480_001
 // tierMarket scores a different item per tier.
 type tierMarket struct{}
 
-func (tierMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+func (tierMarket) Cycle(_ context.Context, number uint64, tiers []int) snapshot.Generation {
+	snaps, err := tierMarket{}.scoreTiers(tiers)
+	return cycleOf(number, snaps, nil, err)
+}
+
+func (tierMarket) scoreTiers(tiers []int) ([]*snapshot.Snapshot, error) {
 	out := make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
 		ev := makeEval(tierItems[tier], "Tier item", 18_000, 145, 149, 100)
