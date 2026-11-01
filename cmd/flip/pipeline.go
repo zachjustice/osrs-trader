@@ -1,12 +1,12 @@
 package main
 
-// pipeline.go is the fetch/prefilter/evaluate/allocate pipeline used by the
-// web scheduler and `flip explain`. Keeping one copy of the scoring path
-// prevents those consumers from drifting apart.
+// pipeline.go is the fetch/prefilter/evaluate/allocate pipeline used by
+// `flip scorer`, flip web's on-demand Quotes and `flip explain`. Keeping one
+// copy of the scoring path prevents those consumers from drifting apart.
 //
-// A scheduler tick fetches once (fetchStage) and scores every configured
+// A scorer cycle fetches once (fetchStage) and scores every configured
 // tier once into a shared Market Snapshot, all carried in one Generation
-// (marketScorer.Cycle). The tick reads and writes no Account data: an
+// (marketScorer.Cycle). The cycle reads and writes no Account data: an
 // Account's shortlist is derived from a Snapshot on request.
 
 import (
@@ -58,7 +58,7 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 	return s5m, s1h, nil
 }
 
-// fetchStage does the horizon-independent half of a scheduler tick: the
+// fetchStage does the horizon-independent half of a scorer cycle: the
 // three concurrent bulk fetches (/mapping, /latest, /1h), the Prefilter's
 // measurements against market.db under the global admission profile
 // (evaluate.MeasurePrefilter: every members item, no blacklist, zero
@@ -164,13 +164,14 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	return in, nil
 }
 
-// marketScorer is the production scheduler's shared market pass
-// (tlweb.Market): one fetchStage, then one model pass per measured item per
-// tier into that tier's Market Snapshot. It holds only the operator
-// configuration, of which snapshot.Score reads nothing Account-dependent.
+// marketScorer is flip scorer's shared market pass (Cycle): one fetchStage,
+// then one model pass per measured item per tier into that tier's Market
+// Snapshot. flip web uses only its one-item path (EvaluateItem, tlweb.Market).
+// It holds only the operator configuration, of which snapshot.Score reads
+// nothing Account-dependent.
 type marketScorer struct {
 	cfg *config.Config
-	// fetch and score are the tick's market fetch and model pass. Nil
+	// fetch and score are the cycle's market fetch and model pass. Nil
 	// selects production's fetchStage and evaluate.EvaluateGlobal; a test
 	// substitutes counting fakes.
 	fetch func(ctx context.Context) (*snapshot.Inputs, error)
@@ -178,13 +179,13 @@ type marketScorer struct {
 	// fetchItem is EvaluateItem's one-item fetch; nil selects production's
 	// fetchItemStage.
 	fetchItem func(ctx context.Context, itemID int64) (*itemInputs, error)
-	// logf, if non-nil, receives one "market pass" line per tick naming how
+	// logf, if non-nil, receives one "market pass" line per cycle naming how
 	// long each stage took, so a slow cycle on the host says where its time
 	// went. The caller's logf names the process.
 	logf func(format string, args ...any)
 }
 
-// Cycle is one production scheduler cycle as generation number: exactly one
+// Cycle is one scorer cycle as generation number: exactly one
 // market fetch, snapshot.Score at every tier from those same inputs, and
 // every listed item's Prefilter measurement. A fetch that fails, or leaves
 // an admitted item without history, is a failed generation.
@@ -238,7 +239,7 @@ func (m *marketScorer) scoreTiers(ctx context.Context, tiers []int) (snaps []*sn
 	return snaps, in.Listed, nil
 }
 
-// stageTimer records consecutive stages of one tick: each mark closes the
+// stageTimer records consecutive stages of one cycle: each mark closes the
 // stage that began at the previous mark (or at creation). A nil timer
 // records nothing.
 type stageTimer struct {

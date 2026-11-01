@@ -1,0 +1,53 @@
+# flip scorer: scores the market at startup and every five minutes, and
+# publishes each generation into FLIP_GENERATION_DIR, where flip-web installs
+# it (ADR 0021, docs/deployment.md). It never opens journal.db. For now it runs
+# as flip with flip-web's working directory, so data/market.db stays where the
+# collector writes it; #512 moves it and market.db to their own user.
+[Unit]
+Description=flip market scorer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=flip
+Group=flip
+# data/market.db and .cache resolve here.
+WorkingDirectory=/var/lib/flip
+# flip-web.service names the same directory.
+Environment=FLIP_GENERATION_DIR=/var/lib/flip/data/generations
+# A soft Go heap limit of its own, apart from flip-web's. In the 2026-10-31
+# soak the cycle, then inside flip-web, added roughly 135-230 MiB to its
+# resident memory; this covers that with headroom (docs/deployment.md#memory).
+Environment=GOMEMLIMIT=320MiB
+# Requests come first. Against flip-web's default weight of 100, CPUWeight=50
+# gives the scorer 50 / (50 + 100) = 1/3 of the vCPU while flip-web keeps it
+# busy. A cycle that takes 55 s with the vCPU to itself then takes at most
+# 55 s * 3 = 165 s, well inside the 300 s interval; a cycle that misses it
+# leaves every Recommendation unavailable. Not Nice=19: niceness weighs 15
+# against flip-web's 1024, about 1.4% of the vCPU, so under sustained load a
+# 55 s cycle would need over an hour. #506 settles the value on the host.
+CPUWeight=50
+ExecStart=/opt/flip/bin/flip scorer
+Restart=on-failure
+RestartSec=5s
+# SIGTERM cancels a cycle in progress, which publishes nothing.
+TimeoutStopSec=15s
+UMask=0077
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/flip
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -14,7 +14,9 @@ package main
 // Two decisions keep it from becoming a second, weaker server mode:
 //
 //   - It configures nothing the production path does not. The binary is the
-//     compiled `flip web`, the certificate is a real one, the FLIP_WEB_*
+//     compiled `flip web`, beside the `flip scorer` whose generations it
+//     serves, exactly the two processes production runs; the certificate is
+//     a real one, the FLIP_WEB_*
 //     environment is complete and validated by the binary itself, and
 //     FLIP_WEB_LOCAL_USER_ID, a retired setting the binary refuses, is
 //     explicitly cleared so an inherited value cannot fail the QA run.
@@ -109,13 +111,16 @@ type session struct {
 	cookieHashKey string
 	csrfKey       string
 
-	// proc is the running server. Everything about supervising it -- start,
-	// readiness, the SIGINT-then-Kill stop -- is hermetic's, shared with the
-	// e2e harness.
-	proc *hermetic.WebProcess
-	// serverOut is both of the process's streams interleaved in arrival
-	// order, which is what follow() tails: for QA reading, "when did it say
-	// this" matters and "which stream" does not.
+	// proc is the running server and scorer the `flip scorer` beside it,
+	// started first in the same workdir and environment, so both find
+	// generations in its data/generations. Everything about supervising them
+	// -- start, readiness, the SIGINT-then-Kill stop -- is hermetic's, shared
+	// with the e2e harness.
+	proc   *hermetic.WebProcess
+	scorer *hermetic.WebProcess
+	// serverOut is both processes' streams interleaved in arrival order,
+	// which is what follow() tails: for QA reading, "when did it say this"
+	// matters and "which stream" does not.
 	serverOut *hermetic.LockedBuffer
 
 	removeDir bool
@@ -360,11 +365,35 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	// server printed.
 	probe.Timeout = 2 * time.Second
 
+	env := s.serverEnv(addr)
+	fmt.Fprintf(log, "starting %s scorer in %s\n", bin, dir)
+	scorerOut := &hermetic.LockedBuffer{}
+	s.scorer, err = hermetic.StartWeb(hermetic.WebOptions{
+		Argv: []string{bin, "scorer"},
+		Dir:  dir,
+		Env:  env,
+		Tee:  io.MultiWriter(s.serverOut, scorerOut),
+		Ready: func() error {
+			if !strings.Contains(scorerOut.String(), "publishing generations to") {
+				return errors.New("not started")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !started {
+			s.scorer.Stop()
+		}
+	}()
+
 	fmt.Fprintf(log, "starting %s web on %s\n", bin, addr)
 	s.proc, err = hermetic.StartWeb(hermetic.WebOptions{
 		Argv: []string{bin, "web"},
 		Dir:  dir,
-		Env:  s.serverEnv(addr),
+		Env:  env,
 		Tee:  s.serverOut,
 		Ready: func() error {
 			resp, err := probe.Get(s.BaseURL + "/api/tax-config")
@@ -381,7 +410,8 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	return s, nil
 }
 
-// serverEnv is the complete environment the `flip web` process runs under:
+// serverEnv is the complete environment the `flip web` and `flip scorer`
+// processes run under:
 // the developer's own environment, plus a valid FLIP_WEB_* deployment, plus
 // the capture server's FLIP_MAIL_*.
 //
@@ -391,7 +421,10 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 // only the explicit billing boundary clock file controls that journey. FLIP_WEB_ADDR and
 // its siblings would point the server at somebody else's deployment
 // configuration instead of this session's. FLIP_ERROR_REPORTING_* would send
-// a disposable session's failures to a real provider project (ADR 0014).
+// a disposable session's failures to a real provider project (ADR 0014). An
+// inherited FLIP_GENERATION_DIR would publish this session's generations
+// into somebody else's directory, or serve theirs; cleared, both processes
+// use the workdir's data/generations.
 func (s *session) serverEnv(addr string) []string {
 	env := map[string]string{
 		"FLIP_WEB_ADDR":            addr,
@@ -409,6 +442,7 @@ func (s *session) serverEnv(addr string) []string {
 		"FLIP_ERROR_REPORTING_DSN":           "",
 		"FLIP_ERROR_REPORTING_ENVIRONMENT":   "",
 		"FLIP_ERROR_REPORTING_CA_FILE":       "",
+		"FLIP_GENERATION_DIR":                "",
 	}
 	if s.clockFile != "" {
 		env["FLIP_NOW"] = "@" + s.clockFile
@@ -475,6 +509,9 @@ func (s *session) close() {
 		if s.proc != nil {
 			s.proc.Stop()
 		}
+		if s.scorer != nil {
+			s.scorer.Stop()
+		}
 		s.Mail.Stop()
 		if s.fakeStripe != nil {
 			_ = s.fakeStripe.Process.Kill()
@@ -498,13 +535,21 @@ func (s *session) follow(ctx context.Context, out reporter) error {
 		case <-ctx.Done():
 			return nil
 		case <-s.proc.Exited():
-			if err := out.exited(s.serverOut.String()[echoed:]); err != nil {
+			if err := out.exited("flip web", s.serverOut.String()[echoed:]); err != nil {
 				return err
 			}
 			if err := s.proc.ExitErr(); err != nil {
 				return fmt.Errorf("flip web exited: %w", err)
 			}
 			return errors.New("flip web exited on its own; nothing asked it to stop")
+		case <-s.scorer.Exited():
+			if err := out.exited("flip scorer", s.serverOut.String()[echoed:]); err != nil {
+				return err
+			}
+			if err := s.scorer.ExitErr(); err != nil {
+				return fmt.Errorf("flip scorer exited: %w", err)
+			}
+			return errors.New("flip scorer exited on its own; nothing asked it to stop")
 		case <-ticker.C:
 			if output := s.serverOut.String(); len(output) > echoed {
 				lines := strings.Split(strings.TrimRight(output[echoed:], "\n"), "\n")

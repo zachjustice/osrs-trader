@@ -41,8 +41,10 @@ CADDY="${FLIP_DEPLOY_CADDY:-/usr/local/bin/caddy}"
 CADDY_ENV="${FLIP_DEPLOY_CADDY_ENV:-/etc/caddy/caddy.env}"
 CADDYFILE="${FLIP_DEPLOY_CADDYFILE:-/etc/caddy/Caddyfile}"
 UNIT_DIR="${FLIP_DEPLOY_UNIT_DIR:-/etc/systemd/system}"
-# flip web's scheduler ticks at startup, so a 503 this long after a restart is
-# a real failure rather than a market that has not loaded yet.
+# flip web loads the scorer's last generation at startup, and the scorer runs a
+# cycle at startup, so a 503 this long after a restart is a real failure
+# rather than a market that has not loaded yet: even a host's first scorer
+# finishes its first cycle well inside it.
 HEALTH_TIMEOUT="${FLIP_DEPLOY_HEALTH_TIMEOUT:-180}"
 HEALTH_INTERVAL="${FLIP_DEPLOY_HEALTH_INTERVAL:-5}"
 

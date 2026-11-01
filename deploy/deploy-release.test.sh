@@ -300,6 +300,11 @@ quiesce_calls() {
 restore_timer_calls() {
   printf '|systemctl start flip-collect.timer @%s|systemctl start flip-backup.timer @%s' "$1" "$1"
 }
+# restarts RELEASE -- the long-running services every release here ships,
+# restarted in order while RELEASE is linked.
+restarts() {
+  printf 'systemctl restart flip-scorer.service @%s|systemctl restart flip-web.service @%s' "$1" "$1"
+}
 
 check() {
   local what="$1" got="$2" want="$3"
@@ -329,8 +334,8 @@ CURL_CODES="000 503 200" run_deploy "healthy deploy"
 check "exit status" "$STATUS" 0
 check "symlink is on the new release" "$(target)" "$NEW"
 check "keeps the previous release, removes older ones" "$(releases)" "$CUR $NEW"
-check "backup ran on the old release, restart on the new" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW"
+check "backup ran on the old release, both services restart on the new" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|$(restarts "$NEW")"
 check "the release holds the binary" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip"
 check "the release holds the website" "$(exists "$FLIP_DEPLOY_CURRENT/web/dist/index.html")" "yes"
 check "polled /health until it answered 200" "$(grep -c '^curl' "$CALLS")" 3
@@ -368,8 +373,8 @@ check_match "names the rollback" "$OUT" "$NEW failed its health check; rolled ba
 check "symlink is back on the previous release" "$(target)" "$CUR"
 check "schema read before the swap and after the failure" "$(calls sqlite3)" \
   "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
-check "flip-web restarted on the new release, then the previous" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$NEW$(quiesce_calls)|systemctl restart flip-web.service @$CUR$(restore_timer_calls "$CUR")"
+check "both services restarted on the new release, then the previous" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|$(restarts "$NEW")$(quiesce_calls)|$(restarts "$CUR")$(restore_timer_calls "$CUR")"
 check_match "web stops before the final schema read" "$(tr '\n' '|' < "$CALLS")" \
   "systemctl stop flip-web.service @$NEW.*sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
@@ -386,8 +391,8 @@ check "symlink stays on the new release" "$(target)" "$NEW"
 check "web stopped before the advanced schema was read" "$(calls sqlite3)" \
   "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "timers restored on the selected release" "$(calls 'systemctl start flip-collect.timer')" "systemctl start flip-collect.timer @$NEW"
-check "web restarted on the selected release after quiescence" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+check "services restarted on the selected release after quiescence" "$(calls 'systemctl restart')" \
+  "$(restarts "$NEW")|$(restarts "$NEW")"
 
 new_host
 stage_upload
@@ -396,7 +401,7 @@ check "exit status" "$STATUS" 1
 check_match "reports the recovery restart failure" "$OUT" "could not restart flip-web on $NEW"
 check "symlink stays on the new release" "$(target)" "$NEW"
 check "attempts recovery restart" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+  "$(restarts "$NEW")|$(restarts "$NEW")"
 
 new_host
 stage_upload
@@ -448,7 +453,7 @@ check "exit status" "$STATUS" 1
 check_match "fails loudly" "$OUT" "the rollback to $CUR is also unhealthy; not retrying"
 check "symlink is on the previous release" "$(target)" "$CUR"
 check "one restart each, no retry" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$CUR"
+  "$(restarts "$NEW")|$(restarts "$CUR")"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
@@ -471,8 +476,8 @@ check_match "names the schema change" "$OUT" "from schema version 36 to 37; $CUR
 check_match "names the pre-upgrade copy" "$OUT" "$FLIP_DEPLOY_JOURNAL\\.v36-pre-v37-\\*"
 check_match "points at the restore runbook" "$OUT" "docs/deployment.md, Failed deploys"
 check "symlink stays on the new release" "$(target)" "$NEW"
-check "flip-web restarted after quiescence" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+check "services restarted after quiescence" "$(calls 'systemctl restart')" \
+  "$(restarts "$NEW")|$(restarts "$NEW")"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
@@ -515,8 +520,8 @@ SCHEMA_VERSIONS="36 error" UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "
 check "exit status" "$STATUS" 1
 check_match "explains why it did not roll back" "$OUT" "schema version cannot be read, so it is not rolled back"
 check "symlink stays on the new release" "$(target)" "$NEW"
-check "flip-web restarted after quiescence" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-web.service @$NEW|systemctl restart flip-web.service @$NEW"
+check "services restarted after quiescence" "$(calls 'systemctl restart')" \
+  "$(restarts "$NEW")|$(restarts "$NEW")"
 
 new_host
 stage_upload
@@ -536,7 +541,7 @@ UNHEALTHY_RELEASES="$CUR" CURL_CODES=200 run_deploy "unhealthy with no previous 
 check "exit status" "$STATUS" 1
 check_match "says there is nothing to roll back to" "$OUT" "there is no previous release to roll back to"
 check "symlink stays on the release" "$(target)" "$CUR"
-check "flip-web restarted once" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+check "services restarted once" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
 check "no schema read after the failure" "$(grep -c '^sqlite3' "$CALLS")" 1
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
@@ -621,7 +626,7 @@ for count in 0 1 2; do
     fi
     check "retains the unambiguous releases" "$(releases)" "$expected_releases"
     check "persists the inferred predecessor" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$expected_previous"
-    check "flip-web restarted" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+    check "services restarted" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
   fi
 done
 
@@ -783,7 +788,7 @@ check "the unit is installed" "$(tail -n 1 "$FLIP_DEPLOY_UNIT_DIR/flip-web.servi
 check "other units are as shipped" "$(cmp -s "$SCRIPT_DIR/systemd/caddy.service" "$FLIP_DEPLOY_UNIT_DIR/caddy.service" && echo same)" "same"
 check "the Caddyfile is untouched" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
 check "systemd reloads before the restart, Caddy not at all" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl restart flip-web.service @$NEW"
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|$(restarts "$NEW")"
 check "no temporary files left beside the unit" "$(ls "$FLIP_DEPLOY_UNIT_DIR" | grep -c flip-deploy)" 0
 check "env files untouched" "$(cat "$HOST/etc/caddy/caddy.env" "$FLIP_DEPLOY_WEB_ENV" | cksum)" "$env_before"
 
@@ -795,7 +800,7 @@ check "exit status" "$STATUS" 0
 check "the Caddyfile is installed" "$(tail -n 1 "$FLIP_DEPLOY_CADDYFILE")" "# changed"
 check "units are as shipped" "$(host_units)" "$(original_units)"
 check "Caddy reloads before the restart, systemd not at all" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl reload caddy.service @$NEW|systemctl restart flip-web.service @$NEW"
+  "systemctl start flip-backup.service @$CUR|systemctl reload caddy.service @$NEW|$(restarts "$NEW")"
 
 new_host
 stage_upload
@@ -861,7 +866,7 @@ check_match "names the rollback" "$OUT" "rolled back to $CUR, which is healthy"
 check "units are the previous release's" "$(host_units)" "$(original_units)"
 check "Caddyfile is the previous release's" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
 check "both reload before each restart" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl reload caddy.service @$NEW|systemctl restart flip-web.service @$NEW$(quiesce_calls)|systemctl daemon-reload @$CUR|systemctl reload caddy.service @$CUR|systemctl restart flip-web.service @$CUR$(restore_timer_calls "$CUR")"
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl reload caddy.service @$NEW|$(restarts "$NEW")$(quiesce_calls)|systemctl daemon-reload @$CUR|systemctl reload caddy.service @$CUR|$(restarts "$CUR")$(restore_timer_calls "$CUR")"
 
 new_host
 stage_upload
@@ -903,7 +908,7 @@ CURL_CODES=200 run_deploy "retry of a serving release without recorded units" "$
 check "exit status" "$STATUS" 0
 check "the release now holds its units" "$(exists "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-web.service")" "yes"
 check "no reload, since nothing differs" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl restart flip-web.service @$CUR"
+  "systemctl start flip-backup.service @$CUR|$(restarts "$CUR")"
 
 new_host
 rm -rf "$HOST/releases/$PREV/deploy"
@@ -922,7 +927,7 @@ check "exit status" "$STATUS" 1
 check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
 check_match "says the rollback could not reinstall" "$OUT" "rollback to $CUR could not reinstall its units and Caddyfile"
 check "symlink is on the previous release" "$(target)" "$CUR"
-check "previous web service restarted despite Caddy reload failure" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+check "previous services restarted despite Caddy reload failure" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
 check "previous web service health checked" "$(grep -c '^curl' "$CALLS")" 1
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
@@ -932,35 +937,38 @@ change_unit
 FAIL_RELOAD=daemon-reload CURL_CODES=200 run_deploy "systemd reload fails"
 check "exit status" "$STATUS" 1
 check_match "names the install failure" "$OUT" "$NEW could not install its units and Caddyfile"
-check "previous web service restarted despite systemd reload failure" "$(calls 'systemctl restart')" "systemctl restart flip-web.service @$CUR"
+check "previous services restarted despite systemd reload failure" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
 check "previous web service health checked" "$(grep -c '^curl' "$CALLS")" 1
 
-# A second long-running service, the way #511's scorer ships beside flip-web.
-add_scorer() {
-  printf '[Unit]\nDescription=scorer\n\n[Service]\nType=simple\nExecStart=/opt/flip/bin/flip score\n\n[Install]\nWantedBy=multi-user.target\n' > "$1/flip-scorer.service"
+# --- the scorer beside flip-web ----------------------------------------------
+
+# without_scorer -- a host whose releases, and installed units, predate
+# flip-scorer.service: its flip web still scores in-process.
+without_scorer() {
+  local r
+  for r in "$OLD" "$PREV" "$CUR"; do rm -f "$HOST/releases/$r/deploy/systemd/flip-scorer.service"; done
+  rm -f "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service"
 }
-add_scorer_to_release() { edit_release "$(declare -f add_scorer); add_scorer deploy/systemd"; }
 
 new_host
+without_scorer
 stage_upload
-add_scorer_to_release
-CURL_CODES=200 run_deploy "release with two long-running services"
+CURL_CODES=200 run_deploy "first release with the scorer"
 check "exit status" "$STATUS" 0
+check "the scorer unit is installed" "$(cmp -s "$SCRIPT_DIR/systemd/flip-scorer.service" "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service" && echo same)" "same"
 check "both services restart on the new release, then health is polled" \
   "$(grep '^systemctl restart\|^curl' "$CALLS" | sed 's/^\(curl\).*/\1/' | tr '\n' '|' | sed 's/|$//')" \
-  "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|curl"
+  "$(restarts "$NEW")|curl"
 check "oneshot services and Caddy are not restarted" "$(calls 'systemctl restart \(flip-collect\|flip-backup\|caddy\)')" ""
-check "a newly shipped service is enabled" "$(timer_enabled flip-scorer.service)" "yes"
+check "the newly shipped scorer is enabled" "$(timer_enabled flip-scorer.service)" "yes"
 check "it is enabled after the daemon-reload" "$(calls 'systemctl \(daemon-reload\|enable flip-scorer\)')" \
   "systemctl daemon-reload @$NEW|systemctl enable flip-scorer.service @$NEW"
 
 # An installed scorer the operator disabled stays disabled.
 new_host
-add_scorer "$HOST/etc/systemd"
-printf '# operator edit\n' >> "$HOST/etc/systemd/flip-scorer.service"
+printf '# operator edit\n' >> "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service"
 stage_upload
-add_scorer_to_release
-CURL_CODES=200 run_deploy "installed disabled service"
+CURL_CODES=200 run_deploy "installed disabled scorer"
 check "exit status" "$STATUS" 0
 check "a deliberately disabled service stays disabled" "$(timer_enabled flip-scorer.service)" "no"
 check "it is not enabled" "$(calls 'systemctl enable flip-scorer')" ""
@@ -969,32 +977,33 @@ check "the unit is reinstalled" "$(calls 'systemctl daemon-reload')" "systemctl 
 for unit in flip-scorer.service flip-web.service; do
   new_host
   stage_upload
-  add_scorer_to_release
-  FAIL_RESTART_UNIT=$unit FAIL_RESTART_RELEASES="$NEW" CURL_CODES=200 run_deploy "two services, $unit restart fails"
+  FAIL_RESTART_UNIT=$unit FAIL_RESTART_RELEASES="$NEW" CURL_CODES=200 run_deploy "$unit restart fails"
   check "exit status" "$STATUS" 1
   check_match "rolls back" "$OUT" "$NEW could not restart ${unit%.service}; rolled back to $CUR, which is healthy"
   check "symlink is back on the previous release" "$(target)" "$CUR"
   check "never probes the failed new restart" "$(grep -c '^curl' "$CALLS")" 1
 done
 
+# The rollback that undoes a first scorer: the previous release's flip web
+# scores in-process again, and nothing else runs the scorer.
 new_host
+without_scorer
 stage_upload
-add_scorer_to_release
-UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback from two services to one"
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback to a release without the scorer"
 check "exit status" "$STATUS" 1
 check_match "rolls back" "$OUT" "$NEW failed its health check; rolled back to $CUR, which is healthy"
-check "the extra unit is removed" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")" "no"
-check "the extra service is stopped and disabled before the remaining one restarts" \
+check "the scorer unit is removed" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")" "no"
+check "the scorer is disabled" "$(timer_enabled flip-scorer.service)" "no"
+check "the scorer is stopped and disabled before flip-web alone restarts" \
   "$(calls 'systemctl \(stop flip-scorer\|disable\|daemon-reload\|restart\)')" \
-  "systemctl daemon-reload @$NEW|systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|systemctl stop flip-scorer.service @$CUR|systemctl disable flip-scorer.service @$CUR|systemctl daemon-reload @$CUR|systemctl restart flip-web.service @$CUR"
+  "systemctl daemon-reload @$NEW|$(restarts "$NEW")|systemctl stop flip-scorer.service @$CUR|systemctl disable flip-scorer.service @$CUR|systemctl daemon-reload @$CUR|systemctl restart flip-web.service @$CUR"
 
-# The host already runs the scorer, enabled; the new release drops it.
+# The host runs the scorer, enabled; a new release drops it.
 new_host
-for r in "$OLD" "$PREV" "$CUR"; do add_scorer "$HOST/releases/$r/deploy/systemd"; done
-add_scorer "$HOST/etc/systemd"
 : > "$HOST/enabled-flip-scorer.service"
 stage_upload
-UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of a removed service"
+edit_release 'rm deploy/systemd/flip-scorer.service'
+UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback of a removed scorer"
 check "exit status" "$STATUS" 1
 check_match "rolls back" "$OUT" "rolled back to $CUR, which is healthy"
 check "removed service unit restored" "$(exists "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")" "yes"
@@ -1002,16 +1011,6 @@ check "removed service enabled again" "$(timer_enabled flip-scorer.service)" "ye
 check "removed service stopped and disabled, then re-enabled and restarted" \
   "$(calls 'systemctl \(stop\|disable\|enable\|restart\) flip-scorer')" \
   "systemctl stop flip-scorer.service @$NEW|systemctl disable flip-scorer.service @$NEW|systemctl enable flip-scorer.service @$CUR|systemctl restart flip-scorer.service @$CUR"
-
-new_host
-for r in "$OLD" "$PREV" "$CUR"; do add_scorer "$HOST/releases/$r/deploy/systemd"; done
-add_scorer "$HOST/etc/systemd"
-stage_upload
-add_scorer_to_release
-SCHEMA_VERSIONS="36 37" UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "two services, schema advanced"
-check "exit status" "$STATUS" 1
-check "both services restarted on the selected release after quiescence" "$(calls 'systemctl restart')" \
-  "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW"
 
 echo
 if [[ $FAILURES -gt 0 ]]; then

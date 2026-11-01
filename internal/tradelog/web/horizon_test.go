@@ -45,8 +45,8 @@ func TestMarketTickPublishesPerTierScoredSet(t *testing.T) {
 	cfg := config.Default()
 	cfg.MinProfitPerSlot = 0
 	s := newTestServer(t, tierMarket{}, &cfg)
-	if err := s.RunMarketTick(context.Background()); err != nil {
-		t.Fatalf("RunMarketTick: %v", err)
+	if err := runCycle(t, s, tierMarket{}); err != nil {
+		t.Fatalf("runCycle: %v", err)
 	}
 	for _, tier := range cfg.TradeHorizonMinutes {
 		snap, err := s.snapshots.Lookup(tier)

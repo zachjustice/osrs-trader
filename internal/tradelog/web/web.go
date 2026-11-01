@@ -14,13 +14,15 @@
 // identity and credential repositories that resolve an Account rather than
 // belong to one.
 //
-// The server reads no local Offer History File. Its scheduler scores only
-// ownerless Market Snapshots.
+// The server reads no local Offer History File, and scores no market: it
+// installs the ownerless generations flip scorer publishes (generations.go).
 //
-// Fetching and scoring market data means calling the wiki API, which belongs to
-// cmd/flip; importing it here would create a cycle. Server instead takes a
-// Market that closes over that pipeline. A Server built with no Market still serves every ledger-derived
-// route and answers /api/quote with 503.
+// An on-demand Quote still fetches and scores one item, which means calling
+// the wiki API that belongs to cmd/flip; importing it here would create a
+// cycle. Server instead takes a Market that closes over that one-item path. A
+// Server built with no Market still serves every ledger-derived route and
+// answers an on-demand Quote with 503, and one built with no generation
+// directory answers every market read 503.
 package web
 
 import (
@@ -54,7 +56,8 @@ import (
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath
-// defaults to journal.DefaultJournalPath. Cfg and Market are both optional
+// defaults to journal.DefaultJournalPath. Cfg, Market and GenerationDir are
+// all optional
 // (nil is a legal, deliberately degraded mode -- see the package doc
 // comment).
 type Config struct {
@@ -65,12 +68,14 @@ type Config struct {
 	// handlers below can read it.
 	WebDist string
 	Cfg     *config.Config
-	// Market is the shared, Account-free market pass the production
-	// scheduler runs (market.go): it publishes the Market Snapshots
-	// POST /api/recommendations reads. Nil means no snapshot is ever
-	// published, so that route answers 503.
+	// Market is the on-demand item path an outside-Snapshot Quote takes
+	// (market.go). Nil answers those Quotes 503.
 	Market Market
-	// MarketInterval is the scheduler's tick cadence, and so the age past
+	// GenerationDir is the directory flip scorer publishes generations into
+	// (FLIP_GENERATION_DIR); StartGenerationLoader installs them. Empty means
+	// no generation is ever installed, so every market read answers 503.
+	GenerationDir string
+	// MarketInterval is the scorer's cycle cadence, and so the age past
 	// which a Market Snapshot is stale (snapshot.MaxAgeIntervals of it). Zero
 	// selects MarketSnapshotIntervalSeconds; only cmd/flip's hermetic e2e seam
 	// (FLIP_MARKET_TICK_SECONDS) sets anything else.
@@ -119,7 +124,7 @@ type Config struct {
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
 // exported method is safe for concurrent use: net/http serves each request
-// on its own goroutine. Scheduler generations are guarded by mu.
+// on its own goroutine. The installed generation's record is guarded by mu.
 type Server struct {
 	journalPath string
 	webDist     string
@@ -139,6 +144,7 @@ type Server struct {
 	openFailures int
 	cfg          *config.Config
 	market       Market
+	generations  *generationLoader
 	interval     time.Duration
 	logger       *log.Logger
 	taxRules     matching.TaxRules
@@ -178,18 +184,16 @@ type Server struct {
 	pages        map[string]bool
 
 	mu sync.Mutex
-	// tickGen orders full market ticks; only the newest result is published.
-	tickGen uint64
-	// lastTick is the newest completed tick, for GET /health.
-	lastTick tickRecord
+	// lastGeneration is the newest installed generation, for GET /health.
+	lastGeneration generationRecord
 
-	// snapshots holds the shared Market Snapshots RunMarketTick publishes,
-	// one generation per tick for every configured tier. POST
-	// /api/recommendations reads it through the Store's atomic View.
+	// snapshots holds the installed generation's shared Market Snapshots,
+	// one per configured tier. POST /api/recommendations reads it through
+	// the Store's atomic View.
 	snapshots *snapshot.Store
 	// quoteEvals is GET /api/quote/{item_id}'s bounded, coalescing,
 	// per-generation cache of on-demand Market.EvaluateItem results
-	// (quote_evaluations.go). RunMarketTick rotates it; Close shuts it down.
+	// (quote_evaluations.go). LoadGeneration rotates it; Close shuts it down.
 	quoteEvals *quoteEvaluations
 	// inFlight bounds the requests SecureHandler works on at once
 	// (in_flight.go).
@@ -218,10 +222,10 @@ type Server struct {
 // keeps non-journal endpoints available when the database is temporarily
 // inaccessible, and -- deliberately -- means a Server whose SecureHandler()
 // never routes a request to a journal-backed handler never opens journal.db
-// at all: no startup import and no journaling scheduler tick, so startup
+// at all: no startup import and no journaling background work, so startup
 // and background work never read the local Offer History File or create
-// personal Recommendations without an authenticated owner. (The scheduler,
-// StartScheduler over a Market, publishes shared Market Snapshots and
+// personal Recommendations without an authenticated owner. (The generation
+// loader, StartGenerationLoader, installs shared Market Snapshots and
 // touches no journal row.) Login, identity and session routes reach the
 // unscoped identity/session tables (see rawJournal), so a `flip web`
 // process serving login opens journal.db on its first such request.
@@ -254,6 +258,7 @@ func NewServer(cfg Config) *Server {
 		webDist:                 webDist,
 		cfg:                     cfg.Cfg,
 		market:                  cfg.Market,
+		generations:             newGenerationLoader(cfg.GenerationDir, interval),
 		interval:                interval,
 		logger:                  logger,
 		taxRules:                matching.DefaultTaxRules,
@@ -376,7 +381,7 @@ func openRetryCooldown(failures int) time.Duration {
 // Close shuts down on-demand Quote evaluation -- canceling every in-flight
 // evaluation and waiting until each has released its waiters -- and closes
 // the journal connection pool owned by the server. Call it only after the
-// HTTP server and background scheduler have stopped.
+// HTTP server and the generation loader have stopped.
 func (s *Server) Close() error {
 	s.quoteEvals.close()
 	s.journalMu.Lock()

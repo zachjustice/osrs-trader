@@ -2,8 +2,9 @@ package web
 
 // health.go answers GET /health for operators and uptime monitors. A probe
 // reads only state the server already holds -- the open journal pool, the
-// scheduler's last tick and the published Market Snapshots -- so a monitor
-// polling it can never fetch the market, score, write, or open journal.db.
+// newest installed generation and its Market Snapshots -- so a monitor
+// polling it can never fetch the market, score, read a generation file,
+// write, or open journal.db.
 
 import (
 	"context"
@@ -27,13 +28,15 @@ const (
 	healthUnavailable = "unavailable"
 )
 
-// Scheduler states in the administrator detail. Only schedulerOK is ready.
+// Scheduler states in the administrator detail, which keep the name they
+// had when flip web ran its own scheduler: they now describe the
+// generations it installs from flip scorer. Only schedulerOK is ready.
 const (
 	schedulerOK       = "ok"
-	schedulerDisabled = "disabled" // no Market or configuration: nothing ever ticks
-	schedulerStarting = "starting" // no tick has completed since startup
-	schedulerFailing  = "failing"  // the newest tick failed before scoring
-	schedulerStalled  = "stalled"  // the newest tick completed too long ago
+	schedulerDisabled = "disabled" // no generation directory or configuration: nothing is ever installed
+	schedulerStarting = "starting" // no generation has loaded since startup
+	schedulerFailing  = "failing"  // the newest generation is a failed cycle
+	schedulerStalled  = "stalled"  // no generation installed within two intervals
 )
 
 // marketDisabled is the market state of a server with no configured tiers.
@@ -55,10 +58,10 @@ type healthAdmin struct {
 	MailConfigured    bool   `json:"mail_configured"`
 }
 
-// tickRecord is the newest completed scheduler tick. The score times survive
-// a later failed tick, so an administrator still sees when the market was
-// last scored.
-type tickRecord struct {
+// generationRecord is the newest installed generation. The score times
+// survive a later failed generation, so an administrator still sees when the
+// market was last scored.
+type generationRecord struct {
 	gen           uint64
 	doneAtMs      int64
 	startedAtMs   int64
@@ -68,15 +71,15 @@ type tickRecord struct {
 	observedAtMs  int64
 }
 
-// recordTick notes installed generation g's outcome unless a newer
-// generation's install already did.
-func (s *Server) recordTick(g snapshot.Generation) {
+// recordGeneration notes installed generation g's outcome, and when it was
+// installed, unless a newer generation's install already did.
+func (s *Server) recordGeneration(g snapshot.Generation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if g.Number <= s.lastTick.gen {
+	if g.Number <= s.lastGeneration.gen {
 		return
 	}
-	rec := s.lastTick
+	rec := s.lastGeneration
 	rec.gen, rec.doneAtMs, rec.failed = g.Number, snapshotClockMs(), g.Err != nil
 	rec.startedAtMs, rec.completedAtMs = g.StartedAtMs, g.CompletedAtMs
 	if g.Err == nil {
@@ -89,16 +92,16 @@ func (s *Server) recordTick(g snapshot.Generation) {
 			rec.observedAtMs = max(rec.observedAtMs, snap.LatestObservedAtMs())
 		}
 	}
-	s.lastTick = rec
+	s.lastGeneration = rec
 }
 
 // @Summary      Report server health
-// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler has not completed a tick within two Market Snapshot intervals (or its newest tick failed, or none has completed since startup), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use wall time to measure the newest completed cycle, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.
+// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.
 // @Tags         health
 // @Produce      json
 // @Success      200  {object}  HealthDoc
 // @Failure      422  {object}  errorBody
-// @Failure      503  {object}  HealthDoc  "the journal, scheduler or Market Snapshots are unhealthy; an administrator's admin detail names which"
+// @Failure      503  {object}  HealthDoc  "the journal, the scorer's generations or the Market Snapshots are unhealthy; an administrator's admin detail names which"
 // @Router       /health [get]
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if rejectQueryAndBody(w, r, "GET /health") {
@@ -111,7 +114,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ready := resp.DB == healthOK && scheduler == schedulerOK && market == healthOK
 	if s.healthAdministrator(ctx, r) {
 		s.mu.Lock()
-		rec := s.lastTick
+		rec := s.lastGeneration
 		s.mu.Unlock()
 		resp.Admin = &healthAdmin{
 			Scheduler:         scheduler,
@@ -179,11 +182,11 @@ func (s *Server) journalHealth(ctx context.Context) string {
 }
 
 func (s *Server) schedulerHealth() string {
-	if s.market == nil || s.cfg == nil {
+	if s.generations == nil || s.cfg == nil {
 		return schedulerDisabled
 	}
 	s.mu.Lock()
-	rec := s.lastTick
+	rec := s.lastGeneration
 	s.mu.Unlock()
 	switch {
 	case rec.gen == 0:

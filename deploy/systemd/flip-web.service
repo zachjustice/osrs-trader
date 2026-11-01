@@ -1,7 +1,8 @@
-# One flip web per journal.db: each process runs its own market scheduler,
-# billing reconciler, per-Account rate limiters and Quote cache, so a second
-# process over the same journal would double the upstream fetches and split
-# every limit (docs/deployment.md).
+# One flip web per journal.db: each process runs its own billing reconciler,
+# per-Account rate limiters and Quote cache, so a second process over the same
+# journal would split every limit (docs/deployment.md). It scores no market:
+# flip-scorer.service publishes each generation and flip web installs it, so
+# a restart answers from the last one while it is fresh (ADR 0021).
 [Unit]
 Description=flip web
 After=network-online.target
@@ -11,8 +12,10 @@ Wants=network-online.target
 Type=simple
 User=flip
 Group=flip
-# data/journal.db, data/market.db and .cache resolve here.
+# data/journal.db and .cache resolve here.
 WorkingDirectory=/var/lib/flip
+# flip-scorer.service publishes into the same directory.
+Environment=FLIP_GENERATION_DIR=/var/lib/flip/data/generations
 # FLIP_WEB_*, and FLIP_MAIL_*, FLIP_STRIPE_* and FLIP_ERROR_REPORTING_* where
 # used. Root-owned and private; systemd reads it before dropping to flip.
 EnvironmentFile=/etc/flip/web.env

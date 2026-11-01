@@ -36,7 +36,7 @@ func generationDir() string {
 }
 
 // newScorerCmd scores the market outside flip web (ADR 0021): the cycle
-// flip web's scheduler runs today, published as one file per generation.
+// flip web's scheduler used to run, published as one file per generation.
 func newScorerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "scorer",

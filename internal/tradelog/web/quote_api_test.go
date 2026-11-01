@@ -9,7 +9,6 @@ package web
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -389,7 +388,7 @@ func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.
 	unavailable("on-demand before the first tick", recOutside, string(snapshot.ReasonNotReady))
 	boom := errors.New("wiki unreachable")
 	f.market.fail.Store(&boom)
-	if err := f.s.RunMarketTick(context.Background()); !errors.Is(err, boom) {
+	if err := runCycle(t, f.s, f.market); !errors.Is(err, boom) {
 		t.Fatalf("failing tick = %v", err)
 	}
 	unavailable("after a failed tick", recFree, string(snapshot.ReasonSchedulerError))

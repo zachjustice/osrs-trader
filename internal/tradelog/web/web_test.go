@@ -69,6 +69,11 @@ func mustNewServer(t *testing.T, cfg Config) *Server {
 	if cfg.Security.CSRFKey == nil {
 		cfg.Security.CSRFKey = testCSRFKey
 	}
+	// Every test server installs generations from a directory of its own,
+	// which runCycle publishes into as flip scorer would.
+	if cfg.GenerationDir == "" {
+		cfg.GenerationDir = t.TempDir()
+	}
 	s := NewServer(cfg)
 	t.Cleanup(func() { _ = s.Close() })
 	return s

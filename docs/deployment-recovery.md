@@ -186,14 +186,14 @@ signs in again and every Plugin reconnects after credential cleanup.
 
    Confirm the host's receipt count matches the trusted machine's count.
 3. Point DNS at the new host if its address changed. Install the Caddyfile
-   and systemd units as in host setup step 7, then start the web, Caddy and
-   collector services with the backup timer still disabled:
+   and systemd units as in host setup step 7, then start the web, scorer,
+   Caddy and collector services with the backup timer still disabled:
 
    ```sh
    cp deploy/Caddyfile /etc/caddy/Caddyfile
    cp deploy/systemd/* /etc/systemd/system/
    systemctl daemon-reload
-   systemctl enable --now flip-web.service caddy.service flip-collect.timer
+   systemctl enable --now flip-web.service flip-scorer.service caddy.service flip-collect.timer
    curl -fsS --retry 35 --retry-all-errors --retry-delay 5 --retry-max-time 180 --max-time 10 https://HOST/health
    ```
 

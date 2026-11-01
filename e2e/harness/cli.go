@@ -145,6 +145,10 @@ var isolatedEnvVars = []string{
 	// test. The test that exercises the refusal supplies it explicitly through
 	// RunRawEnv.
 	"FLIP_WEB_LOCAL_USER_ID",
+	// A developer's own generation directory must neither feed a test's
+	// flip web nor receive a test's generation; GenerationDir is where they
+	// go.
+	"FLIP_GENERATION_DIR",
 	// A developer's real backup bucket must never receive a test artifact.
 	"FLIP_BACKUP_S3_ENDPOINT", "FLIP_BACKUP_S3_REGION", "FLIP_BACKUP_S3_BUCKET",
 	"FLIP_BACKUP_S3_ACCESS_KEY_ID", "FLIP_BACKUP_S3_SECRET_ACCESS_KEY",

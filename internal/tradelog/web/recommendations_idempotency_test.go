@@ -545,15 +545,17 @@ func TestRecommendationDuplicateAcrossServersCommitsOnce(t *testing.T) {
 		t.Run(secondState, func(t *testing.T) {
 			f := newRecFixture(t)
 			f.tick(t)
+			// A second flip web over the same journal and the same
+			// generations.
 			secondServer := mustNewServer(t, Config{
 				JournalPath: f.s.journalPath, Cfg: f.s.cfg,
-				Market: f.market,
+				Market: f.market, GenerationDir: f.s.generations.dir,
 			})
 			secondServer.security = f.s.security
 			secondServer.snapshots = snapshot.NewStore(f.s.cfg.TradeHorizonMinutes,
 				MarketSnapshotIntervalSeconds*time.Second, f.nowMs.Load)
 			if secondState != "unavailable snapshot" {
-				if err := secondServer.RunMarketTick(context.Background()); err != nil {
+				if err := secondServer.LoadGeneration(); err != nil {
 					t.Fatal(err)
 				}
 			}

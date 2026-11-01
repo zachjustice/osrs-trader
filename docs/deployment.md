@@ -1,11 +1,17 @@
 # Production deployment
 
-Run one Linux amd64 host with Caddy and one `flip web` per journal: schedulers
-and rate limits are process-local. Maintenance and host failure interrupt service.
+Run one Linux amd64 host with Caddy, one `flip web` per journal and one
+`flip scorer` beside it: rate limits and caches are process-local. The scorer
+scores the market and publishes each generation to a file; `flip web`
+installs it and scores nothing itself
+([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)). Maintenance and
+host failure interrupt service.
 
 ```text
 client ──HTTPS :443──▶ Caddy ──HTTPS 127.0.0.1:8443──▶ flip web
-         HTTP :80 ──▶ Caddy: redirect to HTTPS
+         HTTP :80 ──▶ Caddy: redirect to HTTPS               ▲ installs
+                                                             │
+          flip scorer ──▶ /var/lib/flip/data/generations/current
 ```
 
 Set `FLIP_WEB_TRUSTED_PROXIES=127.0.0.1`. Local processes can forge forwarded
@@ -15,9 +21,20 @@ addresses, so keep other applications off this host. Proxy rules live in the
 Backups run hourly; host loss discards writes after the latest published
 snapshot ([journal backup](journal-backup.md)). The collector rebuilds
 `market.db`. Monitor public `/health` for journal, scheduler and market readiness,
-and the backup heartbeat for publication failures.
+and the backup heartbeat for publication failures. A stopped or starved scorer
+needs no monitor of its own: its last generation goes stale and `/health`
+answers 503 two intervals (ten minutes) after it was scored.
 
 ## Memory
+
+Each process has its own soft Go heap limit, and the host's 1 GiB holds both.
+`flip-scorer.service` sets `GOMEMLIMIT=320MiB`: in the 2026-10-31 soak the
+cycle, then inside `flip web`, added roughly 135–230 MiB to its resident
+memory (150–165 MiB between cycles, 299–383 MiB inside them). Moving the
+cycle out leaves `flip web` a heap sized for requests but frees nothing on
+the host, so a memory gate counts both processes; the local `tools/load`
+deployment samples their sum. The figures below predate the split and measure
+`flip web` with the cycle inside it.
 
 `flip-web.service` sets `GOMEMLIMIT=430MiB`, a soft limit on the Go runtime's
 memory. The host has 1 GiB and the load rehearsal's memory gate is 512 MiB.
@@ -104,10 +121,30 @@ next `-url` rehearsal confirms the production host.
 
 ## Scheduler cycle
 
-Every scheduler cycle logs one `flip web: market pass` line naming how long
+`flip-scorer.service` runs the cycle at startup and every five minutes,
+outside `flip web`. It runs as `flip` in `flip web`'s working directory, so
+`market.db` stays where the collector writes it. Both units name
+`FLIP_GENERATION_DIR=/var/lib/flip/data/generations`; `flip web` loads the
+newest generation there before it serves and installs each replacement within
+a second. A generation it cannot read (an unknown format version, a truncated
+or corrupt file) installs nothing and is logged as `flip web: refused
+generation file`; the installed one then ages out, so `/health` reports it
+like a stopped scorer.
+
+The scorer's `CPUWeight=50`, half `flip-web`'s default, puts requests first
+while still giving a 55 s cycle a third of a saturated vCPU, about 165 s of
+the 300 s interval; the unit's comment holds the arithmetic. `Nice=19` would
+starve it under sustained load, and a cycle that misses its interval makes
+every Recommendation unavailable. The setting turns on systemd's CPU
+controller, under which services share the vCPU by weight and `Nice` orders
+only processes within one, so `flip-backup.service` yields to `flip web` by
+`CPUWeight=1` as well as `Nice=19`. The load test's cycle gate settles both
+weights on the host (#506).
+
+Every cycle logs one `flip scorer: market pass` line naming how long
 each stage took: bulk fetch, Prefilter history, Prefilter, timeseries fetch,
-series, and scoring at each tier. `tools/load` reports those lines. Read them
-first when a cycle runs long.
+series, and scoring at each tier, then `flip scorer: published generation N`.
+`tools/load` reports those lines. Read them first when a cycle runs long.
 
 A cycle's own cost is CPU, memory and disk, never the journal. With a
 production-sized market (about 1,060 admitted items and 3.65M `five_minute`
@@ -204,11 +241,15 @@ and delayed starts without waiting for a real deployment.
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
 off-host backup, switches releases, installs changed config and restarts
 every long-running service the release ships: its `flip-*` units that are not
-`Type=oneshot`, today only `flip-web`; a service new to the host is also
-enabled, while an installed one keeps its enablement. It leaves env files untouched and waits
+`Type=oneshot`, today `flip-scorer` and `flip-web`; a service new to the host is also
+enabled, while an installed one keeps its enablement. A restarted `flip web`
+answers from the last generation as soon as it starts, while that generation
+is fresh; the first deploy of the scorer waits for its first cycle. It leaves env files untouched and waits
 up to three minutes for readiness through local Caddy. A failed restart rolls
 back like a failed health check; a rollback stops and disables any service the
-previous release does not ship before restarting that release's services. Successful deploys retain the serving release
+previous release does not ship before restarting that release's services, so
+a rollback to a release without the scorer stops it and leaves that
+release's `flip web` scoring in-process, as it did before. Successful deploys retain the serving release
 and its predecessor, recorded in `.previous-release`.
 
 ## Planned maintenance
@@ -219,8 +260,10 @@ and its predecessor, recorded in `.previous-release`.
   deploying a changed pin. Run that script before merging Caddyfile changes.
 - After a deploy changes `caddy.service`, restart Caddy manually; systemd's
   daemon reload does not apply changes to a running service.
-- A web restart interrupts advice until startup and the first market snapshot
-  complete. Require `/health` to recover before declaring maintenance done.
+- A web restart answers from the last generation once it starts. A scorer
+  restart interrupts nothing until its last generation is two intervals old,
+  and runs a cycle at once. Require `/health` to recover before declaring
+  maintenance done.
 
 ## Failed deploys
 
@@ -341,7 +384,7 @@ before starting Caddy.
    cp deploy/Caddyfile /etc/caddy/Caddyfile
    cp deploy/systemd/* /etc/systemd/system/
    systemctl daemon-reload
-   systemctl enable --now flip-web.service caddy.service flip-collect.timer flip-backup.timer
+   systemctl enable --now flip-scorer.service flip-web.service caddy.service flip-collect.timer flip-backup.timer
    systemctl start flip-backup.service    # the first backup, and the first ping
    curl -fsS --retry 35 --retry-all-errors --retry-delay 5 --retry-max-time 180 --max-time 10 https://HOST/health
    ```

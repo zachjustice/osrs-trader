@@ -27,6 +27,11 @@ UMask=0077
 # they leave idle. tools/load runs its local backup at these priorities.
 Nice=19
 IOSchedulingClass=idle
+# flip-scorer.service's CPUWeight turns on systemd's CPU controller, which
+# shares the vCPU between services by weight and leaves Nice to order
+# processes within one. The lowest weight keeps the backup yielding to
+# flip-web: 1 / (1 + 100), about the 1.4% Nice=19 gave it.
+CPUWeight=1
 
 NoNewPrivileges=true
 ProtectSystem=strict

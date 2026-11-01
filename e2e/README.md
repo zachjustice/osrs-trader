@@ -51,15 +51,22 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
   name no owner. Use `RunRaw` to test what a command does without one.
 - Configuration that must fail closed goes through `RunRawEnv`: `StartWeb`
   fails the test if the server does not come up.
-- `flip web` starts its market scheduler immediately. `StartWeb` points it at
-  a closed port, so `POST /api/recommendations` answers 503. For Market
+- `StartWeb` starts the two processes production runs: `flip scorer` and
+  then `flip web`, in the workdir under one environment, so both use its
+  `data/generations`. The scorer cycles immediately; `StartWeb` points it at a
+  closed port, so `POST /api/recommendations` answers 503. For Market
   Snapshots, pass a `FakeWiki`'s `BaseURL` and the capture's `FLIP_NOW`
-  (`cli_web_recommendations_test.go`). For a second tick, set
-  `FLIP_MARKET_TICK_SECONDS` to a few seconds (`cli_web_quote_cache_test.go`).
-- `StartScorer` starts `flip scorer` by itself in the workdir. This module
-  cannot decode a generation, so assert on the scorer's log and on
-  `PublishedGeneration`, the highest number recorded beside the generation
-  file (`cli_scorer_test.go`).
+  (`cli_web_recommendations_test.go`). For a second cycle, set
+  `FLIP_MARKET_TICK_SECONDS` to a few seconds (`cli_web_quote_cache_test.go`);
+  both processes read it. To age a generation, use a `MutableClock`.
+- `WebProcess.Stop` stops both. `WebProcess.Restart` restarts `flip web` alone,
+  handing it the running scorer; `WebProcess.Scorer` stops the scorer alone.
+  `StartWebAloneAt` starts `flip web` with no scorer, for a scorer started
+  elsewhere (`cli_web_generations_test.go`).
+- `StartScorer` starts `flip scorer` by itself. This module cannot decode a
+  generation, so assert on the scorer's log, on `PublishedGeneration`, the
+  highest number recorded beside the generation file (`cli_scorer_test.go`),
+  or on what `flip web` serves from it.
 - Pin `FLIP_NOW` to the capture time (`marketFixtureNow`) for anything that
   reads the recorded market, because staleness and coverage gates depend on
   it.
@@ -120,10 +127,11 @@ go run ./tools/qa -json -addr 127.0.0.1:0  # newline-delimited events for a scri
 go run ./tools/qa -h                       # -keep, -bin, -stripe-bin, -clock-file, ...
 ```
 
-It runs the ordinary production configuration in a throwaway workdir: real
-TLS, real SMTP to a capture server, a fresh journal, and no test mode. It
-prints the certificate, a Plugin authorization URL and every delivered mail.
-Ctrl-C removes the workdir.
+It runs the ordinary production configuration in a throwaway workdir: `flip
+web` and `flip scorer` beside it, real TLS, real SMTP to a capture server, a
+fresh journal, and no test mode. It prints the certificate, a Plugin
+authorization URL, every delivered mail and both processes' output. Ctrl-C
+removes the workdir.
 
 A verification link opened in a different browser profile or a private window
 loses the return context. The pending Plugin authorization survives.
@@ -178,7 +186,9 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a f
 ```
 
 By default it loads a disposable `tools/qa` deployment with the fake Wiki and
-never opens the operator's journal. `-keep` keeps the workdir for inspection.
+never opens the operator's journal. Its memory samples are `flip web`'s and
+the scorer's together, since the cycle's peak moved to the scorer but stays on
+the host. `-keep` keeps the workdir for inspection.
 A smoke run may not measure the overlap p95, and its three Accounts may send
 too few requests for some endpoint gates. Use the default run for the release
 result.
@@ -199,8 +209,8 @@ The e2e corpus has 52 items. `-wiki DIR` serves a larger corpus in
 `testdata/wiki`'s layout. `-market-db FILE` seeds eight days of that file's
 `five_minute` history, shifted to now. Capture the corpus at the history's last
 row so the two stay aligned. To approximate the host's one vCPU and memory
-limit, wrap the server. `tools/qa` looks for `<bin>/../web/dist`, so the
-wrapper's directory must sit beside `bin/`:
+limit, wrap the binary, which runs both processes. `tools/qa` looks for
+`<bin>/../web/dist`, so the wrapper's directory must sit beside `bin/`:
 
 ```sh
 # from the repository root

@@ -736,7 +736,7 @@ func TestQuoteCacheRotatesWithEachTick(t *testing.T) {
 	}
 	boom := errors.New("wiki unreachable")
 	f.market.fail.Store(&boom)
-	if err := f.s.RunMarketTick(context.Background()); !errors.Is(err, boom) {
+	if err := runCycle(t, f.s, f.market); !errors.Is(err, boom) {
 		t.Fatalf("failing tick = %v", err)
 	}
 	if got := f.s.quoteEvals.retained(); got != 0 {
