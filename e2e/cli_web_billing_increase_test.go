@@ -167,6 +167,12 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 			} else {
 				body["proration_date"] = float64(1790000000)
 			}
+			// The fake's open-invoice renewals advance the period without
+			// its clock, so later quotes prorate across calendar months and
+			// their amount depends on the run date.
+			if strings.HasSuffix(fixtureName, "_increase") {
+				body["amount_cents"] = float64(297)
+			}
 			normalized, _ := json.Marshal(body)
 			fixtures.record(t, fixtureName, status, string(normalized))
 		}
