@@ -950,6 +950,19 @@ check "both services restart on the new release, then health is polled" \
   "$(grep '^systemctl restart\|^curl' "$CALLS" | sed 's/^\(curl\).*/\1/' | tr '\n' '|' | sed 's/|$//')" \
   "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-web.service @$NEW|curl"
 check "oneshot services and Caddy are not restarted" "$(calls 'systemctl restart \(flip-collect\|flip-backup\|caddy\)')" ""
+check "a newly shipped service is enabled" "$(timer_enabled flip-scorer.service)" "yes"
+check "it is enabled after the daemon-reload" "$(calls 'systemctl \(daemon-reload\|enable flip-scorer\)')" \
+  "systemctl daemon-reload @$NEW|systemctl enable flip-scorer.service @$NEW"
+
+# An installed scorer the operator disabled stays disabled.
+new_host
+add_scorer "$HOST/etc/systemd"
+stage_upload
+add_scorer_to_release
+CURL_CODES=200 run_deploy "installed disabled service"
+check "exit status" "$STATUS" 0
+check "a deliberately disabled service stays disabled" "$(timer_enabled flip-scorer.service)" "no"
+check "it is not enabled" "$(calls 'systemctl enable flip-scorer')" ""
 
 for unit in flip-scorer.service flip-web.service; do
   new_host

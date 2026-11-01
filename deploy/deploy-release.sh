@@ -280,6 +280,9 @@ restart_services() {
 # name from a release removes its host file as surely as changing its contents.
 install_host_files() {
   local src="$1" displaced="${2:-}" file name state enabled units_changed=0 caddyfile_changed=0 status=0
+  local -a new_services=()
+  local services
+  services=$'\n'"$(long_running_services "$src")"$'\n'
   if [[ -n "$displaced" && -d "$displaced/systemd" ]]; then
     for file in "$displaced"/systemd/*.service "$displaced"/systemd/*.timer; do
       [[ -f "$file" ]] || continue
@@ -317,6 +320,13 @@ install_host_files() {
     name="$(basename "$file")"
     cmp -s "$file" "$UNIT_DIR/$name" && continue
     log "installing $name"
+    # Only a service new to the host is enabled; an installed unit keeps
+    # whatever enablement the operator gave it.
+    # A service a failed release removed is re-enabled by restore_removed_units.
+    if [[ ! -e "$UNIT_DIR/$name" && "$services" == *$'\n'"$name"$'\n'* &&
+      " ${REMOVED_UNITS[*]-} " != *" $name "* ]]; then
+      new_services+=("$name")
+    fi
     if place_file "$file" "$UNIT_DIR/$name"; then units_changed=1; else status=1; fi
   done
   if ! cmp -s "$src/Caddyfile" "$CADDYFILE"; then
@@ -326,6 +336,10 @@ install_host_files() {
   if [[ $units_changed -eq 1 ]]; then
     systemctl daemon-reload || status=1
   fi
+  for name in ${new_services[@]+"${new_services[@]}"}; do
+    [[ -e "$UNIT_DIR/$name" ]] || continue
+    systemctl enable "$name" || status=1
+  done
   if [[ $caddyfile_changed -eq 1 ]]; then
     systemctl reload caddy.service || status=1
   fi

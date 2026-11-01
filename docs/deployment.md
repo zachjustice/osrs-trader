@@ -204,7 +204,8 @@ and delayed starts without waiting for a real deployment.
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
 off-host backup, switches releases, installs changed config and restarts
 every long-running service the release ships: its `flip-*` units that are not
-`Type=oneshot`, today only `flip-web`. It leaves env files untouched and waits
+`Type=oneshot`, today only `flip-web`; a service new to the host is also
+enabled, while an installed one keeps its enablement. It leaves env files untouched and waits
 up to three minutes for readiness through local Caddy. A failed restart rolls
 back like a failed health check; a rollback stops and disables any service the
 previous release does not ship before restarting that release's services. Successful deploys retain the serving release
