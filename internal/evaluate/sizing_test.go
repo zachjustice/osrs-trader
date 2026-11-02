@@ -261,7 +261,7 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 	one := base
 	one.Qty = 1
 	if one.Units() >= 1 {
-		t.Skip("a 1-unit order already expects a whole unit on this fixture")
+		t.Fatal("a 1-unit order already expects a whole unit on this fixture")
 	}
 	got := SizeQty(s, curve, sellCurve, base, windowH, now, nil)
 
@@ -280,7 +280,7 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 		}
 	}
 	if !anyFillable {
-		t.Skip("no size on this fixture's grid expects a whole unit")
+		t.Fatal("no size on this fixture's grid expects a whole unit")
 	}
 	if chosen.Units() < 1 {
 		t.Errorf("search chose qty %d, which expects %.2f units — a fillable size was available",
