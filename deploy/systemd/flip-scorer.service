@@ -27,7 +27,8 @@ Environment=GOMEMLIMIT=320MiB
 # 55 s * 3 = 165 s, well inside the 300 s interval; a cycle that misses it
 # leaves every Recommendation unavailable. Not Nice=19: niceness weighs 15
 # against flip-web's 1024, about 1.4% of the vCPU, so under sustained load a
-# 55 s cycle would need over an hour. #506 settles the value on the host.
+# 55 s cycle would need over an hour. On the host, cycles under load took
+# 49-70 s (#506).
 CPUWeight=50
 ExecStart=/opt/flip/bin/flip scorer
 Restart=on-failure
