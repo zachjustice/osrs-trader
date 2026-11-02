@@ -541,3 +541,68 @@ func TestFetchItemStageOpensNoMarketDB(t *testing.T) {
 		t.Errorf("market.db's directory exists after an on-demand fetch (stat err %v)", err)
 	}
 }
+
+// TestProductionScorerEvaluatesTheControl pins that the market scorer's own
+// model pass -- the one flip scorer publishes and flip web serves, both the
+// tick and the on-demand item -- is the shipped control, never a research
+// experiment. It is the production default (score left nil) compared with
+// evaluate.EvaluateGlobal; a relative-touch arm is checked to price these
+// items differently, so the comparison would catch production quietly
+// running an experiment.
+func TestProductionScorerEvaluatesTheControl(t *testing.T) {
+	cfg := tickConfig()
+	in := tickInputs(t)
+	mapping, _ := tickMapping()
+	byID := map[int64]evaluate.MappingItem{}
+	for _, m := range mapping {
+		byID[m.ID] = m
+	}
+	market := &marketScorer{
+		cfg:   cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) { return in, nil },
+		fetchItem: func(_ context.Context, id int64) (*itemInputs, error) {
+			return &itemInputs{Item: byID[id], Series: in.Series[id], Latest: in.Latest[id], Now: tickNow}, nil
+		},
+	}
+	g := market.Cycle(context.Background(), 1, cfg.TradeHorizonMinutes)
+	if g.Err != nil {
+		t.Fatalf("Cycle: %v", g.Err)
+	}
+	relativeTouch, err := evaluate.ParseExperiment("relative-touch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	experimentDiffers := false
+	for i, tier := range cfg.TradeHorizonMinutes {
+		control, err := snapshot.Score(*in, cfg, tier, evaluate.EvaluateGlobal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marketCfg, err := snapshot.MarketConfig(cfg, tier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range in.Measurements {
+			got, _ := g.Snapshots[i].Evaluation(m.ID)
+			want, _ := control.Evaluation(m.ID)
+			if canonicalEval(got) != canonicalEval(want) {
+				t.Errorf("tier %d item %d: scorer's evaluation is not the control", tier, m.ID)
+			}
+			item, err := market.EvaluateItem(context.Background(), m.ID, tier)
+			if err != nil || item == nil {
+				t.Fatalf("EvaluateItem(%d, %d) = %v, %v", m.ID, tier, item, err)
+			}
+			if canonicalEval(item.Evaluation) != canonicalEval(want) {
+				t.Errorf("tier %d item %d: on-demand evaluation is not the control", tier, m.ID)
+			}
+			sp, latest := in.Series[m.ID], in.Latest[m.ID]
+			arm := evaluate.EvaluateExperiment(relativeTouch, got.Item, sp.S5m, sp.S1h, &latest, marketCfg, in.Now)
+			if !reflect.DeepEqual(arm.Best, got.Best) {
+				experimentDiffers = true
+			}
+		}
+	}
+	if !experimentDiffers {
+		t.Error("the relative-touch experiment prices every item exactly as the control; this fixture cannot tell them apart")
+	}
+}

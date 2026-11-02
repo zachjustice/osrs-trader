@@ -75,11 +75,11 @@ func hoursAfterBase(h float64) int64 { return spanBase + int64(h*3600) }
 func TestReplayUnpinnedArmsDisagreeOnLastDecision(t *testing.T) {
 	items := spanItems(2, spanHours)
 
-	short, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, nil, false, "", false, false, true)
+	short, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, nil, false, "", evaluate.Experiment{}, true)
 	if err != nil {
 		t.Fatalf("short arm: unexpected error: %v", err)
 	}
-	long, err := replayWithStart(items, spanCfg(2, 2), nil, nil, nil, false, "", false, false, true)
+	long, err := replayWithStart(items, spanCfg(2, 2), nil, nil, nil, false, "", evaluate.Experiment{}, true)
 	if err != nil {
 		t.Fatalf("long arm: unexpected error: %v", err)
 	}
@@ -115,11 +115,11 @@ func TestReplayPinnedArmsShareTheDecisionGrid(t *testing.T) {
 	startTS := hoursAfterBase(evaluate.LookbackHours)
 	lastDecisionTS := hoursAfterBase(spanHours - 4 - 0.75)
 
-	short, err := replayWithStart(items, spanCfg(0.5, 0.5), &startTS, nil, &lastDecisionTS, false, "", false, false, true)
+	short, err := replayWithStart(items, spanCfg(0.5, 0.5), &startTS, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true)
 	if err != nil {
 		t.Fatalf("short arm: unexpected error: %v", err)
 	}
-	long, err := replayWithStart(items, spanCfg(2, 2), &startTS, nil, &lastDecisionTS, false, "", false, false, true)
+	long, err := replayWithStart(items, spanCfg(2, 2), &startTS, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true)
 	if err != nil {
 		t.Fatalf("long arm: unexpected error: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestReplayLastDecisionOverRunRefuses(t *testing.T) {
 	lastDecisionTS := hoursAfterBase(38)
 	wantShortfall := fmt.Sprintf("short by %.1fh", float64(lastDecisionTS-(lastTS-4*3600))/3600.0)
 
-	res, err := replayWithStart(items, spanCfg(2, 2), nil, nil, &lastDecisionTS, false, "", false, false, true)
+	res, err := replayWithStart(items, spanCfg(2, 2), nil, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true)
 	if res != nil {
 		t.Errorf("an over-run must return no Result, got: %+v", res)
 	}
@@ -196,7 +196,7 @@ func TestReplayLastDecisionOverRunRefuses(t *testing.T) {
 	// The same fixture with the SHORTER arm succeeds at that same cap, which
 	// is the whole point: the refusal is per-arm, so a sweep sees exactly
 	// which arm could not honour the pinned triple.
-	if _, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, &lastDecisionTS, false, "", false, false, true); err != nil {
+	if _, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true); err != nil {
 		t.Errorf("the 0.5h arm can cover this cap and must not refuse: %v", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestReplayLastDecisionBeforeFirstStart(t *testing.T) {
 	items := spanItems(1, spanHours)
 	lastDecisionTS := hoursAfterBase(evaluate.LookbackHours - 2)
 
-	res, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, &lastDecisionTS, false, "", false, false, true)
+	res, err := replayWithStart(items, spanCfg(0.5, 0.5), nil, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true)
 	if res != nil {
 		t.Errorf("expected no Result, got: %+v", res)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
 )
 
@@ -72,11 +73,10 @@ func TestBuildPanel(t *testing.T) {
 	t.Logf("wrote %s (arm %s)", env.PanelPath(), env.ArmLabel())
 }
 
-// TestBuildPanelSeamNoOp proves that the BuildOptions/EvaluateRecencyHalfLife
-// seam added a SEAM and not a BEHAVIOUR: a panel built through the new
-// options path with the half-lives set explicitly to the cfg windows must be
-// identical to one built with the zero value, which calls evaluate.Evaluate
-// directly.
+// TestBuildPanelSeamNoOp proves that the recency-half-life experiment is a
+// SEAM and not a BEHAVIOUR: a panel built under that identity with the
+// half-lives set explicitly to the cfg windows must be identical to one
+// built with the zero value, which calls evaluate.Evaluate directly.
 //
 // Both panels are built in ONE process off ONE LoadTicks result, so nothing
 // but the options value differs -- the market DB is live, and a second
@@ -104,11 +104,12 @@ func TestBuildPanelSeamNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	buyHL, sellHL := cfg.HorizonHours, cfg.SellWindowHours
-	seam, err := panel.Build(context.Background(), cfg, ticks, env.EndTS, panel.BuildOptions{
-		BuyRecencyHalfLifeH:  &buyHL,
-		SellRecencyHalfLifeH: &sellHL,
-	}, nil)
+	coupled, err := evaluate.NewExperiment("recency-half-life", map[string]float64{
+		"buy_half_life_h": cfg.HorizonHours, "sell_half_life_h": cfg.SellWindowHours})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seam, err := panel.Build(context.Background(), cfg, ticks, env.EndTS, panel.BuildOptions{Experiment: coupled}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

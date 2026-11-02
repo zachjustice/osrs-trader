@@ -196,5 +196,5 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, l
 		})
 	}
 
-	return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, apiNote, false, false, true)
+	return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, apiNote, evaluate.Experiment{}, true)
 }

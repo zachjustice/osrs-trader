@@ -267,7 +267,7 @@ var QGrid = []float64{0.10, 0.20, 0.30, 0.40, 0.50}
 // bid-ask spread: spreadPlans' diagonal candidates are
 // buy_k = round(bidRef + a_k*spread) and sell_k = round(askRef - a_k*spread),
 // where bidRef/askRef are cleanLevel at q=0.50 on each side. Used ONLY when
-// the wide-grid experiment seam is on (evaluate.EvaluateWideGrid); the
+// the wide-grid experiment is named (EvaluateExperiment); the
 // default path prices QGrid alone.
 //
 // It exists because QGrid samples the wrong axis. Its levels are quantiles

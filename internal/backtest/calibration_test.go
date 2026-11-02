@@ -100,7 +100,7 @@ func TestReplaySellCalibrationDenominatorCountsBuyTouches(t *testing.T) {
 		}
 	}
 
-	res, err := replay(items, cfg, c.EndTS, true, "", false, false, false)
+	res, err := replay(items, cfg, c.EndTS, true, "", evaluate.Experiment{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

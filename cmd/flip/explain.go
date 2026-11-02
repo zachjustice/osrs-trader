@@ -11,6 +11,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/series"
 )
 
 type jsonItemMeta struct {
@@ -42,9 +43,9 @@ type jsonBest struct {
 	Score     float64 `json:"score"`
 	SlotHours float64 `json:"slot_hours"`
 	// Source/SpreadAlpha are the chosen plan's provenance (evaluate.PlanSource):
-	// "quantile" (QGrid, Q meaningful) or "spread" (--wide-grid only,
-	// SpreadAlpha meaningful instead of Q). Always "quantile"/0 without
-	// --wide-grid.
+	// "quantile" (QGrid, Q meaningful) or "spread" (wide-grid experiment
+	// only, SpreadAlpha meaningful instead of Q). Always "quantile"/0
+	// outside the wide-grid experiment.
 	Source      string  `json:"source"`
 	SpreadAlpha float64 `json:"spread_alpha"`
 	// BuyWaitH/HoldH are the two per-item leg times SlotHours is built
@@ -98,15 +99,18 @@ type jsonBest struct {
 }
 
 type jsonExplainOut struct {
-	Context         jsonExplainContext `json:"context"`
-	Item            jsonItemMeta       `json:"item"`
-	CoverageBid     float64            `json:"coverage_bid"`
-	CoverageAsk     float64            `json:"coverage_ask"`
-	OUSource        string             `json:"ou_source"`
-	Checks          []jsonCheck        `json:"checks"`
-	Best            *jsonBest          `json:"best"`
-	DriftPerHorizon *float64           `json:"drift_per_horizon"`
-	Rejected        *string            `json:"rejected"`
+	Context jsonExplainContext `json:"context"`
+	// Experiment is the research variant this item was evaluated under,
+	// absent for the shipped control.
+	Experiment      *evaluate.ExperimentIdentity `json:"experiment,omitempty"`
+	Item            jsonItemMeta                 `json:"item"`
+	CoverageBid     float64                      `json:"coverage_bid"`
+	CoverageAsk     float64                      `json:"coverage_ask"`
+	OUSource        string                       `json:"ou_source"`
+	Checks          []jsonCheck                  `json:"checks"`
+	Best            *jsonBest                    `json:"best"`
+	DriftPerHorizon *float64                     `json:"drift_per_horizon"`
+	Rejected        *string                      `json:"rejected"`
 }
 
 type jsonExplainContext struct {
@@ -166,7 +170,6 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 
 func newExplainCmd() *cobra.Command {
 	var jsonOutput bool
-	var wideGrid bool
 	var userID, characterID string
 	var recommendationID int64
 
@@ -178,10 +181,15 @@ func newExplainCmd() *cobra.Command {
 	cf := addCommonConfigFlags(cmd)
 	addPortfolioFlags(cmd, &userID, &characterID)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
-	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price this item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone")
+	expFlags := addExperimentFlags(cmd, "wide-grid")
 	cmd.Flags().Int64Var(&recommendationID, "recommendation-id", 0, "Show the saved Character context of this Recommendation")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		exp, err := expFlags.resolve()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		cfg, err := cf.resolve(cmd)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -209,9 +217,8 @@ func newExplainCmd() *cobra.Command {
 			}
 		}
 
-		score := evaluate.Evaluate
-		if wideGrid {
-			score = evaluate.EvaluateWideGrid
+		score := func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, cfg *config.Config, now float64) evaluate.Evaluation {
+			return evaluate.EvaluateExperiment(exp, item, s5m, s1h, latest, cfg, now)
 		}
 		ev, err := evaluateItem(context.Background(), cfg, args[0], score)
 		if err != nil {
@@ -228,12 +235,16 @@ func newExplainCmd() *cobra.Command {
 		if jsonOutput {
 			out := evaluationToJSON(*ev)
 			out.Context = view
+			out.Experiment = exp.Identity()
 			printJSON(out)
 			return nil
 		}
 
 		fmt.Printf("Account: %s  Character: %s\n", owner.UserID, owner.CharacterID)
 		fmt.Printf("Current context: membership %s, F2P world %t, usable Slots %d\n", view.Membership, view.F2PWorld, view.UsableSlots)
+		if !exp.IsControl() {
+			fmt.Printf("Experiment: %s\n", exp)
+		}
 		if view.Saved != nil {
 			fmt.Printf("Recommendation %d context: membership %s, F2P world %t, usable Slots %d\n",
 				view.Saved.RecommendationID, view.Saved.Membership, view.Saved.F2PWorld, view.Saved.UsableSlots)

@@ -529,7 +529,7 @@ func TestReplayPortfolioReconcilesToResult(t *testing.T) {
 					Buckets1h: b1,
 				}
 			}
-			res, pf, err := replayWithStartPortfolio(items, cfg, nil, c.EndTS, nil, false, "", false, false, false)
+			res, pf, err := replayWithStartPortfolio(items, cfg, nil, c.EndTS, nil, false, "", evaluate.Experiment{}, false)
 			if err != nil {
 				if len(c.Want.ErrorLines) > 0 {
 					return // an expected InsufficientDataError case

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
 )
 
@@ -29,8 +30,8 @@ import (
 //	go test ./internal/experiment/panel -run TestRecencyHalfLifeSweep -v
 func TestRecencyHalfLifeSweep(t *testing.T) {
 	env, baseCfg := setup(t)
-	if env.Build.BuyRecencyHalfLifeH != nil || env.Build.SellRecencyHalfLifeH != nil {
-		t.Fatal("recency sweep owns its half-life matrix; unset PANEL_BUY_RECENCY_HALF_LIFE_H and PANEL_SELL_RECENCY_HALF_LIFE_H")
+	if !env.Build.Experiment.IsControl() {
+		t.Fatal("recency sweep owns its half-life matrix; unset PANEL_EXPERIMENT")
 	}
 
 	const widestOutcomeSpanH = 1.0 // h=0.5 buy + h=0.5 sell.
@@ -58,9 +59,11 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 			opts := panel.BuildOptions{}
 			coupled := halfLifeH == windowH
 			if !coupled {
-				h := halfLifeH
-				opts.BuyRecencyHalfLifeH = &h
-				opts.SellRecencyHalfLifeH = &h
+				opts.Experiment, err = evaluate.NewExperiment("recency-half-life", map[string]float64{
+					"buy_half_life_h": halfLifeH, "sell_half_life_h": halfLifeH})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			cellName := fmt.Sprintf("window-%s_half-life-%s", compactFloat(windowH), compactFloat(halfLifeH))
 			cellEnv := panel.Settings{

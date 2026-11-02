@@ -33,6 +33,16 @@
 // against a fixture, so a wrong copy fails loudly instead of silently
 // reshaping the shortlist.
 //
+// # Research variants have identities
+//
+// A research variant (the wide grid, relative touch, recency half-lives)
+// runs only through EvaluateExperiment under an Experiment: a registered
+// name plus every parameter it declares, which `flip explain` and
+// `flip backtest` record in their reports. The zero Experiment is the
+// control and runs Evaluate itself. Production calls Evaluate or
+// EvaluateGlobal, which take no Experiment, and
+// TestOnlyResearchCallersNameExperiments fails if anything else names one.
+//
 // # Two prefilter gates, not one
 //
 // Prefilter judges an item's PERSISTENCE over a window of recent hours read

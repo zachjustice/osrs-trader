@@ -389,8 +389,8 @@ func completeTimeseries(in *snapshot.Inputs) (fetched int, complete bool) {
 // timeseries fetch fails (the 404 case for /api/quote, exit-1 case for
 // `flip explain`).
 //
-// `flip explain` passes evaluate.Evaluate (or the EvaluateWideGrid
-// experiment) under the operator configuration.
+// `flip explain` passes evaluate.Evaluate, or a named research experiment
+// (evaluate.EvaluateExperiment), under the operator configuration.
 func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, score snapshot.Scorer) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {

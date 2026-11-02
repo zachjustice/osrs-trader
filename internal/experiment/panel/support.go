@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 // Env vars the experiment drivers read. They are env vars, not flags,
@@ -21,19 +22,16 @@ const (
 	EnvOut = "PANEL_OUT"
 	// EnvEndTS pins the panel (see the package doc comment).
 	EnvEndTS = "PANEL_END_TS"
-	// EnvBuyRecencyHalfLifeH and EnvSellRecencyHalfLifeH decouple each
-	// leg's RECENCY half-life, in hours, from that leg's fill window.
-	// Absent means coupled, which is the shipped control. They set only
-	// the weighting; the windows themselves stay cfg.HorizonHours and
-	// cfg.SellWindowHours, because a quote scored over one window whose
-	// label was simulated over another measures nothing (see BuildOptions).
+	// EnvExperiment names the arm the panel is built under, in
+	// evaluate.ParseExperiment's spec form, e.g.
+	// recency-half-life:buy_half_life_h=1.5,sell_half_life_h=1.5. Absent
+	// means the shipped control.
 	//
-	// A value that is present but unparseable is a hard error, not a skip
-	// and not a silent fallback: the failure mode this guards against is a
-	// cell that reports itself as a decoupled arm while having quietly run
-	// the coupled control.
-	EnvBuyRecencyHalfLifeH  = "PANEL_BUY_RECENCY_HALF_LIFE_H"
-	EnvSellRecencyHalfLifeH = "PANEL_SELL_RECENCY_HALF_LIFE_H"
+	// A value that does not parse is a hard error, not a skip and not a
+	// silent fallback: the failure mode this guards against is a cell that
+	// reports itself as an experiment arm while having quietly run the
+	// control.
+	EnvExperiment = "PANEL_EXPERIMENT"
 	// EnvUser names the Account whose journaled candidate sets the panel is
 	// built from. journal.db is shared, and a panel pooled across two
 	// Accounts would compare a scoring change against a record neither of
@@ -62,40 +60,22 @@ type Settings struct {
 	Build BuildOptions
 }
 
+// removedEnv are former arm selectors. Setting one fails loudly rather than
+// building the control under a name that claims otherwise.
+var removedEnv = map[string]string{
+	"PANEL_BUY_RECENCY_HALF_LIFE_H":  EnvExperiment + "=recency-half-life:buy_half_life_h=<h>,sell_half_life_h=<h>",
+	"PANEL_SELL_RECENCY_HALF_LIFE_H": EnvExperiment + "=recency-half-life:buy_half_life_h=<h>,sell_half_life_h=<h>",
+}
+
 // ArmLabel names the arm Build selects, for logging and for writing beside
 // the gob. PanelPath is a fixed OutDir/panel.gob that downstream drivers
 // read blindly, so two cells sharing one PANEL_OUT overwrite each other
 // silently; the label is what makes a stale panel detectable.
 func (s Settings) ArmLabel() string {
-	b, sl := s.Build.BuyRecencyHalfLifeH, s.Build.SellRecencyHalfLifeH
-	if b == nil && sl == nil {
+	if s.Build.Experiment.IsControl() {
 		return "coupled"
 	}
-	f := func(p *float64) string {
-		if p == nil {
-			return "cfg"
-		}
-		return strconv.FormatFloat(*p, 'g', -1, 64)
-	}
-	return fmt.Sprintf("recency_half_life buy=%s sell=%s", f(b), f(sl))
-}
-
-// envHalfLife reads one optional half-life override. Absent (or empty) is
-// nil, i.e. coupled. Non-positive is ALLOWED and means no recency weighting
-// at all -- a legitimate arm, not a mistake to reject.
-func envHalfLife(name string) (*float64, error) {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return nil, nil
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return nil, fmt.Errorf("panel: %s=%q is not a number: %w", name, raw, err)
-	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return nil, fmt.Errorf("panel: %s=%q is not finite", name, raw)
-	}
-	return &v, nil
+	return s.Build.Experiment.String()
 }
 
 // Env reads the experiment settings, or returns ErrNotConfigured.
@@ -115,17 +95,18 @@ func Env() (Settings, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Settings{}, err
 	}
-	buyHL, err := envHalfLife(EnvBuyRecencyHalfLifeH)
-	if err != nil {
-		return Settings{}, err
+	for name, replacement := range removedEnv {
+		if os.Getenv(name) != "" {
+			return Settings{}, fmt.Errorf("panel: %s was removed; use %s", name, replacement)
+		}
 	}
-	sellHL, err := envHalfLife(EnvSellRecencyHalfLifeH)
+	exp, err := evaluate.ParseExperiment(os.Getenv(EnvExperiment))
 	if err != nil {
-		return Settings{}, err
+		return Settings{}, fmt.Errorf("panel: %s: %w", EnvExperiment, err)
 	}
 	return Settings{
 		OutDir: dir, EndTS: endTS, UserID: userID, Root: filepath.Join("..", "..", ".."),
-		Build: BuildOptions{BuyRecencyHalfLifeH: buyHL, SellRecencyHalfLifeH: sellHL},
+		Build: BuildOptions{Experiment: exp},
 	}, nil
 }
 

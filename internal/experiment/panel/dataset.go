@@ -299,9 +299,10 @@ func LoadTicks(cfg *config.Config, owner journal.PortfolioOwner, minSemantics in
 // measured against it, so a zero value that quietly meant something else
 // would silently invalidate the record rather than fail.
 //
-// Only the RECENCY half-life is settable, per leg, in hours. nil means
-// "leave this leg coupled to its cfg window". A non-nil value <= 0 means no
-// recency weighting at all, which is a legitimate arm and is not rejected.
+// Experiment names any other arm by its identity, e.g. the recency floor as
+// recency-half-life with both legs' half-lives stated explicitly. A
+// half-life <= 0 means no recency weighting at all, which is a legitimate
+// arm and is not rejected.
 //
 // The WINDOWS are deliberately not settable here. LoadTicks' outcome span,
 // labelSample's SimulateFlip windows and the slot accounting each derive
@@ -312,27 +313,14 @@ func LoadTicks(cfg *config.Config, owner journal.PortfolioOwner, minSemantics in
 // It is read-only and copied by value into Build's workers, so it is safe
 // under the per-tick fan-out.
 type BuildOptions struct {
-	BuyRecencyHalfLifeH  *float64
-	SellRecencyHalfLifeH *float64
+	Experiment evaluate.Experiment
 }
 
-// control runs the evaluator these options select. With both legs unset it
-// calls evaluate.Evaluate directly rather than reconstructing an equivalent
-// through the half-life seam, so the default arm cannot drift away from the
-// shipped path even by a rounding.
+// control runs the evaluator these options select. The zero Experiment is
+// evaluate.Evaluate itself (see evaluate.EvaluateExperiment), so the
+// default arm cannot drift away from the shipped path even by a rounding.
 func (o BuildOptions) control(meta evaluate.ItemMeta, s5m, s1h series.MarketSeries, cfg *config.Config, now float64) evaluate.Evaluation {
-	if o.BuyRecencyHalfLifeH == nil && o.SellRecencyHalfLifeH == nil {
-		return evaluate.Evaluate(meta, s5m, s1h, nil, cfg, now)
-	}
-	buyHL := cfg.HorizonHours
-	if o.BuyRecencyHalfLifeH != nil {
-		buyHL = *o.BuyRecencyHalfLifeH
-	}
-	sellHL := cfg.SellWindowHours
-	if o.SellRecencyHalfLifeH != nil {
-		sellHL = *o.SellRecencyHalfLifeH
-	}
-	return evaluate.EvaluateRecencyHalfLife(meta, s5m, s1h, nil, cfg, now, buyHL, sellHL)
+	return evaluate.EvaluateExperiment(o.Experiment, meta, s5m, s1h, nil, cfg, now)
 }
 
 // Build produces one Sample per (tick, candidate) pair.

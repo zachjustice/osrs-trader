@@ -110,8 +110,8 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // set in (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
-func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, trace, relativeTouch, wideGrid, itemIDsOverride, rankByScore)
+func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, trace, exp, itemIDsOverride, rankByScore)
 }
 
 // loadDBItems fetches market.db's 5m rows for ids plus the current
@@ -395,7 +395,7 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 //
 // The --item-ids path keeps the old panel-derived grid via replayWithStart:
 // there the caller stated the panel, so its span IS the requested period.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -424,11 +424,6 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	note := dbNote
-	if relativeTouch {
-		note = "Experiment: relative buy-touch estimator. " + dbNote
-	} else if wideGrid {
-		note = "Experiment: wide spread-anchored price grid. " + dbNote
-	}
 
 	if itemIDsOverride != nil {
 		items, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS)
@@ -438,7 +433,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		if len(items) == 0 {
 			return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 		}
-		return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, relativeTouch, wideGrid, rankByScore)
+		return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, exp, rankByScore)
 	}
 
 	grid, err := buildDecisionGrid(firstTS, lastTS, cfg, startTS, lastDecisionTS, nil, false)
@@ -463,7 +458,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	res, err := replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
+	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
 	if err != nil {
 		return nil, err
 	}
