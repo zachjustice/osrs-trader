@@ -59,6 +59,9 @@ type Schedule struct {
 	// Revisit, if non-nil, replays the manual revisit policy on this clock;
 	// nil is the zero-delay sensitivity case.
 	Revisit *RevisitSchedule
+	// Liquidation, if non-nil, offers every Holding for sale once, at a
+	// declared time; nil leaves Holdings held through the cutoff.
+	Liquidation *LiquidationSchedule
 }
 
 // ScheduleEvery is the start/step/count form of a Schedule.
@@ -110,8 +113,15 @@ func (s Schedule) Resolve() ([]int64, error) {
 		return nil, fmt.Errorf("decision schedule: decision %d is at or after the accounting cutoff %d; every decision needs time before the cutoff for its Offers to resolve",
 			last, s.CutoffTS)
 	}
+	var revisits []int64
 	if s.Revisit != nil {
-		if _, err := s.Revisit.resolve(decisions[0], s.CutoffTS); err != nil {
+		var err error
+		if revisits, err = s.Revisit.resolve(decisions[0], s.CutoffTS); err != nil {
+			return nil, err
+		}
+	}
+	if s.Liquidation != nil {
+		if err := s.Liquidation.validate(decisions, s.CutoffTS, revisits); err != nil {
 			return nil, err
 		}
 	}
@@ -166,6 +176,7 @@ func controlledGrid(sched Schedule, firstTS, lastTS int64, minimumDecision *int6
 		stepHours:   stepHours,
 		revisits:    revisits,
 		revisit:     &revisit,
+		liquidation: sched.Liquidation,
 		CycleStarts: decisions,
 		LastStart:   decisions[len(decisions)-1],
 		clock: &Clock{

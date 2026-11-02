@@ -10,10 +10,9 @@
 // fill lives inside SimulateFlip, not in a backtest-local bucket walker:
 // there is exactly one fill walker in this codebase (see the estimators
 // package doc comment), and grade and backtest both call it rather than
-// re-deriving fill logic of their own. Turning SimulateFlip's returned
-// trajectory into gp is this package's only arithmetic: taxed proceeds on
-// the units actually sold, plus any unsold leftover marked to
-// Outcome.ExitBid — both through internal/taxes, never a bespoke tax calc.
+// re-deriving fill logic of their own. Turning fills into gp is this
+// package's only arithmetic: taxed proceeds on the units actually sold,
+// through internal/taxes, never a bespoke tax calc.
 //
 // # Two data sources, one replay loop
 //
@@ -93,6 +92,25 @@
 // time is charged through Departure, and whatever is still waiting at the
 // cutoff is reported in BoundaryState (TerminalOffers, UncollectedGP), not
 // spent.
+//
+// # Holdings, valuation and conservation
+//
+// Units a sell leaves unsold at its Departure become a Holding: still
+// owned, their cost still committed, their possible proceeds not spendable,
+// and carried across every later decision. Nothing marks them out at a
+// deadline. At the boundary each Holding, and each Offer still holding
+// units, is listed with a valuation (Options.HoldingMark) that moves only
+// BoundaryState.Equity; an absent mark is null with a reason, never zero.
+// The only way a Holding turns into gold is a declared liquidation
+// (Schedule.Liquidation): a sell Offer at the item's last bid, in a free
+// slot, consuming its window's volume through the fill walker and paying
+// Tax. Total counts sold units only, whether at the quote or by
+// liquidation.
+//
+// After every event the replay reconciles the Portfolio's gold and slots
+// against the trades' own fills (ConservationPoint), and
+// Options.ExportConservation exports that reconciliation at every decision
+// and at the boundary.
 //
 // RevisitZeroDelay -- every action at the event that prompts it, so a buy's
 // close places its sell in the same instant -- is the replay's historical
@@ -218,19 +236,22 @@ type TraceLine struct {
 	SellCompletedTS int64 `json:",omitempty"`
 	SellCancelledTS int64 `json:",omitempty"`
 	SellDepartedTS  int64 `json:",omitempty"`
-	// MarkedOut is the units the sell offer failed to clear and that were
-	// dumped, at the sell's Departure, at the offer window's last observed
-	// bid; Unresolved is the units with no covered mark at all, or still
-	// held at the boundary, which are reported and NOT scored.
-	MarkedOut  int `json:",omitempty"`
+	// Liquidated is the units a liquidation sold; Held the units in
+	// Holdings at the boundary; Unresolved the units still inside an Offer
+	// there, a liquidation's included. Bought is Sold + Liquidated + Held +
+	// Unresolved, and only the sold units are in PnL.
+	Liquidated int `json:",omitempty"`
+	Held       int `json:",omitempty"`
 	Unresolved int `json:",omitempty"`
-	// Status is one of: "sold", "marked-out", "unmarked", "no-fill",
-	// "unknown", "open-buy", "open-sell", "unsold". "no-fill" means the
-	// buy window was fully collected and nothing filled; "unknown" means
-	// nothing filled but collection evidence for the window is missing, so
-	// the replay cannot say the Offer would not have filled. "unsold" means
-	// the trade holds units no Offer is working on: a closed buy or a
-	// cancelled sell awaiting collection at the boundary.
+	// Status is one of: "sold", "held", "liquidated", "no-fill", "unknown",
+	// "open-buy", "open-sell", "unsold". "no-fill" means the buy window was
+	// fully collected and nothing filled; "unknown" means nothing filled but
+	// collection evidence for the window is missing, so the replay cannot
+	// say the Offer would not have filled. "held" means the sell left units
+	// that are still Holdings (or on a liquidation's Offer) at the boundary,
+	// and "liquidated" that a liquidation sold all of them. "unsold" means
+	// the trade's units sit in an ended Offer awaiting collection at the
+	// boundary.
 	Status string `json:",omitempty"`
 	// Evidence is "complete" or "bounded" on a DB replay (see
 	// OutcomeEvidence) and empty on an API replay, which has no collection
@@ -396,13 +417,21 @@ type BoundaryState struct {
 	// always zero under zero-delay, which collects at every event.
 	TerminalOffers int   `json:"terminal_offers,omitempty"`
 	UncollectedGP  int64 `json:"uncollected_gp,omitempty"`
-	// InventoryUnits/InventoryCostGP are units acquired and never disposed
-	// of, at their purchase cost. They contribute nothing to Total.
+	// InventoryUnits/InventoryCostGP are units acquired and never sold, in
+	// Holdings or still inside an Offer, at their purchase cost. They
+	// contribute nothing to Total.
 	InventoryUnits  int   `json:"inventory_units"`
 	InventoryCostGP int64 `json:"inventory_cost_gp"`
 	// FreeCashGP is what the portfolio could still deploy at TS; it
 	// excludes UncollectedGP.
 	FreeCashGP int64 `json:"free_cash_gp"`
+	// Offers are the Offers still holding a slot, and Holdings the lots no
+	// Offer is working on, each valued under Equity.Mark.
+	Offers   []BoundaryOffer   `json:"offers,omitempty"`
+	Holdings []BoundaryHolding `json:"holdings,omitempty"`
+	// Equity is the valuation-inclusive account. It is a report, never
+	// realized: the units it marks are still owned.
+	Equity Equity `json:"equity"`
 }
 
 // ItemResult is the deterministic per-item reconciliation behind the
@@ -414,6 +443,7 @@ type ItemResult struct {
 	Ordered    int     `json:"ordered"`
 	Bought     int     `json:"bought"`
 	Sold       int     `json:"sold"`
+	Liquidated int     `json:"liquidated,omitempty"`
 	PnL        float64 `json:"pnl"`
 }
 
@@ -521,17 +551,16 @@ type Result struct {
 	// audit it against an independent count of buy-touched selections.
 	sellTouchN int
 
-	// MarkedOutUnits/MarkedOutPnL are the UNREALIZED half of Total: units a
-	// sell offer never cleared, dumped at the last bid its own window
-	// observed. They are inside Total (that is the pre-existing leftover
-	// rule) but named separately so a reader can tell how much of the
-	// result was actually sold at the quote.
-	MarkedOutUnits int     `json:"marked_out_units,omitempty"`
-	MarkedOutPnL   float64 `json:"marked_out_pnl,omitempty"`
-
 	// Boundary is the unresolved tail at the replay's end edge, nil when
-	// every offer closed and every unit was disposed of.
+	// every offer closed and every unit was sold.
 	Boundary *BoundaryState `json:"boundary,omitempty"`
+	// Liquidation is the schedule's declared liquidation, and Liquidations
+	// what it did with each lot; both absent when none was declared.
+	Liquidation  *LiquidationPolicy  `json:"liquidation,omitempty"`
+	Liquidations []LiquidationRecord `json:"liquidations,omitempty"`
+	// Conservation is the reconciliation after every decision and at the
+	// boundary, present only when Options.ExportConservation asked for it.
+	Conservation []ConservationPoint `json:"conservation,omitempty"`
 
 	// MaxWindowTS is the latest 5-minute bucket timestamp any chosen
 	// candidate's event window actually reached.
@@ -629,6 +658,13 @@ type Options struct {
 	// exports a row for every mapping item with admission history, at every
 	// decision.
 	ExportDecisions bool
+	// ExportConservation additionally collects a ConservationPoint after
+	// every decision and at the boundary (Result.Conservation). It is
+	// DB-only, like ExportDecisions.
+	ExportConservation bool
+	// HoldingMark values owned units at the boundary (BoundaryState.Equity);
+	// empty is MarkBid. It moves no unit and no gold.
+	HoldingMark HoldingMark
 	// Experiment is the research variant every cycle evaluates under
 	// (evaluate.EvaluateExperiment); the zero value is the shipped control.
 	// A named experiment is DB-only, and its identity is recorded in
@@ -670,6 +706,18 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	if opts.ExportDecisions && opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
 		return nil, fmt.Errorf("backtest: a decision export requires source db")
 	}
+	if opts.ExportConservation && opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+		return nil, fmt.Errorf("backtest: a conservation export requires source db")
+	}
+	switch opts.HoldingMark {
+	case "", MarkBid:
+	case MarkAsk, MarkNone:
+		if opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+			return nil, fmt.Errorf("backtest: a holding mark other than %q requires source db", MarkBid)
+		}
+	default:
+		return nil, fmt.Errorf("backtest: unknown holding mark %q", opts.HoldingMark)
+	}
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
@@ -689,17 +737,29 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
 		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore, opts.ExportDecisions)
+			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore, opts.exports())
 	}
 	if opts.Source == SourceDB {
 		if opts.Universe == UniversePrefilter {
 			return runDBPrefilter(ctx, cfg, opts)
 		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore, opts.ExportDecisions)
+			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore, opts.exports())
 	}
 	if !opts.Experiment.IsControl() {
 		return nil, &InsufficientDataError{fmt.Sprintf("Experiment %s replay currently requires --source db.", opts.Experiment)}
 	}
 	return runAPI(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS, opts.Trace)
+}
+
+// replayExports are the DB replay's optional outputs, and the boundary
+// valuation, which Run has validated.
+type replayExports struct {
+	decisions    bool
+	conservation bool
+	mark         HoldingMark
+}
+
+func (o Options) exports() replayExports {
+	return replayExports{decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark}
 }

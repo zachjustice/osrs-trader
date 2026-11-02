@@ -66,7 +66,7 @@ func TestPortfolioTerminalRoundTripReleasesForNextCycle(t *testing.T) {
 		t.Fatalf("FreeCash after CollectBuy = %d, want %d (fully spent, nothing to release)", got, want)
 	}
 
-	s, ok := p.OpenSell(itemID, filled, 150, 1000, 4600)
+	s, ok := p.OpenSell(itemID, filled, 150, 0, 1000, 4600)
 	if !ok || s == nil || s.SlotID != 0 {
 		t.Fatalf("OpenSell = (%+v, %v), want the freed slot 0", s, ok)
 	}
@@ -117,7 +117,7 @@ func TestPortfolioPartialBuyConcurrentSellNeedsItsOwnSlot(t *testing.T) {
 			t.Fatalf("partial buy fill: want success")
 		}
 
-		s, ok := p.OpenSell(1, 4, 150, 1000, 4600)
+		s, ok := p.OpenSell(1, 4, 150, 0, 1000, 4600)
 		if ok || s != nil {
 			t.Fatalf("OpenSell with buy still holding the only slot: got (%+v, %v), want refusal", s, ok)
 		}
@@ -139,7 +139,7 @@ func TestPortfolioPartialBuyConcurrentSellNeedsItsOwnSlot(t *testing.T) {
 			t.Fatalf("partial buy fill: want success")
 		}
 
-		s, ok := p.OpenSell(1, 4, 150, 1000, 4600)
+		s, ok := p.OpenSell(1, 4, 150, 0, 1000, 4600)
 		if !ok || s == nil {
 			t.Fatalf("OpenSell: got (%+v, %v), want success in the other free slot", s, ok)
 		}

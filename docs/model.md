@@ -167,6 +167,20 @@ collected, in that order. Between revisits an ended Offer keeps its slot and
 its gold, and an Offer past its deadline keeps filling. The schedule is an
 input, not inferred from market data. See the `backtest` package doc.
 
+Units a sell leaves unsold become Holdings: they keep their cost committed
+across later decisions and are never turned into gold at a deadline, so
+`Total` counts sold units only. The boundary lists every Offer still in a
+slot and every Holding, each valued by `--holding-mark` (`bid`, `ask` or
+`none`); the mark changes only the valuation-inclusive equity, and an absent
+mark is null with its reason. The only way a Holding becomes gold is a
+declared liquidation on the controlled clock (`--liquidate-at T
+--liquidate-window D`, at a revisit under the manual policy): a sell Offer at
+the item's last bid that needs a free slot, fills from its window's volume
+and pays Tax. `--conservation` exports, after every decision and at the
+boundary, the spendable, reserved and uncollected gold, the units bought,
+sold, held and in Offers, Tax and occupied slots; the replay checks after
+every event that they reconcile.
+
 On either clock, a DB replay keeps every candidate its universe admitted:
 whether an item trades after a decision cannot remove it from that decision.
 An Offer whose window held no trade is a `no-fill` when the collector covered

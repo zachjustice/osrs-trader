@@ -99,3 +99,43 @@ func TestResolveBacktestRevisit(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveBacktestLiquidation(t *testing.T) {
+	both := backtestLiquidationFlags{atTS: 300, window: 2 * time.Hour, atSet: true, windowSet: true}
+	tests := []struct {
+		name             string
+		flags            backtestLiquidationFlags
+		noSchedule       bool
+		want             *backtest.LiquidationSchedule
+		wantErrorContain string
+	}{
+		{name: "none declared", flags: backtestLiquidationFlags{}},
+		{name: "none declared on the legacy grid", flags: backtestLiquidationFlags{}, noSchedule: true},
+		{name: "declared", flags: both, want: &backtest.LiquidationSchedule{AtTS: 300, WindowSeconds: 7200}},
+		{name: "time without a window", flags: backtestLiquidationFlags{atTS: 300, atSet: true}, wantErrorContain: "go together"},
+		{name: "window without a time", flags: backtestLiquidationFlags{window: time.Hour, windowSet: true}, wantErrorContain: "go together"},
+		{name: "on the legacy grid", flags: both, noSchedule: true, wantErrorContain: "needs a decision schedule"},
+		{name: "sub-second window", flags: func() backtestLiquidationFlags { f := both; f.window = 1500 * time.Millisecond; return f }(), wantErrorContain: "whole number of seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sched *backtest.Schedule
+			if !tt.noSchedule {
+				sched = &backtest.Schedule{Decisions: []int64{100}, CutoffTS: 400}
+			}
+			err := resolveBacktestLiquidation(tt.flags, sched)
+			if tt.wantErrorContain != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErrorContain) {
+					t.Fatalf("error = %v, want containing %q", err, tt.wantErrorContain)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sched != nil && !reflect.DeepEqual(sched.Liquidation, tt.want) {
+				t.Fatalf("liquidation = %+v, want %+v", sched.Liquidation, tt.want)
+			}
+		})
+	}
+}
