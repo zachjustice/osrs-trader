@@ -522,9 +522,10 @@ func TestRunDBPrefilterResolvesEndToCollectedTimestamp(t *testing.T) {
 }
 
 // legacyJSONResult mirrors Result immediately before admission metadata was
-// added, plus the one field every report has gained since: the clock, which
+// added, plus the two fields every report has gained since: the clock, which
 // a legacy-grid replay must name so its output cannot pass for a controlled
-// comparison (#532). Marshaling through it proves nil optional fields leave
+// comparison (#532), and the revisit policy, which must label zero delay as
+// the sensitivity case (#534). Marshaling through it proves nil optional fields leave
 // compatibility mode otherwise byte-for-byte unchanged, including field
 // order and nil slices.
 type legacyJSONResult struct {
@@ -535,6 +536,10 @@ type legacyJSONResult struct {
 	Clock          struct {
 		Mode string `json:"mode"`
 	} `json:"clock"`
+	Revisit struct {
+		Mode        string `json:"mode"`
+		Sensitivity bool   `json:"sensitivity"`
+	} `json:"revisit"`
 	UniverseSize   int `json:"universe_size"`
 	Cycles         int
 	GPPerCycle     float64
@@ -562,7 +567,7 @@ type legacyJSONResult struct {
 
 func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	current := Result{
-		StartTS: 1, EndTS: 2, StepHours: 4, LastDecisionTS: 3, Clock: legacyClock(), UniverseSize: 75,
+		StartTS: 1, EndTS: 2, StepHours: 4, LastDecisionTS: 3, Clock: legacyClock(), Revisit: zeroDelayPolicy(), UniverseSize: 75,
 		Cycles: 2, GPPerCycle: 1.5, GPPerHour: .25, ProfitableFrac: .5,
 		Total: 3, MaxDrawdown: 4, SlotHours: 5, GPPerSlotH: .6,
 		HasBuyTouch: true, PredBuyTouch: .7, RealBuyTouch: .8,
@@ -589,6 +594,9 @@ func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	}
 	if !strings.Contains(string(got), `"clock":{"mode":"legacy-grid"}`) {
 		t.Fatalf("compatibility JSON does not name the legacy clock: %s", got)
+	}
+	if !strings.Contains(string(got), `"revisit":{"mode":"zero-delay","sensitivity":true}`) {
+		t.Fatalf("compatibility JSON does not label the zero-delay sensitivity case: %s", got)
 	}
 	if strings.Contains(string(got), "admission") {
 		t.Fatalf("compatibility JSON contains admission metadata: %s", got)

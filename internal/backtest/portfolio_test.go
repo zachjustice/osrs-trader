@@ -52,15 +52,18 @@ func TestPortfolioTerminalRoundTripReleasesForNextCycle(t *testing.T) {
 	if !p.ApplyBuyFill(0, 1000, 10) {
 		t.Fatalf("buy fill: want success")
 	}
-	itemID, filled, ok := p.CloseBuy(0, 1000)
+	if !p.FinishBuy(0, 1000) {
+		t.Fatalf("FinishBuy: want success")
+	}
+	itemID, filled, ok := p.CollectBuy(0)
 	if !ok || itemID != 1 || filled != 10 {
-		t.Fatalf("CloseBuy = (%d, %d, %v), want (1, 10, true)", itemID, filled, ok)
+		t.Fatalf("CollectBuy = (%d, %d, %v), want (1, 10, true)", itemID, filled, ok)
 	}
 	if got, want := p.FreeSlots(), 1; got != want {
-		t.Fatalf("FreeSlots after CloseBuy = %d, want %d (unspent reservation was 0)", got, want)
+		t.Fatalf("FreeSlots after CollectBuy = %d, want %d (unspent reservation was 0)", got, want)
 	}
 	if got, want := p.FreeCash(), int64(0); got != want {
-		t.Fatalf("FreeCash after CloseBuy = %d, want %d (fully spent, nothing to release)", got, want)
+		t.Fatalf("FreeCash after CollectBuy = %d, want %d (fully spent, nothing to release)", got, want)
 	}
 
 	s, ok := p.OpenSell(itemID, filled, 150, 1000, 4600)
@@ -70,12 +73,20 @@ func TestPortfolioTerminalRoundTripReleasesForNextCycle(t *testing.T) {
 	if !p.ApplySellFill(0, 2000, 10) {
 		t.Fatalf("sell fill: want success")
 	}
-	if got, want := p.FreeCash(), int64(1500); got != want {
-		t.Fatalf("FreeCash after sell fill = %d, want %d (10 * 150)", got, want)
+	if got, want := p.FreeCash(), int64(0); got != want {
+		t.Fatalf("FreeCash after sell fill = %d, want %d (the proceeds wait in the Offer)", got, want)
 	}
-	sellItemID, unsold, ok := p.CloseSell(0, 2000)
-	if !ok || sellItemID != 1 || unsold != 0 {
-		t.Fatalf("CloseSell = (%d, %d, %v), want (1, 0, true)", sellItemID, unsold, ok)
+	if gp, _, departed, ok := p.CollectSell(0); !ok || departed || gp != 1500 {
+		t.Fatalf("CollectSell on the active sell = (%d, departed %v, ok %v), want 1500 gp without Departure", gp, departed, ok)
+	}
+	if got, want := p.FreeCash(), int64(1500); got != want {
+		t.Fatalf("FreeCash after collecting = %d, want %d (10 * 150)", got, want)
+	}
+	if !p.FinishSell(0, 2000) {
+		t.Fatalf("FinishSell: want success")
+	}
+	if gp, unsold, departed, ok := p.CollectSell(0); !ok || !departed || gp != 0 || unsold != 0 {
+		t.Fatalf("CollectSell = (%d gp, %d unsold, departed %v, ok %v), want (0, 0, true, true)", gp, unsold, departed, ok)
 	}
 
 	if got, want := p.FreeSlots(), 1; got != want {
@@ -173,11 +184,12 @@ func TestPortfolioOpenBuyRemainingCountsOnlyThatItemsOpenBuys(t *testing.T) {
 		t.Errorf("OpenBuyRemaining of an item with no buys = %d, want 0", got)
 	}
 
-	p.CloseBuy(a.SlotID, 3600)
+	p.FinishBuy(a.SlotID, 3600)
 	if got, want := p.OpenBuyRemaining(1), int64(6-1); got != want {
-		t.Errorf("after closing one buy, OpenBuyRemaining(1) = %d, want %d", got, want)
+		t.Errorf("after ending one buy, still uncollected, OpenBuyRemaining(1) = %d, want %d", got, want)
 	}
-	p.CloseBuy(b.SlotID, 4200)
+	p.FinishBuy(b.SlotID, 4200)
+	p.CollectBuy(b.SlotID)
 	if got := p.OpenBuyRemaining(1); got != 0 {
 		t.Errorf("after closing every buy, OpenBuyRemaining(1) = %d, want 0", got)
 	}
