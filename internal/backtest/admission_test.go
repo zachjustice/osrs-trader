@@ -151,7 +151,7 @@ func TestHistoricalAdmissionIsCausalAndUsesRealOneHourFallback(t *testing.T) {
 		{ID: 4, Name: "default limit", Limit: nil},
 	}
 	cfg := config.Default()
-	got, err := buildHistoricalAdmission(cache, mapping, 1, &cfg, epoch, epoch+bucketSeconds1h, []int64{1, 2, 3, 4})
+	got, err := buildHistoricalAdmission(cache, mapping, 1, &cfg, epoch, epoch+bucketSeconds1h, []int64{1, 2, 3, 4}, false)
 	if err != nil {
 		t.Fatalf("buildHistoricalAdmission: %v", err)
 	}
@@ -250,11 +250,11 @@ func TestTwoArmsCarryIdenticalAdmissionIdentity(t *testing.T) {
 	epochs := hourlyEpochs(first, last)
 	summaryA := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: scheduleSHA256(epochs, scheduleA)}
 	summaryB := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: scheduleSHA256(epochs, scheduleB)}
-	short, err := replayOnGrid(nil, spanCfg(0.5, 0.5), decisionGrid{CycleStarts: []int64{first, first + 1800, first + 3600, first + 5400, last}, LastStart: last}, false, "", evaluate.Experiment{}, true, scheduleA, floorToHour, 2, &summaryA, nil)
+	short, err := replayOnGrid(nil, spanCfg(0.5, 0.5), decisionGrid{CycleStarts: []int64{first, first + 1800, first + 3600, first + 5400, last}, LastStart: last}, false, "", evaluate.Experiment{}, true, scheduleA, floorToHour, 2, &dbEvidence{admission: &summaryA})
 	if err != nil {
 		t.Fatalf("short arm: %v", err)
 	}
-	long, err := replayOnGrid(nil, spanCfg(2, 2), decisionGrid{CycleStarts: []int64{first, last}, LastStart: last}, false, "", evaluate.Experiment{}, true, scheduleB, floorToHour, 2, &summaryB, nil)
+	long, err := replayOnGrid(nil, spanCfg(2, 2), decisionGrid{CycleStarts: []int64{first, last}, LastStart: last}, false, "", evaluate.Experiment{}, true, scheduleB, floorToHour, 2, &dbEvidence{admission: &summaryB})
 	if err != nil {
 		t.Fatalf("long arm: %v", err)
 	}

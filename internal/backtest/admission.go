@@ -51,6 +51,8 @@ type historicalAdmission struct {
 	union   []int64
 	summary AdmissionSummary
 	audit   []AdmissionAuditRow
+	// decisions is each epoch's admission export, built only when asked for.
+	decisions map[int64][]DecisionItem
 }
 
 // hourlyEpochs enumerates the hourly keys of a candidate schedule spanning
@@ -118,10 +120,22 @@ func historicalOneHour(metrics map[int64][]store.HourlyMetric, epoch int64) map[
 	return out
 }
 
-func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.MappingItem, cfgTopN int, cfg *config.Config, firstEpoch, lastEpoch int64, auditIDs []int64) (*historicalAdmission, error) {
-	auditSet := make(map[int64]struct{}, len(auditIDs))
+// exportDecisions additionally audits every mapping item at every epoch,
+// for the decision export; Result.AdmissionAudit still carries only the
+// auditIDs the caller asked for.
+func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.MappingItem, cfgTopN int, cfg *config.Config, firstEpoch, lastEpoch int64, auditIDs []int64, exportDecisions bool) (*historicalAdmission, error) {
+	requested := make(map[int64]struct{}, len(auditIDs))
 	for _, id := range auditIDs {
-		auditSet[id] = struct{}{}
+		requested[id] = struct{}{}
+	}
+	auditSet := requested
+	var decisions map[int64][]DecisionItem
+	if exportDecisions {
+		auditSet = make(map[int64]struct{}, len(mapping))
+		for _, m := range mapping {
+			auditSet[m.ID] = struct{}{}
+		}
+		decisions = make(map[int64][]DecisionItem)
 	}
 
 	epochs := hourlyEpochs(firstEpoch, lastEpoch)
@@ -170,14 +184,36 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 			maxItems = len(ids)
 		}
 
+		var exported []DecisionItem
 		for _, audit := range audits {
 			rank := preTopNRank[audit.ItemID]
-			rows = append(rows, AdmissionAuditRow{
-				PrefilterAudit: audit,
-				Epoch:          epoch,
-				TopNRank:       rank,
-				Admitted:       rank > 0 && rank <= cfgTopN,
+			admittedHere := rank > 0 && rank <= cfgTopN
+			if _, ok := requested[audit.ItemID]; ok {
+				rows = append(rows, AdmissionAuditRow{
+					PrefilterAudit: audit,
+					Epoch:          epoch,
+					TopNRank:       rank,
+					Admitted:       admittedHere,
+				})
+			}
+			if decisions != nil && audit.HistoryHours > 0 {
+				exported = append(exported, prefilterDecisionItem(audit, admittedHere))
+			}
+		}
+		if decisions != nil {
+			// Ranked items first, in rank order, then the unranked by ID, so
+			// the admitted prefix reads in the order the cycle evaluates it.
+			sort.SliceStable(exported, func(i, j int) bool {
+				ri, rj := exported[i].Rank, exported[j].Rank
+				if (ri == 0) != (rj == 0) {
+					return ri != 0
+				}
+				if ri != rj {
+					return ri < rj
+				}
+				return exported[i].ItemID < exported[j].ItemID
 			})
+			decisions[epoch] = exported
 		}
 	}
 
@@ -190,10 +226,11 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 		minItems = 0
 	}
 	return &historicalAdmission{
-		byEpoch: schedule,
-		meta:    meta,
-		union:   union,
-		audit:   rows,
+		byEpoch:   schedule,
+		meta:      meta,
+		union:     union,
+		audit:     rows,
+		decisions: decisions,
 		summary: AdmissionSummary{
 			FirstEpoch: firstEpoch,
 			LastEpoch:  lastEpoch,
@@ -203,6 +240,23 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 			SHA256:     scheduleSHA256(epochs, schedule),
 		},
 	}, nil
+}
+
+// prefilterDecisionItem turns one item's prefilter audit at one epoch into
+// its admission export: the first cut it failed, in pipeline order.
+func prefilterDecisionItem(audit evaluate.PrefilterAudit, admitted bool) DecisionItem {
+	row := DecisionItem{ItemID: audit.ItemID, Rank: audit.PreMaxRank, Admission: AdmissionAdmitted}
+	switch {
+	case audit.StructuralReason != "":
+		row.Admission, row.AdmissionReason = AdmissionRejected, audit.StructuralReason
+	case audit.PreMaxRank == 0:
+		row.Admission, row.AdmissionReason = AdmissionRejected, evaluate.CheckPrefilter
+	case !audit.MaxAdmitted:
+		row.Admission, row.AdmissionReason = AdmissionTruncated, ReasonMaxPrefilterItems
+	case !admitted:
+		row.Admission, row.AdmissionReason = AdmissionTruncated, ReasonTopN
+	}
+	return row
 }
 
 func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Result, error) {
@@ -278,7 +332,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if err != nil {
 		return nil, err
 	}
-	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs)
+	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs, opts.ExportDecisions)
 	if err != nil {
 		return nil, err
 	}
@@ -300,8 +354,19 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		items = append(items, itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)})
 	}
 
+	db, err := collectionEvidence(st, cfg, grid)
+	if err != nil {
+		return nil, err
+	}
+	db.admission, db.audit = &admission.summary, admission.audit
+	if admission.decisions != nil {
+		db.admissionAt = func(cycleTS int64) []DecisionItem {
+			return append([]DecisionItem{}, admission.decisions[floorToHour(cycleTS)]...)
+		}
+		db.epochOf = floorToHour
+	}
 	res, err := replayOnGrid(items, cfg, grid, opts.Trace, dbPrefilterNote, opts.Experiment,
-		opts.RankByScore, admission.byEpoch, floorToHour, len(admission.union), &admission.summary, admission.audit)
+		opts.RankByScore, admission.byEpoch, floorToHour, len(admission.union), db)
 	if err != nil {
 		return nil, err
 	}

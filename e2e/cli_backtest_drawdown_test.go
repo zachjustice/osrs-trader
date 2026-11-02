@@ -62,6 +62,8 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 		t.Errorf("JSON MaxDrawdown = %v, want %.0f from fixture prices and tax", got["MaxDrawdown"], wantDrawdown)
 	}
 	delete(got, "MaxDrawdown")
+	// Only Mind shield is seeded, so a timestamp where it did not trade has
+	// no row for any item and reads as uncollected: the outcome is bounded.
 	const wantOtherJSON = `{
 		"start_ts":1787150700,"end_ts":1787150700,"step_hours":4,
 		"last_decision_ts":1787150700,"clock":{"mode":"legacy-grid"},
@@ -77,7 +79,9 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 			"Buy":35740,"Sell":44155,"Bought":2,"Sold":0,"PnL":-7690,
 			"NetUnit":7532,"FullFlow":3.8636929393836072,"Score":389.5926399835394,
 			"SellPlacedTS":1787157600,"TerminalTS":1787172000,"MarkedOut":2,
-			"Status":"marked-out"}],
+			"Status":"marked-out","Evidence":"bounded"}],
+		"outcomes":{"basis":"market.db keeps no collection log: a five-minute timestamp counts as collected when any item has a row there, and an item with no row at a collected timestamp is read as inactive. A timestamp with no rows at all is missing coverage; the cache cannot tell a collector outage there from a market where nothing traded.",
+			"selected":1,"complete":0,"bounded":1,"no_fill":0,"unknown":0},
 		"Items":[{"item_id":9731,"item_name":"Mind shield","selections":1,
 			"ordered":2,"bought":2,"sold":0,"pnl":-7690}]
 	}`

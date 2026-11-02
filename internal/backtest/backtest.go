@@ -63,10 +63,23 @@
 // instead: the caller states every decision and a terminal accounting
 // cutoff, both reported in Result.Clock, and neither is moved to fit the
 // data -- an unmet requirement is refused (controlledGrid). Nothing past
-// the cutoff is loaded, and the legacy guards that skip a candidate with no
-// rows after t0 are dropped, so data after a decision cannot change what it
-// selected. Portfolio events stamped at the decision instant still settle
-// before it, as on the legacy grid.
+// the cutoff is loaded. Portfolio events stamped at the decision instant
+// still settle before it, as on the legacy grid.
+//
+// # A causal population
+//
+// On either clock, a DB replay's population is decided before each decision
+// only: admission reads completed history, evaluation reads the lookback,
+// and a candidate is never skipped because its item has no rows after t0.
+// (The API replay, a shallow calibration of today's panel, keeps that
+// compatibility guard; so do this package's parity fixtures.) An Offer whose
+// window held no trade therefore stays in the report, and its outcome is
+// labelled from the collection record (CoverageBasis), which is kept apart
+// from the item's own rows: over a fully collected window it is a no-fill;
+// over one with any uncollected timestamp it is unknown, and any partial
+// fill is only a lower bound (EvidenceBounded). Options.ExportDecisions
+// exports every decision -- admissions, rejections with their reason, top-N
+// truncation, evaluation and allocation, and empty epochs too.
 //
 // No lookahead within a cycle: Evaluate fits levels only on data before the
 // cycle start (now=t0), and SimulateFlip only walks buckets strictly after
@@ -165,8 +178,148 @@ type TraceLine struct {
 	MarkedOut  int `json:",omitempty"`
 	Unresolved int `json:",omitempty"`
 	// Status is one of: "sold", "marked-out", "unmarked", "no-fill",
-	// "open-buy", "open-sell", "unsold".
+	// "unknown", "open-buy", "open-sell", "unsold". "no-fill" means the
+	// buy window was fully collected and nothing filled; "unknown" means
+	// nothing filled but collection evidence for the window is missing, so
+	// the replay cannot say the Offer would not have filled.
 	Status string `json:",omitempty"`
+	// Evidence is "complete" or "bounded" on a DB replay (see
+	// OutcomeEvidence) and empty on an API replay, which has no collection
+	// record to judge its windows against.
+	Evidence OutcomeEvidence `json:",omitempty"`
+}
+
+// OutcomeEvidence says whether a selected Offer's outcome was read from
+// fully collected data.
+type OutcomeEvidence string
+
+const (
+	// EvidenceComplete: every five-minute timestamp the trade's buy and sell
+	// walks consulted was collected, so the outcome, including a no-fill, is
+	// what the data says happened.
+	EvidenceComplete OutcomeEvidence = "complete"
+	// EvidenceBounded: at least one consulted timestamp was never collected.
+	// The units the replay filled are a lower bound on what the Offer would
+	// have filled, and a zero is reported as "unknown", not as a no-fill.
+	EvidenceBounded OutcomeEvidence = "bounded"
+)
+
+// CoverageBasis is how a DB replay decides that a timestamp was collected.
+// It is exported in the report because the distinction it cannot make is
+// part of what the report means.
+const CoverageBasis = "market.db keeps no collection log: a five-minute timestamp counts as collected " +
+	"when any item has a row there, and an item with no row at a collected timestamp is read as inactive. " +
+	"A timestamp with no rows at all is missing coverage; the cache cannot tell a collector outage there " +
+	"from a market where nothing traded."
+
+// WindowCoverage measures one outcome window, (FromTS, ToTS], on the
+// five-minute grid. Collection and the item's own activity are counted
+// separately: Collected says whether the collector has the timestamp at all,
+// ItemRows whether this item traded there.
+type WindowCoverage struct {
+	FromTS    int64 `json:"from_ts"`
+	ToTS      int64 `json:"to_ts"`
+	Expected  int   `json:"expected"`
+	Collected int   `json:"collected"`
+	ItemRows  int   `json:"item_rows"`
+	// Coverage is "complete" (every timestamp collected), "partial", or
+	// "missing" (none collected: the collector was absent for the window).
+	Coverage string `json:"coverage"`
+}
+
+func (w WindowCoverage) complete() bool { return w.Collected == w.Expected }
+
+// OutcomeSummary counts how a DB replay's selected Offers resolved against
+// collection coverage. Complete and Bounded partition Selected; NoFill is
+// the complete ones that bought nothing, Unknown the bounded ones that did.
+type OutcomeSummary struct {
+	Basis    string `json:"basis"`
+	Selected int    `json:"selected"`
+	Complete int    `json:"complete"`
+	Bounded  int    `json:"bounded"`
+	NoFill   int    `json:"no_fill"`
+	Unknown  int    `json:"unknown"`
+}
+
+// Admission dispositions in a DecisionRecord.
+const (
+	AdmissionAdmitted  = "admitted"
+	AdmissionRejected  = "rejected"
+	AdmissionTruncated = "truncated"
+)
+
+// Admission reasons that are not evaluate check names.
+const (
+	// ReasonTopN: the item ranked past the caller's --top-n.
+	ReasonTopN = "top-n"
+	// ReasonMaxPrefilterItems: the item passed the prefilter but ranked past
+	// evaluate.MaxPrefilterItems.
+	ReasonMaxPrefilterItems = "max-prefilter-items"
+	// ReasonNotInMapping: the item is absent from /mapping, so it has no
+	// name or buy limit to trade against.
+	ReasonNotInMapping = "not-in-mapping"
+	// ReasonNoHistory: the item has no five-minute row in the evaluator's
+	// lookback before the decision.
+	ReasonNoHistory = "no-history"
+	// ReasonNoQuote: evaluation passed every check but produced no Quote.
+	ReasonNoQuote = "no-quote"
+)
+
+// DecisionRecord is one decision of a DB replay, exported with
+// Options.ExportDecisions. Every decision on the clock has one, including
+// one where nothing was admitted: an empty epoch is a result, not a gap.
+type DecisionRecord struct {
+	TS int64 `json:"ts"`
+	// Epoch is the hourly admission epoch the decision read; zero for an
+	// --item-ids panel, which is the same at every decision.
+	Epoch     int64 `json:"epoch,omitempty"`
+	Admitted  int   `json:"admitted"`
+	Allocated int   `json:"allocated"`
+	// Items is every item the universe considered at this decision, never
+	// null. A top-volume universe considers each item that traded in its
+	// trailing window; a prefilter universe each mapping item with at least
+	// one hour of admission history; an --item-ids universe the stated list.
+	Items []DecisionItem `json:"items"`
+}
+
+// DecisionItem is one item's path through one decision: admission, then,
+// for an admitted item, evaluation, then, for a quoted item, allocation,
+// then, for an allocated item, its outcome.
+type DecisionItem struct {
+	ItemID int64 `json:"item_id"`
+	// Admission is AdmissionAdmitted, AdmissionRejected or
+	// AdmissionTruncated; AdmissionReason names the check or cut for the
+	// latter two (an evaluate check name, or a Reason* constant).
+	Admission       string `json:"admission"`
+	AdmissionReason string `json:"admission_reason,omitempty"`
+	// Rank is the one-based universe rank before the top-N cut: trailing
+	// volume for top-volume, edge flow for prefilter. Zero when unranked.
+	Rank int `json:"rank,omitempty"`
+	// Evaluation is "quoted" or "rejected" for an admitted item, with the
+	// failing check (or ReasonNoHistory, ReasonNoQuote) as its reason.
+	Evaluation       string `json:"evaluation,omitempty"`
+	EvaluationReason string `json:"evaluation_reason,omitempty"`
+	// Allocation is "allocated" when an Offer was opened for the item and
+	// "not-allocated" when it was quoted but not chosen.
+	Allocation string           `json:"allocation,omitempty"`
+	Outcome    *DecisionOutcome `json:"outcome,omitempty"`
+
+	trade *replayTrade
+}
+
+// DecisionOutcome is how an allocated item's Offer resolved, with the
+// collection evidence for each window it consulted.
+type DecisionOutcome struct {
+	Buy        int             `json:"buy"`
+	Sell       int             `json:"sell"`
+	Qty        int             `json:"qty"`
+	Bought     int             `json:"bought"`
+	Sold       int             `json:"sold"`
+	PnL        float64         `json:"pnl"`
+	Status     string          `json:"status"`
+	Evidence   OutcomeEvidence `json:"evidence"`
+	BuyWindow  WindowCoverage  `json:"buy_window"`
+	SellWindow *WindowCoverage `json:"sell_window,omitempty"`
 }
 
 // BoundaryState is the replay's unresolved tail, reported rather than
@@ -325,6 +478,12 @@ type Result struct {
 	// MaxWindowTS is the latest 5-minute bucket timestamp any chosen
 	// candidate's event window actually reached.
 	MaxWindowTS int64
+	// Outcomes is present on a DB replay: how its selected Offers resolved
+	// against collection coverage.
+	Outcomes *OutcomeSummary `json:"outcomes,omitempty"`
+	// Decisions is every decision's export, present only when
+	// Options.ExportDecisions asked for it.
+	Decisions []DecisionRecord `json:"decisions,omitempty"`
 	// Note is a fixed, source-specific caveat string (see apiNote/dbNote):
 	// this is a calibration check, not a P&L forecast.
 	Note string
@@ -407,6 +566,11 @@ type Options struct {
 	Schedule *Schedule
 	// Trace additionally collects a TraceLine per chosen candidate.
 	Trace bool
+	// ExportDecisions additionally collects a DecisionRecord per decision
+	// (Result.Decisions). It is DB-only and opt-in: a prefilter universe
+	// exports a row for every mapping item with admission history, at every
+	// decision.
+	ExportDecisions bool
 	// Experiment is the research variant every cycle evaluates under
 	// (evaluate.EvaluateExperiment); the zero value is the shipped control.
 	// A named experiment is DB-only, and its identity is recorded in
@@ -445,6 +609,9 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	if len(opts.AdmissionAuditIDs) > 0 && opts.Source != SourceDB {
 		return nil, fmt.Errorf("backtest: admission audit requires source db and prefilter universe")
 	}
+	if opts.ExportDecisions && opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+		return nil, fmt.Errorf("backtest: a decision export requires source db")
+	}
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
@@ -464,14 +631,14 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
 		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore)
+			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore, opts.ExportDecisions)
 	}
 	if opts.Source == SourceDB {
 		if opts.Universe == UniversePrefilter {
 			return runDBPrefilter(ctx, cfg, opts)
 		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore)
+			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore, opts.ExportDecisions)
 	}
 	if !opts.Experiment.IsControl() {
 		return nil, &InsufficientDataError{fmt.Sprintf("Experiment %s replay currently requires --source db.", opts.Experiment)}

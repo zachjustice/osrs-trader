@@ -127,7 +127,7 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 
 		res, err := runDBWithStart(context.Background(), &arm, sweepTopN,
 			&startTS, &endTS, &lastDecisionTS, nil,
-			false /*trace*/, evaluate.Experiment{}, nil, true /*rankByScore*/)
+			false /*trace*/, evaluate.Experiment{}, nil, true /*rankByScore*/, false /*exportDecisions*/)
 		if err != nil {
 			var ide *InsufficientDataError
 			if errors.As(err, &ide) {

@@ -177,7 +177,7 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, las
 	if err != nil {
 		return nil, err
 	}
-	return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
+	return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil)
 }
 
 // gridForItems derives the compatibility replay's decision grid from the
@@ -217,7 +217,7 @@ func replayWithStartPortfolio(items []itemSeries, cfg *config.Config, startTS, e
 	if err != nil {
 		return nil, nil, err
 	}
-	return replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
+	return replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil)
 }
 
 // decisionGrid is the complete set of cycle starts plus the requested or
@@ -314,6 +314,37 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 	return decisionGrid{CycleStarts: cycleStarts, LastStart: lastStart}, nil
 }
 
+// gridBoundaryTS is the accounting boundary a grid's outcomes are counted
+// through; newReplayState owns why it is what it is.
+func gridBoundaryTS(grid decisionGrid, cfg *config.Config) int64 {
+	if grid.clock != nil {
+		return grid.clock.CutoffTS
+	}
+	return grid.LastStart + int64(cfg.HorizonHours*3600) + int64(cfg.SellWindowHours*3600)
+}
+
+// dbEvidence is what a DB replay hands replayOnGrid beyond its items. A nil
+// *dbEvidence is the compatibility replay (the API source and this
+// package's parity fixtures), which keeps the compatibility guards that skip a
+// candidate with no rows after its decision and labels no outcome evidence.
+// A non-nil one makes the population causal: every candidate the universe
+// admitted is evaluated on its history alone, and every selected Offer
+// stays in the report with the collection evidence behind its outcome.
+type dbEvidence struct {
+	admission *AdmissionSummary
+	audit     []AdmissionAuditRow
+	// collected is the collection record from the first decision through
+	// the boundary (store.CoveredWindows).
+	collected map[int64]struct{}
+	// admissionAt, non-nil only for a decision export, returns a fresh copy
+	// of the universe's admission rows for the decision at cycleTS. The
+	// admitted rows must be exactly the items the cycle evaluates.
+	admissionAt func(cycleTS int64) []DecisionItem
+	// epochOf is the admission epoch a decision reads; nil for a static
+	// panel, whose admission does not vary.
+	epochOf func(cycleTS int64) int64
+}
+
 // replayOnGrid runs the evaluator, allocation, fill simulation, buy-limit
 // ledger and P&L walk on an already-defined grid, against ONE portfolio
 // that persists across every cycle (replay_events.go). When schedule is nil
@@ -322,8 +353,8 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 // looking the cycle up in schedule via scheduleKey -- floorToHour for both
 // DB universe modes, since both key their schedule on the hourly epoch;
 // ignored when schedule is nil.
-func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
-	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, schedule, scheduleKey, universeSize, admission, audit)
+func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, db *dbEvidence) (*Result, error) {
+	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, schedule, scheduleKey, universeSize, db)
 	return res, err
 }
 
@@ -331,7 +362,7 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 // with. Package tests assert on resource state -- reserved gold, free
 // slots, open offers -- which is deliberately absent from the operator
 // report unless something is actually outstanding at the boundary.
-func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, *Portfolio, error) {
+func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, db *dbEvidence) (*Result, *Portfolio, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	cycleStarts := grid.CycleStarts
@@ -357,6 +388,19 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	}
 
 	r := newReplayState(cfg, grid)
+	var admission *AdmissionSummary
+	var audit []AdmissionAuditRow
+	exporting := false
+	if db != nil {
+		r.causal = true
+		r.collected = db.collected
+		if r.collected == nil {
+			r.collected = map[int64]struct{}{}
+		}
+		admission, audit = db.admission, db.audit
+		exporting = db.admissionAt != nil
+	}
+	var decisions []DecisionRecord
 
 	for _, t0 := range cycleStarts {
 		// Every event at or before this tick is applied FIRST, so the
@@ -367,19 +411,42 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			return nil, nil, err
 		}
 
+		// rows indexes this decision's export by item; nil when not exporting.
+		var rec *DecisionRecord
+		var rows map[int64]*DecisionItem
+		if exporting {
+			decisions = append(decisions, DecisionRecord{TS: t0, Items: db.admissionAt(t0)})
+			rec = &decisions[len(decisions)-1]
+			if db.epochOf != nil {
+				rec.Epoch = db.epochOf(t0)
+			}
+			rows = make(map[int64]*DecisionItem, len(rec.Items))
+			for i := range rec.Items {
+				if rec.Items[i].Admission == AdmissionAdmitted {
+					rows[rec.Items[i].ItemID] = &rec.Items[i]
+				}
+			}
+		}
+		evaluated := func(id int64, verdict, reason string) {
+			if row := rows[id]; row != nil {
+				row.Evaluation, row.EvaluationReason = verdict, reason
+			}
+		}
+
 		var plans []plan
 		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, scheduleKey, t0)
 		for _, it := range cycleItems {
 			hist := sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)
 			if len(hist) < 1 {
+				evaluated(it.Meta.ID, "rejected", ReasonNoHistory)
 				continue
 			}
-			// The legacy grid also skips a candidate with no row in its buy
-			// window, which lets rows AFTER t0 decide what t0 selects. The
-			// controlled clock promises a decision reads only what precedes
-			// it, so there such a candidate is scored and its Offer simply
-			// goes unfilled.
-			if grid.clock == nil && len(sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)) == 0 {
+			// The compatibility replay also skips a candidate with no row in
+			// its buy window, which lets rows AFTER t0 decide what t0
+			// selects. A DB replay promises a decision reads only what
+			// precedes it, so there such a candidate is scored and its Offer's
+			// outcome is labelled from the window's collection evidence.
+			if !r.causal && len(sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)) == 0 {
 				continue
 			}
 			hist1h := sliceCompletedHours(it.Buckets1h, t0)
@@ -393,8 +460,17 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			}
 
 			ev := evaluate.EvaluateExperiment(exp, it.Meta, s5m, s1h, nil, cfg, float64(t0))
-			if ev.Rejected() != nil || ev.Best == nil {
+			if failed := ev.Rejected(); failed != nil {
+				evaluated(it.Meta.ID, "rejected", *failed)
 				continue
+			}
+			if ev.Best == nil {
+				evaluated(it.Meta.ID, "rejected", ReasonNoQuote)
+				continue
+			}
+			evaluated(it.Meta.ID, "quoted", "")
+			if row := rows[it.Meta.ID]; row != nil {
+				row.Allocation = "not-allocated"
 			}
 			plans = append(plans, plan{ev: ev, it: it})
 		}
@@ -448,8 +524,23 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		}
 
 		for _, c := range chosen {
+			opened := len(r.trades)
 			if err := r.openTrade(t0, c.it, c.quote); err != nil {
 				return nil, nil, err
+			}
+			if row := rows[c.it.Meta.ID]; row != nil && len(r.trades) > opened {
+				row.Allocation = "allocated"
+				row.trade = r.trades[opened]
+			}
+		}
+		if rec != nil {
+			for _, row := range rec.Items {
+				if row.Admission == AdmissionAdmitted {
+					rec.Admitted++
+				}
+				if row.Allocation == "allocated" {
+					rec.Allocated++
+				}
 			}
 		}
 	}
@@ -462,6 +553,20 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	boundary := r.closeBoundary()
 	if err := r.checkBuyLimits(items, rankByScore); err != nil {
 		return nil, nil, err
+	}
+	outcomes := r.finishEvidence()
+	for i := range decisions {
+		for j := range decisions[i].Items {
+			row := &decisions[i].Items[j]
+			if tr := row.trade; tr != nil {
+				row.Outcome = &DecisionOutcome{
+					Buy: tr.quote.Buy, Sell: tr.quote.Sell, Qty: tr.qty,
+					Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,
+					Status: tr.status, Evidence: tr.evidence,
+					BuyWindow: tr.buyWindow, SellWindow: tr.sellWindow,
+				}
+			}
+		}
 	}
 
 	cyclePnls := r.cyclePnl
@@ -507,6 +612,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				NetUnit: tr.quote.NetUnit, FullFlow: tr.quote.FullFlow, Score: tr.quote.Score(),
 				SellPlacedTS: tr.sellPlacedTS, TerminalTS: tr.terminalTS,
 				MarkedOut: tr.markedOut, Unresolved: tr.unresolved, Status: tr.status,
+				Evidence: tr.evidence,
 			})
 		}
 
@@ -559,6 +665,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		MarkedOutPnL:   r.markedPnL,
 		Boundary:       boundary,
 		MaxWindowTS:    r.maxWindowTS,
+		Outcomes:       outcomes,
+		Decisions:      decisions,
 		Note:           note,
 		Experiment:     exp.Identity(),
 		Trace:          traceLines,
