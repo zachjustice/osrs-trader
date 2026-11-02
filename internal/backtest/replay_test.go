@@ -222,6 +222,26 @@ type replayCoreCase struct {
 	Want  fixtureWant   `json:"want"`
 }
 
+// TestMaxDrawdownCountsFallFromStartingEquity pins zero as the first peak:
+// a first-cycle loss is a drawdown even when no later cycle falls further.
+func TestMaxDrawdownCountsFallFromStartingEquity(t *testing.T) {
+	cases := []struct {
+		name string
+		pnls []float64
+		want float64
+	}{
+		{"first-cycle loss", []float64{-100, 50}, 100},
+		{"later fall exceeds first loss", []float64{-100, 300, -250}, 250},
+		{"only gains", []float64{50, 25}, 0},
+		{"no cycles", nil, 0},
+	}
+	for _, c := range cases {
+		if got := maxDrawdown(c.pnls); got != c.want {
+			t.Errorf("%s: maxDrawdown(%v) = %v, want %v", c.name, c.pnls, got, c.want)
+		}
+	}
+}
+
 func TestReplayCore(t *testing.T) {
 	var cases []replayCoreCase
 	loadFixture(t, "replay_core_parity.json", &cases)
