@@ -42,9 +42,10 @@ func LatestMissing() Latest {
 
 // PlanSource records how a Quote's (Buy, Sell) integers were derived:
 // PlanQuantile off QGrid's own diagonal quantile plans (buy_k paired with
-// sell_k, what every Quote from Evaluate/EvaluateRelativeTouch carries), or
+// sell_k, what every Quote from Evaluate or the relative-touch experiment
+// carries), or
 // PlanSpread for anything candidatePlans' wide-grid cross product added
-// (EvaluateWideGrid only — see candidatePlans and the SpreadAlphas doc
+// (the wide-grid experiment only — see candidatePlans and the SpreadAlphas doc
 // comment). It is its own field rather than folded into Q because the two
 // provenances are not interchangeable: Q is a quantile of the trade-price
 // distribution and a crossed plan simply has no such quantile — most
@@ -77,7 +78,7 @@ type Quote struct {
 	// exactly 0) for a PlanSpread Quote — read SpreadAlpha instead.
 	Q float64
 	// Source is how Buy/Sell were derived — see PlanSource. Every Quote
-	// Evaluate/EvaluateRelativeTouch produces is PlanQuantile, the zero
+	// Evaluate or the relative-touch experiment produces is PlanQuantile, the zero
 	// value, so nothing that constructs a Quote without setting Source
 	// changes behavior.
 	Source PlanSource

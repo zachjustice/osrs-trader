@@ -65,8 +65,6 @@ func newBacktestCmd() *cobra.Command {
 	var lastDecisionTS int64
 	var jsonOutput bool
 	var trace bool
-	var relativeTouch bool
-	var wideGrid bool
 	var itemIDs string
 	var admissionAudit string
 	var ranked bool
@@ -85,8 +83,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&lastDecisionTS, "last-decision-ts", 0, "Do not start a cycle after this epoch-second timestamp (default: as late as the data allows)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
-	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
-	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone. Mutually exclusive with --relative-touch: they are separate seams into evaluate, and combining them is an error.")
+	expFlags := addExperimentFlags(cmd, "relative-touch", "wide-grid")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().StringVar(&admissionAudit, "admission-audit", "", "Experiment: comma-separated item IDs to audit at every historical admission epoch")
 	cmd.Flags().BoolVar(&ranked, "ranked", false, "Deprecated compatibility flag; score-ranked allocation is always enabled")
@@ -107,16 +104,13 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, universeErr)
 			os.Exit(1)
 		}
-		if relativeTouch && wideGrid {
-			// --relative-touch and --wide-grid are two independent experiment
-			// seams into evaluate (EvaluateRelativeTouch / EvaluateWideGrid).
-			// Nothing composes them, so pick one rather than silently
-			// preferring one over the other.
-			fmt.Fprintln(os.Stderr, "--relative-touch and --wide-grid are separate experiments; pass at most one.")
+		exp, err := expFlags.resolve()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if cmd.Flags().Changed("start-ts") && source == "api" && (relativeTouch || wideGrid) {
-			return fmt.Errorf("--start-ts is not supported with --relative-touch or --wide-grid for --source api")
+		if cmd.Flags().Changed("start-ts") && source == "api" && !exp.IsControl() {
+			return fmt.Errorf("--start-ts is not supported with an experiment for --source api")
 		}
 		cfg, err := resolveConfig(configPath, gold, cmd.Flags().Changed("gold"), 0, false, nil)
 		if err == nil {
@@ -187,8 +181,7 @@ func newBacktestCmd() *cobra.Command {
 			EndTS:             endTSPtr,
 			LastDecisionTS:    lastDecisionTSPtr,
 			Trace:             trace,
-			RelativeTouch:     relativeTouch,
-			WideGrid:          wideGrid,
+			Experiment:        exp,
 			RankByScore:       true,
 		})
 		if err != nil {
@@ -204,6 +197,9 @@ func newBacktestCmd() *cobra.Command {
 			return nil
 		}
 
+		if !exp.IsControl() {
+			fmt.Printf("Experiment: %s\n", exp)
+		}
 		if trace {
 			// cycle= is still the RECOMMENDATION time. Under the persistent
 			// portfolio a trade no longer resolves inside that cycle, so the

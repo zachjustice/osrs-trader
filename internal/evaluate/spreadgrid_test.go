@@ -406,10 +406,11 @@ func TestCandidatePlansPlanCountBounded(t *testing.T) {
 // asserted directly: for every real-item series in the shared evaluate
 // fixture, candidatePlans(..., wideGrid=false) must equal an independent
 // recomputation of QGrid's own plans -- same pairs, same Q, same order --
-// so this change cannot silently move Evaluate/EvaluateRelativeTouch's
-// output. It deliberately does NOT call candidatePlans to build `want`: a
-// bug shared between the production loop and a `want` built by calling the
-// same function would pass here and still break the invariant.
+// so this change cannot silently move the output of Evaluate or the
+// relative-touch experiment. It deliberately does NOT call candidatePlans
+// to build `want`: a bug shared between the production loop and a `want`
+// built by calling the same function would pass here and still break the
+// invariant.
 func TestCandidatePlansDefaultOffMatchesQGrid(t *testing.T) {
 	var cases []evaluateFixtureCase
 	loadFixture(t, "evaluate_cases.json", &cases)

@@ -343,8 +343,9 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 // evalOpts is the private knob set the evaluation pipeline is run under:
 // which experimental seam is active, and the (deadline, recency half-life)
 // pair each leg is priced with. It is unexported and travels by value from
-// exactly four exported entry points, so nothing outside this package can
-// assemble one.
+// Evaluate, EvaluateGlobal and EvaluateExperiment (whose registry in
+// experiment.go is the only place a research seam is switched on), so
+// nothing outside this package can assemble one.
 //
 // THERE IS NO USABLE ZERO VALUE, and this is not a style preference. A
 // zero estimators.Window means H == 0, which estimators.windowBuckets
@@ -364,9 +365,9 @@ type evalOpts struct {
 // defaultOpts is the shipped configuration: no experimental seam, and both
 // windows coupled to their operator deadline via estimators.NewWindow, so
 // the recency half-life equals the window on each leg, and the operator
-// configuration's own profile (ConfigProfile). Every exported entry point
-// starts here and changes exactly the one field it is named for, which is
-// what makes it impossible for a seam to move a window by accident.
+// configuration's own profile (ConfigProfile). Every entry point and every
+// registered experiment starts here and changes only what it is named for,
+// which is what makes it impossible for a seam to move a window by accident.
 func defaultOpts(cfg *config.Config) evalOpts {
 	return evalOpts{
 		buyWin:  estimators.NewWindow(cfg.HorizonHours),
@@ -399,57 +400,6 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 func EvaluateGlobal(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
 	o := defaultOpts(cfg)
 	o.profile = GlobalAdmissionProfile()
-	return evaluate(item, s5m, s1h, latest, cfg, now, o)
-}
-
-// EvaluateRelativeTouch runs the normal evaluation pipeline but estimates
-// the buy touch probability from movements relative to each historical
-// starting price. It is an experiment-only entry point: callers can replay
-// its ranking against Evaluate without changing the live strategy.
-func EvaluateRelativeTouch(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	o := defaultOpts(cfg)
-	o.relativeTouch = true
-	return evaluate(item, s5m, s1h, latest, cfg, now, o)
-}
-
-// EvaluateWideGrid runs the normal evaluation pipeline but prices each item
-// over the wide plan grid — QGrid unioned with SpreadAlphas, deduplicated
-// on the integer (Buy, Sell) pair (candidatePlans) — instead of QGrid
-// alone. It is an experiment-only entry point, mirroring
-// EvaluateRelativeTouch's seam exactly: callers can replay its ranking
-// against Evaluate without changing the live strategy.
-func EvaluateWideGrid(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	o := defaultOpts(cfg)
-	o.wideGrid = true
-	return evaluate(item, s5m, s1h, latest, cfg, now, o)
-}
-
-// EvaluateRecencyHalfLife runs the normal evaluation pipeline but weights
-// each leg's start population by the given RECENCY half-life instead of by
-// that leg's window. The two windows themselves are untouched, and stay
-// cfg.HorizonHours and cfg.SellWindowHours: this seam decouples "how fast
-// does this market's fill behaviour go stale" from "how long will the
-// operator wait", which were one number until a horizon sweep needed to
-// hold one fixed while varying the other. It is an experiment-only entry
-// point, mirroring EvaluateRelativeTouch's and EvaluateWideGrid's seam.
-//
-// Passing cfg.HorizonHours and cfg.SellWindowHours reproduces Evaluate
-// EXACTLY -- that identity is the seam's no-op proof, and the panel's
-// TestBuildPanelSeamNoOp asserts it.
-//
-// The name is RecencyHalfLife, not HalfLife, because Evaluation.HalfLifeH
-// and the "half_life" check in this same package already mean the OU
-// MEAN-REVERSION half-life, an unrelated quantity.
-//
-// The half-lives are plain float64 hours, not estimators.Window values, on
-// purpose: a caller cannot move a window by accident, and the experiment
-// harness never has to name estimators.Window at all. A half-life <= 0
-// means no recency weighting whatsoever (estimators.decay returns a flat
-// weight), which is a legitimate arm of the sweep and is NOT rejected here.
-func EvaluateRecencyHalfLife(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, buyHalfLifeH, sellHalfLifeH float64) Evaluation {
-	o := defaultOpts(cfg)
-	o.buyWin.HalfLifeH = buyHalfLifeH
-	o.sellWin.HalfLifeH = sellHalfLifeH
 	return evaluate(item, s5m, s1h, latest, cfg, now, o)
 }
 

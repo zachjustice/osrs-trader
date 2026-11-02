@@ -151,12 +151,10 @@ func remainingBuyLimit(limit int64, fills []estimators.BuyFill, decisionTS int64
 // cycle's n_slots/budget is exhausted, so it is a load-bearing input, not
 // an implementation detail.
 //
-// relativeTouch and wideGrid are two independent experiment seams into
-// evaluate (EvaluateRelativeTouch / EvaluateWideGrid); callers are expected
-// to enforce that at most one is set (see cmd/flip/backtest.go) since this
-// function itself just checks relativeTouch first.
-func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
-	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, relativeTouch, wideGrid, rankByScore)
+// exp is the research variant every cycle evaluates under; the zero value
+// is the shipped control.
+func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, exp evaluate.Experiment, rankByScore bool) (*Result, error) {
+	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, exp, rankByScore)
 }
 
 // replayWithStart bounds the decision grid on three axes, which are NOT
@@ -174,12 +172,12 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 //     *InsufficientDataError rather than quietly scoring the shorter period
 //     the data does support: a sweep with a mis-set span must produce a
 //     refusal from its long arms, not a plausible answer.
-func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
+func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, exp evaluate.Experiment, rankByScore bool) (*Result, error) {
 	grid, err := gridForItems(items, cfg, startTS, endTS, lastDecisionTS)
 	if err != nil {
 		return nil, err
 	}
-	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, nil, nil, len(items), nil, nil)
+	return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
 }
 
 // gridForItems derives the compatibility replay's decision grid from the
@@ -214,12 +212,12 @@ func gridForItems(items []itemSeries, cfg *config.Config, startTS, endTS, lastDe
 // gold actually left in the account (see replay_events_test.go). Nothing on
 // the CLI path needs it -- the operator report surfaces the boundary state
 // instead.
-func replayWithStartPortfolio(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, *Portfolio, error) {
+func replayWithStartPortfolio(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, exp evaluate.Experiment, rankByScore bool) (*Result, *Portfolio, error) {
 	grid, err := gridForItems(items, cfg, startTS, endTS, lastDecisionTS)
 	if err != nil {
 		return nil, nil, err
 	}
-	return replayOnGridPortfolio(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, nil, nil, len(items), nil, nil)
+	return replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
 }
 
 // decisionGrid is the complete set of cycle starts plus the requested or
@@ -316,8 +314,8 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 // looking the cycle up in schedule via scheduleKey -- floorToHour for both
 // DB universe modes, since both key their schedule on the hourly epoch;
 // ignored when schedule is nil.
-func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
-	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, scheduleKey, universeSize, admission, audit)
+func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
+	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, schedule, scheduleKey, universeSize, admission, audit)
 	return res, err
 }
 
@@ -325,7 +323,7 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 // with. Package tests assert on resource state -- reserved gold, free
 // slots, open offers -- which is deliberately absent from the operator
 // report unless something is actually outstanding at the boundary.
-func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, *Portfolio, error) {
+func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, *Portfolio, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	cycleStarts := grid.CycleStarts
@@ -379,12 +377,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				s1h = s5m.To1h()
 			}
 
-			ev := evaluate.Evaluate(it.Meta, s5m, s1h, nil, cfg, float64(t0))
-			if relativeTouch {
-				ev = evaluate.EvaluateRelativeTouch(it.Meta, s5m, s1h, nil, cfg, float64(t0))
-			} else if wideGrid {
-				ev = evaluate.EvaluateWideGrid(it.Meta, s5m, s1h, nil, cfg, float64(t0))
-			}
+			ev := evaluate.EvaluateExperiment(exp, it.Meta, s5m, s1h, nil, cfg, float64(t0))
 			if ev.Rejected() != nil || ev.Best == nil {
 				continue
 			}
@@ -545,6 +538,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		Boundary:       boundary,
 		MaxWindowTS:    r.maxWindowTS,
 		Note:           note,
+		Experiment:     exp.Identity(),
 		Trace:          traceLines,
 		Items:          itemsResult,
 	}

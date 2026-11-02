@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 // This file is an env-gated EXPERIMENT DRIVER, not a regression test. It
@@ -126,7 +127,7 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 
 		res, err := runDBWithStart(context.Background(), &arm, sweepTopN,
 			&startTS, &endTS, &lastDecisionTS,
-			false /*trace*/, false /*relativeTouch*/, false /*wideGrid*/, nil, true /*rankByScore*/)
+			false /*trace*/, evaluate.Experiment{}, nil, true /*rankByScore*/)
 		if err != nil {
 			var ide *InsufficientDataError
 			if errors.As(err, &ide) {

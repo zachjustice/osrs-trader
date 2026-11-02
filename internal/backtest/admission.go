@@ -290,13 +290,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		items = append(items, itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)})
 	}
 
-	note := dbPrefilterNote
-	if opts.RelativeTouch {
-		note = "Experiment: relative buy-touch estimator. " + note
-	} else if opts.WideGrid {
-		note = "Experiment: wide spread-anchored price grid. " + note
-	}
-	res, err := replayOnGrid(items, cfg, grid, opts.Trace, note, opts.RelativeTouch, opts.WideGrid,
+	res, err := replayOnGrid(items, cfg, grid, opts.Trace, dbPrefilterNote, opts.Experiment,
 		opts.RankByScore, admission.byEpoch, floorToHour, len(admission.union), &admission.summary, admission.audit)
 	if err != nil {
 		return nil, err

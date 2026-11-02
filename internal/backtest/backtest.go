@@ -243,6 +243,10 @@ type Result struct {
 	Admission *AdmissionSummary `json:"admission,omitempty"`
 	// AdmissionAudit contains only explicitly requested item IDs.
 	AdmissionAudit []AdmissionAuditRow `json:"admission_audit,omitempty"`
+	// Experiment is the research variant this replay evaluated under. It is
+	// nil for the shipped control, which keeps a control report's JSON
+	// exactly what it was before experiments had identities.
+	Experiment *evaluate.ExperimentIdentity `json:"experiment,omitempty"`
 	// Cycles is the number of cycles the replay grid produced (whether or
 	// not a cycle chose any candidate).
 	Cycles int
@@ -374,17 +378,11 @@ type Options struct {
 	LastDecisionTS *int64
 	// Trace additionally collects a TraceLine per chosen candidate.
 	Trace bool
-	// RelativeTouch is the controlled experiment that changes only the
-	// buy-touch estimator: each historical start is re-centred on its own
-	// bid before scoring the quoted relative move. The live strategy still
-	// uses the plain estimator until replay evidence justifies a semantic
-	// change. DB-only.
-	RelativeTouch bool
-	// WideGrid is the controlled experiment for the wide, spread-anchored
-	// price grid (see evaluate.EvaluateWideGrid). It is a separate seam
-	// into the same evaluate package, NOT composable with RelativeTouch;
-	// rejecting the combination is the CLI edge's job. DB-only.
-	WideGrid bool
+	// Experiment is the research variant every cycle evaluates under
+	// (evaluate.EvaluateExperiment); the zero value is the shipped control.
+	// A named experiment is DB-only, and its identity is recorded in
+	// Result.Experiment.
+	Experiment evaluate.Experiment
 	// RankByScore sorts each cycle's candidates by the strategy's
 	// gp/slot-hr score before slots and gold are spent. Every reachable
 	// caller passes true (the legacy source-order allocation survives only
@@ -398,9 +396,9 @@ type Options struct {
 // Run replays cfg's strategy over the universe opts describes and reports
 // the calibration Result.
 //
-// RelativeTouch and WideGrid are DB-only experiments: asking for either
-// against the API returns an *InsufficientDataError naming the constraint,
-// never a plain replay with the flag quietly dropped.
+// A named Experiment is DB-only: asking for one against the API returns an
+// *InsufficientDataError naming the constraint, never a plain replay with
+// the experiment quietly dropped.
 func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error) {
 	if opts.Universe != UniverseTopVolume && opts.Universe != UniversePrefilter {
 		return nil, fmt.Errorf("backtest: unknown universe mode %d", opts.Universe)
@@ -426,20 +424,17 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
 		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Trace, opts.RelativeTouch, opts.WideGrid, opts.ItemIDs, opts.RankByScore)
+			opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore)
 	}
 	if opts.Source == SourceDB {
 		if opts.Universe == UniversePrefilter {
 			return runDBPrefilter(ctx, cfg, opts)
 		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Trace, opts.RelativeTouch, opts.WideGrid, nil, opts.RankByScore)
+			opts.Trace, opts.Experiment, nil, opts.RankByScore)
 	}
-	if opts.RelativeTouch {
-		return nil, &InsufficientDataError{"Relative-touch replay currently requires --source db."}
-	}
-	if opts.WideGrid {
-		return nil, &InsufficientDataError{"Wide-grid replay currently requires --source db."}
+	if !opts.Experiment.IsControl() {
+		return nil, &InsufficientDataError{fmt.Sprintf("Experiment %s replay currently requires --source db.", opts.Experiment)}
 	}
 	return runAPI(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS, opts.Trace)
 }
