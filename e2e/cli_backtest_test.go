@@ -747,6 +747,36 @@ func TestBacktestDBHistoricalPrefilter(t *testing.T) {
 			t.Errorf("audit did not use the complete 168-hour window: %+v", row)
 		}
 	}
+
+	// --decisions exports the same universe row by row: every decision's
+	// admitted rows are the schedule's items, here the lone 1-item epoch.
+	exported := w.MustRun(t, fw.BaseURL(), float64(first+172*3600), "backtest",
+		"--source", "db", "--universe", "prefilter", "--top-n", "1", "--decisions", "--json")
+	var decisions backtestDecisionsReport
+	if err := json.Unmarshal([]byte(exported.Stdout), &decisions); err != nil {
+		t.Fatalf("prefilter --decisions JSON is invalid: %v\n%s", err, exported.Stdout)
+	}
+	if len(decisions.Decisions) == 0 {
+		t.Fatalf("prefilter --decisions exported no decisions: %s", exported.Stdout)
+	}
+	for _, d := range decisions.Decisions {
+		if d.Items == nil || d.Epoch != d.TS-d.TS%3600 {
+			t.Errorf("decision %+v lacks items or its hourly epoch", d)
+			continue
+		}
+		admitted := 0
+		for _, row := range *d.Items {
+			if row.Admission == "admitted" {
+				admitted++
+				if row.ItemID != itemID || row.Evaluation == "" {
+					t.Errorf("decision %d: admitted row %+v is not the scheduled item, evaluated", d.TS, row)
+				}
+			}
+		}
+		if admitted != 1 || d.Admitted != admitted {
+			t.Errorf("decision %d: admitted=%d with %d admitted rows, want the schedule's 1", d.TS, d.Admitted, admitted)
+		}
+	}
 }
 
 // TestBacktestJSONPeriodAndReconciliation covers the machine-readable replay

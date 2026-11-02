@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -333,6 +334,157 @@ func TestPrefilterDecisionExportNamesTheFirstFailedCut(t *testing.T) {
 		got := prefilterDecisionItem(c.audit, c.admitted)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// seedPrefilterExportStore is the prefilter-export fixture: dense 5m
+// buckets, shaped like the clock fixture's, for mapped items 1-3 across the
+// 168h admission warm-up and a few hours more, with heavier volume for the
+// higher id so edge flow ranks 3, 2, 1. Mapped item 4 has no history, so it
+// is not a candidate at all.
+func seedPrefilterExportStore(t *testing.T) string {
+	t.Helper()
+	st, path := newTestStore(t)
+	const first = int64(1500 * 3600)
+	for b := int64(0); b < 174*12; b++ {
+		window := map[int64]store.Row{}
+		for id := int64(1); id <= 3; id++ {
+			wave := 25 * math.Sin(2*math.Pi*float64(b)/float64(4+id))
+			low := 1000*id + int64(wave)
+			high := low + 90
+			vol := 300 * id
+			window[id] = store.Row{AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: vol, LowPriceVolume: vol}
+		}
+		if _, err := st.InsertWindow(first+b*bucketSeconds5m, window); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestPrefilterDecisionExportMarksExactlyTheScheduledItemsAdmitted: the rows
+// a prefilter replay exports must mark as admitted exactly the items the
+// admission schedule hands the replay at that epoch, because the replay
+// attaches evaluation, allocation and outcome to those rows alone. An
+// admitted item with no row would be evaluated and possibly allocated
+// without the record counting it.
+func TestPrefilterDecisionExportMarksExactlyTheScheduledItemsAdmitted(t *testing.T) {
+	serveClockMapping(t)
+	path := seedPrefilterExportStore(t)
+	const topN = 2
+	res, err := Run(context.Background(), clockCfg(t, path, 1, 1), Options{
+		Source: SourceDB, Universe: UniversePrefilter, TopN: topN, RankByScore: true,
+		Trace: true, ExportDecisions: true,
+	})
+	if err != nil {
+		t.Fatalf("prefilter replay: %v", err)
+	}
+	if res.Admission == nil || res.UniverseSHA256 == nil || len(res.Decisions) == 0 {
+		t.Fatalf("prefilter replay reported no admission or decisions: %+v", res)
+	}
+
+	var epochs []int64
+	schedule := map[int64][]int64{}
+	truncated, allocatedRows := false, 0
+	for _, d := range res.Decisions {
+		if d.Epoch != floorToHour(d.TS) {
+			t.Errorf("decision %d: epoch = %d, want %d", d.TS, d.Epoch, floorToHour(d.TS))
+		}
+		if _, seen := schedule[d.Epoch]; !seen {
+			epochs = append(epochs, d.Epoch)
+			schedule[d.Epoch] = []int64{}
+		}
+		admitted, allocated := 0, 0
+		for _, row := range d.Items {
+			if row.ItemID == 4 {
+				t.Errorf("decision %d: item 4 has no history yet is exported: %+v", d.TS, row)
+			}
+			if row.Admission == AdmissionTruncated && row.AdmissionReason == ReasonTopN && row.Rank > topN {
+				truncated = true
+			}
+			if row.Admission != AdmissionAdmitted {
+				continue
+			}
+			admitted++
+			schedule[d.Epoch] = append(schedule[d.Epoch], row.ItemID)
+			if row.Evaluation == "" {
+				t.Errorf("decision %d: admitted row %+v was never evaluated", d.TS, row)
+			}
+			if row.Allocation == "allocated" {
+				allocated++
+			}
+		}
+		allocatedRows += allocated
+		if d.Admitted != admitted || d.Allocated != allocated {
+			t.Errorf("decision %d counts %d/%d disagree with its rows %d/%d", d.TS, d.Admitted, d.Allocated, admitted, allocated)
+		}
+		if admitted > topN {
+			t.Errorf("decision %d admitted %d items, over top-n %d", d.TS, admitted, topN)
+		}
+	}
+	if !truncated {
+		t.Errorf("no row was truncated by top-n beyond rank %d, so the fixture does not exercise the cut", topN)
+	}
+	if allocatedRows == 0 {
+		t.Error("no decision allocated anything, so the allocated counts were never compared with rows")
+	}
+
+	// The admitted rows, in rank order, must hash to the schedule the replay
+	// itself reported, which covers membership and order at every epoch.
+	if len(epochs) != res.Admission.Epochs {
+		t.Fatalf("decisions cover %d epochs, the schedule has %d", len(epochs), res.Admission.Epochs)
+	}
+	sort.Slice(epochs, func(i, j int) bool { return epochs[i] < epochs[j] })
+	if got := scheduleSHA256(epochs, schedule); got != *res.UniverseSHA256 {
+		t.Errorf("admitted rows hash to %s, but the replay's admission schedule is %s", got, *res.UniverseSHA256)
+	}
+}
+
+// TestPanelDecisionExportListsEachStatedItemOnce: an --item-ids replay
+// exports the stated list, deduplicated and ascending, at every decision,
+// rejecting an item that could not be loaded for loadDBItems' reason, with
+// no admission epoch because the panel is the same at every decision.
+func TestPanelDecisionExportListsEachStatedItemOnce(t *testing.T) {
+	serveClockMapping(t)
+	const a, b, unmapped = int64(1), int64(2), int64(9)
+	res, err := Run(context.Background(), clockCfg(t, seedClockStore(t, nil), 1, 1), Options{
+		Source: SourceDB, TopN: 3, RankByScore: true, ExportDecisions: true,
+		ItemIDs: []int64{b, a, a, unmapped},
+	})
+	if err != nil {
+		t.Fatalf("panel replay: %v", err)
+	}
+	if len(res.Decisions) == 0 {
+		t.Fatal("panel replay exported no decisions")
+	}
+	for _, d := range res.Decisions {
+		if d.Epoch != 0 {
+			t.Errorf("decision %d: epoch = %d, want zero for a panel", d.TS, d.Epoch)
+		}
+		var ids []int64
+		admitted := 0
+		for _, row := range d.Items {
+			ids = append(ids, row.ItemID)
+			if row.ItemID == unmapped {
+				if row.Admission != AdmissionRejected || row.AdmissionReason != ReasonNotInMapping {
+					t.Errorf("decision %d: unmapped row = %+v, want rejected not-in-mapping", d.TS, row)
+				}
+				continue
+			}
+			if row.Admission != AdmissionAdmitted || row.Evaluation == "" {
+				t.Errorf("decision %d: stated item row = %+v, want admitted and evaluated", d.TS, row)
+			}
+			admitted++
+		}
+		if want := []int64{a, b, unmapped}; !reflect.DeepEqual(ids, want) {
+			t.Errorf("decision %d lists items %v, want %v", d.TS, ids, want)
+		}
+		if d.Admitted != admitted {
+			t.Errorf("decision %d: admitted = %d, want %d", d.TS, d.Admitted, admitted)
 		}
 	}
 }
