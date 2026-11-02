@@ -122,6 +122,7 @@ func newBacktestCmd() *cobra.Command {
 	var lastDecisionTS int64
 	var jsonOutput bool
 	var trace bool
+	var decisions bool
 	var itemIDs string
 	var admissionAudit string
 	var ranked bool
@@ -146,6 +147,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&schedFlags.cutoffTS, "cutoff-ts", 0, "Controlled clock: terminal accounting cutoff; outcomes after it are not read or counted")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
+	cmd.Flags().BoolVar(&decisions, "decisions", false, "Export every decision's admission, evaluation, allocation and outcome rows (--source db)")
 	expFlags := addExperimentFlags(cmd, "relative-touch", "wide-grid")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().StringVar(&admissionAudit, "admission-audit", "", "Experiment: comma-separated item IDs to audit at every historical admission epoch")
@@ -180,6 +182,10 @@ func newBacktestCmd() *cobra.Command {
 		schedule, err := resolveBacktestSchedule(schedFlags)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if decisions && source != "db" && itemIDs == "" {
+			fmt.Fprintln(os.Stderr, "--decisions requires --source db")
 			os.Exit(1)
 		}
 		if cmd.Flags().Changed("start-ts") && source == "api" && !exp.IsControl() {
@@ -255,6 +261,7 @@ func newBacktestCmd() *cobra.Command {
 			LastDecisionTS:    lastDecisionTSPtr,
 			Schedule:          schedule,
 			Trace:             trace,
+			ExportDecisions:   decisions,
 			Experiment:        exp,
 			RankByScore:       true,
 		})
@@ -345,6 +352,43 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Printf("At boundary ts=%d: open buys %d, open sells %d, reserved %s, unsold inventory %d units at cost %s (NOT scored), free cash %s\n",
 				b.TS, b.OpenBuys, b.OpenSells, commaInt(b.ReservedGP),
 				b.InventoryUnits, commaInt(b.InventoryCostGP), commaInt(b.FreeCashGP))
+		}
+		// A DB replay never drops a selected Offer for want of data, so the
+		// report says how many outcomes rest on incomplete collection, and
+		// what the cache can and cannot tell about the missing timestamps.
+		if o := res.Outcomes; o != nil {
+			fmt.Printf("Outcome evidence: %d selected   complete %d (no-fill %d)   bounded by missing collection %d (unknown %d)\n",
+				o.Selected, o.Complete, o.NoFill, o.Bounded, o.Unknown)
+			if o.Bounded > 0 {
+				fmt.Printf("Coverage: %s\n", o.Basis)
+			}
+		}
+		for _, d := range res.Decisions {
+			fmt.Printf("decision ts=%d epoch=%d admitted=%d allocated=%d items=%d\n",
+				d.TS, d.Epoch, d.Admitted, d.Allocated, len(d.Items))
+			for _, row := range d.Items {
+				line := fmt.Sprintf("decision ts=%d item=%d admission=%s", d.TS, row.ItemID, row.Admission)
+				if row.AdmissionReason != "" {
+					line += " reason=" + row.AdmissionReason
+				}
+				if row.Rank > 0 {
+					line += fmt.Sprintf(" rank=%d", row.Rank)
+				}
+				if row.Evaluation != "" {
+					line += " evaluation=" + row.Evaluation
+				}
+				if row.EvaluationReason != "" {
+					line += " evaluation_reason=" + row.EvaluationReason
+				}
+				if row.Allocation != "" {
+					line += " allocation=" + row.Allocation
+				}
+				if o := row.Outcome; o != nil {
+					line += fmt.Sprintf(" status=%s evidence=%s bought=%d/%d buy_window_collected=%d/%d",
+						o.Status, o.Evidence, o.Bought, o.Qty, o.BuyWindow.Collected, o.BuyWindow.Expected)
+				}
+				fmt.Println(line)
+			}
 		}
 		fmt.Printf("Max window ts reached: %d\n", res.MaxWindowTS)
 		if len(res.Items) > 0 {

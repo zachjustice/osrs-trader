@@ -111,20 +111,22 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore)
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore, false)
 }
 
 // loadDBItems fetches market.db's 5m rows for ids plus the current
 // /mapping (names/buy limits -- the only network call this package's DB
 // path makes), and assembles the itemSeries the replay loop scores.
-// Missing-from-mapping or zero/nil-buy-limit items are dropped; the
-// returned slice is ordered by ascending item ID regardless of the order
-// ids arrived in (see runDB's doc comment for why iteration order must stay
-// independent of the volume selection order).
-func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64) ([]itemSeries, error) {
+// Missing-from-mapping, zero/nil-buy-limit and rowless items are dropped,
+// and the returned map names the reason (ReasonNotInMapping,
+// evaluate.CheckLimit or ReasonNoHistory) for each requested ID that was; the returned slice is ordered by
+// ascending item ID regardless of the order ids arrived in (see runDB's doc
+// comment for why iteration order must stay independent of the volume
+// selection order).
+func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64) ([]itemSeries, map[int64]string, error) {
 	seriesByItem, err := st.LoadAllSeries(ids, &firstTS, &lastTS)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	orderedIDs := make([]int64, 0, len(seriesByItem))
@@ -135,15 +137,15 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mappingRaw, err := wc.Mapping(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mapping, err := decodeMapping(mappingRaw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mapByID := make(map[int64]evaluate.MappingItem, len(mapping))
 	for _, m := range mapping {
@@ -167,7 +169,27 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 			Buckets1h: aggregate1h(rows5m),
 		})
 	}
-	return items, nil
+
+	loaded := make(map[int64]struct{}, len(items))
+	for _, it := range items {
+		loaded[it.Meta.ID] = struct{}{}
+	}
+	dropped := make(map[int64]string)
+	for _, id := range ids {
+		if _, ok := loaded[id]; ok {
+			continue
+		}
+		m, mapped := mapByID[id]
+		switch {
+		case !mapped:
+			dropped[id] = ReasonNotInMapping
+		case m.Limit == nil || *m.Limit == 0:
+			dropped[id] = evaluate.CheckLimit
+		default:
+			dropped[id] = ReasonNoHistory
+		}
+	}
+	return items, dropped, nil
 }
 
 // topVolumeWindow accumulates per-item traded volume over a sliding time
@@ -296,10 +318,22 @@ func (w *topVolumeWindow) topN(n int) []int64 {
 // store) can be pinned directly against a store.Store in db_test.go without
 // a live /mapping fetch.
 func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int) (map[int64][]int64, []int64, []int64, error) {
+	schedule, union, epochs, _, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, false)
+	return schedule, union, epochs, err
+}
+
+// buildTopVolumeRanking is buildTopVolumeSchedule plus, when keepRanking is
+// set, every epoch's FULL volume ranking -- the top-N cut and everything it
+// truncated -- for the decision export. The schedule is unchanged by it.
+func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int, keepRanking bool) (map[int64][]int64, []int64, []int64, map[int64][]int64, error) {
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	epochs := hourlyEpochs(firstEpoch, lastEpoch)
 	schedule := make(map[int64][]int64, len(epochs))
 	unionSet := make(map[int64]struct{})
+	var ranking map[int64][]int64
+	if keepRanking {
+		ranking = make(map[int64][]int64, len(epochs))
+	}
 
 	windowStart := func(epoch int64) int64 {
 		lo := epoch - lookbackS
@@ -313,6 +347,9 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 	emit := func(epoch int64) {
 		window.evictBefore(windowStart(epoch))
 		ids := window.topN(topN)
+		if keepRanking {
+			ranking[epoch] = window.topN(-1)
+		}
 		schedule[epoch] = ids
 		for _, id := range ids {
 			unionSet[id] = struct{}{}
@@ -336,7 +373,7 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 			return nil
 		})
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for ; next < len(epochs); next++ {
 			emit(epochs[next])
@@ -347,7 +384,7 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 		union = append(union, id)
 	}
 	sort.Slice(union, func(i, j int) bool { return union[i] < union[j] })
-	return schedule, union, epochs, nil
+	return schedule, union, epochs, ranking, nil
 }
 
 // lastDecisionTS caps the decision grid's right edge; see replayWithStart,
@@ -400,7 +437,13 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 // universes: the caller's decisions, checked against the collected span
 // (controlledGrid), and a cutoff that is also the last bucket loaded, so no
 // outcome can read past it however the windows are set.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+//
+// Every path hands the replay the collection record over its decisions and
+// outcomes (dbEvidence), which is what makes the population causal: a
+// candidate is never skipped for having no rows after its decision, and its
+// outcome is labelled no-fill or unknown from that record. exportDecisions
+// additionally builds each decision's admission rows for the export.
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool, exportDecisions bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -444,17 +487,27 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	note := dbNote
 
 	if itemIDsOverride != nil {
-		items, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS)
+		items, dropped, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS)
 		if err != nil {
 			return nil, err
 		}
 		if len(items) == 0 {
 			return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 		}
-		if sched != nil {
-			return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
+		if sched == nil {
+			grid, err = gridForItems(items, cfg, startTS, endTS, lastDecisionTS)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, exp, rankByScore)
+		db, err := collectionEvidence(st, cfg, grid)
+		if err != nil {
+			return nil, err
+		}
+		if exportDecisions {
+			db.admissionAt = panelAdmission(itemIDsOverride, dropped)
+		}
+		return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), db)
 	}
 
 	if sched == nil {
@@ -465,7 +518,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, epochs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, topN)
+	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exportDecisions)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +526,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"No items with volume in the collected range."}
 	}
 
-	items, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS)
+	items, dropped, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS)
 	if err != nil {
 		return nil, err
 	}
@@ -481,11 +534,77 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
+	db, err := collectionEvidence(st, cfg, grid)
+	if err != nil {
+		return nil, err
+	}
+	if exportDecisions {
+		db.admissionAt = topVolumeAdmission(ranking, topN, dropped)
+		db.epochOf = floorToHour
+	}
+	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, schedule, floorToHour, len(unionIDs), db)
 	if err != nil {
 		return nil, err
 	}
 	universeSHA := scheduleSHA256(epochs, schedule)
 	res.UniverseSHA256 = &universeSHA
 	return res, nil
+}
+
+// collectionEvidence reads the collection record a DB replay labels its
+// outcomes from: every collected five-minute timestamp from the grid's
+// first decision through its accounting boundary.
+func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid) (*dbEvidence, error) {
+	collected, err := st.CoveredWindows(grid.CycleStarts[0], gridBoundaryTS(grid, cfg), 0)
+	if err != nil {
+		return nil, err
+	}
+	return &dbEvidence{collected: collected}, nil
+}
+
+// topVolumeAdmission exports a top-volume decision's admission: the epoch's
+// whole trailing-volume ranking, cut at topN, with any item inside the cut
+// that could not be loaded rejected for the reason loadDBItems gave. That
+// item still holds its rank, exactly as it holds a schedule slot.
+func topVolumeAdmission(ranking map[int64][]int64, topN int, dropped map[int64]string) func(int64) []DecisionItem {
+	return func(cycleTS int64) []DecisionItem {
+		ranked := ranking[floorToHour(cycleTS)]
+		out := make([]DecisionItem, len(ranked))
+		for i, id := range ranked {
+			row := DecisionItem{ItemID: id, Rank: i + 1, Admission: AdmissionAdmitted}
+			switch reason, isDropped := dropped[id]; {
+			case i >= topN:
+				row.Admission, row.AdmissionReason = AdmissionTruncated, ReasonTopN
+			case isDropped:
+				row.Admission, row.AdmissionReason = AdmissionRejected, reason
+			}
+			out[i] = row
+		}
+		return out
+	}
+}
+
+// panelAdmission exports an --item-ids panel's admission, the same at every
+// decision: each stated item, ascending, admitted unless it could not be
+// loaded.
+func panelAdmission(ids []int64, dropped map[int64]string) func(int64) []DecisionItem {
+	unique := make([]int64, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
+	}
+	sort.Slice(unique, func(i, j int) bool { return unique[i] < unique[j] })
+	return func(int64) []DecisionItem {
+		out := make([]DecisionItem, len(unique))
+		for i, id := range unique {
+			out[i] = DecisionItem{ItemID: id, Admission: AdmissionAdmitted}
+			if reason, ok := dropped[id]; ok {
+				out[i].Admission, out[i].AdmissionReason = AdmissionRejected, reason
+			}
+		}
+		return out
+	}
 }

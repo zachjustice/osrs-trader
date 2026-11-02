@@ -159,11 +159,20 @@ type replayTrade struct {
 	sold         int
 
 	buyClosed  bool
-	pnl        float64
-	markedOut  int
-	unresolved int
-	terminalTS int64
-	status     string
+	buyCloseTS int64
+	// sellCloseTS is the sell offer's close, zero while it is open.
+	sellCloseTS int64
+	pnl         float64
+	markedOut   int
+	unresolved  int
+	terminalTS  int64
+	status      string
+
+	// Collection evidence for the windows the two walks consulted, measured
+	// by finishEvidence on a DB replay only.
+	buyWindow  WindowCoverage
+	sellWindow *WindowCoverage
+	evidence   OutcomeEvidence
 }
 
 // replayState is the whole clock: one portfolio, one queue, one set of
@@ -176,9 +185,14 @@ type replayState struct {
 	cycleStarts []int64
 	cyclePnl    []float64
 	boundaryTS  int64
-	// controlled is set on the controlled clock, which drops the legacy
-	// guards that consult rows after a decision.
-	controlled  bool
+	// causal is set on a DB replay (replayOnGrid's dbEvidence), which
+	// drops the compatibility guards that skip a candidate with no rows
+	// after its decision: whether an item traded later cannot decide whether
+	// it was selected. collected is that replay's collection record, the
+	// five-minute timestamps from the first decision through the boundary
+	// that have any row (CoverageBasis).
+	causal      bool
+	collected   map[int64]struct{}
 	horizonS    int64
 	sellWindowS int64
 	horizonH    float64
@@ -199,17 +213,13 @@ func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 	// a fixed, stated edge instead of one that drifts with how late a
 	// delayed sell happened to be placed. It still moves with the windows,
 	// which is why a controlled clock states its cutoff instead.
-	boundaryTS := grid.LastStart + horizonS + sellWindowS
-	if grid.clock != nil {
-		boundaryTS = grid.clock.CutoffTS
-	}
+	boundaryTS := gridBoundaryTS(grid, cfg)
 	return &replayState{
 		cfg:         cfg,
 		pf:          NewPortfolio(cfg.AvailableGold, cfg.NSlots),
 		cycleStarts: grid.CycleStarts,
 		cyclePnl:    make([]float64, len(grid.CycleStarts)),
 		boundaryTS:  boundaryTS,
-		controlled:  grid.clock != nil,
 		horizonS:    horizonS,
 		sellWindowS: sellWindowS,
 		horizonH:    cfg.HorizonHours,
@@ -305,6 +315,7 @@ func (r *replayState) apply(ev replayEvent) error {
 		}
 		r.slotHours += float64(ev.ts-tr.cycleTS) / 3600.0
 		tr.buyClosed = true
+		tr.buyCloseTS = ev.ts
 		if tr.finalBought == 0 {
 			// Nothing acquired: no sell leg exists, so the trade is over
 			// the moment its buy offer expires.
@@ -330,6 +341,7 @@ func (r *replayState) apply(ev replayEvent) error {
 			return fmt.Errorf("backtest replay at ts %d: closing a sell that is not open (item %d)", ev.ts, tr.item.Meta.ID)
 		}
 		r.slotHours += float64(ev.ts-tr.sellPlacedTS) / 3600.0
+		tr.sellCloseTS = ev.ts
 		switch {
 		case leftover <= 0:
 			tr.status = "sold"
@@ -415,11 +427,11 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	if qty <= 0 {
 		return nil
 	}
-	// The pre-existing guard: on the legacy grid a candidate with no
-	// observed bucket anywhere in its own decision window is not
-	// deployable, and consumed nothing before this change either. That
-	// reads past t0, so the controlled clock opens the Offer regardless.
-	if !r.controlled && len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
+	// The compatibility (API) replay's guard: a candidate with no observed
+	// bucket anywhere in its own decision window is not deployed. That reads
+	// past t0, so a DB replay opens the Offer regardless and lets its
+	// outcome say what the window held.
+	if !r.causal && len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
 		return nil
 	}
 	end := t0 + r.horizonS
@@ -508,6 +520,79 @@ func (r *replayState) closeBoundary() *BoundaryState {
 		ReservedGP: r.pf.ReservedCash(), InventoryUnits: units, InventoryCostGP: cost,
 		FreeCashGP: r.pf.FreeCash(),
 	}
+}
+
+// windowCoverage measures (from, to] against the collection record and the
+// item's own rows. The walks read five-minute buckets strictly after the
+// moment an offer opens, through its close or the boundary, so that is the
+// window whose evidence an outcome rests on.
+func (r *replayState) windowCoverage(it *itemSeries, from, to int64) WindowCoverage {
+	w := WindowCoverage{FromTS: from, ToTS: to}
+	for ts := from - from%bucketSeconds5m + bucketSeconds5m; ts <= to; ts += bucketSeconds5m {
+		w.Expected++
+		if _, ok := r.collected[ts]; ok {
+			w.Collected++
+		}
+	}
+	if to > from {
+		w.ItemRows = len(sliceLoIncHiExc(it.Buckets5m, from+1, to+1))
+	}
+	switch {
+	case w.Collected == w.Expected:
+		w.Coverage = "complete"
+	case w.Collected == 0:
+		w.Coverage = "missing"
+	default:
+		w.Coverage = "partial"
+	}
+	return w
+}
+
+// finishEvidence labels every trade's outcome with the collection evidence
+// behind it, once closeBoundary has fixed every trade's terminal state. An
+// Offer that bought nothing over a fully collected window is a no-fill; over
+// a window with any uncollected timestamp it is unknown, because the replay
+// cannot say the market was quiet where it has no record. Either way the
+// trade stays in the report. It is a no-op on the compatibility replay,
+// which has no collection record.
+func (r *replayState) finishEvidence() *OutcomeSummary {
+	if r.collected == nil {
+		return nil
+	}
+	sum := &OutcomeSummary{Basis: CoverageBasis, Selected: len(r.trades)}
+	for _, tr := range r.trades {
+		buyTo := r.boundaryTS
+		if tr.buyClosed {
+			buyTo = tr.buyCloseTS
+		}
+		tr.buyWindow = r.windowCoverage(tr.item, tr.cycleTS, buyTo)
+		complete := tr.buyWindow.complete()
+		if tr.sellPlaced {
+			sellTo := r.boundaryTS
+			if tr.sellCloseTS != 0 {
+				sellTo = tr.sellCloseTS
+			}
+			w := r.windowCoverage(tr.item, tr.sellPlacedTS, sellTo)
+			tr.sellWindow = &w
+			complete = complete && w.complete()
+		}
+		if complete {
+			tr.evidence = EvidenceComplete
+			sum.Complete++
+		} else {
+			tr.evidence = EvidenceBounded
+			sum.Bounded++
+		}
+		if tr.status == "no-fill" {
+			if complete {
+				sum.NoFill++
+			} else {
+				tr.status = "unknown"
+				sum.Unknown++
+			}
+		}
+	}
+	return sum
 }
 
 // checkBuyLimits is the other half of the plan's resource assertion. check()

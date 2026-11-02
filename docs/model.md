@@ -154,3 +154,14 @@ with `--decision-step` and `--decision-count`, plus `--cutoff-ts`). Every arm
 then decides at the same times and stops counting at the same cutoff, and the
 report exports both. A schedule the data cannot support is refused, never
 moved.
+
+On either clock, a DB replay keeps every candidate its universe admitted:
+whether an item trades after a decision cannot remove it from that decision.
+An Offer whose window held no trade is a `no-fill` when the collector covered
+the whole window and `unknown` when it did not; any fill over a partly
+uncollected window is only a lower bound (`evidence: bounded`). Collection is
+read from market.db itself, so a timestamp with no rows for any item is
+missing coverage whether the collector was down or nothing traded; the report
+says so. `--decisions` exports each decision's admissions, rejections with
+their reason, top-N truncation, evaluation, allocation and outcome, including
+decisions that admitted nothing.
