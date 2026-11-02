@@ -145,3 +145,12 @@ at each decision time and carries gold, inventory and physical slots across
 decisions, so a result cannot be flattered by hindsight or by reusing capital.
 It uses the same canonical simulation and event definitions as the estimator
 parity tests. [ADR-0010](adr/0010-replay-causally-with-canonical-simulation.md).
+
+A default DB replay decides every buy window and counts outcomes through the
+last decision plus both windows, so arms with different Horizons are measured
+on different clocks; its report says `legacy-grid`. A cross-Horizon comparison
+uses the controlled clock instead (`--decision-ts`, or `--decision-start-ts`
+with `--decision-step` and `--decision-count`, plus `--cutoff-ts`). Every arm
+then decides at the same times and stops counting at the same cutoff, and the
+report exports both. A schedule the data cannot support is refused, never
+moved.

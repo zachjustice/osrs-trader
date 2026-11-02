@@ -221,7 +221,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 			"No collected data in %s. Run `flip collect` first.", cfg.DBPath)}
 	}
 	firstTS, lastTS := *coverage.FirstTS, *coverage.LastTS
-	if opts.EndTS != nil {
+	if opts.EndTS != nil && opts.Schedule == nil {
 		resolvedEnd, err := st.LatestCollectedTimestampAtOrBefore(*opts.EndTS)
 		if err != nil {
 			return nil, err
@@ -240,9 +240,19 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if firstEvaluationStart > minimumCycleStart {
 		minimumCycleStart = firstEvaluationStart
 	}
-	grid, err := buildDecisionGrid(firstTS, lastTS, cfg, opts.StartTS, opts.LastDecisionTS, &minimumCycleStart, true)
-	if err != nil {
-		return nil, err
+	var grid decisionGrid
+	if opts.Schedule != nil {
+		grid, err = controlledGrid(*opts.Schedule, firstTS, lastTS, &minimumCycleStart)
+		if err != nil {
+			return nil, err
+		}
+		// The cutoff is the last bucket loaded, so no outcome reads past it.
+		lastTS = grid.clock.CutoffTS
+	} else {
+		grid, err = buildDecisionGrid(firstTS, lastTS, cfg, opts.StartTS, opts.LastDecisionTS, &minimumCycleStart, true)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, opts.StartTS, opts.LastDecisionTS)

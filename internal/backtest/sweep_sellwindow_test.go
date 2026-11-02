@@ -126,7 +126,7 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 		arm.SellWindowHours = s
 
 		res, err := runDBWithStart(context.Background(), &arm, sweepTopN,
-			&startTS, &endTS, &lastDecisionTS,
+			&startTS, &endTS, &lastDecisionTS, nil,
 			false /*trace*/, evaluate.Experiment{}, nil, true /*rankByScore*/)
 		if err != nil {
 			var ide *InsufficientDataError

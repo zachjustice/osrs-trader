@@ -111,7 +111,7 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, trace, exp, itemIDsOverride, rankByScore)
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore)
 }
 
 // loadDBItems fetches market.db's 5m rows for ids plus the current
@@ -395,7 +395,12 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 //
 // The --item-ids path keeps the old panel-derived grid via replayWithStart:
 // there the caller stated the panel, so its span IS the requested period.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+//
+// A non-nil sched replaces all of that with the controlled clock, for both
+// universes: the caller's decisions, checked against the collected span
+// (controlledGrid), and a cutoff that is also the last bucket loaded, so no
+// outcome can read past it however the windows are set.
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -412,15 +417,28 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 	firstTS := *summary.FirstTS
 	lastTS := *summary.LastTS
-	if endTS != nil && *endTS < lastTS {
-		lastTS = *endTS
-	}
-	spanHours := float64(lastTS-firstTS) / 3600.0
-	neededHours := evaluate.LookbackHours + cfg.HorizonHours + cfg.SellWindowHours
-	if spanHours < neededHours {
-		return nil, &InsufficientDataError{fmt.Sprintf(
-			"DB coverage too short: %.1fh collected, need >= %.1fh (lookback + horizon + sell_window).",
-			spanHours, neededHours)}
+
+	var grid decisionGrid
+	if sched != nil {
+		// The span check below is horizon-dependent, so it would refuse one
+		// arm of a comparison and not the other; the controlled clock states
+		// its own requirements instead.
+		grid, err = controlledGrid(*sched, firstTS, lastTS, nil)
+		if err != nil {
+			return nil, err
+		}
+		lastTS = grid.clock.CutoffTS
+	} else {
+		if endTS != nil && *endTS < lastTS {
+			lastTS = *endTS
+		}
+		spanHours := float64(lastTS-firstTS) / 3600.0
+		neededHours := evaluate.LookbackHours + cfg.HorizonHours + cfg.SellWindowHours
+		if spanHours < neededHours {
+			return nil, &InsufficientDataError{fmt.Sprintf(
+				"DB coverage too short: %.1fh collected, need >= %.1fh (lookback + horizon + sell_window).",
+				spanHours, neededHours)}
+		}
 	}
 
 	note := dbNote
@@ -433,12 +451,17 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		if len(items) == 0 {
 			return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 		}
+		if sched != nil {
+			return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), nil, nil)
+		}
 		return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, exp, rankByScore)
 	}
 
-	grid, err := buildDecisionGrid(firstTS, lastTS, cfg, startTS, lastDecisionTS, nil, false)
-	if err != nil {
-		return nil, err
+	if sched == nil {
+		grid, err = buildDecisionGrid(firstTS, lastTS, cfg, startTS, lastDecisionTS, nil, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
