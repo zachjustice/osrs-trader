@@ -66,6 +66,40 @@
 // the cutoff is loaded. Portfolio events stamped at the decision instant
 // still settle before it, as on the legacy grid.
 //
+// # Manual revisits and Departure
+//
+// An Offer's end and its Departure from its slot are separate facts, and
+// the revisit policy (Result.Revisit) decides when the operator acts on
+// them. The baseline is RevisitManual, declared on the controlled clock
+// (Schedule.Revisit) as an offset from the first decision and an interval,
+// through the cutoff. The schedule is an input: aggregate Wiki buckets say
+// nothing about when a person comes back. At each revisit the replay
+// performs, in this fixed order:
+//
+//  1. collect: every Offer's uncollected gold reaches free cash -- sell
+//     proceeds, and a terminal buy's refund -- and every completed or
+//     cancelled Offer leaves its slot with its units (its Departure);
+//  2. cancel: every Active Offer whose deadline has been reached is
+//     cancelled; it keeps its slot, refund and units until the next
+//     revisit's collection;
+//  3. place-sell: each buy collected in step 1 that acquired units gets its
+//     sell, in the slot its collection freed. A buy that filled nothing
+//     never creates a sell.
+//
+// A decision at the same instant as a revisit runs after it. A decision
+// between revisits collects nothing, so a completed Offer's slot and gold
+// are invisible to it. A deadline only requests cancellation: the Offer
+// keeps filling, and is walked, until the revisit that cancels it. Slot
+// time is charged through Departure, and whatever is still waiting at the
+// cutoff is reported in BoundaryState (TerminalOffers, UncollectedGP), not
+// spent.
+//
+// RevisitZeroDelay -- every action at the event that prompts it, so a buy's
+// close places its sell in the same instant -- is the replay's historical
+// behaviour and the only policy on the legacy grid. It is kept as a
+// labelled sensitivity case (Sensitivity in the report), and it is what
+// the frozen parity fixtures pin.
+//
 // # A causal population
 //
 // On either clock, a DB replay's population is decided before each decision
@@ -148,10 +182,11 @@ type AdmissionAuditRow struct {
 // candidate), because that is what a trace is for. Under the persistent
 // portfolio a trade no longer resolves inside that cycle, so the terminal
 // facts it used to imply are now carried explicitly: SellPlacedTS is when
-// the sell offer opened, which is the buy's close (0 if the buy acquired
-// nothing and no sell existed), TerminalTS is when the trade finished (0 if
-// it was still live at the replay boundary), and Status names which of those
-// happened.
+// the sell offer opened (0 if the buy acquired nothing and no sell
+// existed), TerminalTS is when the trade finished (0 if it was still live
+// at the replay boundary), and Status names which of those happened. The
+// per-Offer timestamps below separate an Offer's end from its Departure,
+// which a manual revisit policy holds apart; under zero-delay they coincide.
 type TraceLine struct {
 	CycleTS  int64
 	ItemID   int64
@@ -164,24 +199,38 @@ type TraceLine struct {
 	NetUnit  float64
 	FullFlow float64
 	Score    float64
-	// SellPlacedTS is the timestamp the sell offer opened, which is always
-	// the buy offer's close: min(buy completion, buy deadline). It is the
-	// slot's handover point, not a second slot being taken.
+	// SellPlacedTS is the timestamp the sell offer opened: under zero-delay
+	// the buy offer's close, min(buy completion, buy deadline); under manual
+	// revisits the revisit that collected the buy's units.
 	SellPlacedTS int64 `json:",omitempty"`
-	// TerminalTS is the buy expiry (nothing acquired), the sell completion,
-	// or the sell expiry -- whichever ended the trade. Zero means the trade
-	// was still open at the replay boundary.
+	// TerminalTS is the buy's end (nothing acquired), the sell completion,
+	// or the sell's cancellation -- whichever ended the trade. Zero means
+	// the trade was still open at the replay boundary.
 	TerminalTS int64 `json:",omitempty"`
+	// BuyCompletedTS/SellCompletedTS are when an Offer filled in full, and
+	// BuyCancelledTS/SellCancelledTS when one was cancelled instead (at its
+	// deadline under zero-delay, at the next revisit under manual).
+	// BuyDepartedTS/SellDepartedTS are when it was collected and left its
+	// slot. Zero means it never happened before the boundary.
+	BuyCompletedTS  int64 `json:",omitempty"`
+	BuyCancelledTS  int64 `json:",omitempty"`
+	BuyDepartedTS   int64 `json:",omitempty"`
+	SellCompletedTS int64 `json:",omitempty"`
+	SellCancelledTS int64 `json:",omitempty"`
+	SellDepartedTS  int64 `json:",omitempty"`
 	// MarkedOut is the units the sell offer failed to clear and that were
-	// dumped at the offer window's last observed bid; Unresolved is the
-	// units with no covered mark at all, which are reported and NOT scored.
+	// dumped, at the sell's Departure, at the offer window's last observed
+	// bid; Unresolved is the units with no covered mark at all, or still
+	// held at the boundary, which are reported and NOT scored.
 	MarkedOut  int `json:",omitempty"`
 	Unresolved int `json:",omitempty"`
 	// Status is one of: "sold", "marked-out", "unmarked", "no-fill",
 	// "unknown", "open-buy", "open-sell", "unsold". "no-fill" means the
 	// buy window was fully collected and nothing filled; "unknown" means
 	// nothing filled but collection evidence for the window is missing, so
-	// the replay cannot say the Offer would not have filled.
+	// the replay cannot say the Offer would not have filled. "unsold" means
+	// the trade holds units no Offer is working on: a closed buy or a
+	// cancelled sell awaiting collection at the boundary.
 	Status string `json:",omitempty"`
 	// Evidence is "complete" or "bounded" on a DB replay (see
 	// OutcomeEvidence) and empty on an API replay, which has no collection
@@ -336,17 +385,23 @@ type BoundaryState struct {
 	// read: the controlled clock's accounting cutoff, or on the legacy grid
 	// the last decision plus one buy window plus one sell window.
 	TS int64 `json:"ts"`
-	// OpenBuys/OpenSells are offers still holding a physical slot at TS,
-	// and ReservedGP is the order gold still committed to the open buys'
-	// unfilled remainders.
+	// OpenBuys/OpenSells are Active Offers at TS, and ReservedGP is the
+	// order gold still committed to the open buys' unfilled remainders.
 	OpenBuys   int   `json:"open_buys"`
 	OpenSells  int   `json:"open_sells"`
 	ReservedGP int64 `json:"reserved_gp"`
+	// TerminalOffers are completed or cancelled Offers still holding a slot
+	// at TS, awaiting a revisit's collection, and UncollectedGP is the gold
+	// waiting in slots: sell proceeds and terminal buys' refunds. Both are
+	// always zero under zero-delay, which collects at every event.
+	TerminalOffers int   `json:"terminal_offers,omitempty"`
+	UncollectedGP  int64 `json:"uncollected_gp,omitempty"`
 	// InventoryUnits/InventoryCostGP are units acquired and never disposed
 	// of, at their purchase cost. They contribute nothing to Total.
 	InventoryUnits  int   `json:"inventory_units"`
 	InventoryCostGP int64 `json:"inventory_cost_gp"`
-	// FreeCashGP is what the portfolio could still deploy at TS.
+	// FreeCashGP is what the portfolio could still deploy at TS; it
+	// excludes UncollectedGP.
 	FreeCashGP int64 `json:"free_cash_gp"`
 }
 
@@ -400,6 +455,9 @@ type Result struct {
 	// accounting cutoff, which two arms of a cross-Horizon comparison must
 	// share.
 	Clock Clock `json:"clock"`
+	// Revisit is the execution policy: zero-delay, labelled as the
+	// sensitivity case, unless a controlled clock declared manual revisits.
+	Revisit RevisitPolicy `json:"revisit"`
 	// UniverseSize is how many items were offered to the selection loop,
 	// as opposed to len(Items), which counts only the ones some cycle
 	// CHOSE.

@@ -56,6 +56,9 @@ type Schedule struct {
 	// CutoffTS is the terminal accounting cutoff. Every decision must
 	// precede it.
 	CutoffTS int64
+	// Revisit, if non-nil, replays the manual revisit policy on this clock;
+	// nil is the zero-delay sensitivity case.
+	Revisit *RevisitSchedule
 }
 
 // ScheduleEvery is the start/step/count form of a Schedule.
@@ -107,6 +110,11 @@ func (s Schedule) Resolve() ([]int64, error) {
 		return nil, fmt.Errorf("decision schedule: decision %d is at or after the accounting cutoff %d; every decision needs time before the cutoff for its Offers to resolve",
 			last, s.CutoffTS)
 	}
+	if s.Revisit != nil {
+		if _, err := s.Revisit.resolve(decisions[0], s.CutoffTS); err != nil {
+			return nil, err
+		}
+	}
 	return decisions, nil
 }
 
@@ -147,8 +155,17 @@ func controlledGrid(sched Schedule, firstTS, lastTS int64, minimumDecision *int6
 	if sched.Every != nil {
 		stepHours = float64(sched.Every.StepSeconds) / 3600.0
 	}
+	revisit := zeroDelayPolicy()
+	var revisits []int64
+	if sched.Revisit != nil {
+		// Resolve has already validated it.
+		revisits, _ = sched.Revisit.resolve(first, cutoffTS)
+		revisit = manualPolicy(*sched.Revisit, revisits)
+	}
 	return decisionGrid{
 		stepHours:   stepHours,
+		revisits:    revisits,
+		revisit:     &revisit,
 		CycleStarts: decisions,
 		LastStart:   decisions[len(decisions)-1],
 		clock: &Clock{

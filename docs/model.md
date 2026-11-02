@@ -155,6 +155,18 @@ then decides at the same times and stops counting at the same cutoff, and the
 report exports both. A schedule the data cannot support is refused, never
 moved.
 
+Replay acts on Offers under a revisit policy, which every report names.
+`zero-delay` acts at each event (a buy's close places its sell at once, a
+deadline cancels by itself, gold is spendable as it lands) and is labelled a
+sensitivity case; it is the only policy on the legacy grid. On the
+controlled clock, `--revisit-policy manual --revisit-every D
+[--revisit-offset D]` replays a declared revisit schedule instead: each
+revisit collects (gold and units of ended Offers, which then leave their
+slots), cancels Offers past their deadline, and places sells for the buys it
+collected, in that order. Between revisits an ended Offer keeps its slot and
+its gold, and an Offer past its deadline keeps filling. The schedule is an
+input, not inferred from market data. See the `backtest` package doc.
+
 On either clock, a DB replay keeps every candidate its universe admitted:
 whether an item trades after a decision cannot remove it from that decision.
 An Offer whose window held no trade is a `no-fill` when the collector covered

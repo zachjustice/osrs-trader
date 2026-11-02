@@ -64,9 +64,13 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 	delete(got, "MaxDrawdown")
 	// Only Mind shield is seeded, so a timestamp where it did not trade has
 	// no row for any item and reads as uncollected: the outcome is bounded.
+	// The replay runs the zero-delay revisit policy, so each Offer is
+	// collected at the instant it ends: the buy at its completion, the sell
+	// at its deadline's cancellation.
 	const wantOtherJSON = `{
 		"start_ts":1787150700,"end_ts":1787150700,"step_hours":4,
 		"last_decision_ts":1787150700,"clock":{"mode":"legacy-grid"},
+		"revisit":{"mode":"zero-delay","sensitivity":true},
 		"universe_size":1,"Cycles":1,
 		"GPPerCycle":-7690,"GPPerHour":-1922.5,"ProfitableFrac":0,"Total":-7690,
 		"slot_hours":5.916666666666667,"gp_per_slot_h":-1299.718309859155,
@@ -78,7 +82,9 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 		"Trace":[{"CycleTS":1787150700,"ItemID":9731,"ItemName":"Mind shield",
 			"Buy":35740,"Sell":44155,"Bought":2,"Sold":0,"PnL":-7690,
 			"NetUnit":7532,"FullFlow":3.8636929393836072,"Score":389.5926399835394,
-			"SellPlacedTS":1787157600,"TerminalTS":1787172000,"MarkedOut":2,
+			"SellPlacedTS":1787157600,"TerminalTS":1787172000,
+			"BuyCompletedTS":1787157600,"BuyDepartedTS":1787157600,
+			"SellCancelledTS":1787172000,"SellDepartedTS":1787172000,"MarkedOut":2,
 			"Status":"marked-out","Evidence":"bounded"}],
 		"outcomes":{"basis":"market.db keeps no collection log: a five-minute timestamp counts as collected when any item has a row there, and an item with no row at a collected timestamp is read as inactive. A timestamp with no rows at all is missing coverage; the cache cannot tell a collector outage there from a market where nothing traded.",
 			"selected":1,"complete":0,"bounded":1,"no_fill":0,"unknown":0},

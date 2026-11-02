@@ -110,6 +110,45 @@ func resolveBacktestSchedule(f backtestScheduleFlags) (*backtest.Schedule, error
 	return sched, nil
 }
 
+// backtestRevisitFlags are the execution-policy flags.
+type backtestRevisitFlags struct {
+	policy    string
+	every     time.Duration
+	offset    time.Duration
+	everySet  bool
+	offsetSet bool
+}
+
+// resolveBacktestRevisit attaches the manual revisit schedule to sched, the
+// controlled clock it is declared on. zero-delay, the default, leaves sched
+// alone. As with the schedule, only how the flags combine is checked here;
+// a non-positive interval or a negative offset is passed through for
+// backtest.Schedule.Resolve to refuse.
+func resolveBacktestRevisit(f backtestRevisitFlags, sched *backtest.Schedule) error {
+	switch f.policy {
+	case string(backtest.RevisitZeroDelay):
+		if f.everySet || f.offsetSet {
+			return fmt.Errorf("--revisit-every and --revisit-offset apply only to --revisit-policy manual")
+		}
+		return nil
+	case string(backtest.RevisitManual):
+	default:
+		return fmt.Errorf("--revisit-policy must be 'zero-delay' or 'manual'")
+	}
+	if sched == nil {
+		return fmt.Errorf("--revisit-policy manual needs a decision schedule: its revisits are declared on the controlled clock (--decision-ts, or --decision-start-ts with --decision-step and --decision-count, plus --cutoff-ts)")
+	}
+	if !f.everySet {
+		return fmt.Errorf("--revisit-policy manual requires --revisit-every; the schedule is an input, never inferred")
+	}
+	if f.every%time.Second != 0 || f.offset%time.Second != 0 {
+		return fmt.Errorf("--revisit-every and --revisit-offset must be whole numbers of seconds")
+	}
+	sched.Revisit = &backtest.RevisitSchedule{
+		OffsetSeconds: int64(f.offset / time.Second), EverySeconds: int64(f.every / time.Second)}
+	return nil
+}
+
 func newBacktestCmd() *cobra.Command {
 	var configPath string
 	var horizon int
@@ -127,6 +166,7 @@ func newBacktestCmd() *cobra.Command {
 	var admissionAudit string
 	var ranked bool
 	var schedFlags backtestScheduleFlags
+	var revisitFlags backtestRevisitFlags
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
@@ -145,6 +185,9 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&schedFlags.step, "decision-step", 0, "Controlled clock: spacing of a start/step/count schedule, e.g. 1h")
 	cmd.Flags().IntVar(&schedFlags.count, "decision-count", 0, "Controlled clock: number of decisions in a start/step/count schedule")
 	cmd.Flags().Int64Var(&schedFlags.cutoffTS, "cutoff-ts", 0, "Controlled clock: terminal accounting cutoff; outcomes after it are not read or counted")
+	cmd.Flags().StringVar(&revisitFlags.policy, "revisit-policy", string(backtest.RevisitZeroDelay), "Execution: 'zero-delay' (sensitivity case: every Offer acted on at its own event) or 'manual' (collect, cancel, place sells only at declared revisits; needs a decision schedule)")
+	cmd.Flags().DurationVar(&revisitFlags.every, "revisit-every", 0, "Manual revisits: interval between revisits, e.g. 2h")
+	cmd.Flags().DurationVar(&revisitFlags.offset, "revisit-offset", 0, "Manual revisits: first revisit this long after the first decision (default 0)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&decisions, "decisions", false, "Export every decision's admission, evaluation, allocation and outcome rows (--source db)")
@@ -180,6 +223,11 @@ func newBacktestCmd() *cobra.Command {
 		schedFlags.countSet = cmd.Flags().Changed("decision-count")
 		schedFlags.cutoffTSIsSet = cmd.Flags().Changed("cutoff-ts")
 		schedule, err := resolveBacktestSchedule(schedFlags)
+		if err == nil {
+			revisitFlags.everySet = cmd.Flags().Changed("revisit-every")
+			revisitFlags.offsetSet = cmd.Flags().Changed("revisit-offset")
+			err = resolveBacktestRevisit(revisitFlags, schedule)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -288,13 +336,14 @@ func newBacktestCmd() *cobra.Command {
 			// (sell_placed=0 means it never did), when the trade ended
 			// (terminal=0 means it was still live at the replay boundary),
 			// how many units were dumped at a covered terminal bid, how many
-			// are unresolved and therefore NOT in pnl, and the status that
-			// names which of those happened.
+			// are unresolved and therefore NOT in pnl, the status that names
+			// which of those happened, and when each Offer left its slot.
 			for _, tl := range res.Trace {
-				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f sell_placed=%d terminal=%d marked=%d unresolved=%d status=%s\n",
+				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f sell_placed=%d terminal=%d marked=%d unresolved=%d status=%s buy_departed=%d sell_departed=%d\n",
 					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL,
 					tl.NetUnit, tl.FullFlow, tl.Score,
-					tl.SellPlacedTS, tl.TerminalTS, tl.MarkedOut, tl.Unresolved, tl.Status)
+					tl.SellPlacedTS, tl.TerminalTS, tl.MarkedOut, tl.Unresolved, tl.Status,
+					tl.BuyDepartedTS, tl.SellDepartedTS)
 			}
 		}
 		// The clock comes first: a legacy-grid report must not be read as a
@@ -305,6 +354,13 @@ func newBacktestCmd() *cobra.Command {
 				len(c.Decisions), c.Decisions[0], c.Decisions[len(c.Decisions)-1], c.CutoffTS, c.SHA256)
 		} else {
 			fmt.Printf("Clock: %s   step: %gh (the buy window); not a controlled comparison\n", c.Mode, res.StepHours)
+		}
+		if rv := res.Revisit; rv.Schedule != nil {
+			fmt.Printf("Revisits: %s   every: %s   offset: %s   revisits: %d (%d..%d)   actions: %s\n",
+				rv.Mode, time.Duration(rv.Schedule.EverySeconds)*time.Second, time.Duration(rv.Schedule.OffsetSeconds)*time.Second,
+				rv.Schedule.Count, rv.Schedule.FirstTS, rv.Schedule.LastTS, strings.Join(rv.Actions, ", "))
+		} else {
+			fmt.Printf("Revisits: %s (sensitivity case: every Offer is collected, cancelled and followed by its sell at its own event instant)\n", rv.Mode)
 		}
 		if res.Admission != nil {
 			// The admission line already reports the universe hash: for a
@@ -352,6 +408,10 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Printf("At boundary ts=%d: open buys %d, open sells %d, reserved %s, unsold inventory %d units at cost %s (NOT scored), free cash %s\n",
 				b.TS, b.OpenBuys, b.OpenSells, commaInt(b.ReservedGP),
 				b.InventoryUnits, commaInt(b.InventoryCostGP), commaInt(b.FreeCashGP))
+			if b.TerminalOffers > 0 || b.UncollectedGP > 0 {
+				fmt.Printf("Awaiting collection at boundary: %d ended Offers still holding slots, %s gp uncollected (NOT in free cash)\n",
+					b.TerminalOffers, commaInt(b.UncollectedGP))
+			}
 		}
 		// A DB replay never drops a selected Offer for want of data, so the
 		// report says how many outcomes rest on incomplete collection, and

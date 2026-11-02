@@ -293,6 +293,11 @@ func TestReplayCore(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+			// The frozen numbers below are the zero-delay policy's, and the
+			// report must say so.
+			if res.Revisit.Mode != RevisitZeroDelay || !res.Revisit.Sensitivity {
+				t.Errorf("Revisit: got %+v, want the zero-delay sensitivity label", res.Revisit)
+			}
 			if res.Cycles != c.Want.Cycles {
 				t.Errorf("Cycles: got %d, want %d", res.Cycles, c.Want.Cycles)
 			}

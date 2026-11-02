@@ -51,3 +51,51 @@ func TestResolveBacktestSchedule(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveBacktestRevisit(t *testing.T) {
+	manual := backtestRevisitFlags{policy: "manual", every: 2 * time.Hour, offset: 30 * time.Minute, everySet: true, offsetSet: true}
+	tests := []struct {
+		name             string
+		flags            backtestRevisitFlags
+		noSchedule       bool
+		want             *backtest.RevisitSchedule
+		wantErrorContain string
+	}{
+		{name: "zero-delay leaves the schedule alone", flags: backtestRevisitFlags{policy: "zero-delay"}},
+		{name: "zero-delay on the legacy grid", flags: backtestRevisitFlags{policy: "zero-delay"}, noSchedule: true},
+		{name: "manual", flags: manual, want: &backtest.RevisitSchedule{OffsetSeconds: 1800, EverySeconds: 7200}},
+		{name: "manual without an offset starts at the first decision",
+			flags: backtestRevisitFlags{policy: "manual", every: time.Hour, everySet: true},
+			want:  &backtest.RevisitSchedule{EverySeconds: 3600}},
+		// A non-positive interval is Schedule.Resolve's to refuse, with its own message.
+		{name: "zero interval passes through", flags: backtestRevisitFlags{policy: "manual", everySet: true},
+			want: &backtest.RevisitSchedule{}},
+		{name: "unknown policy", flags: backtestRevisitFlags{policy: "sometimes"}, wantErrorContain: "'zero-delay' or 'manual'"},
+		{name: "manual on the legacy grid", flags: manual, noSchedule: true, wantErrorContain: "needs a decision schedule"},
+		{name: "manual without an interval", flags: backtestRevisitFlags{policy: "manual"}, wantErrorContain: "requires --revisit-every"},
+		{name: "interval with zero-delay", flags: backtestRevisitFlags{policy: "zero-delay", every: time.Hour, everySet: true}, wantErrorContain: "apply only to --revisit-policy manual"},
+		{name: "offset with zero-delay", flags: backtestRevisitFlags{policy: "zero-delay", offsetSet: true}, wantErrorContain: "apply only to --revisit-policy manual"},
+		{name: "sub-second interval", flags: func() backtestRevisitFlags { f := manual; f.every = 1500 * time.Millisecond; return f }(), wantErrorContain: "whole numbers of seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sched *backtest.Schedule
+			if !tt.noSchedule {
+				sched = &backtest.Schedule{Decisions: []int64{100}, CutoffTS: 400}
+			}
+			err := resolveBacktestRevisit(tt.flags, sched)
+			if tt.wantErrorContain != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErrorContain) {
+					t.Fatalf("error = %v, want containing %q", err, tt.wantErrorContain)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sched != nil && !reflect.DeepEqual(sched.Revisit, tt.want) {
+				t.Fatalf("revisit = %+v, want %+v", sched.Revisit, tt.want)
+			}
+		})
+	}
+}

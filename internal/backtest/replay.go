@@ -235,6 +235,11 @@ type decisionGrid struct {
 	// stepHours is a start/step/count schedule's declared step, reported as
 	// Result.StepHours; zero for an explicit list, which declares none.
 	stepHours float64
+	// revisits are a manual policy's revisit timestamps, ascending; nil is
+	// the zero-delay policy. revisit is the reported policy, nil on the
+	// legacy grid, which is always zero-delay.
+	revisits []int64
+	revisit  *RevisitPolicy
 }
 
 // buildDecisionGrid owns the replay's decision-grid arithmetic. The
@@ -605,15 +610,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		ir.PnL += tr.pnl
 
 		if trace {
-			traceLines = append(traceLines, TraceLine{
-				CycleTS: tr.cycleTS, ItemID: tr.item.Meta.ID, ItemName: tr.item.Meta.Name,
-				Buy: tr.quote.Buy, Sell: tr.quote.Sell,
-				Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,
-				NetUnit: tr.quote.NetUnit, FullFlow: tr.quote.FullFlow, Score: tr.quote.Score(),
-				SellPlacedTS: tr.sellPlacedTS, TerminalTS: tr.terminalTS,
-				MarkedOut: tr.markedOut, Unresolved: tr.unresolved, Status: tr.status,
-				Evidence: tr.evidence,
-			})
+			traceLines = append(traceLines, tr.traceLine())
 		}
 
 		touch.observe(tr.quote.PBuy.P, tr.quote.RT.Est.P, tr.buyTouched, tr.sellTouched)
@@ -646,11 +643,16 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		clock = *grid.clock
 		stepHours = grid.stepHours
 	}
+	revisit := zeroDelayPolicy()
+	if grid.revisit != nil {
+		revisit = *grid.revisit
+	}
 	res := &Result{
 		StartTS: cycleStarts[0], EndTS: cycleStarts[len(cycleStarts)-1],
 		StepHours:      stepHours,
 		LastDecisionTS: lastStart,
 		Clock:          clock,
+		Revisit:        revisit,
 		UniverseSize:   universeSize,
 		Admission:      admission,
 		AdmissionAudit: audit,
@@ -689,6 +691,35 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		}
 	}
 	return res, r.pf, nil
+}
+
+// traceLine reports one trade once the replay has finished with it.
+func (tr *replayTrade) traceLine() TraceLine {
+	tl := TraceLine{
+		CycleTS: tr.cycleTS, ItemID: tr.item.Meta.ID, ItemName: tr.item.Meta.Name,
+		Buy: tr.quote.Buy, Sell: tr.quote.Sell,
+		Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,
+		NetUnit: tr.quote.NetUnit, FullFlow: tr.quote.FullFlow, Score: tr.quote.Score(),
+		SellPlacedTS: tr.sellPlacedTS, TerminalTS: tr.terminalTS,
+		BuyDepartedTS: tr.buyDepartTS, SellDepartedTS: tr.sellDepartTS,
+		MarkedOut: tr.markedOut, Unresolved: tr.unresolved, Status: tr.status,
+		Evidence: tr.evidence,
+	}
+	if tr.buyClosed {
+		if tr.buyCompleted {
+			tl.BuyCompletedTS = tr.buyCloseTS
+		} else {
+			tl.BuyCancelledTS = tr.buyCloseTS
+		}
+	}
+	if tr.sellClosed {
+		if tr.sellCompleted {
+			tl.SellCompletedTS = tr.sellCloseTS
+		} else {
+			tl.SellCancelledTS = tr.sellCloseTS
+		}
+	}
+	return tl
 }
 
 // touchCalibration pairs each selected order's quoted touch probabilities
