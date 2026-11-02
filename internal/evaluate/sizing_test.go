@@ -116,7 +116,7 @@ func TestSizeQtySearchFindsTheTopOfTheCurve(t *testing.T) {
 	loadFixture(t, "size_qty.json", &fx)
 	sf, ok := fx.Series["563"]
 	if !ok {
-		t.Skip("no 563 series fixture")
+		t.Fatal("no 563 series fixture")
 	}
 	s := sf.toSeries()
 	const (
@@ -191,7 +191,7 @@ func TestSizeQtyPrefersTheBuyLimitForALiquidItem(t *testing.T) {
 	loadFixture(t, "size_qty.json", &fx)
 	sf, ok := fx.Series["563"]
 	if !ok {
-		t.Skip("no 563 series fixture")
+		t.Fatal("no 563 series fixture")
 	}
 	s := sf.toSeries()
 	const (
@@ -235,7 +235,7 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 	loadFixture(t, "size_qty.json", &fx)
 	sf, ok := fx.Series["21003"]
 	if !ok {
-		t.Skip("no 21003 series fixture")
+		t.Fatal("no 21003 series fixture")
 	}
 	s := sf.toSeries()
 	// The fixture's own median levels — a thin, expensive item (Twisted
@@ -261,7 +261,7 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 	one := base
 	one.Qty = 1
 	if one.Units() >= 1 {
-		t.Skip("a 1-unit order already expects a whole unit on this fixture")
+		t.Fatal("a 1-unit order already expects a whole unit on this fixture")
 	}
 	got := SizeQty(s, curve, sellCurve, base, windowH, now, nil)
 
@@ -280,7 +280,7 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 		}
 	}
 	if !anyFillable {
-		t.Skip("no size on this fixture's grid expects a whole unit")
+		t.Fatal("no size on this fixture's grid expects a whole unit")
 	}
 	if chosen.Units() < 1 {
 		t.Errorf("search chose qty %d, which expects %.2f units — a fillable size was available",
