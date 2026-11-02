@@ -280,6 +280,9 @@ type Result struct {
 	RealSellTouch float64
 	HasSellFrac   bool
 	MeanSellFrac  float64
+	// sellTouchN is the sell-calibration denominator, kept so tests can
+	// audit it against an independent count of buy-touched selections.
+	sellTouchN int
 
 	// MarkedOutUnits/MarkedOutPnL are the UNREALIZED half of Total: units a
 	// sell offer never cleared, dumped at the last bid its own window
