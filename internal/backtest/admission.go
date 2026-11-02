@@ -354,7 +354,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		items = append(items, itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)})
 	}
 
-	db, err := collectionEvidence(st, cfg, grid)
+	db, err := collectionEvidence(st, cfg, grid, opts.exports())
 	if err != nil {
 		return nil, err
 	}

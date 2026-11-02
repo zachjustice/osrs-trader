@@ -123,7 +123,7 @@ var (
 	// The persistent-portfolio tail of the same line. Kept as its own
 	// pattern so traceRe stays the pre-existing contract and this can be
 	// asserted independently.
-	traceDisposalRe = regexp.MustCompile(`bought=(\d+) sold=(\d+) pnl=-?\d+ .*marked=(\d+) unresolved=(\d+) status=(\S+)`)
+	traceDisposalRe = regexp.MustCompile(`bought=(\d+) sold=(\d+) pnl=-?\d+ .*liquidated=(\d+) held=(\d+) unresolved=(\d+) status=(\S+)`)
 	// The top-volume universe identity line. A prefilter replay prints its
 	// equivalent inside the Admission line instead (the two hashes are the
 	// same field), so this pattern is specific to top-volume mode.
@@ -132,7 +132,7 @@ var (
 
 // traceStatuses is the closed set TraceLine.Status documents.
 var traceStatuses = map[string]bool{
-	"sold": true, "marked-out": true, "unmarked": true, "no-fill": true,
+	"sold": true, "held": true, "liquidated": true, "no-fill": true, "unknown": true,
 	"open-buy": true, "open-sell": true, "unsold": true,
 }
 
@@ -294,20 +294,43 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// holding one slot instead of two should let a fixed n_slots carry more
 	// trades, but this fixture's cycles were not slot-bound at the margin,
 	// so the selection set is identical.
-	const wantGPCycle = 148284
-	const wantGPHour = 37071
+	//
+	// Re-baselined a fifth time for Holdings (#535). A sell's deadline no
+	// longer dumps its unsold units at the window's last bid: they stay
+	// held, at cost, and earn nothing. The eight marked-out trades lose
+	// their mark (old "Marked out: 40803 units for -79.6k"), and because
+	// those dumps no longer return gold, cycle 1787237100 has millions less
+	// free cash: the bond order shrinks and the gold it no longer takes buys
+	// more Zulrah's scales and Mind runes and a Magic logs order.
+	//
+	//	cycle / item                        old pnl -> new pnl       delta
+	//	1787150700  9731 Mind shield         -7,690 ->         0     +7,690
+	//	1787193900   440 Iron ore           -11,156 ->         0    +11,156
+	//	1787193900  2347 Hammer                 311 ->       361        +50
+	//	1787208300  2361 Adamantite bar     -74,580 ->         0    +74,580
+	//	1787208300  7946 Monkfish            31,120 ->    25,206     -5,914
+	//	1787208300   440 Iron ore             7,422 ->         0     -7,422
+	//	1787222700   892 Rune arrow          40,700 ->    40,208       -492
+	//	1787237100 13190 Old school bond    802,128 ->   534,752   -267,376
+	//	1787237100 12934 Zulrah's scales     39,370 ->    60,000    +20,630
+	//	1787237100  1513 Magic logs      not picked ->    23,960    +23,960
+	//	1787237100   558 Mind rune               37 ->       145       +108
+	//
+	// The first seven rows sum to +79,648, the old mark-out with its sign
+	// flipped; all rows sum to -143,030, which is exactly Total's move
+	// (1,631,127 -> 1,488,097). The 1787193900 Mind rune mark-out was worth
+	// 0 and its row is unchanged.
+	const wantGPCycle = 135281
+	const wantGPHour = 33820
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
 	// GP/cycle and GP/hour are truncated to whole gold by the CLI's own
 	// printer (commaInt(int64(...)), cmd/flip/backtest.go), so the only
-	// legitimate divergence is the truncation boundary plus the terminal
-	// mark-out's float/integer seam in replay_events.go (it credits gold as
-	// a rounded integer while booking P&L as a float) -- the same seam
-	// TestReplayPortfolioReconcilesToResult already gives a 2 gp slack. A
-	// wider band would hide a model change, which is exactly what happened
-	// here before: this band used to be 50, and a 69 gp shift from a real
-	// model change (98610c7) passed unnoticed, barely over it.
+	// legitimate divergence is the truncation boundary. A wider band would
+	// hide a model change, which is exactly what happened here before: this
+	// band used to be 50, and a 69 gp shift from a real model change
+	// (98610c7) passed unnoticed, barely over it.
 	// GPPerHour is defined as GPPerCycle / HorizonHours (replay.go), so these
 	// two are not independent: a re-baseline that pastes one from an old run
 	// and one from a new one is a mistake. At this band that needs no separate
@@ -328,16 +351,17 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// cash-flow attribution described above, not a change in what was
 	// earned. Sequential buy-then-sell left both of those alone: the same
 	// 4/11 cycles are net positive, and the deepest excursion is still that
-	// same -7,690 mark-out, which no sell-window move touches.
+	// same -7,690 mark-out, which no sell-window move touches. Holdings
+	// removed that mark-out, and with it the only loss any cycle realizes:
+	// the drawdown is now 0.
 	const wantProfitablePct = 36
-	const wantTotal = 1631127
-	const wantDrawdown = 7690
+	const wantTotal = 1488097
+	const wantDrawdown = 0
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
 	}
 	// Total and Max drawdown are truncated to whole gold the same way GP/cycle
-	// and GP/hour are (commaInt(int64(...))), so the same 2 gp band applies:
-	// truncation boundary plus the terminal mark-out's float/integer seam.
+	// and GP/hour are (commaInt(int64(...))), so the same 2 gp band applies.
 	harness.ApproxEqual(t, float64(total), wantTotal, 2, "Total")
 	harness.ApproxEqual(t, float64(drawdown), wantDrawdown, 2, "Max drawdown")
 
@@ -367,11 +391,11 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// derived from the schedule's stable volume/item-ID ordering) and cycles
 	// start at a fixed `first_start`, so the first candidate chosen is fully
 	// deterministic given fixed seed data + FLIP_NOW.
-	// Every acquired unit has exactly one fate: sold at the quote, marked
-	// out at a terminal bid, or left unresolved and deliberately not scored.
-	// This is the accounting identity the persistent portfolio has to keep,
-	// and it is what makes the reported Total readable next to the
-	// unresolved tail.
+	// Every acquired unit has exactly one fate: sold at the quote, sold by a
+	// liquidation, held, or still in an Offer -- the last two deliberately
+	// not scored. This is the accounting identity the persistent portfolio
+	// has to keep, and it is what makes the reported Total readable next to
+	// the unresolved tail.
 	disposal := traceDisposalRe.FindAllStringSubmatch(res.Stdout, -1)
 	if len(disposal) != len(traceLines) {
 		t.Fatalf("disposal fields parsed on %d of %d trace lines -- the trace line's tail changed shape", len(disposal), len(traceLines))
@@ -379,14 +403,15 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	for _, dl := range disposal {
 		bought := harness.MustParseInt(t, dl[1])
 		sold := harness.MustParseInt(t, dl[2])
-		marked := harness.MustParseInt(t, dl[3])
-		unresolved := harness.MustParseInt(t, dl[4])
-		if sold+marked+unresolved != bought {
-			t.Errorf("trace line disposes of %d+%d+%d units but bought %d: %s",
-				sold, marked, unresolved, bought, dl[0])
+		liquidated := harness.MustParseInt(t, dl[3])
+		held := harness.MustParseInt(t, dl[4])
+		unresolved := harness.MustParseInt(t, dl[5])
+		if sold+liquidated+held+unresolved != bought {
+			t.Errorf("trace line accounts for %d+%d+%d+%d units but bought %d: %s",
+				sold, liquidated, held, unresolved, bought, dl[0])
 		}
-		if !traceStatuses[dl[5]] {
-			t.Errorf("trace line has an undocumented status %q: %s", dl[5], dl[0])
+		if !traceStatuses[dl[6]] {
+			t.Errorf("trace line has an undocumented status %q: %s", dl[6], dl[0])
 		}
 	}
 
@@ -571,15 +596,12 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 			b.ReservedGP < 0 || b.InventoryCostGP < 0 || b.FreeCashGP < 0 {
 			t.Errorf("boundary has a negative resource: %+v", b)
 		}
-		if b.OpenBuys == 0 && b.OpenSells == 0 && b.InventoryUnits == 0 {
+		if b.OpenBuys == 0 && b.OpenSells == 0 && b.InventoryUnits == 0 && b.UncollectedGP == 0 {
 			t.Errorf("boundary reported with nothing outstanding: %+v", b)
 		}
 		if b.TS < got.EndTS {
 			t.Errorf("boundary ts=%d precedes the last decision at %d", b.TS, got.EndTS)
 		}
-	}
-	if got.MarkedOutUnits < 0 {
-		t.Errorf("marked_out_units: got %d, want >= 0", got.MarkedOutUnits)
 	}
 }
 
@@ -595,23 +617,83 @@ type backtestJSONTrace struct {
 	// All are omitempty, so a zero here means "did not happen".
 	SellPlacedTS int64  `json:"SellPlacedTS"`
 	TerminalTS   int64  `json:"TerminalTS"`
-	MarkedOut    int    `json:"MarkedOut"`
+	Liquidated   int    `json:"Liquidated"`
+	Held         int    `json:"Held"`
 	Unresolved   int    `json:"Unresolved"`
 	Status       string `json:"Status"`
 }
 
 // backtestJSONBoundary is the replay's unresolved tail. It is absent from
-// the JSON entirely when every offer closed and every unit was disposed of,
-// which is what keeps a clean replay's report identical to the
-// pre-portfolio one.
+// the JSON entirely when every offer closed and every unit was sold, which
+// is what keeps a clean replay's report identical to the pre-portfolio one.
 type backtestJSONBoundary struct {
-	TS              int64 `json:"ts"`
-	OpenBuys        int   `json:"open_buys"`
-	OpenSells       int   `json:"open_sells"`
-	ReservedGP      int64 `json:"reserved_gp"`
-	InventoryUnits  int   `json:"inventory_units"`
-	InventoryCostGP int64 `json:"inventory_cost_gp"`
-	FreeCashGP      int64 `json:"free_cash_gp"`
+	TS              int64                 `json:"ts"`
+	OpenBuys        int                   `json:"open_buys"`
+	OpenSells       int                   `json:"open_sells"`
+	ReservedGP      int64                 `json:"reserved_gp"`
+	TerminalOffers  int                   `json:"terminal_offers"`
+	UncollectedGP   int64                 `json:"uncollected_gp"`
+	InventoryUnits  int                   `json:"inventory_units"`
+	InventoryCostGP int64                 `json:"inventory_cost_gp"`
+	FreeCashGP      int64                 `json:"free_cash_gp"`
+	Offers          []backtestJSONOffer   `json:"offers"`
+	Holdings        []backtestJSONHolding `json:"holdings"`
+	Equity          backtestJSONEquity    `json:"equity"`
+}
+
+// backtestJSONValuation is one owned position's boundary mark. unit_gp and
+// value_gp are null, not zero, when there is no mark.
+type backtestJSONValuation struct {
+	Mark      string            `json:"mark"`
+	Status    string            `json:"status"`
+	Reason    string            `json:"reason"`
+	UnitGP    *int64            `json:"unit_gp"`
+	MarkTS    int64             `json:"mark_ts"`
+	TaxUnitGP int64             `json:"tax_unit_gp"`
+	ValueGP   *int64            `json:"value_gp"`
+	Window    *backtestJSONSpan `json:"window"`
+}
+
+// backtestJSONSpan is a window's coverage with its bounds, (from_ts, to_ts].
+type backtestJSONSpan struct {
+	backtestJSONWindow
+	FromTS int64 `json:"from_ts"`
+	ToTS   int64 `json:"to_ts"`
+}
+
+type backtestJSONOffer struct {
+	ItemID        int64                  `json:"item_id"`
+	Side          string                 `json:"side"`
+	Liquidation   bool                   `json:"liquidation"`
+	State         string                 `json:"state"`
+	PlacedTS      int64                  `json:"placed_ts"`
+	Qty           int                    `json:"qty"`
+	Filled        int                    `json:"filled"`
+	Units         int                    `json:"units"`
+	UnitCostGP    int64                  `json:"unit_cost_gp"`
+	ReservedGP    int64                  `json:"reserved_gp"`
+	UncollectedGP int64                  `json:"uncollected_gp"`
+	Window        *backtestJSONWindow    `json:"window"`
+	Valuation     *backtestJSONValuation `json:"valuation"`
+}
+
+type backtestJSONHolding struct {
+	ItemID     int64                 `json:"item_id"`
+	CycleTS    int64                 `json:"cycle_ts"`
+	SinceTS    int64                 `json:"since_ts"`
+	Units      int                   `json:"units"`
+	UnitCostGP int64                 `json:"unit_cost_gp"`
+	CostGP     int64                 `json:"cost_gp"`
+	Valuation  backtestJSONValuation `json:"valuation"`
+}
+
+type backtestJSONEquity struct {
+	Mark             string `json:"mark"`
+	CashGP           int64  `json:"cash_gp"`
+	MarkedUnits      int    `json:"marked_units"`
+	InventoryValueGP int64  `json:"inventory_value_gp"`
+	UnvaluedUnits    int    `json:"unvalued_units"`
+	EquityGP         *int64 `json:"equity_gp"`
 }
 
 type backtestJSONItem struct {
@@ -647,14 +729,11 @@ type backtestJSONResult struct {
 	// legitimate outcome on a data-starved short tier -- it is the guard on
 	// any assertion that presumes a trade was actually deployed.
 	HasBuyTouch bool `json:"HasBuyTouch"`
-	// MarkedOutUnits/MarkedOutPnL are the part of Total that was dumped at a
-	// terminal bid rather than sold at the quote; Boundary is what was still
-	// outstanding at the replay's end edge and is NOT in Total at all.
-	MarkedOutUnits int                   `json:"marked_out_units"`
-	MarkedOutPnL   float64               `json:"marked_out_pnl"`
-	Boundary       *backtestJSONBoundary `json:"boundary"`
-	Trace          []backtestJSONTrace   `json:"Trace"`
-	Items          []backtestJSONItem    `json:"Items"`
+	// Boundary is what was still outstanding at the replay's end edge, and
+	// is NOT in Total at all.
+	Boundary *backtestJSONBoundary `json:"boundary"`
+	Trace    []backtestJSONTrace   `json:"Trace"`
+	Items    []backtestJSONItem    `json:"Items"`
 }
 
 type backtestJSONAdmission struct {

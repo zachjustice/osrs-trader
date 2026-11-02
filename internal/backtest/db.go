@@ -111,7 +111,7 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore, false)
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore, replayExports{})
 }
 
 // loadDBItems fetches market.db's 5m rows for ids plus the current
@@ -441,9 +441,9 @@ func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64
 // Every path hands the replay the collection record over its decisions and
 // outcomes (dbEvidence), which is what makes the population causal: a
 // candidate is never skipped for having no rows after its decision, and its
-// outcome is labelled no-fill or unknown from that record. exportDecisions
-// additionally builds each decision's admission rows for the export.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool, exportDecisions bool) (*Result, error) {
+// outcome is labelled no-fill or unknown from that record. A decision export
+// additionally builds each decision's admission rows.
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool, exports replayExports) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -500,11 +500,11 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 				return nil, err
 			}
 		}
-		db, err := collectionEvidence(st, cfg, grid)
+		db, err := collectionEvidence(st, cfg, grid, exports)
 		if err != nil {
 			return nil, err
 		}
-		if exportDecisions {
+		if exports.decisions {
 			db.admissionAt = panelAdmission(itemIDsOverride, dropped)
 		}
 		return replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, nil, nil, len(items), db)
@@ -518,7 +518,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exportDecisions)
+	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions)
 	if err != nil {
 		return nil, err
 	}
@@ -534,11 +534,11 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	db, err := collectionEvidence(st, cfg, grid)
+	db, err := collectionEvidence(st, cfg, grid, exports)
 	if err != nil {
 		return nil, err
 	}
-	if exportDecisions {
+	if exports.decisions {
 		db.admissionAt = topVolumeAdmission(ranking, topN, dropped)
 		db.epochOf = floorToHour
 	}
@@ -553,13 +553,14 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 
 // collectionEvidence reads the collection record a DB replay labels its
 // outcomes from: every collected five-minute timestamp from the grid's
-// first decision through its accounting boundary.
-func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid) (*dbEvidence, error) {
+// first decision through its accounting boundary. It carries the export's
+// conservation request and boundary valuation with it.
+func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid, exports replayExports) (*dbEvidence, error) {
 	collected, err := st.CoveredWindows(grid.CycleStarts[0], gridBoundaryTS(grid, cfg), 0)
 	if err != nil {
 		return nil, err
 	}
-	return &dbEvidence{collected: collected}, nil
+	return &dbEvidence{collected: collected, conservation: exports.conservation, mark: exports.mark}, nil
 }
 
 // topVolumeAdmission exports a top-volume decision's admission: the epoch's

@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -462,13 +463,14 @@ func TestReplayAsymmetricWindowsStrandNoUnits(t *testing.T) {
 	if tr.status != "sold" {
 		t.Errorf("status: got %q, want \"sold\"", tr.status)
 	}
-	// Not one unit is stranded: every acquired unit is sold, marked, or
+	bs := r.closeBoundary()
+	// Not one unit is stranded: every acquired unit is sold, held, or
 	// reported unresolved.
-	if got := tr.sold + tr.markedOut + tr.unresolved; got != tr.bought {
-		t.Errorf("disposed of %d units (%d sold + %d marked + %d unresolved) but bought %d",
-			got, tr.sold, tr.markedOut, tr.unresolved, tr.bought)
+	if got := tr.sold + tr.held + tr.unresolved; got != tr.bought {
+		t.Errorf("accounted for %d units (%d sold + %d held + %d unresolved) but bought %d",
+			got, tr.sold, tr.held, tr.unresolved, tr.bought)
 	}
-	if bs := r.closeBoundary(); bs != nil {
+	if bs != nil {
 		t.Errorf("boundary state: got %+v, want nil (everything closed and sold)", bs)
 	}
 	// The reconciliation identity TestReplayPortfolioReconcilesToResult runs
@@ -489,13 +491,14 @@ func TestReplayAsymmetricWindowsStrandNoUnits(t *testing.T) {
 //
 // The identity is exact, and it is worth reading:
 //
-//	free cash + reserved gold + unresolved inventory at cost
+//	free cash + reserved gold + uncollected gold + inventory at cost
 //	  == starting gold + Total
 //
 // Every gp that left the account bought a unit, and every unit is in
 // exactly one of three places at the boundary -- sold (its proceeds are in
-// free cash), still reserved against an open buy that never spent it, or
-// sitting in inventory at what it cost. Total is the difference. If the
+// free cash or waiting to be collected), still reserved against an open buy
+// that never spent it, or owned (in Holdings or an Offer) at what it cost.
+// Total is the difference. If the
 // event clock ever double-refunded a reservation, credited a sell twice, or
 // silently scored inventory it never disposed of, this is the assertion
 // that catches it, and it catches it on the same data the aggregate
@@ -541,34 +544,30 @@ func TestReplayPortfolioReconcilesToResult(t *testing.T) {
 			if res.Boundary != nil {
 				inventory = res.Boundary.InventoryCostGP
 			}
-			got := pf.FreeCash() + pf.ReservedCash() + inventory
+			got := pf.FreeCash() + pf.ReservedCash() + pf.UncollectedCash() + inventory
+			// Nothing in the walk rounds: every sale credits whole gold and
+			// books the same whole gold as P&L, so the identity is exact.
 			want := cfg.AvailableGold + int64(res.Total)
-			// The residual is exactly 0 on both fixtures today. The slack is
-			// only for the one lossy seam in the walk: a terminal mark-out
-			// credits gold as a rounded integer while it books P&L as a
-			// float, so other data could disagree by under a gp per marked
-			// trade. Nothing else rounds.
-			if diff := got - want; diff > 2 || diff < -2 {
-				t.Errorf("account does not reconcile: free %d + reserved %d + inventory %d = %d, but start %d + total %.2f = %d (diff %d)",
-					pf.FreeCash(), pf.ReservedCash(), inventory, got,
-					cfg.AvailableGold, res.Total, want, diff)
+			if float64(int64(res.Total)) != res.Total || got != want {
+				t.Errorf("account does not reconcile: free %d + reserved %d + uncollected %d + inventory %d = %d, but start %d + total %.2f = %d",
+					pf.FreeCash(), pf.ReservedCash(), pf.UncollectedCash(), inventory, got,
+					cfg.AvailableGold, res.Total, want)
 			}
 		})
 	}
 }
 
 // TestReplayBoundarySurfacesUnresolvedInventory pins ADR-0010's last clause:
-// inventory the replay never disposed of must be surfaced
-// explicitly, not silently scored at break-even.
+// inventory the replay never sold must be surfaced explicitly, not silently
+// scored.
 //
 // Every offer deadline is clamped to boundaryTS (see placeSell/openTrade),
 // so drainThrough(boundaryTS) always leaves zero OPEN offers -- the only
-// way BoundaryState is non-nil is unresolved units, which is exactly what
-// this builds. The ask never reaches the 110 offer, so nothing sells; and
-// the sell window carries no bid at all, so there is no covered terminal
-// bid to mark the position out against either. The 10 bought units are
-// therefore neither sold nor marked, and must show up as inventory at cost
-// while contributing nothing to pnl.
+// way BoundaryState is non-nil is owned units, which is exactly what this
+// builds. The ask never reaches the 110 offer, so nothing sells, and the 10
+// bought units become a Holding: inventory at cost that contributes nothing
+// to pnl. The boundary values it at the last bid since the decision, the
+// buy's own 100 at +300, less 2 gp of Tax -- a report, not a sale.
 func TestReplayBoundarySurfacesUnresolvedInventory(t *testing.T) {
 	// Buy fills 10 at +300. Sell window (+300, +2100] has asks that never
 	// reach 110 and -- deliberately -- no bid on any bucket.
@@ -584,12 +583,14 @@ func TestReplayBoundarySurfacesUnresolvedInventory(t *testing.T) {
 	}
 
 	tr := r.trades[0]
-	if tr.bought != evOrderQty || tr.sold != 0 || tr.markedOut != 0 {
-		t.Fatalf("trade: bought %d sold %d marked %d, want %d/0/0",
-			tr.bought, tr.sold, tr.markedOut, evOrderQty)
+	if tr.bought != evOrderQty || tr.sold != 0 {
+		t.Fatalf("trade: bought %d sold %d, want %d/0", tr.bought, tr.sold, evOrderQty)
 	}
 	if tr.pnl != 0 {
-		t.Errorf("pnl: got %v, want 0 -- unresolved units must not be scored", tr.pnl)
+		t.Errorf("pnl: got %v, want 0 -- held units must not be scored", tr.pnl)
+	}
+	if got := r.pf.FreeCash(); got != 0 {
+		t.Errorf("free cash: got %d, want 0 -- the Holding's cost stays committed", got)
 	}
 
 	bs := r.closeBoundary()
@@ -609,13 +610,22 @@ func TestReplayBoundarySurfacesUnresolvedInventory(t *testing.T) {
 	if want := int64(evOrderQty) * int64(evBuyPrice); bs.InventoryCostGP != want {
 		t.Errorf("inventory cost: got %d, want %d (units at the buy price)", bs.InventoryCostGP, want)
 	}
-	// "unmarked" specifically: the sell offer did close (at its deadline),
-	// so this is not "unsold"/"open-sell" -- what is missing is a covered
-	// terminal bid to mark the leftovers against.
-	if tr.status != "unmarked" {
-		t.Errorf("status: got %q, want \"unmarked\"", tr.status)
+	// "held" specifically: the sell offer did close (at its deadline) and
+	// departed, so this is not "unsold"/"open-sell".
+	if tr.status != "held" {
+		t.Errorf("status: got %q, want \"held\"", tr.status)
 	}
-	if tr.unresolved != evOrderQty {
-		t.Errorf("unresolved: got %d, want %d", tr.unresolved, evOrderQty)
+	if tr.held != evOrderQty || tr.unresolved != 0 {
+		t.Errorf("held %d unresolved %d, want %d/0", tr.held, tr.unresolved, evOrderQty)
+	}
+	mark, value := int64(100), int64(evOrderQty*98)
+	want := []BoundaryHolding{{ItemID: evItemA, ItemName: "A", CycleTS: evT0, SinceTS: evT0 + 2100,
+		Units: evOrderQty, UnitCostGP: evBuyPrice, CostGP: evOrderQty * evBuyPrice,
+		Valuation: Valuation{Mark: MarkBid, Status: ValuationMarked, UnitGP: &mark, MarkTS: evT0 + 300, TaxUnitGP: 2, ValueGP: &value}}}
+	if !reflect.DeepEqual(bs.Holdings, want) {
+		t.Errorf("holdings:\n got %+v\nwant %+v", bs.Holdings, want)
+	}
+	if got := bs.Equity.EquityGP; got == nil || *got != value {
+		t.Errorf("equity: got %v, want %d (no cash, the Holding at its mark)", got, value)
 	}
 }

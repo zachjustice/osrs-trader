@@ -52,9 +52,11 @@ func applyPnL(itemID int64, buyPrice, sellPrice int, outcome estimators.Outcome)
 
 // netUnitPnL is the after-tax gold one unit makes when it sells at the
 // quoted ask, and exitUnitPnL the same for a unit dumped at a terminal bid.
-// The event-driven replay pays these per FILL rather than per trade, so
-// they are named here and applyPnL is expressed over them -- one arithmetic
-// definition, pinned by testdata/apply_pnl_parity.json, used by both.
+// The event-driven replay pays netUnitPnL per FILL rather than per trade, so
+// it is named here and applyPnL is expressed over it -- one arithmetic
+// definition, pinned by testdata/apply_pnl_parity.json. The replay no
+// longer dumps leftovers (they become Holdings, holdings.go), so
+// exitUnitPnL is applyPnL's alone.
 func netUnitPnL(itemID int64, buyPrice, sellPrice int) float64 {
 	tax := taxes.GeTaxDefault(sellPrice, int(itemID))
 	return float64(sellPrice - tax - buyPrice)
@@ -240,6 +242,9 @@ type decisionGrid struct {
 	// legacy grid, which is always zero-delay.
 	revisits []int64
 	revisit  *RevisitPolicy
+	// liquidation is a controlled clock's declared liquidation, nil when
+	// there is none (always on the legacy grid).
+	liquidation *LiquidationSchedule
 }
 
 // buildDecisionGrid owns the replay's decision-grid arithmetic. The
@@ -348,6 +353,10 @@ type dbEvidence struct {
 	// epochOf is the admission epoch a decision reads; nil for a static
 	// panel, whose admission does not vary.
 	epochOf func(cycleTS int64) int64
+	// conservation exports a ConservationPoint per decision and at the
+	// boundary; mark, when set, replaces the default boundary valuation.
+	conservation bool
+	mark         HoldingMark
 }
 
 // replayOnGrid runs the evaluator, allocation, fill simulation, buy-limit
@@ -395,7 +404,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	r := newReplayState(cfg, grid)
 	var admission *AdmissionSummary
 	var audit []AdmissionAuditRow
-	exporting := false
+	exporting, conserving := false, false
 	if db != nil {
 		r.causal = true
 		r.collected = db.collected
@@ -404,8 +413,13 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		}
 		admission, audit = db.admission, db.audit
 		exporting = db.admissionAt != nil
+		conserving = db.conservation
+		if db.mark != "" {
+			r.mark = db.mark
+		}
 	}
 	var decisions []DecisionRecord
+	var conservation []ConservationPoint
 
 	for _, t0 := range cycleStarts {
 		// Every event at or before this tick is applied FIRST, so the
@@ -548,6 +562,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				}
 			}
 		}
+		if conserving {
+			conservation = append(conservation, r.conservation(t0, pointDecision))
+		}
 	}
 
 	// Everything the grid set in motion, resolved up to (and no further
@@ -555,11 +572,14 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	if err := r.drainThrough(r.boundaryTS); err != nil {
 		return nil, nil, err
 	}
+	if conserving {
+		conservation = append(conservation, r.conservation(r.boundaryTS, pointBoundary))
+	}
+	outcomes := r.finishEvidence()
 	boundary := r.closeBoundary()
 	if err := r.checkBuyLimits(items, rankByScore); err != nil {
 		return nil, nil, err
 	}
-	outcomes := r.finishEvidence()
 	for i := range decisions {
 		for j := range decisions[i].Items {
 			row := &decisions[i].Items[j]
@@ -607,6 +627,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		ir.Ordered += tr.qty
 		ir.Bought += tr.bought
 		ir.Sold += tr.sold
+		ir.Liquidated += tr.liqSold
 		ir.PnL += tr.pnl
 
 		if trace {
@@ -663,9 +684,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		Total:          sum,
 		MaxDrawdown:    maxDD,
 		SlotHours:      r.slotHours,
-		MarkedOutUnits: r.markedUnits,
-		MarkedOutPnL:   r.markedPnL,
 		Boundary:       boundary,
+		Liquidations:   r.liquidationRecords(),
+		Conservation:   conservation,
 		MaxWindowTS:    r.maxWindowTS,
 		Outcomes:       outcomes,
 		Decisions:      decisions,
@@ -673,6 +694,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		Experiment:     exp.Identity(),
 		Trace:          traceLines,
 		Items:          itemsResult,
+	}
+	if l := r.liquidation; l != nil {
+		res.Liquidation = &LiquidationPolicy{AtTS: l.AtTS, WindowSeconds: l.WindowSeconds, Price: LiquidationPrice}
 	}
 	if res.SlotHours > 0 {
 		res.GPPerSlotH = res.Total / res.SlotHours
@@ -702,7 +726,7 @@ func (tr *replayTrade) traceLine() TraceLine {
 		NetUnit: tr.quote.NetUnit, FullFlow: tr.quote.FullFlow, Score: tr.quote.Score(),
 		SellPlacedTS: tr.sellPlacedTS, TerminalTS: tr.terminalTS,
 		BuyDepartedTS: tr.buyDepartTS, SellDepartedTS: tr.sellDepartTS,
-		MarkedOut: tr.markedOut, Unresolved: tr.unresolved, Status: tr.status,
+		Liquidated: tr.liqSold, Held: tr.held, Unresolved: tr.unresolved, Status: tr.status,
 		Evidence: tr.evidence,
 	}
 	if tr.buyClosed {

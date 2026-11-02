@@ -79,8 +79,8 @@ func rvTimelineOf(tl TraceLine) rvTimeline {
 // (nothing of B's yet) and then cancels it, so its refund of 3 * 100 and its
 // 7 units wait in the slot until the +4500 revisit, which places a 7-unit
 // sell there. That sell never sees a 110 ask; its deadline, +6300, is a
-// revisit, which cancels it, and the +8100 revisit collects it and marks the
-// 7 units at the window's last bid, 95 (tax 1): 7 * 94 = 658 gp.
+// revisit, which cancels it, and the +8100 revisit collects it: its 7 units
+// become a Holding, still costing 700 gp, and no gold is credited for them.
 func TestManualRevisitTimeline(t *testing.T) {
 	a := evItem(evItemA, "A", []evBucket{
 		{DT: 300, Bid: 100, BidVol: 100},
@@ -162,11 +162,12 @@ func TestManualRevisitTimeline(t *testing.T) {
 	}
 
 	rvDrain(t, r, r.boundaryTS)
-	if bs := r.closeBoundary(); bs != nil {
-		t.Errorf("boundary = %+v, want nil: both trades departed by the cutoff revisit", bs)
+	bs := r.closeBoundary()
+	if bs == nil || len(bs.Offers) != 0 || len(bs.Holdings) != 1 || bs.Holdings[0].Units != 7 || bs.Holdings[0].SinceTS != evT0+8100 {
+		t.Errorf("boundary = %+v, want no Offer (both departed by the cutoff revisit) and B's 7 units held since +8100", bs)
 	}
-	if got := r.pf.FreeCash(); got != 2038 {
-		t.Errorf("final free cash = %d, want 2038 (1080 + 300 + 658)", got)
+	if got := r.pf.FreeCash(); got != 1380 {
+		t.Errorf("final free cash = %d, want 1380 (1080 + 300; the held units are not gold)", got)
 	}
 
 	if got, want := rvTimelineOf(trA.traceLine()), (rvTimeline{
@@ -184,8 +185,8 @@ func TestManualRevisitTimeline(t *testing.T) {
 	if trA.status != "sold" || trA.pnl != 10*evUnitPnL {
 		t.Errorf("A status %q pnl %v, want sold for %v", trA.status, trA.pnl, 10*evUnitPnL)
 	}
-	if trB.status != "marked-out" || trB.markedOut != 7 || trB.pnl != -42 {
-		t.Errorf("B status %q marked %d pnl %v, want marked-out 7 for -42 (7 * (95 - 1 - 100))", trB.status, trB.markedOut, trB.pnl)
+	if trB.status != "held" || trB.held != 7 || trB.pnl != 0 {
+		t.Errorf("B status %q held %d pnl %v, want held 7 for 0", trB.status, trB.held, trB.pnl)
 	}
 	// Slot time runs to each Departure: A 900 + 1800 seconds, B 4500 + 3600.
 	if got, want := r.slotHours, (2700.0+8100.0)/3600.0; got != want {
@@ -245,7 +246,14 @@ func TestManualRevisitBoundaryReportsUncollected(t *testing.T) {
 	}
 	rvDrain(t, r, r.boundaryTS)
 	bs := r.closeBoundary()
-	want := &BoundaryState{TS: evT0 + 1800, TerminalOffers: 1, InventoryUnits: 10, InventoryCostGP: 1000}
+	// The units are valued at the buy's own last bid, 100 at +1500, less 2
+	// gp of Tax: equity counts them, free cash does not.
+	mark, value, equity := int64(100), int64(980), int64(980)
+	want := &BoundaryState{TS: evT0 + 1800, TerminalOffers: 1, InventoryUnits: 10, InventoryCostGP: 1000,
+		Offers: []BoundaryOffer{{ItemID: evItemA, ItemName: "A", Side: "buy", State: "awaiting-collection",
+			CycleTS: evT0, PlacedTS: evT0, DeadlineTS: evT0 + 1800, Qty: 10, Filled: 10, Units: 10, UnitCostGP: 100,
+			Valuation: &Valuation{Mark: MarkBid, Status: ValuationMarked, UnitGP: &mark, MarkTS: evT0 + 1500, TaxUnitGP: 2, ValueGP: &value}}},
+		Equity: Equity{Mark: MarkBid, MarkedUnits: 10, InventoryValueGP: 980, EquityGP: &equity}}
 	if !reflect.DeepEqual(bs, want) {
 		t.Errorf("boundary = %+v, want %+v", bs, want)
 	}
@@ -320,7 +328,7 @@ func TestPortfolioTerminalOfferKeepsSlotAndGoldUntilCollected(t *testing.T) {
 		t.Errorf("free cash after collection = %d, want 600", got)
 	}
 
-	s, _ := p.OpenSell(1, 4, 108, 2700, 4500)
+	s, _ := p.OpenSell(1, 4, 110, 2, 2700, 4500)
 	p.ApplySellFill(s.SlotID, 3000, 4)
 	p.FinishSell(s.SlotID, 3000)
 	if got := p.FreeCash(); got != 600 {

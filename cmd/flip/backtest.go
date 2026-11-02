@@ -149,6 +149,58 @@ func resolveBacktestRevisit(f backtestRevisitFlags, sched *backtest.Schedule) er
 	return nil
 }
 
+// backtestLiquidationFlags declare one liquidation on the controlled clock.
+type backtestLiquidationFlags struct {
+	atTS      int64
+	window    time.Duration
+	atSet     bool
+	windowSet bool
+}
+
+// resolveBacktestLiquidation attaches the declared liquidation to sched.
+// Only how the flags combine is checked here; whether the time falls inside
+// the replay, or on a revisit, is backtest.Schedule.Resolve's to refuse.
+func resolveBacktestLiquidation(f backtestLiquidationFlags, sched *backtest.Schedule) error {
+	if !f.atSet && !f.windowSet {
+		return nil
+	}
+	if !f.atSet || !f.windowSet {
+		return fmt.Errorf("--liquidate-at and --liquidate-window go together; pass both")
+	}
+	if sched == nil {
+		return fmt.Errorf("--liquidate-at needs a decision schedule: a liquidation is an action declared on the controlled clock (--decision-ts, or --decision-start-ts with --decision-step and --decision-count, plus --cutoff-ts)")
+	}
+	if f.window%time.Second != 0 {
+		return fmt.Errorf("--liquidate-window must be a whole number of seconds, got %s", f.window)
+	}
+	sched.Liquidation = &backtest.LiquidationSchedule{AtTS: f.atTS, WindowSeconds: int64(f.window / time.Second)}
+	return nil
+}
+
+// resolveBacktestHoldingMark validates --holding-mark.
+func resolveBacktestHoldingMark(mark string, set bool, source, itemIDs string) (backtest.HoldingMark, error) {
+	switch m := backtest.HoldingMark(mark); m {
+	case backtest.MarkBid, backtest.MarkAsk, backtest.MarkNone:
+		if set && source != "db" && itemIDs == "" {
+			return "", fmt.Errorf("--holding-mark requires --source db")
+		}
+		return m, nil
+	}
+	return "", fmt.Errorf("--holding-mark must be 'bid', 'ask' or 'none'")
+}
+
+// valuationText is a boundary valuation for the text report: the value, or
+// why there is none. An absent mark prints as unknown, never as zero.
+func valuationText(v backtest.Valuation) string {
+	switch {
+	case v.ValueGP != nil:
+		return fmt.Sprintf("value=%s mark=%s:%d@%d", commaInt(*v.ValueGP), v.Mark, *v.UnitGP, v.MarkTS)
+	case v.Reason != "":
+		return fmt.Sprintf("value=unknown mark=%s:%s reason=%s", v.Mark, v.Status, v.Reason)
+	}
+	return fmt.Sprintf("value=unknown mark=%s:%s", v.Mark, v.Status)
+}
+
 func newBacktestCmd() *cobra.Command {
 	var configPath string
 	var horizon int
@@ -167,6 +219,9 @@ func newBacktestCmd() *cobra.Command {
 	var ranked bool
 	var schedFlags backtestScheduleFlags
 	var revisitFlags backtestRevisitFlags
+	var liquidationFlags backtestLiquidationFlags
+	var conservation bool
+	var holdingMark string
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
@@ -191,6 +246,10 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&decisions, "decisions", false, "Export every decision's admission, evaluation, allocation and outcome rows (--source db)")
+	cmd.Flags().BoolVar(&conservation, "conservation", false, "Export the gold, unit, Tax and slot reconciliation after every decision and at the boundary (--source db)")
+	cmd.Flags().StringVar(&holdingMark, "holding-mark", string(backtest.MarkBid), "Boundary valuation of owned units: 'bid' or 'ask' (last observed since the buying decision, less Tax) or 'none'; it changes equity only")
+	cmd.Flags().Int64Var(&liquidationFlags.atTS, "liquidate-at", 0, "Controlled clock: offer every Holding for sale at its last bid at this epoch-second timestamp (a revisit, under manual revisits)")
+	cmd.Flags().DurationVar(&liquidationFlags.window, "liquidate-window", 0, "Controlled clock: how long a liquidation's sell Offers work, e.g. 2h")
 	expFlags := addExperimentFlags(cmd, "relative-touch", "wide-grid")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().StringVar(&admissionAudit, "admission-audit", "", "Experiment: comma-separated item IDs to audit at every historical admission epoch")
@@ -228,12 +287,25 @@ func newBacktestCmd() *cobra.Command {
 			revisitFlags.offsetSet = cmd.Flags().Changed("revisit-offset")
 			err = resolveBacktestRevisit(revisitFlags, schedule)
 		}
+		if err == nil {
+			liquidationFlags.atSet = cmd.Flags().Changed("liquidate-at")
+			liquidationFlags.windowSet = cmd.Flags().Changed("liquidate-window")
+			err = resolveBacktestLiquidation(liquidationFlags, schedule)
+		}
+		var mark backtest.HoldingMark
+		if err == nil {
+			mark, err = resolveBacktestHoldingMark(holdingMark, cmd.Flags().Changed("holding-mark"), source, itemIDs)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if decisions && source != "db" && itemIDs == "" {
 			fmt.Fprintln(os.Stderr, "--decisions requires --source db")
+			os.Exit(1)
+		}
+		if conservation && source != "db" && itemIDs == "" {
+			fmt.Fprintln(os.Stderr, "--conservation requires --source db")
 			os.Exit(1)
 		}
 		if cmd.Flags().Changed("start-ts") && source == "api" && !exp.IsControl() {
@@ -299,19 +371,21 @@ func newBacktestCmd() *cobra.Command {
 		// A non-empty ids forces the DB replay whatever --source says -- an
 		// explicit item universe is a DB concept (see backtest.Options.ItemIDs).
 		res, err := backtest.Run(context.Background(), cfg, backtest.Options{
-			Source:            src,
-			Universe:          universeMode,
-			TopN:              topN,
-			ItemIDs:           ids,
-			AdmissionAuditIDs: auditIDs,
-			StartTS:           startTSPtr,
-			EndTS:             endTSPtr,
-			LastDecisionTS:    lastDecisionTSPtr,
-			Schedule:          schedule,
-			Trace:             trace,
-			ExportDecisions:   decisions,
-			Experiment:        exp,
-			RankByScore:       true,
+			Source:             src,
+			Universe:           universeMode,
+			TopN:               topN,
+			ItemIDs:            ids,
+			AdmissionAuditIDs:  auditIDs,
+			StartTS:            startTSPtr,
+			EndTS:              endTSPtr,
+			LastDecisionTS:     lastDecisionTSPtr,
+			Schedule:           schedule,
+			Trace:              trace,
+			ExportDecisions:    decisions,
+			ExportConservation: conservation,
+			HoldingMark:        mark,
+			Experiment:         exp,
+			RankByScore:        true,
 		})
 		if err != nil {
 			if ide, ok := err.(*backtest.InsufficientDataError); ok {
@@ -335,14 +409,14 @@ func newBacktestCmd() *cobra.Command {
 			// line also carries when its sell offer actually got a slot
 			// (sell_placed=0 means it never did), when the trade ended
 			// (terminal=0 means it was still live at the replay boundary),
-			// how many units were dumped at a covered terminal bid, how many
-			// are unresolved and therefore NOT in pnl, the status that names
+			// how many units a liquidation sold, how many are held or still
+			// in an Offer and therefore NOT in pnl, the status that names
 			// which of those happened, and when each Offer left its slot.
 			for _, tl := range res.Trace {
-				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f sell_placed=%d terminal=%d marked=%d unresolved=%d status=%s buy_departed=%d sell_departed=%d\n",
+				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f sell_placed=%d terminal=%d liquidated=%d held=%d unresolved=%d status=%s buy_departed=%d sell_departed=%d\n",
 					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL,
 					tl.NetUnit, tl.FullFlow, tl.Score,
-					tl.SellPlacedTS, tl.TerminalTS, tl.MarkedOut, tl.Unresolved, tl.Status,
+					tl.SellPlacedTS, tl.TerminalTS, tl.Liquidated, tl.Held, tl.Unresolved, tl.Status,
 					tl.BuyDepartedTS, tl.SellDepartedTS)
 			}
 		}
@@ -395,14 +469,19 @@ func newBacktestCmd() *cobra.Command {
 			}
 			fmt.Printf("Sell touch: predicted %.0f%%  realized %.0f%% given buy%s\n", res.PredSellTouch*100, res.RealSellTouch*100, extra)
 		}
-		// Total is not the whole story once offers persist across cycles:
-		// part of it was never sold at the quote, and part of the capital
-		// may still be on the board. Both are printed whenever they exist,
-		// so a reader is never handed a bare Total that quietly excludes
-		// inventory the replay never disposed of (ADR-0010).
-		if res.MarkedOutUnits > 0 {
-			fmt.Printf("Marked out: %d units for %s (unrealized, already inside Total)\n",
-				res.MarkedOutUnits, fmtGP(res.MarkedOutPnL))
+		// Total counts sold units only. Part of the capital may still be on
+		// the board or held, so whenever it is the boundary is printed with
+		// every Offer and Holding and its valuation, and a reader is never
+		// handed a bare Total that quietly excludes owned inventory
+		// (ADR-0010).
+		if l := res.Liquidation; l != nil {
+			fmt.Printf("Liquidation: at %d   window: %s   price: %s\n",
+				l.AtTS, time.Duration(l.WindowSeconds)*time.Second, l.Price)
+			for _, lr := range res.Liquidations {
+				fmt.Printf("liquidation item=%d:%s cycle=%d units=%d price=%d tax=%d sold=%d gross=%s tax_paid=%s pnl=%s status=%s\n",
+					lr.ItemID, lr.ItemName, lr.CycleTS, lr.Units, lr.PriceGP, lr.UnitTaxGP, lr.Sold,
+					commaInt(lr.GrossGP), commaInt(lr.TaxGP), fmtGP(lr.PnL), lr.Status)
+			}
 		}
 		if b := res.Boundary; b != nil {
 			fmt.Printf("At boundary ts=%d: open buys %d, open sells %d, reserved %s, unsold inventory %d units at cost %s (NOT scored), free cash %s\n",
@@ -412,6 +491,39 @@ func newBacktestCmd() *cobra.Command {
 				fmt.Printf("Awaiting collection at boundary: %d ended Offers still holding slots, %s gp uncollected (NOT in free cash)\n",
 					b.TerminalOffers, commaInt(b.UncollectedGP))
 			}
+			for _, o := range b.Offers {
+				line := fmt.Sprintf("boundary offer item=%d:%s side=%s state=%s cycle=%d placed=%d filled=%d/%d units=%d",
+					o.ItemID, o.ItemName, o.Side, o.State, o.CycleTS, o.PlacedTS, o.Filled, o.Qty, o.Units)
+				if o.Liquidation {
+					line += " liquidation"
+				}
+				if w := o.Window; w != nil {
+					line += fmt.Sprintf(" window=%s collected=%d/%d item_rows=%d", w.Coverage, w.Collected, w.Expected, w.ItemRows)
+				}
+				if o.Valuation != nil {
+					line += " " + valuationText(*o.Valuation)
+				}
+				fmt.Println(line)
+			}
+			for _, h := range b.Holdings {
+				fmt.Printf("boundary holding item=%d:%s cycle=%d since=%d units=%d cost=%s %s\n",
+					h.ItemID, h.ItemName, h.CycleTS, h.SinceTS, h.Units, commaInt(h.CostGP), valuationText(h.Valuation))
+			}
+			e := b.Equity
+			if e.EquityGP != nil {
+				fmt.Printf("Equity (valuation-inclusive, mark %s, NOT realized): %s = %s gold + %s for %d marked units\n",
+					e.Mark, commaInt(*e.EquityGP), commaInt(e.CashGP), commaInt(e.InventoryValueGP), e.MarkedUnits)
+			} else {
+				fmt.Printf("Equity (valuation-inclusive, mark %s): unknown, %d units have no mark; %s gold + %s for %d marked units\n",
+					e.Mark, e.UnvaluedUnits, commaInt(e.CashGP), commaInt(e.InventoryValueGP), e.MarkedUnits)
+			}
+		}
+		for _, c := range res.Conservation {
+			fmt.Printf("conservation ts=%d kind=%s spendable=%d reserved=%d uncollected_proceeds=%d uncollected_refunds=%d spent=%d sold_gross=%d tax=%d bought=%d sold=%d held=%d in_active_offers=%d awaiting_collection=%d holdings_cost=%d slots=%d+%d/%d\n",
+				c.TS, c.Kind, c.SpendableGP, c.ReservedGP, c.UncollectedProceedsGP, c.UncollectedRefundsGP,
+				c.SpentGP, c.SoldGrossGP, c.TaxGP, c.UnitsBought, c.UnitsSold, c.UnitsHeld,
+				c.UnitsInActiveOffers, c.UnitsAwaitingCollection, c.HoldingsCostGP,
+				c.SlotsActive, c.SlotsAwaitingCollection, c.Slots)
 		}
 		// A DB replay never drops a selected Offer for want of data, so the
 		// report says how many outcomes rest on incomplete collection, and
@@ -457,7 +569,7 @@ func newBacktestCmd() *cobra.Command {
 				if i == 20 {
 					break
 				}
-				fmt.Printf("  %d:%s selections=%d ordered=%d bought=%d sold=%d pnl=%s\n", item.ItemID, item.ItemName, item.Selections, item.Ordered, item.Bought, item.Sold, fmtGP(item.PnL))
+				fmt.Printf("  %d:%s selections=%d ordered=%d bought=%d sold=%d liquidated=%d pnl=%s\n", item.ItemID, item.ItemName, item.Selections, item.Ordered, item.Bought, item.Sold, item.Liquidated, fmtGP(item.PnL))
 			}
 		}
 		fmt.Println(res.Note)

@@ -31,9 +31,10 @@ package backtest
 //     sell leg is walked separately (estimators.SimulateSellLeg) rather
 //     than read off a single round-trip call that anchors it on the buy's
 //     first touch;
-//   - acquired inventory keeps its purchase cost committed until it sells
-//     or is marked, and whatever is still unresolved at the replay boundary
-//     is reported rather than scored.
+//   - acquired inventory keeps its purchase cost committed until it sells;
+//     what a sell leaves unsold becomes a Holding (holdings.go), and
+//     whatever is still unresolved at the replay boundary is reported rather
+//     than scored.
 //
 // WHEN an Offer is collected and cancelled is the revisit policy
 // (revisit.go). Under zero-delay every action happens at the event that
@@ -55,7 +56,6 @@ package backtest
 import (
 	"container/heap"
 	"fmt"
-	"math"
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -72,10 +72,13 @@ import (
 // A revisit lands after both, so it collects an Offer that ended in the
 // bucket it is stamped at; a decision at the same instant runs after the
 // revisit (drainThrough applies every event at or before the decision).
+// A zero-delay liquidation lands last, so the Holdings it offers include
+// those a sell closing at the same instant just left.
 const (
-	prioFill    = 0
-	prioClose   = 1
-	prioRevisit = 2
+	prioFill      = 0
+	prioClose     = 1
+	prioRevisit   = 2
+	prioLiquidate = 3
 )
 
 // ord orders a trade's own buy fill before its own sell fill. Under the
@@ -105,6 +108,7 @@ const (
 	evBuyClose
 	evSellClose
 	evRevisit
+	evLiquidate
 )
 
 type replayEvent struct {
@@ -175,7 +179,6 @@ type replayTrade struct {
 	sellPlacedTS int64
 	sellDeadline int64
 	sellTouched  bool
-	sellExitBid  *float64
 	sold         int
 
 	sellCancelAt int64
@@ -192,10 +195,18 @@ type replayTrade struct {
 	sellCloseTS   int64
 	sellDepartTS  int64
 	pnl           float64
-	markedOut     int
-	unresolved    int
 	terminalTS    int64
 	status        string
+	// held and unresolved are the units of this trade's lot in Holdings and
+	// still inside an Offer at the boundary, set by closeBoundary.
+	held       int
+	unresolved int
+
+	// origin is set on a liquidation's sell, which has no buy leg: the trade
+	// whose Holding it offers. Its fills are credited to that trade, whose
+	// liqSold counts them.
+	origin  *replayTrade
+	liqSold int
 
 	// Collection evidence for the windows the two walks consulted, measured
 	// by finishEvidence on a DB replay only.
@@ -233,8 +244,13 @@ type replayState struct {
 	sellWindowH float64
 	slotHours   float64
 	maxWindowTS int64
-	markedUnits int
-	markedPnL   float64
+	// mark values owned units at the boundary. liquidation is the schedule's
+	// declared liquidation, nil when there is none; liquidations are the
+	// sell Offers it placed, and liqRecords every lot it acted on.
+	mark         HoldingMark
+	liquidation  *LiquidationSchedule
+	liquidations []*replayTrade
+	liqRecords   []liquidationEntry
 }
 
 func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
@@ -259,9 +275,16 @@ func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 		sellWindowS: sellWindowS,
 		horizonH:    cfg.HorizonHours,
 		sellWindowH: cfg.SellWindowHours,
+		mark:        MarkBid,
+		liquidation: grid.liquidation,
 	}
 	for _, ts := range r.revisits {
 		r.push(replayEvent{ts: ts, prio: prioRevisit, seq: -1, kind: evRevisit})
+	}
+	// Under manual revisits the liquidation is the last action of its
+	// revisit (revisit); under zero-delay it is its own event.
+	if r.liquidation != nil && !r.manual() {
+		r.push(replayEvent{ts: r.liquidation.AtTS, prio: prioLiquidate, seq: -1, kind: evLiquidate})
 	}
 	return r
 }
@@ -340,7 +363,8 @@ func (r *replayState) drainThrough(limit int64) error {
 }
 
 // check is the per-event assertion the plan requires: cash, free slots and
-// inventory never go negative, and no offer fills past its own order. A
+// inventory never go negative, no offer fills past its own order, and the
+// account conserves its gold, units and slots (ConservationPoint). A
 // failure here is a bug in this file, not a data outcome, so it aborts the
 // replay with a plain error naming the timestamp.
 func (r *replayState) check(ts int64) error {
@@ -348,14 +372,23 @@ func (r *replayState) check(ts int64) error {
 		return fmt.Errorf("backtest replay at ts %d: %w", ts, err)
 	}
 	for _, tr := range r.trades {
-		if tr.bought < 0 || tr.sold < 0 || tr.markedOut < 0 {
-			return fmt.Errorf("backtest replay at ts %d: item %d has negative quantities (bought %d sold %d marked %d)",
-				ts, tr.item.Meta.ID, tr.bought, tr.sold, tr.markedOut)
+		if tr.bought < 0 || tr.sold < 0 {
+			return fmt.Errorf("backtest replay at ts %d: item %d has negative quantities (bought %d sold %d)",
+				ts, tr.item.Meta.ID, tr.bought, tr.sold)
 		}
-		if held := tr.bought - tr.sold - tr.markedOut; held < 0 {
-			return fmt.Errorf("backtest replay at ts %d: item %d disposed of %d units it never bought",
-				ts, tr.item.Meta.ID, -held)
+		if tr.sold > tr.bought {
+			return fmt.Errorf("backtest replay at ts %d: item %d sold %d units it never bought",
+				ts, tr.item.Meta.ID, tr.sold-tr.bought)
 		}
+	}
+	for _, leg := range r.liquidations {
+		if leg.sold < 0 || leg.sold > leg.qty {
+			return fmt.Errorf("backtest replay at ts %d: item %d liquidation sold %d of %d units",
+				ts, leg.item.Meta.ID, leg.sold, leg.qty)
+		}
+	}
+	if err := r.conservation(ts, "").check(); err != nil {
+		return fmt.Errorf("backtest replay at ts %d: %w", ts, err)
 	}
 	return nil
 }
@@ -365,6 +398,8 @@ func (r *replayState) apply(ev replayEvent) error {
 	switch ev.kind {
 	case evRevisit:
 		return r.revisit(ev.ts)
+	case evLiquidate:
+		return r.liquidate(ev.ts)
 	case evBuyFill:
 		if !r.pf.ApplyBuyFill(tr.buySlot, ev.ts, ev.qty) {
 			return fmt.Errorf("backtest replay at ts %d: buy fill on closed slot %d (item %d)", ev.ts, tr.buySlot, tr.item.Meta.ID)
@@ -377,7 +412,12 @@ func (r *replayState) apply(ev replayEvent) error {
 			return fmt.Errorf("backtest replay at ts %d: sell fill on closed slot %d (item %d)", ev.ts, tr.sellSlot, tr.item.Meta.ID)
 		}
 		tr.sold += ev.qty
-		r.credit(tr, ev.ts, float64(ev.qty)*netUnitPnL(tr.item.Meta.ID, tr.quote.Buy, tr.quote.Sell))
+		if tr.origin != nil {
+			tr.origin.liqSold += ev.qty
+		}
+		// A liquidation's quote is its own price over the lot's cost, so the
+		// same arithmetic holds; its gain or loss is the lot's trade's.
+		r.credit(tr.lot(), ev.ts, float64(ev.qty)*netUnitPnL(tr.item.Meta.ID, tr.quote.Buy, tr.quote.Sell))
 		if !r.manual() {
 			if _, _, _, ok := r.pf.CollectSell(tr.sellSlot); !ok {
 				return fmt.Errorf("backtest replay at ts %d: collecting a sell that holds no slot (item %d)", ev.ts, tr.item.Meta.ID)
@@ -413,9 +453,10 @@ func (r *replayState) apply(ev replayEvent) error {
 }
 
 // revisit is one manual revisit: collect, then cancel, then place-sell, in
-// selection order within each action. A sell is placed only for a buy this
-// revisit collected, into the slot that collection freed, so it can never
-// find the GE full; an Offer this revisit cancels is collected at the next.
+// selection order within each action, then a liquidation if one is declared
+// at this revisit. A sell is placed only for a buy this revisit collected,
+// into the slot that collection freed, so it can never find the GE full; an
+// Offer this revisit cancels is collected at the next.
 func (r *replayState) revisit(ts int64) error {
 	var collected []*replayTrade
 	for _, tr := range r.held {
@@ -447,6 +488,11 @@ func (r *replayState) revisit(ts int64) error {
 	}
 	for _, tr := range collected {
 		if err := r.placeSell(tr, ts); err != nil {
+			return err
+		}
+	}
+	if r.liquidation != nil && r.liquidation.AtTS == ts {
+		if err := r.liquidate(ts); err != nil {
 			return err
 		}
 	}
@@ -504,8 +550,8 @@ func (r *replayState) finishSell(tr *replayTrade, ts int64) error {
 }
 
 // collectSell collects the trade's sell at ts. An active sell only hands
-// over its proceeds; an ended one also departs, and its unsold units are
-// disposed of then, since they cannot be dumped before they are collected.
+// over its proceeds; an ended one also departs, and its unsold units become
+// a Holding then, with their cost still committed and nothing credited.
 func (r *replayState) collectSell(tr *replayTrade, ts int64) error {
 	// The offer's own unsold count is the leftover, taken from the
 	// portfolio rather than recomputed as bought-minus-sold: the offer was
@@ -520,28 +566,15 @@ func (r *replayState) collectSell(tr *replayTrade, ts int64) error {
 	}
 	tr.sellDepartTS = ts
 	r.slotHours += float64(ts-tr.sellPlacedTS) / 3600.0
-	switch {
-	case leftover <= 0:
-	case tr.sellExitBid != nil:
-		// A covered terminal mark: the offer's own window observed a real
-		// bid, so the position is dumped there. This is the pre-existing
-		// applyPnL leftover rule, kept, but now reported as the UNREALIZED
-		// component it always was.
-		unit := exitUnitPnL(tr.item.Meta.ID, tr.quote.Buy, *tr.sellExitBid)
-		r.credit(tr, ts, float64(leftover)*unit)
-		exitTax := taxes.GeTaxDefault(int(*tr.sellExitBid), int(tr.item.Meta.ID))
-		r.pf.Credit(int64(math.Round(float64(leftover) * (*tr.sellExitBid - float64(exitTax)))))
-		tr.markedOut = leftover
-		r.markedUnits += leftover
-		r.markedPnL += float64(leftover) * unit
-		tr.status = "marked-out"
-	default:
-		// No bid in the offer's window at all: there is no covered price to
-		// mark at, so the units stay explicitly unresolved rather than being
-		// scored at break-even.
-		tr.unresolved = leftover
-		tr.status = "unmarked"
+	if leftover <= 0 {
+		return nil
 	}
+	lot := tr.lot()
+	if !r.pf.Hold(Holding{Lot: lot.seq, ItemID: tr.item.Meta.ID, Units: leftover, UnitCost: int64(tr.quote.Buy), SinceTS: ts}) {
+		return fmt.Errorf("backtest replay at ts %d: holding %d units of lot %d, which is already held (item %d)", ts, leftover, lot.seq, tr.item.Meta.ID)
+	}
+	tr.status = "held"
+	lot.status = "held"
 	return nil
 }
 
@@ -555,7 +588,13 @@ func (r *replayState) collectSell(tr *replayTrade, ts int64) error {
 // satisfied on this path (every buy fill predates the window), but it is
 // still load-bearing for estimators.SimulateFlip's own overlapping call.
 func (r *replayState) placeSell(tr *replayTrade, ts int64) error {
-	end, walkH, cancelAt := r.offerWindow(ts, ts+r.sellWindowS, r.sellWindowH)
+	return r.placeSellFor(tr, ts, r.sellWindowS)
+}
+
+// placeSellFor is placeSell with the Offer's window stated: the sell window
+// for a trade's own sell, the declared window for a liquidation.
+func (r *replayState) placeSellFor(tr *replayTrade, ts, windowS int64) error {
+	end, walkH, cancelAt := r.offerWindow(ts, ts+windowS, float64(windowS)/3600.0)
 	rows := sliceInclusive(tr.item.Buckets5m, ts, end)
 	s := series.FromDB(rows, ts, end, bucketSeconds5m)
 	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), walkH, tr.buyFills, estimators.ReplayFillRate)
@@ -564,18 +603,17 @@ func (r *replayState) placeSell(tr *replayTrade, ts int64) error {
 	// this cannot fail. The branch stays as an internal-error report: if a
 	// future change ever placed a sell somewhere else, this is where it
 	// surfaces.
-	offer, ok := r.pf.OpenSell(tr.item.Meta.ID, tr.finalBought, tr.netUnit, ts, ts+r.sellWindowS)
+	offer, ok := r.pf.OpenSell(tr.item.Meta.ID, tr.finalBought, int64(tr.quote.Sell), tr.unitTax(), ts, ts+windowS)
 	if !ok {
 		return fmt.Errorf("backtest replay at ts %d: no free slot for the sell offer of the buy that just closed (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.sellPlaced = true
 	tr.sellSlot = offer.SlotID
 	tr.sellPlacedTS = ts
-	tr.sellDeadline = ts + r.sellWindowS
+	tr.sellDeadline = ts + windowS
 	tr.sellCancelAt = cancelAt
 	tr.status = "open-sell"
 	tr.sellTouched = out.TouchTS != nil
-	tr.sellExitBid = out.ExitBid
 	if len(rows) > 0 {
 		if last := rows[len(rows)-1].Timestamp; last > r.maxWindowTS {
 			r.maxWindowTS = last
@@ -662,51 +700,26 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 }
 
 // closeBoundary charges every offer still holding a slot, active or awaiting
-// collection, for the slot time it held up to the boundary, and marks every
-// unit no Offer disposed of as unresolved. Nothing here scores an outcome:
-// unresolved units keep their purchase cost committed and are reported, per
-// the policy.
+// collection, for the slot time it held up to the boundary, and lists every
+// Offer and Holding still outstanding with its valuation
+// (boundaryPositions). Nothing here scores an outcome: owned units keep
+// their purchase cost committed, and a mark changes only Equity.
 func (r *replayState) closeBoundary() *BoundaryState {
-	openBuys, openSells, terminal := 0, 0, 0
 	for _, b := range r.pf.OpenBuyOffers() {
 		r.slotHours += float64(r.boundaryTS-b.PlacedTS) / 3600.0
-		if b.Terminal {
-			terminal++
-		} else {
-			openBuys++
-		}
 	}
 	for _, s := range r.pf.OpenSellOffers() {
 		r.slotHours += float64(r.boundaryTS-s.PlacedTS) / 3600.0
-		if s.Terminal {
-			terminal++
-		} else {
-			openSells++
-		}
 	}
-	units, cost := 0, int64(0)
-	for _, tr := range r.trades {
-		switch tr.status {
-		case "open-buy", "open-sell", "unsold":
-			// "unsold" is a closed buy or a cancelled sell whose units are
-			// still in their slot: never reachable under zero-delay, which
-			// collects the instant an Offer ends.
-			tr.unresolved = tr.bought - tr.sold - tr.markedOut
-		}
-		if tr.unresolved > 0 {
-			units += tr.unresolved
-			cost += int64(tr.unresolved) * int64(tr.quote.Buy)
-		}
+	bs := &BoundaryState{
+		TS: r.boundaryTS, ReservedGP: r.pf.ReservedCash(), UncollectedGP: r.pf.UncollectedCash(),
+		FreeCashGP: r.pf.FreeCash(),
 	}
-	uncollected := r.pf.UncollectedCash()
-	if openBuys == 0 && openSells == 0 && terminal == 0 && units == 0 && uncollected == 0 {
+	r.boundaryPositions(bs)
+	if len(bs.Offers) == 0 && len(bs.Holdings) == 0 && bs.UncollectedGP == 0 {
 		return nil
 	}
-	return &BoundaryState{
-		TS: r.boundaryTS, OpenBuys: openBuys, OpenSells: openSells,
-		ReservedGP: r.pf.ReservedCash(), TerminalOffers: terminal, UncollectedGP: uncollected,
-		InventoryUnits: units, InventoryCostGP: cost, FreeCashGP: r.pf.FreeCash(),
-	}
+	return bs
 }
 
 // windowCoverage measures (from, to] against the collection record and the
@@ -736,7 +749,7 @@ func (r *replayState) windowCoverage(it *itemSeries, from, to int64) WindowCover
 }
 
 // finishEvidence labels every trade's outcome with the collection evidence
-// behind it, once closeBoundary has fixed every trade's terminal state. An
+// behind it, once the clock has drained to the boundary. An
 // Offer that bought nothing over a fully collected window is a no-fill; over
 // a window with any uncollected timestamp it is unknown, because the replay
 // cannot say the market was quiet where it has no record. Either way the
@@ -778,6 +791,14 @@ func (r *replayState) finishEvidence() *OutcomeSummary {
 				sum.Unknown++
 			}
 		}
+	}
+	for _, leg := range r.liquidations {
+		sellTo := r.boundaryTS
+		if leg.sellClosed {
+			sellTo = leg.sellCloseTS
+		}
+		w := r.windowCoverage(leg.item, leg.sellPlacedTS, sellTo)
+		leg.sellWindow = &w
 	}
 	return sum
 }

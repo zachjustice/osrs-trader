@@ -22,6 +22,11 @@ import (
 // collected. The zero-delay policy finishes and collects at the same
 // instant; the manual revisit policy collects only at a revisit.
 //
+// Units a sell offer leaves unsold at its Departure become a Holding: they
+// keep their acquisition cost committed, occupy no slot, and release no
+// gold until an explicit Offer sells them. Nothing here values a Holding;
+// a valuation is a report about one, not a transition of this ledger.
+//
 // So an offer here always occupies a real slot, and one TRADE occupies
 // exactly one slot from its buy's placement to its sell's close. Portfolio
 // itself does not know about trades and does not enforce that -- it is an
@@ -40,7 +45,22 @@ type Portfolio struct {
 	nSlots   int
 	buys     map[int]*BuyOffer
 	sells    map[int]*SellOffer
+	holdings map[int]*Holding               // lot -> units no Offer is working on
 	buyFills map[int64][]estimators.BuyFill // itemID -> fills, for the rolling GE buy-limit ledger
+}
+
+// Holding is one lot of units the operator owns outside the GE: what a sell
+// offer failed to clear. Lot identifies the trade that bought them, so a lot
+// is never merged with another trade's units of the same item, and UnitCost
+// is what each unit cost, still committed.
+type Holding struct {
+	Lot      int
+	ItemID   int64
+	Units    int
+	UnitCost int64
+	// SinceTS is when the units became a Holding: the Departure of the sell
+	// offer that left them.
+	SinceTS int64
 }
 
 // BuyOffer is one buy leg occupying one physical slot. Reserved is the
@@ -61,13 +81,15 @@ type BuyOffer struct {
 }
 
 // SellOffer is one sell leg occupying one physical slot -- under the
-// sequential policy, a slot its own trade's buy leg just released. NetUnit
-// is the already-taxed proceeds per unit sold, which accumulate in
-// Uncollected until CollectSell.
+// sequential policy, a slot its own trade's buy leg just released. Each unit
+// sold pays UnitTax of its UnitPrice, and NetUnit, the difference, accumulates
+// in Uncollected until CollectSell.
 type SellOffer struct {
 	SlotID      int
 	ItemID      int64
 	Qty         int
+	UnitPrice   int64
+	UnitTax     int64
 	NetUnit     int64
 	Filled      int
 	Uncollected int64
@@ -85,6 +107,7 @@ func NewPortfolio(startCash int64, nSlots int) *Portfolio {
 		nSlots:   nSlots,
 		buys:     make(map[int]*BuyOffer),
 		sells:    make(map[int]*SellOffer),
+		holdings: make(map[int]*Holding),
 		buyFills: make(map[int64][]estimators.BuyFill),
 	}
 }
@@ -193,19 +216,20 @@ func (p *Portfolio) CollectBuy(slotID int) (itemID int64, filled int, ok bool) {
 	return b.ItemID, b.Filled, true
 }
 
-// OpenSell takes one free slot for a sell offer of qty units at netUnit
-// taxed proceeds per unit, from placedTS to deadlineTS, and refuses when no
+// OpenSell takes one free slot for a sell offer of qty units at unitPrice,
+// each paying unitTax, from placedTS to deadlineTS, and refuses when no
 // slot is free. It never borrows an open offer's slot. WHEN a sell is placed
 // is the caller's rule, not this method's: the replay calls it right after
 // collecting the owning buy, so the slot that buy just gave back is free and
 // the refusal cannot fire.
-func (p *Portfolio) OpenSell(itemID int64, qty int, netUnit int64, placedTS, deadlineTS int64) (*SellOffer, bool) {
+func (p *Portfolio) OpenSell(itemID int64, qty int, unitPrice, unitTax int64, placedTS, deadlineTS int64) (*SellOffer, bool) {
 	slotID, ok := p.freeSlotID()
 	if !ok {
 		return nil, false
 	}
 	s := &SellOffer{
-		SlotID: slotID, ItemID: itemID, Qty: qty, NetUnit: netUnit,
+		SlotID: slotID, ItemID: itemID, Qty: qty,
+		UnitPrice: unitPrice, UnitTax: unitTax, NetUnit: unitPrice - unitTax,
 		PlacedTS: placedTS, DeadlineTS: deadlineTS,
 	}
 	p.sells[slotID] = s
@@ -238,11 +262,10 @@ func (p *Portfolio) FinishSell(slotID int, ts int64) bool {
 
 // CollectSell credits slotID's uncollected proceeds to free cash, active or
 // terminal, and returns them. A terminal sell also departs, freeing the
-// slot, and reports the units left unsold: the position the caller must
-// then mark out or report as unresolved, since CollectSell does not value
-// them. The offer's Qty is the final count of an already-collected buy, so
-// that unsold count is THE leftover -- the caller reads it rather than
-// recomputing one.
+// slot, and reports the units left unsold, which the caller then Holds:
+// CollectSell neither values nor disposes of them. The offer's Qty is the
+// final count of an already-collected buy, so that unsold count is THE
+// leftover -- the caller reads it rather than recomputing one.
 func (p *Portfolio) CollectSell(slotID int) (gp int64, unsold int, departed, ok bool) {
 	s := p.sells[slotID]
 	if s == nil {
@@ -258,12 +281,39 @@ func (p *Portfolio) CollectSell(slotID int) (gp int64, unsold int, departed, ok 
 	return gp, s.Qty - s.Filled, true, true
 }
 
-// Credit adds gp to free cash outside any sell offer -- the terminal
-// mark-out of a position a sell offer failed to clear, which is proceeds
-// the operator realises by dumping at the bid rather than at the quote.
-// Nothing was reserved against it, so like a sell fill it lands directly.
-func (p *Portfolio) Credit(gp int64) {
-	p.cash += gp
+// Hold records h as a Holding. Its cost stays committed: no gold moves.
+// A lot already held is refused, since one trade's units have one place.
+func (p *Portfolio) Hold(h Holding) bool {
+	if h.Units <= 0 {
+		return false
+	}
+	if _, dup := p.holdings[h.Lot]; dup {
+		return false
+	}
+	p.holdings[h.Lot] = &h
+	return true
+}
+
+// TakeHolding removes lot from the Holdings and returns it, for an Offer
+// that will try to sell its units; whatever that Offer leaves unsold is
+// Held again at its Departure.
+func (p *Portfolio) TakeHolding(lot int) (Holding, bool) {
+	h := p.holdings[lot]
+	if h == nil {
+		return Holding{}, false
+	}
+	delete(p.holdings, lot)
+	return *h, true
+}
+
+// Holdings snapshots every lot, ordered by lot, as copies.
+func (p *Portfolio) Holdings() []Holding {
+	out := make([]Holding, 0, len(p.holdings))
+	for _, h := range p.holdings {
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Lot < out[j].Lot })
+	return out
 }
 
 // RecentBought is the units of itemID this portfolio actually FILLED inside
@@ -313,12 +363,24 @@ func (p *Portfolio) ReservedCash() int64 {
 // UncollectedCash is the gold waiting in slots for a collection: every
 // sell's proceeds, and every terminal buy's refund.
 func (p *Portfolio) UncollectedCash() int64 {
+	return p.UncollectedRefunds() + p.UncollectedProceeds()
+}
+
+// UncollectedRefunds is the unspent gold of terminal buys awaiting
+// collection.
+func (p *Portfolio) UncollectedRefunds() int64 {
 	total := int64(0)
 	for _, b := range p.buys {
 		if b.Terminal {
 			total += b.Reserved - int64(b.Filled)*b.UnitPrice
 		}
 	}
+	return total
+}
+
+// UncollectedProceeds is the taxed sale proceeds waiting in sell offers.
+func (p *Portfolio) UncollectedProceeds() int64 {
+	total := int64(0)
 	for _, s := range p.sells {
 		total += s.Uncollected
 	}
@@ -382,6 +444,14 @@ func (p *Portfolio) Check() error {
 		}
 		if s.Filled < 0 || s.Filled > s.Qty {
 			return fmt.Errorf("portfolio: sell on slot %d filled %d of %d", slot, s.Filled, s.Qty)
+		}
+		if s.UnitTax < 0 || s.UnitTax > s.UnitPrice {
+			return fmt.Errorf("portfolio: sell on slot %d pays %d tax on a %d gp unit", slot, s.UnitTax, s.UnitPrice)
+		}
+	}
+	for lot, h := range p.holdings {
+		if h.Units <= 0 || h.UnitCost < 0 {
+			return fmt.Errorf("portfolio: holding lot %d has %d units at %d gp", lot, h.Units, h.UnitCost)
 		}
 	}
 	return nil
