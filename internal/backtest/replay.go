@@ -464,27 +464,13 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	}
 	mean := sum / n
 
-	// Max drawdown over the cumulative-pnl sequence: the running peak of
-	// cum itself (no virtual zero baseline before the first cycle),
-	// matching np.max(np.maximum.accumulate(cum) - cum) exactly — the
-	// first cycle's own cum value IS the initial peak candidate. The
-	// SEQUENCE is now realized cash flow bucketed by when it happened, not
-	// by which cycle selected the trade, so a loss shows up in the cycle it
-	// was actually taken in.
-	var cum, peak, maxDD float64
 	profitable := 0
-	for i, p := range cyclePnls {
-		cum += p
-		if i == 0 || cum > peak {
-			peak = cum
-		}
-		if dd := peak - cum; dd > maxDD {
-			maxDD = dd
-		}
+	for _, p := range cyclePnls {
 		if p > 0 {
 			profitable++
 		}
 	}
+	maxDD := maxDrawdown(cyclePnls)
 
 	// Per-item and per-trace reporting walks the trades in SELECTION order,
 	// which is cycle order, so a trace line still reads as the cycle's
@@ -631,4 +617,20 @@ func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemS
 		}
 	}
 	return items
+}
+
+// maxDrawdown is the largest decline from a peak to a later trough in
+// cumulative realized P&L, with starting equity (zero) as the first peak, so
+// a first-cycle loss counts. Any constant starting capital shifts every peak
+// and trough alike, so zero gives the same answer. The sequence is realized
+// cash flow bucketed by when it happened, not by which cycle selected the
+// trade, so a loss shows up in the cycle it was actually taken in.
+func maxDrawdown(cyclePnls []float64) float64 {
+	var cum, peak, maxDD float64
+	for _, p := range cyclePnls {
+		cum += p
+		peak = max(peak, cum)
+		maxDD = max(maxDD, peak-cum)
+	}
+	return maxDD
 }
