@@ -489,8 +489,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	// Per-item and per-trace reporting walks the trades in SELECTION order,
 	// which is cycle order, so a trace line still reads as the cycle's
 	// recommendation even though its outcome was resolved on the clock.
-	var predPB, predPS []float64
-	var realB, realS []bool
+	var touch touchCalibration
 	var buyFracs, sellFracs []float64
 	var traceLines []TraceLine
 	itemResults := make(map[int64]*ItemResult)
@@ -517,12 +516,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			})
 		}
 
-		predPB = append(predPB, tr.quote.PBuy.P)
-		predPS = append(predPS, tr.quote.RT.Est.P)
-		realB = append(realB, tr.buyTouched)
-		if tr.buyTouched {
-			realS = append(realS, tr.sellTouched)
-		}
+		touch.observe(tr.quote.PBuy.P, tr.quote.RT.Est.P, tr.buyTouched, tr.sellTouched)
 		if tr.qty != 0 {
 			buyFracs = append(buyFracs, float64(tr.bought)/float64(tr.qty))
 		}
@@ -571,25 +565,58 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	if res.SlotHours > 0 {
 		res.GPPerSlotH = res.Total / res.SlotHours
 	}
-	if len(realB) > 0 {
-		res.HasBuyTouch = true
-		res.PredBuyTouch = meanF(predPB)
-		res.RealBuyTouch = meanBool(realB)
+	touch.report(res)
+	if res.HasBuyTouch {
 		if len(buyFracs) > 0 {
 			res.HasBuyFrac = true
 			res.MeanBuyFrac = meanF(buyFracs)
 		}
 	}
-	if len(realS) > 0 {
-		res.HasSellTouch = true
-		res.PredSellTouch = meanF(predPS)
-		res.RealSellTouch = meanBool(realS)
+	if res.HasSellTouch {
 		if len(sellFracs) > 0 {
 			res.HasSellFrac = true
 			res.MeanSellFrac = meanF(sellFracs)
 		}
 	}
 	return res, r.pf, nil
+}
+
+// touchCalibration pairs each selected order's quoted touch probabilities
+// with what replay realized. Buy calibration covers every selection; sell
+// calibration covers only selections whose buy touched, because the quoted
+// sell probability is conditional on a buy touch. observe is the only
+// writer, so a sell pair is appended whole or not at all and the predicted
+// and realized means always share a denominator.
+type touchCalibration struct {
+	predBuy  []float64
+	realBuy  []bool
+	predSell []float64
+	realSell []bool
+}
+
+func (c *touchCalibration) observe(predBuy, predSell float64, buyTouched, sellTouched bool) {
+	c.predBuy = append(c.predBuy, predBuy)
+	c.realBuy = append(c.realBuy, buyTouched)
+	if buyTouched {
+		c.predSell = append(c.predSell, predSell)
+		c.realSell = append(c.realSell, sellTouched)
+	}
+}
+
+// report writes the touch-calibration fields. It leaves the fill fractions
+// alone: their denominators are ordered and bought units, not touches.
+func (c *touchCalibration) report(res *Result) {
+	res.sellTouchN = len(c.predSell)
+	if len(c.predBuy) > 0 {
+		res.HasBuyTouch = true
+		res.PredBuyTouch = meanF(c.predBuy)
+		res.RealBuyTouch = meanBool(c.realBuy)
+	}
+	if len(c.predSell) > 0 {
+		res.HasSellTouch = true
+		res.PredSellTouch = meanF(c.predSell)
+		res.RealSellTouch = meanBool(c.realSell)
+	}
 }
 
 func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemSeries, schedule map[int64][]int64, scheduleKey func(int64) int64, cycleTS int64) []*itemSeries {
