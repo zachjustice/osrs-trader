@@ -224,9 +224,17 @@ func replayWithStartPortfolio(items []itemSeries, cfg *config.Config, startTS, e
 // derived right-edge cap. It is computed independently of an item universe
 // for historical-prefilter mode, which breaks the former cycle where loaded
 // item series defined the grid but the grid was needed to define admission.
+//
+// clock is nil on the legacy grid, whose accounting boundary is derived as
+// LastStart + horizon + sell window. A controlled grid carries the caller's
+// schedule and cutoff instead, and the cutoff is the boundary verbatim.
 type decisionGrid struct {
 	CycleStarts []int64
 	LastStart   int64
+	clock       *Clock
+	// stepHours is a start/step/count schedule's declared step, reported as
+	// Result.StepHours; zero for an explicit list, which declares none.
+	stepHours float64
 }
 
 // buildDecisionGrid owns the replay's decision-grid arithmetic. The
@@ -363,8 +371,15 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, scheduleKey, t0)
 		for _, it := range cycleItems {
 			hist := sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)
-			buyWin := sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)
-			if len(hist) < 1 || len(buyWin) == 0 {
+			if len(hist) < 1 {
+				continue
+			}
+			// The legacy grid also skips a candidate with no row in its buy
+			// window, which lets rows AFTER t0 decide what t0 selects. The
+			// controlled clock promises a decision reads only what precedes
+			// it, so there such a candidate is scored and its Offer simply
+			// goes unfilled.
+			if grid.clock == nil && len(sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)) == 0 {
 				continue
 			}
 			hist1h := sliceCompletedHours(it.Buckets1h, t0)
@@ -399,7 +414,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		var chosen []chosenPlan
 		recentBuys := make(map[int64]int64, len(plans))
 		for _, p := range plans {
-			recentBuys[p.it.Meta.ID] = r.pf.RecentBought(p.it.Meta.ID, t0)
+			recentBuys[p.it.Meta.ID] = r.pf.RecentBought(p.it.Meta.ID, t0) + r.pf.OpenBuyRemaining(p.it.Meta.ID)
 		}
 		if rankByScore {
 			evals := make([]evaluate.Evaluation, len(plans))
@@ -519,10 +534,17 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	// is populated inside selection and therefore holds only candidates some
 	// cycle CHOSE. Two arms choosing different items is the measurement; the
 	// universe and (for dynamic mode) schedule identity are what must match.
+	clock := legacyClock()
+	stepHours := cfg.HorizonHours
+	if grid.clock != nil {
+		clock = *grid.clock
+		stepHours = grid.stepHours
+	}
 	res := &Result{
 		StartTS: cycleStarts[0], EndTS: cycleStarts[len(cycleStarts)-1],
-		StepHours:      cfg.HorizonHours,
+		StepHours:      stepHours,
 		LastDecisionTS: lastStart,
+		Clock:          clock,
 		UniverseSize:   universeSize,
 		Admission:      admission,
 		AdmissionAudit: audit,

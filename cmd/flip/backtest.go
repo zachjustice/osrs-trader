@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -53,6 +54,62 @@ func validateBacktestTopN(topN int) error {
 	return nil
 }
 
+// backtestScheduleFlags are the controlled-clock flags. They are resolved
+// together because their validity depends on each other: the decision
+// times come from exactly one of the two forms, and neither form means
+// anything without the cutoff.
+type backtestScheduleFlags struct {
+	decisionTS    string
+	startTS       int64
+	step          time.Duration
+	count         int
+	cutoffTS      int64
+	explicitSet   bool
+	startSet      bool
+	stepSet       bool
+	countSet      bool
+	cutoffTSIsSet bool
+}
+
+// resolveBacktestSchedule turns the controlled-clock flags into a
+// backtest.Schedule, or nil when none was given (the legacy grid). It
+// checks only how the flags combine; the schedule's own shape -- ordering,
+// duplicates, a non-positive step, decisions at or after the cutoff -- is
+// backtest.Schedule.Resolve's to refuse, so the CLI passes values through
+// rather than second-guessing them.
+func resolveBacktestSchedule(f backtestScheduleFlags) (*backtest.Schedule, error) {
+	generator := f.startSet || f.stepSet || f.countSet
+	if !f.explicitSet && !generator {
+		if f.cutoffTSIsSet {
+			return nil, fmt.Errorf("--cutoff-ts needs a decision schedule: pass --decision-ts, or --decision-start-ts with --decision-step and --decision-count")
+		}
+		return nil, nil
+	}
+	if !f.cutoffTSIsSet {
+		return nil, fmt.Errorf("--cutoff-ts is required with a decision schedule; it is never derived from the buy or sell window")
+	}
+	sched := &backtest.Schedule{CutoffTS: f.cutoffTS}
+	if f.explicitSet {
+		for _, raw := range strings.Split(f.decisionTS, ",") {
+			ts, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("--decision-ts must be comma-separated epoch-second timestamps, got %q", raw)
+			}
+			sched.Decisions = append(sched.Decisions, ts)
+		}
+	}
+	if generator {
+		if !f.startSet || !f.stepSet || !f.countSet {
+			return nil, fmt.Errorf("--decision-start-ts, --decision-step and --decision-count go together; pass all three")
+		}
+		if f.step%time.Second != 0 {
+			return nil, fmt.Errorf("--decision-step must be a whole number of seconds, got %s", f.step)
+		}
+		sched.Every = &backtest.ScheduleEvery{StartTS: f.startTS, StepSeconds: int64(f.step / time.Second), Count: f.count}
+	}
+	return sched, nil
+}
+
 func newBacktestCmd() *cobra.Command {
 	var configPath string
 	var horizon int
@@ -68,6 +125,7 @@ func newBacktestCmd() *cobra.Command {
 	var itemIDs string
 	var admissionAudit string
 	var ranked bool
+	var schedFlags backtestScheduleFlags
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
@@ -81,6 +139,11 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
 	cmd.Flags().Int64Var(&startTS, "start-ts", 0, "Report decisions at or after this epoch-second timestamp (history before it is lookback only)")
 	cmd.Flags().Int64Var(&lastDecisionTS, "last-decision-ts", 0, "Do not start a cycle after this epoch-second timestamp (default: as late as the data allows)")
+	cmd.Flags().StringVar(&schedFlags.decisionTS, "decision-ts", "", "Controlled clock: comma-separated, ascending epoch-second decision timestamps (needs --cutoff-ts)")
+	cmd.Flags().Int64Var(&schedFlags.startTS, "decision-start-ts", 0, "Controlled clock: first decision timestamp of a start/step/count schedule")
+	cmd.Flags().DurationVar(&schedFlags.step, "decision-step", 0, "Controlled clock: spacing of a start/step/count schedule, e.g. 1h")
+	cmd.Flags().IntVar(&schedFlags.count, "decision-count", 0, "Controlled clock: number of decisions in a start/step/count schedule")
+	cmd.Flags().Int64Var(&schedFlags.cutoffTS, "cutoff-ts", 0, "Controlled clock: terminal accounting cutoff; outcomes after it are not read or counted")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	expFlags := addExperimentFlags(cmd, "relative-touch", "wide-grid")
@@ -105,6 +168,16 @@ func newBacktestCmd() *cobra.Command {
 			os.Exit(1)
 		}
 		exp, err := expFlags.resolve()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		schedFlags.explicitSet = cmd.Flags().Changed("decision-ts")
+		schedFlags.startSet = cmd.Flags().Changed("decision-start-ts")
+		schedFlags.stepSet = cmd.Flags().Changed("decision-step")
+		schedFlags.countSet = cmd.Flags().Changed("decision-count")
+		schedFlags.cutoffTSIsSet = cmd.Flags().Changed("cutoff-ts")
+		schedule, err := resolveBacktestSchedule(schedFlags)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -180,6 +253,7 @@ func newBacktestCmd() *cobra.Command {
 			StartTS:           startTSPtr,
 			EndTS:             endTSPtr,
 			LastDecisionTS:    lastDecisionTSPtr,
+			Schedule:          schedule,
 			Trace:             trace,
 			Experiment:        exp,
 			RankByScore:       true,
@@ -215,6 +289,15 @@ func newBacktestCmd() *cobra.Command {
 					tl.NetUnit, tl.FullFlow, tl.Score,
 					tl.SellPlacedTS, tl.TerminalTS, tl.MarkedOut, tl.Unresolved, tl.Status)
 			}
+		}
+		// The clock comes first: a legacy-grid report must not be read as a
+		// controlled comparison, and a controlled one carries the identity
+		// every arm of that comparison has to share.
+		if c := res.Clock; c.Mode == backtest.ClockSchedule {
+			fmt.Printf("Clock: schedule   decisions: %d (%d..%d)   cutoff: %d   SHA-256: %s\n",
+				len(c.Decisions), c.Decisions[0], c.Decisions[len(c.Decisions)-1], c.CutoffTS, c.SHA256)
+		} else {
+			fmt.Printf("Clock: %s   step: %gh (the buy window); not a controlled comparison\n", c.Mode, res.StepHours)
 		}
 		if res.Admission != nil {
 			// The admission line already reports the universe hash: for a

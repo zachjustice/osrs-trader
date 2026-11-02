@@ -176,6 +176,9 @@ type replayState struct {
 	cycleStarts []int64
 	cyclePnl    []float64
 	boundaryTS  int64
+	// controlled is set on the controlled clock, which drops the legacy
+	// guards that consult rows after a decision.
+	controlled  bool
 	horizonS    int64
 	sellWindowS int64
 	horizonH    float64
@@ -189,18 +192,24 @@ type replayState struct {
 func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
+	// The legacy boundary is the furthest bucket the OLD replay could ever
+	// read: the last decision plus one buy window plus one sell window.
+	// Keeping it there preserves --end-ts's contract exactly (no cycle's
+	// outcome may consult data past it) and gives the unresolved-tail report
+	// a fixed, stated edge instead of one that drifts with how late a
+	// delayed sell happened to be placed. It still moves with the windows,
+	// which is why a controlled clock states its cutoff instead.
+	boundaryTS := grid.LastStart + horizonS + sellWindowS
+	if grid.clock != nil {
+		boundaryTS = grid.clock.CutoffTS
+	}
 	return &replayState{
 		cfg:         cfg,
 		pf:          NewPortfolio(cfg.AvailableGold, cfg.NSlots),
 		cycleStarts: grid.CycleStarts,
 		cyclePnl:    make([]float64, len(grid.CycleStarts)),
-		// The replay boundary is the furthest bucket the OLD replay could
-		// ever read: the last decision plus one buy window plus one sell
-		// window. Keeping it there preserves --end-ts's contract exactly
-		// (no cycle's outcome may consult data past it) and gives the
-		// unresolved-tail report a fixed, stated edge instead of one that
-		// drifts with how late a delayed sell happened to be placed.
-		boundaryTS:  grid.LastStart + horizonS + sellWindowS,
+		boundaryTS:  boundaryTS,
+		controlled:  grid.clock != nil,
 		horizonS:    horizonS,
 		sellWindowS: sellWindowS,
 		horizonH:    cfg.HorizonHours,
@@ -406,10 +415,11 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	if qty <= 0 {
 		return nil
 	}
-	// The pre-existing guard: a candidate with no observed bucket anywhere
-	// in its own decision window is not deployable, and consumed nothing
-	// before this change either.
-	if len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
+	// The pre-existing guard: on the legacy grid a candidate with no
+	// observed bucket anywhere in its own decision window is not
+	// deployable, and consumed nothing before this change either. That
+	// reads past t0, so the controlled clock opens the Offer regardless.
+	if !r.controlled && len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
 		return nil
 	}
 	end := t0 + r.horizonS

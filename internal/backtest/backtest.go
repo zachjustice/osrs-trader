@@ -53,6 +53,21 @@
 // implementation detail — see runAPI and runDB for what each source's
 // order actually is and why.
 //
+// # Two decision clocks
+//
+// That grid is the legacy clock (ClockLegacyGrid): its decisions and its
+// accounting boundary, `last decision + buy window + sell window`, both
+// move with the Horizon, so two arms with different windows act at
+// different times and get different time to resolve their Offers. A DB
+// replay given a Schedule runs on the controlled clock (ClockSchedule)
+// instead: the caller states every decision and a terminal accounting
+// cutoff, both reported in Result.Clock, and neither is moved to fit the
+// data -- an unmet requirement is refused (controlledGrid). Nothing past
+// the cutoff is loaded, and the legacy guards that skip a candidate with no
+// rows after t0 are dropped, so data after a decision cannot change what it
+// selected. Portfolio events stamped at the decision instant still settle
+// before it, as on the legacy grid.
+//
 // No lookahead within a cycle: Evaluate fits levels only on data before the
 // cycle start (now=t0), and SimulateFlip only walks buckets strictly after
 // t0 (its own windowing). Deliberately simpler than the live pipeline in
@@ -164,8 +179,9 @@ type TraceLine struct {
 // It is nil whenever nothing is outstanding, which is also what keeps a
 // clean replay's JSON byte-identical to the pre-portfolio report.
 type BoundaryState struct {
-	// TS is the boundary itself: the last decision plus one buy window plus
-	// one sell window, i.e. the furthest bucket any replay cycle may read.
+	// TS is the boundary itself, the furthest bucket any replay cycle may
+	// read: the controlled clock's accounting cutoff, or on the legacy grid
+	// the last decision plus one buy window plus one sell window.
 	TS int64 `json:"ts"`
 	// OpenBuys/OpenSells are offers still holding a physical slot at TS,
 	// and ReservedGP is the order gold still committed to the open buys'
@@ -214,17 +230,23 @@ type Result struct {
 	// still land on different EndTS values -- each within its own StepHours
 	// of the cap -- so EndTS cannot be asserted equal across arms.
 	EndTS int64 `json:"end_ts"`
-	// StepHours is the spacing of the decision grid, which is the BUY
-	// window. Two arms with different horizons therefore have different
-	// cycle counts over an identical span; that is intended -- the
-	// operator re-decides when a slot frees -- but it means Cycles is not
-	// a sample size that can be compared across arms.
-	StepHours float64 `json:"step_hours"`
+	// StepHours is the spacing of the decision grid. On the legacy clock it
+	// is the BUY window, so two arms with different horizons have different
+	// cycle counts over an identical span -- the operator re-decides when a
+	// slot frees -- and Cycles is not a sample size that can be compared
+	// across arms. On the controlled clock it is a start/step/count
+	// schedule's declared step, and absent for an explicit list.
+	StepHours float64 `json:"step_hours,omitempty"`
 	// LastDecisionTS is the CAP on the last cycle start: the caller's
 	// --last-decision-ts if given, else the derived data limit. Unlike
 	// EndTS it does not depend on where the grid's steps happen to land,
 	// so it is the field two arms must agree on.
 	LastDecisionTS int64 `json:"last_decision_ts"`
+	// Clock identifies the decision clock. A legacy-grid report carries only
+	// its mode; a controlled report exports the resolved decisions and the
+	// accounting cutoff, which two arms of a cross-Horizon comparison must
+	// share.
+	Clock Clock `json:"clock"`
 	// UniverseSize is how many items were offered to the selection loop,
 	// as opposed to len(Items), which counts only the ones some cycle
 	// CHOSE.
@@ -376,6 +398,13 @@ type Options struct {
 	// arm whose data cannot cover the requested cap fails with an
 	// *InsufficientDataError instead of answering about a shorter period.
 	LastDecisionTS *int64
+	// Schedule, if non-nil, replaces the legacy decision grid with the
+	// controlled clock: the caller's decision timestamps and terminal
+	// accounting cutoff, neither derived from the Horizon or sell window.
+	// It is DB-only and replaces StartTS, EndTS and LastDecisionTS, which
+	// all describe the legacy grid; combining them is refused rather than
+	// reconciled.
+	Schedule *Schedule
 	// Trace additionally collects a TraceLine per chosen candidate.
 	Trace bool
 	// Experiment is the research variant every cycle evaluates under
@@ -419,19 +448,30 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
+	if opts.Schedule != nil {
+		if opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+			return nil, fmt.Errorf("backtest: a decision schedule requires source db")
+		}
+		if opts.StartTS != nil || opts.EndTS != nil || opts.LastDecisionTS != nil {
+			return nil, fmt.Errorf("backtest: a decision schedule replaces the legacy grid's start, end and last-decision bounds; pass only the schedule and its cutoff")
+		}
+		if _, err := opts.Schedule.Resolve(); err != nil {
+			return nil, err
+		}
+	}
 
 	// An explicit universe is a DB request whatever Source says -- see
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
 		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore)
+			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore)
 	}
 	if opts.Source == SourceDB {
 		if opts.Universe == UniversePrefilter {
 			return runDBPrefilter(ctx, cfg, opts)
 		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Trace, opts.Experiment, nil, opts.RankByScore)
+			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore)
 	}
 	if !opts.Experiment.IsControl() {
 		return nil, &InsufficientDataError{fmt.Sprintf("Experiment %s replay currently requires --source db.", opts.Experiment)}

@@ -64,7 +64,8 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 	delete(got, "MaxDrawdown")
 	const wantOtherJSON = `{
 		"start_ts":1787150700,"end_ts":1787150700,"step_hours":4,
-		"last_decision_ts":1787150700,"universe_size":1,"Cycles":1,
+		"last_decision_ts":1787150700,"clock":{"mode":"legacy-grid"},
+		"universe_size":1,"Cycles":1,
 		"GPPerCycle":-7690,"GPPerHour":-1922.5,"ProfitableFrac":0,"Total":-7690,
 		"slot_hours":5.916666666666667,"gp_per_slot_h":-1299.718309859155,
 		"HasBuyTouch":true,"PredBuyTouch":1,"RealBuyTouch":1,"HasBuyFrac":true,

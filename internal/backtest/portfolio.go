@@ -239,6 +239,22 @@ func (p *Portfolio) RecentBought(itemID int64, ts int64) int64 {
 	return used
 }
 
+// OpenBuyRemaining is the units of itemID still unfilled on its open buy
+// offers. The replay adds it to RecentBought when sizing a new order: on the
+// legacy grid a buy always closes by the next decision, so it is zero there,
+// but a controlled schedule may decide again while an earlier buy is still
+// filling, and those units will land inside the same rolling buy-limit
+// window as the new order's.
+func (p *Portfolio) OpenBuyRemaining(itemID int64) int64 {
+	remaining := int64(0)
+	for _, b := range p.buys {
+		if b.ItemID == itemID {
+			remaining += int64(b.Qty - b.Filled)
+		}
+	}
+	return remaining
+}
+
 // ReservedCash is the gold committed to open buy offers' unspent
 // remainders -- what CloseBuy would credit back if every open buy expired
 // right now with no further fills.

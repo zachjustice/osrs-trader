@@ -522,14 +522,20 @@ func TestRunDBPrefilterResolvesEndToCollectedTimestamp(t *testing.T) {
 }
 
 // legacyJSONResult mirrors Result immediately before admission metadata was
-// added. Marshaling through it proves nil optional fields leave compatibility
-// mode byte-for-byte unchanged, including field order and nil slices.
+// added, plus the one field every report has gained since: the clock, which
+// a legacy-grid replay must name so its output cannot pass for a controlled
+// comparison (#532). Marshaling through it proves nil optional fields leave
+// compatibility mode otherwise byte-for-byte unchanged, including field
+// order and nil slices.
 type legacyJSONResult struct {
 	StartTS        int64   `json:"start_ts"`
 	EndTS          int64   `json:"end_ts"`
 	StepHours      float64 `json:"step_hours"`
 	LastDecisionTS int64   `json:"last_decision_ts"`
-	UniverseSize   int     `json:"universe_size"`
+	Clock          struct {
+		Mode string `json:"mode"`
+	} `json:"clock"`
+	UniverseSize   int `json:"universe_size"`
 	Cycles         int
 	GPPerCycle     float64
 	GPPerHour      float64
@@ -556,7 +562,7 @@ type legacyJSONResult struct {
 
 func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	current := Result{
-		StartTS: 1, EndTS: 2, StepHours: 4, LastDecisionTS: 3, UniverseSize: 75,
+		StartTS: 1, EndTS: 2, StepHours: 4, LastDecisionTS: 3, Clock: legacyClock(), UniverseSize: 75,
 		Cycles: 2, GPPerCycle: 1.5, GPPerHour: .25, ProfitableFrac: .5,
 		Total: 3, MaxDrawdown: 4, SlotHours: 5, GPPerSlotH: .6,
 		HasBuyTouch: true, PredBuyTouch: .7, RealBuyTouch: .8,
@@ -580,6 +586,9 @@ func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Fatalf("top-volume JSON changed\ngot:  %s\nwant: %s", got, want)
+	}
+	if !strings.Contains(string(got), `"clock":{"mode":"legacy-grid"}`) {
+		t.Fatalf("compatibility JSON does not name the legacy clock: %s", got)
 	}
 	if strings.Contains(string(got), "admission") {
 		t.Fatalf("compatibility JSON contains admission metadata: %s", got)
