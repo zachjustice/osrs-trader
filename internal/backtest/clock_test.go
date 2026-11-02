@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -63,16 +64,23 @@ func seedClockStore(t *testing.T, mutate func(*clockRow) bool) string {
 // serveClockMapping fakes /mapping, the replay's only network read.
 func serveClockMapping(t *testing.T) {
 	t.Helper()
+	serveClockMappingWithLimit(t, 5000)
+}
+
+// serveClockMappingWithLimit is serveClockMapping with every item's GE buy
+// limit set to limit.
+func serveClockMappingWithLimit(t *testing.T, limit int) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mapping" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"id":1,"name":"one","limit":5000,"members":false},` +
-			`{"id":2,"name":"two","limit":5000,"members":false},` +
-			`{"id":3,"name":"three","limit":5000,"members":false},` +
-			`{"id":4,"name":"four","limit":5000,"members":false}]`))
+		_, _ = fmt.Fprintf(w, `[{"id":1,"name":"one","limit":%[1]d,"members":false},`+
+			`{"id":2,"name":"two","limit":%[1]d,"members":false},`+
+			`{"id":3,"name":"three","limit":%[1]d,"members":false},`+
+			`{"id":4,"name":"four","limit":%[1]d,"members":false}]`, limit)
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv("FLIP_API_BASE", server.URL)
@@ -464,6 +472,50 @@ func TestRunRefusesScheduleWithLegacyBoundsOrAPISource(t *testing.T) {
 		_, err := Run(context.Background(), &config.Config{}, c.opts)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error = %v, want one naming %q", c.name, err, c.want)
+		}
+	}
+}
+
+// TestControlledClockSizesAgainstStillOpenBuys: a schedule that decides
+// again while an earlier buy of the same item is still filling must count
+// that buy's unfilled remainder against the rolling buy limit, not just its
+// fills so far. Volume drops after the first decision, so its limit-bound
+// order is still filling at the next ones; sizing those against fills alone
+// would order the remainder a second time and over-run the limit.
+func TestControlledClockSizesAgainstStillOpenBuys(t *testing.T) {
+	const limit = 15
+	first := clockBase + 26*3600
+	path := seedClockStore(t, func(r *clockRow) bool {
+		if r.itemID != 1 {
+			return false
+		}
+		if r.ts > first {
+			r.volume = 10
+		}
+		return true
+	})
+	serveClockMappingWithLimit(t, limit)
+	sched := &Schedule{Every: &ScheduleEvery{StartTS: first, StepSeconds: 3600, Count: 6}, CutoffTS: clockBase + 40*3600}
+
+	res := runClock(t, clockCfg(t, path, 3, 1), sched)
+
+	if len(res.Trace) == 0 || res.Trace[0].CycleTS != first || res.Trace[0].Bought != limit {
+		t.Fatalf("the first decision did not buy the whole limit of %d, so it was not limit-bound: %+v", limit, res.Trace)
+	}
+	if open := res.Trace[0].SellPlacedTS; open <= first+3600 {
+		t.Fatalf("the first buy closed at %d, before the next decision at %d, so no decision overlaps it", open, first+3600)
+	}
+	window := int64(4 * 3600)
+	decisions, _ := sched.Resolve()
+	for _, d := range decisions {
+		bought := 0
+		for _, l := range res.Trace {
+			if l.CycleTS > d-window && l.CycleTS <= d {
+				bought += l.Bought
+			}
+		}
+		if bought > limit {
+			t.Errorf("decisions in the four hours ending %d bought %d units, over the limit of %d: %+v", d, bought, limit, res.Trace)
 		}
 	}
 }

@@ -152,3 +152,36 @@ func TestPortfolioPartialBuyConcurrentSellNeedsItsOwnSlot(t *testing.T) {
 		}
 	})
 }
+
+// TestPortfolioOpenBuyRemainingCountsOnlyThatItemsOpenBuys: the unfilled
+// remainder of every open buy for the item, none of another item's, and
+// nothing once those buys close.
+func TestPortfolioOpenBuyRemainingCountsOnlyThatItemsOpenBuys(t *testing.T) {
+	p := NewPortfolio(1_000_000, 4)
+	a, _ := p.OpenBuy(1, 10, 100, 0, 3600)
+	b, _ := p.OpenBuy(1, 6, 100, 600, 4200)
+	if _, ok := p.OpenBuy(2, 50, 100, 0, 3600); !ok {
+		t.Fatal("opening the other item's buy failed")
+	}
+	p.ApplyBuyFill(a.SlotID, 300, 4)
+	p.ApplyBuyFill(b.SlotID, 900, 1)
+
+	if got, want := p.OpenBuyRemaining(1), int64((10-4)+(6-1)); got != want {
+		t.Errorf("OpenBuyRemaining(1) = %d, want %d", got, want)
+	}
+	if got := p.OpenBuyRemaining(3); got != 0 {
+		t.Errorf("OpenBuyRemaining of an item with no buys = %d, want 0", got)
+	}
+
+	p.CloseBuy(a.SlotID, 3600)
+	if got, want := p.OpenBuyRemaining(1), int64(6-1); got != want {
+		t.Errorf("after closing one buy, OpenBuyRemaining(1) = %d, want %d", got, want)
+	}
+	p.CloseBuy(b.SlotID, 4200)
+	if got := p.OpenBuyRemaining(1); got != 0 {
+		t.Errorf("after closing every buy, OpenBuyRemaining(1) = %d, want 0", got)
+	}
+	if got, want := p.OpenBuyRemaining(2), int64(50); got != want {
+		t.Errorf("closing item 1's buys moved item 2's remainder to %d, want %d", got, want)
+	}
+}
