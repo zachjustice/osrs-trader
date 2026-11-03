@@ -181,6 +181,18 @@ boundary, the spendable, reserved and uncollected gold, the units bought,
 sold, held and in Offers, Tax and occupied slots; the replay checks after
 every event that they reconcile.
 
+Every report carries `economics`, a versioned result over one fixed period,
+the first decision to the cutoff (see `internal/backtest/economics.go`).
+Sold profit is the only realized figure; valuation-inclusive profit adds the
+marked units still owned and is null while any has no mark. Occupied
+Slot-hours run from each Offer's placement to its Departure, or to the cutoff
+for an Offer still in its slot, which the report counts as undeparted rather
+than giving it a Departure; available Slot-hours are the slots times the
+period. Realized gp/slot-hr is sold profit over occupied Slot-hours and null
+when nothing occupied a slot. Capital-time, the terminal inventory's cost and
+valuation, losses and item concentration sit alongside it. Every rate is an
+aggregate over the period, never a sum or mean of per-Quote rates.
+
 Each decision allocates through the policy a personal Recommendation uses
 (`evaluate.AllocatePersonal`), against the replay's own Personal context: an
 item held (a Holding, an unsold sell remainder or a buy awaiting collection)

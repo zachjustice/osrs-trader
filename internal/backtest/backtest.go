@@ -107,6 +107,12 @@
 // Tax. Total counts sold units only, whether at the quote or by
 // liquidation.
 //
+// Result.Economics is the versioned economic result over the fixed period
+// from the first decision to the boundary: sold and valuation-inclusive
+// profit kept apart, physical Slot-hours through Departure, and the
+// realized gp/slot-hr, unavailable rather than zero when no slot was
+// occupied (economics.go).
+//
 // After every event the replay reconciles the Portfolio's gold and slots
 // against the trades' own fills (ConservationPoint), and
 // Options.ExportConservation exports that reconciliation at every decision
@@ -530,17 +536,19 @@ type Result struct {
 	GPPerHour  float64
 	// ProfitableFrac is the fraction of cycles with pnl > 0, in [0,1].
 	ProfitableFrac float64
-	Total          float64
-	MaxDrawdown    float64
+	// Total is the sold profit, Economics.SoldProfitGP, and MaxDrawdown its
+	// drawdown over cycles.
+	Total       float64
+	MaxDrawdown float64
 
-	// SlotHours is the realized slot occupancy summed over every trade the
-	// replay deployed, and GPPerSlotH is Total/SlotHours -- the only
-	// aggregate in this struct that is comparable ACROSS trade horizons.
-	// GPPerCycle is denominated in cycles, which are horizon-length; and
-	// GPPerHour divides by the BUY window only, so it does not charge the
-	// sell window at all and rises mechanically with it.
-	SlotHours  float64 `json:"slot_hours"`
-	GPPerSlotH float64 `json:"gp_per_slot_h"`
+	// Economics is the versioned economic result (economics.go): sold and
+	// valuation-inclusive profit, occupied and available Slot-hours, realized
+	// gp/slot-hr, capital-time, terminal inventory, losses and concentration.
+	// Its realized gp/slot-hr is the only rate here that is comparable ACROSS
+	// trade horizons: GPPerCycle is denominated in cycles, which are
+	// horizon-length, and GPPerHour divides by the BUY window only, so it
+	// does not charge the sell window at all and rises mechanically with it.
+	Economics Economics `json:"economics"`
 
 	// HasBuyTouch is false when no cycle ever chose a candidate — the
 	// calibration fields below are meaningless in that case.

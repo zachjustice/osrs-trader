@@ -59,13 +59,17 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 	// The liquidation's two units fill against a tenth of each later
 	// bucket's ask volume at or above the price; it completes in the bucket
 	// where that reaches 2.
-	var completedTS int64
+	// The first unit sells where that reaches 1.
+	var firstSoldTS, completedTS int64
 	eligible := 0.0
 	for _, row := range rows {
 		if row.TS <= liquidateAt || row.TS > liquidateAt+window || row.AvgHighPrice == nil || *row.AvgHighPrice < exitBid {
 			continue
 		}
 		eligible += 0.1 * float64(row.HighPriceVolume)
+		if eligible >= 1 && firstSoldTS == 0 {
+			firstSoldTS = row.TS
+		}
 		if eligible >= 2 {
 			completedTS = row.TS
 			break
@@ -95,6 +99,37 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 		t.Errorf("JSON MaxDrawdown = %v, want %.0f from fixture prices and tax", got["MaxDrawdown"], wantDrawdown)
 	}
 	delete(got, "MaxDrawdown")
+	// The economic result, by hand from the fixture's timeline. The period is
+	// the decision to the cutoff, 8h of 8 slots. The buy holds its slot from
+	// the decision to its completion, the sell from there to its deadline,
+	// and the liquidation from there to its completion. The 2 units' 71,480
+	// gp is committed, reserved and then owned, from the decision until the
+	// liquidation sells the first unit; the second's 35,740 stays committed
+	// until it sells.
+	var econ backtestJSONEconomics
+	if raw, err := json.Marshal(got["economics"]); err != nil || json.Unmarshal(raw, &econ) != nil {
+		t.Fatalf("economics = %v, want the result contract", got["economics"])
+	}
+	delete(got, "economics")
+	const decisionTS, cutoffTS, buyDone, sellDeadline int64 = 1787150700, 1787179500, 1787157600, 1787172000
+	occupied := float64((buyDone-decisionTS)+(sellDeadline-buyDone)+(completedTS-liquidateAt)) / 3600
+	available := float64(8*(cutoffTS-decisionTS)) / 3600
+	capital := float64(bought*buyPrice*(firstSoldTS-decisionTS)+buyPrice*(completedTS-firstSoldTS)) / 3600
+	if econ.Version != 1 || econ.PeriodStartTS != decisionTS || econ.PeriodEndTS != cutoffTS || econ.Slots != 8 ||
+		econ.SoldProfitGP != -wantDrawdown || econ.ValuationInclusiveProfitGP == nil || *econ.ValuationInclusiveProfitGP != -wantDrawdown ||
+		econ.Mark != "bid" || econ.Terminal.Units != 0 || econ.Terminal.UnrealizedGP == nil || *econ.Terminal.UnrealizedGP != 0 ||
+		!nearGP(econ.OccupiedSlotHours, occupied) || !nearGP(econ.AvailableSlotHours, available) ||
+		!nearGP(econ.IdleSlotHours, available-occupied) || econ.UndepartedOffers != 0 ||
+		econ.RealizedGPPerSlotHour == nil || !nearGP(*econ.RealizedGPPerSlotHour, -wantDrawdown/occupied) ||
+		!nearGP(econ.CapitalGPHours, capital) ||
+		econ.Losses.LosingTrades != 1 || econ.Losses.LossGP != -wantDrawdown || econ.Losses.WorstTradeGP == nil ||
+		*econ.Losses.WorstTradeGP != -wantDrawdown || econ.Losses.WorstCycleGP == nil || *econ.Losses.WorstCycleGP != -wantDrawdown ||
+		econ.Losses.MaxDrawdownGP != wantDrawdown ||
+		econ.Concentration.Items != 1 || econ.Concentration.SpentGP == nil || *econ.Concentration.SpentGP != (backtestConcentrationShare{9731, 1, 1}) ||
+		econ.Concentration.SlotHours == nil || *econ.Concentration.SlotHours != (backtestConcentrationShare{9731, 1, 1}) ||
+		econ.Evidence != "bounded" {
+		t.Errorf("economics = %+v, want %.4f of %.0f Slot-hours occupied, %.4f gp-hours of capital and a %.0f gp loss", econ, occupied, available, capital, wantDrawdown)
+	}
 	liquidations, _ := got["liquidations"].([]any)
 	if len(liquidations) != 1 {
 		t.Fatalf("liquidations = %v, want one record", got["liquidations"])
@@ -123,7 +158,6 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 		"personal_context":{"gold":50000000,"slots":8,"active_offers":[],"holdings":[],"recent_buys":[]},
 		"universe_size":1,"Cycles":1,
 		"GPPerCycle":-7690,"GPPerHour":-1922.5,"ProfitableFrac":0,"Total":-7690,
-		"slot_hours":7.583333333333334,"gp_per_slot_h":-1014.065934065934,
 		"HasBuyTouch":true,"PredBuyTouch":1,"RealBuyTouch":1,"HasBuyFrac":true,
 		"MeanBuyFrac":1,"HasSellTouch":true,"PredSellTouch":0.8044351466549233,
 		"RealSellTouch":1,"HasSellFrac":true,"MeanSellFrac":0,

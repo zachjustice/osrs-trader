@@ -608,6 +608,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	}
 	outcomes := r.finishEvidence()
 	boundary := r.closeBoundary()
+	economics := r.economics(boundary)
 	if err := r.checkBuyLimits(items, rankByScore); err != nil {
 		return nil, nil, err
 	}
@@ -714,7 +715,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		ProfitableFrac: float64(profitable) / n,
 		Total:          sum,
 		MaxDrawdown:    maxDD,
-		SlotHours:      r.slotHours,
+		Economics:      economics,
 		Boundary:       boundary,
 		Liquidations:   r.liquidationRecords(),
 		Conservation:   conservation,
@@ -729,9 +730,6 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	}
 	if l := r.liquidation; l != nil {
 		res.Liquidation = &LiquidationPolicy{AtTS: l.AtTS, WindowSeconds: l.WindowSeconds, Price: LiquidationPrice}
-	}
-	if res.SlotHours > 0 {
-		res.GPPerSlotH = res.Total / res.SlotHours
 	}
 	touch.report(res)
 	if res.HasBuyTouch {

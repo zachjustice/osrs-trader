@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -199,6 +200,54 @@ func valuationText(v backtest.Valuation) string {
 		return fmt.Sprintf("value=unknown mark=%s:%s reason=%s", v.Mark, v.Status, v.Reason)
 	}
 	return fmt.Sprintf("value=unknown mark=%s:%s", v.Mark, v.Status)
+}
+
+// printEconomics prints the economic result contract. Sold profit is the
+// only realized figure; the valuation-inclusive one says so, and a figure
+// with no value prints as unavailable or unknown, never as zero.
+func printEconomics(e backtest.Economics) {
+	gp := func(v float64) string { return commaInt(int64(math.Round(v))) }
+	header := fmt.Sprintf("Economics v%d: period %d..%d   slots: %d", e.Version, e.PeriodStartTS, e.PeriodEndTS, e.Slots)
+	if e.Evidence == backtest.EvidenceBounded {
+		header += "   evidence: bounded (some outcomes rest on windows the collector did not fully cover)"
+	}
+	fmt.Println(header)
+	fmt.Printf("Sold profit (realized, after Tax): %s\n", gp(e.SoldProfitGP))
+	t := e.Terminal
+	if v := e.ValuationInclusiveProfitGP; v != nil {
+		fmt.Printf("Valuation-inclusive profit (mark %s, NOT realized): %s = sold %s + unrealized %s on %d owned units\n",
+			e.Mark, gp(*v), gp(e.SoldProfitGP), commaInt(*t.UnrealizedGP), t.Units)
+	} else {
+		fmt.Printf("Valuation-inclusive profit (mark %s, NOT realized): unknown, %d of %d owned units have no mark\n",
+			e.Mark, t.UnvaluedUnits, t.Units)
+	}
+	fmt.Printf("Terminal inventory: %d units   outstanding purchase cost: %s   marked: %d units at %s   unvalued: %d units\n",
+		t.Units, commaInt(t.CostGP), t.MarkedUnits, commaInt(t.MarkedValueGP), t.UnvaluedUnits)
+	fmt.Printf("Occupied Slot-hours: %.2f of %.2f available   idle: %.2f   undeparted at boundary: %d Offers, %.2f Slot-hours\n",
+		e.OccupiedSlotHours, e.AvailableSlotHours, e.IdleSlotHours, e.UndepartedOffers, e.UndepartedSlotHours)
+	if r := e.RealizedGPPerSlotHour; r != nil {
+		fmt.Printf("Realized gp/slot-hr: %s\n", gp(*r))
+	} else {
+		fmt.Println("Realized gp/slot-hr: unavailable (no occupied Slot-hours)")
+	}
+	fmt.Printf("Capital-time: %s gp-hours\n", gp(e.CapitalGPHours))
+	l := e.Losses
+	orNone := func(v *float64) string {
+		if v == nil {
+			return "none"
+		}
+		return gp(*v)
+	}
+	fmt.Printf("Losses: %d losing trades for %s   worst trade: %s   worst cycle: %s   max drawdown: %s\n",
+		l.LosingTrades, gp(l.LossGP), orNone(l.WorstTradeGP), orNone(l.WorstCycleGP), gp(l.MaxDrawdownGP))
+	share := func(c *backtest.ConcentrationShare) string {
+		if c == nil {
+			return "none"
+		}
+		return fmt.Sprintf("top item %d %.0f%% (HHI %.2f)", c.TopItemID, c.TopShare*100, c.HHI)
+	}
+	fmt.Printf("Concentration: %d items   spent: %s   Slot-hours: %s\n",
+		e.Concentration.Items, share(e.Concentration.SpentGP), share(e.Concentration.SlotHours))
 }
 
 func newBacktestCmd() *cobra.Command {
@@ -474,9 +523,10 @@ func newBacktestCmd() *cobra.Command {
 				row.TopNRank, row.Admitted)
 		}
 
-		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s   gp/slot-hr: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)), commaInt(int64(res.GPPerSlotH)))
+		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)))
 		fmt.Printf("Profitable cycles: %.0f%%   Total: %s   Max drawdown: %s\n",
 			res.ProfitableFrac*100, commaInt(int64(res.Total)), commaInt(int64(res.MaxDrawdown)))
+		printEconomics(res.Economics)
 		if res.HasBuyTouch {
 			extra := ""
 			if res.HasBuyFrac {
