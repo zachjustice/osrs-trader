@@ -187,7 +187,15 @@ func BaselineScore(s Sample) float64 {
 // delta is applied to the same expected unit count and the same P(buy)
 // lower bound Quote.EProfit uses, over the same slot hours, so the sum is
 // a gp/slot-hr on the control's own terms.
+//
+// It panics on a joint-paths Quote. A per-unit delta is defined on the
+// marginal-leg objective: a joint Quote has no P(buy) factor to weight it
+// by, its Units() is already unconditional on a buy touch, and its
+// never-reached share is not 1 - p_sell_lcb.
 func ScoreWithPerUnitDelta(q evaluate.Quote, delta float64) float64 {
+	if q.Joint != nil {
+		panic("panel: a per-unit delta is defined on the marginal-leg objective; a joint-paths quote has no P(buy) factor to weight it by")
+	}
 	sh := q.SlotHours()
 	if sh <= 0 {
 		return 0

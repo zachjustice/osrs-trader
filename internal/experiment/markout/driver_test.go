@@ -45,6 +45,9 @@ type armRow struct {
 // candidates the charge demotes (rank shift).
 func TestMarkoutCharge(t *testing.T) {
 	env, cfg := setup(t)
+	if env.Build.Experiment.Name() == "joint-paths" {
+		t.Skip("a per-unit mark-out delta is defined on the marginal-leg objective; a joint-paths quote has no P(buy) factor to weight it by")
+	}
 	samples, err := env.Load()
 	if err != nil {
 		t.Fatalf("build the panel first (panel.TestBuildPanel): %v", err)
