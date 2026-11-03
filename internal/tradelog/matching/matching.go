@@ -420,6 +420,24 @@ type openBuy struct {
 	remaining int64
 }
 
+// MatchWithOverrides is MatchOffers under a Portfolio's stored override
+// classifications (journal Overrides: uuid -> "not_flip" | "force_flip").
+// Every reader of observed money -- the web history routes and
+// calibrate-fill -- goes through it, so they agree under the same overrides.
+func MatchWithOverrides(offers []OfferRow, overrides map[string]string, taxRules TaxRules) MatchResult {
+	notFlip := map[string]struct{}{}
+	forceFlip := map[string]struct{}{}
+	for uuid, v := range overrides {
+		switch v {
+		case "not_flip":
+			notFlip[uuid] = struct{}{}
+		case "force_flip":
+			forceFlip[uuid] = struct{}{}
+		}
+	}
+	return MatchOffers(offers, notFlip, forceFlip, taxRules)
+}
+
 // MatchOffers FIFO-matches buy fills to later sell fills, per item. Pure
 // and read-only: it derives its result entirely from offers plus the three
 // override inputs, never mutating offers or touching storage.

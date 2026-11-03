@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -205,8 +206,9 @@ func TestGradeServedRecommendations(t *testing.T) {
 
 // TestCalibrateFillIgnoresServedPolls: calibrate-fill measures Offers, and
 // an Offer is one exposure however many polls suggested its item. Adding
-// request-derived Recommendations, their copies and Decisions linked to the
-// Offer must not move a byte of its output.
+// request-derived Recommendations, their copies and two Decisions linked to
+// the Offer moves nothing but the Offer's own suggested-price comparison,
+// which counts it, and its link, once.
 func TestCalibrateFillIgnoresServedPolls(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -237,10 +239,53 @@ func TestCalibrateFillIgnoresServedPolls(t *testing.T) {
 		{DecidedAtMs: at + 6_000, RecommendationID: 7_999_999_999, ItemID: 2001, Action: "accept", Buy: 100, Sell: 110, Qty: 1000, NetUnit: 8, OfferUUID: &offer, DecisionID: "accept-b"},
 	})
 
-	if after := w.MustRun(t, "", 0, args...).Stdout; after != before {
+	after := w.MustRun(t, "", 0, args...).Stdout
+	if withoutSuggestions(t, after) != withoutSuggestions(t, before) {
 		t.Errorf("calibrate-fill --json changed after saving served polls:\nbefore %s\nafter  %s", before, after)
 	}
-	if after := w.MustRun(t, "", 0, args[:3]...).Stdout; after != beforeText {
-		t.Errorf("calibrate-fill report changed after saving served polls:\nbefore\n%s\nafter\n%s", beforeText, after)
+	var out calibStrataOutJSON
+	if err := json.Unmarshal([]byte(after), &out); err != nil {
+		t.Fatal(err)
 	}
+	clean := out.Buy.Strata[0]
+	if clean.Origin != "imported" || clean.Outcome != "exact" || clean.Offers != 1 || clean.Suggested.Linked != 1 ||
+		len(clean.Contexts) != 1 || clean.Contexts[0].Offers != 1 {
+		t.Errorf("linked stratum = %+v, want the one Offer linked once", clean)
+	}
+	afterText := w.MustRun(t, "", 0, args[:3]...).Stdout
+	if textWithoutSuggestions(afterText) != textWithoutSuggestions(beforeText) {
+		t.Errorf("calibrate-fill report changed after saving served polls:\nbefore\n%s\nafter\n%s", beforeText, afterText)
+	}
+}
+
+// withoutSuggestions drops the strata fields a linked Decision legitimately
+// supplies, leaving every count and estimate.
+func withoutSuggestions(t *testing.T, raw string) string {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, leg := range []string{"buy", "sell"} {
+		for _, s := range out[leg].(map[string]any)["strata"].([]any) {
+			delete(s.(map[string]any), "actual_vs_suggested")
+			delete(s.(map[string]any), "recommendation_contexts")
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func textWithoutSuggestions(report string) string {
+	var kept []string
+	for _, line := range strings.Split(report, "\n") {
+		if strings.HasPrefix(line, "    actual price mean=") || strings.HasPrefix(line, "    order size ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }

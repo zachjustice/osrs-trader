@@ -316,6 +316,12 @@ type GEOffer struct {
 	PostedAtMs    *int64
 	ImportedAtMs  int64
 	Spent         *int64
+	// Origin is "posted", "adopted" or "imported"; empty means imported, the
+	// schema default. An adopted Offer is seeded first seen open and unfilled.
+	Origin string
+	// DuplicateOf, when set, seeds the Offer as a paired duplicate of that
+	// UUID, which must already be seeded.
+	DuplicateOf string
 }
 
 // GEOfferObservation is one append-only cumulative observation row. Tests
@@ -663,8 +669,9 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO ge_offers
 		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
-		 state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, pairing, duplicate_of,
+		 first_state, first_qty_filled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offers insert: %v", err)
 	}
@@ -677,9 +684,26 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 		if o.IsBuy {
 			isBuy = 1
 		}
+		origin := o.Origin
+		if origin == "" {
+			origin = "imported"
+		}
+		var firstState, firstQty any
+		if origin == "adopted" {
+			firstState, firstQty = "SELLING", 0
+			if o.IsBuy {
+				firstState = "BUYING"
+			}
+		}
+		pairing := "none"
+		var duplicateOf any
+		if o.DuplicateOf != "" {
+			pairing, duplicateOf = "paired", o.DuplicateOf
+		}
 		if _, err := stmt.Exec(
 			owner, CharacterOf(owner), o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
-			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAtMs, o.Spent,
+			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAtMs, o.Spent, origin, pairing, duplicateOf,
+			firstState, firstQty,
 		); err != nil {
 			t.Fatalf("insert ge_offer %+v: %v", o, err)
 		}

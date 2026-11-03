@@ -165,17 +165,6 @@ func (s *Server) matchOwnedHistory(pf *journal.Portfolio) (matching.MatchResult,
 // matchHistoryOffers applies one conversion and classification to both
 // Account-scoped evidence sources so their matched money cannot diverge.
 func matchHistoryOffers(rows []journal.Offer, overrideMap map[string]string, taxRules matching.TaxRules) matching.MatchResult {
-	notFlip := map[string]struct{}{}
-	forceFlip := map[string]struct{}{}
-	for uuid, v := range overrideMap {
-		switch v {
-		case "not_flip":
-			notFlip[uuid] = struct{}{}
-		case "force_flip":
-			forceFlip[uuid] = struct{}{}
-		}
-	}
-
 	offers := make([]matching.OfferRow, 0, len(rows))
 	for _, o := range rows {
 		offers = append(offers, matching.OfferRow{
@@ -184,7 +173,7 @@ func matchHistoryOffers(rows []journal.Offer, overrideMap map[string]string, tax
 			CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs, Spent: o.Spent,
 		})
 	}
-	return matching.MatchOffers(offers, notFlip, forceFlip, taxRules)
+	return matching.MatchWithOverrides(offers, overrideMap, taxRules)
 }
 
 // ownedHistory is the shared front half of all three handlers: the
