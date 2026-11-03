@@ -292,9 +292,11 @@ func walkSellLeg(s series.MarketSeries, sell int, lo, hi int, qty *int, inventor
 				}
 				if newCapacity > room {
 					// Short of inventory, the capacity past room is
-					// discarded, so the walk used only what room needed.
+					// discarded, so the walk used what room needed plus
+					// the fraction it still carries forward, which is
+					// this walk's and no competing walk's.
 					newCapacity = room
-					used = float64(room) - carry
+					used = float64(room) - carry + (acc - float64(prevFloor))
 				}
 				if newCapacity > 0 {
 					out.fills = append(out.fills, SellFill{Timestamp: ts, Quantity: newCapacity})

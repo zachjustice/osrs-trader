@@ -89,3 +89,33 @@ func TestSharedFlowSellDrawsWhatItSells(t *testing.T) {
 		t.Errorf("competing sell fills = %+v, want %+v: the first bucket's flow was never used", early.Fills, want)
 	}
 }
+
+// TestSharedFlowSellCarryIsNotSoldTwice: a sell short of inventory keeps the
+// sub-unit fraction it carries into later buckets, so that fraction must not
+// stay in the ledger for a competing sell. Allowances are 10.7 and 2.0; the
+// first sell holds 3 units then 1 more, the second holds 10, and together
+// they sell no more than either bucket allows or than 12.7 in total.
+func TestSharedFlowSellCarryIsNotSoldTwice(t *testing.T) {
+	s := series.New(0, 300,
+		[]float64{100, 100, 100}, []float64{100, 100, 100},
+		[]float64{0, 100, 100}, []float64{0, 107, 20})
+	flow := SharedFlow{}
+	first := SimulateSellLeg(s, 100, 0, 10.0/60, []BuyFill{{Timestamp: 0, Quantity: 3}, {Timestamp: 600, Quantity: 1}}, 0.10, flow)
+	second := SimulateSellLeg(s, 100, 0, 10.0/60, []BuyFill{{Timestamp: 0, Quantity: 10}}, 0.10, flow)
+
+	allowance := map[int64]float64{300: 10.7, 600: 2.0}
+	byBucket := map[int64]int{}
+	total := 0
+	for _, f := range append(append([]SellFill{}, first.Fills...), second.Fills...) {
+		byBucket[f.Timestamp] += f.Quantity
+		total += f.Quantity
+	}
+	for ts, units := range byBucket {
+		if float64(units) > allowance[ts] {
+			t.Errorf("bucket %d sold %d units across both sells, over its allowance of %v", ts, units, allowance[ts])
+		}
+	}
+	if total > 12 {
+		t.Errorf("both sells sold %d units, over the 12.7 the buckets allow", total)
+	}
+}
