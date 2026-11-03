@@ -205,10 +205,11 @@ func TestGradeServedRecommendations(t *testing.T) {
 }
 
 // TestCalibrateFillIgnoresServedPolls: calibrate-fill measures Offers, and
-// an Offer is one exposure however many polls suggested its item. Adding
-// request-derived Recommendations, their copies and two Decisions linked to
-// the Offer moves nothing but the Offer's own suggested-price comparison,
-// which counts it, and its link, once.
+// polls of one Market snapshot are one Exposure however many suggested its
+// item. Adding request-derived Recommendations, their copies and two
+// Decisions linked to the Offer moves nothing but the Offer's own
+// suggested-price comparison and context labels, which count it, and its
+// link, once.
 func TestCalibrateFillIgnoresServedPolls(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -252,14 +253,23 @@ func TestCalibrateFillIgnoresServedPolls(t *testing.T) {
 		len(clean.Contexts) != 1 || clean.Contexts[0].Offers != 1 {
 		t.Errorf("linked stratum = %+v, want the one Offer linked once", clean)
 	}
+	var est calibEstimatesOutJSON
+	if err := json.Unmarshal([]byte(after), &est); err != nil {
+		t.Fatal(err)
+	}
+	if len(est.Buy.Estimates) == 0 || est.Buy.Estimates[0].Exposures != 1 || est.Buy.Estimates[0].Decisions != 1 {
+		t.Errorf("pooled estimate = %+v, want the Offer's one Exposure and its earliest linked Decision", est.Buy.Estimates)
+	}
 	afterText := w.MustRun(t, "", 0, args[:3]...).Stdout
 	if textWithoutSuggestions(afterText) != textWithoutSuggestions(beforeText) {
 		t.Errorf("calibrate-fill report changed after saving served polls:\nbefore\n%s\nafter\n%s", beforeText, afterText)
 	}
 }
 
-// withoutSuggestions drops the strata fields a linked Decision legitimately
-// supplies, leaving every count and estimate.
+// withoutSuggestions drops the fields a linked Decision legitimately
+// supplies -- strata comparisons and contexts, estimate labels and Exposure
+// counts, and the per-context estimates -- leaving every other count and the
+// pooled estimate's censoring bounds and sampling.
 func withoutSuggestions(t *testing.T, raw string) string {
 	t.Helper()
 	var out map[string]any
@@ -271,6 +281,12 @@ func withoutSuggestions(t *testing.T, raw string) string {
 			delete(s.(map[string]any), "actual_vs_suggested")
 			delete(s.(map[string]any), "recommendation_contexts")
 		}
+		legOut := out[leg].(map[string]any)
+		pooled := legOut["estimates"].([]any)[0].(map[string]any)
+		for _, k := range []string{"recommendation_contexts", "exposures", "decisions", "unlinked"} {
+			delete(pooled, k)
+		}
+		legOut["estimates"] = pooled
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -281,8 +297,13 @@ func withoutSuggestions(t *testing.T, raw string) string {
 
 func textWithoutSuggestions(report string) string {
 	var kept []string
+	inContext := false
 	for _, line := range strings.Split(report, "\n") {
-		if strings.HasPrefix(line, "    actual price mean=") || strings.HasPrefix(line, "    order size ") {
+		if !strings.HasPrefix(line, "    ") {
+			inContext = strings.HasPrefix(line, "  context ")
+		}
+		if inContext || strings.HasPrefix(line, "  pooled ") ||
+			strings.HasPrefix(line, "    actual price mean=") || strings.HasPrefix(line, "    order size ") {
 			continue
 		}
 		kept = append(kept, line)

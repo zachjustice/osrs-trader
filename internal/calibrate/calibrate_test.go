@@ -668,6 +668,15 @@ func TestZeroBiasRateUsesActualClampBreakpoints(t *testing.T) {
 	if got := biasAt(obs, rate); math.Abs(got) > 1e-12 {
 		t.Fatalf("bias at exact root = %v, want 0", got)
 	}
+	// Two item-day clusters are too few to resample.
+	if ci := bootstrapCI(obs); ci != nil {
+		t.Fatalf("bootstrap CI from 2 clusters = %v, want unsupported", ci)
+	}
+	for day := int64(2); day <= MinBootstrapClusters; day++ {
+		o := obs[day%2]
+		o.day = day
+		obs = append(obs, o)
+	}
 	// The deterministic item-day bootstrap must reproduce byte-for-byte.
 	a, b := bootstrapCI(obs), bootstrapCI(obs)
 	if a == nil || b == nil || *a != *b {

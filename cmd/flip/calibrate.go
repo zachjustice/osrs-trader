@@ -132,17 +132,78 @@ type jsonStratum struct {
 	Money           jsonMoney         `json:"observed_money"`
 }
 
+// jsonClusterBootstrap's intervals are null exactly when unsupported_reason
+// names why none is reported.
+type jsonClusterBootstrap struct {
+	Scheme            string        `json:"scheme"`
+	Clusters          int           `json:"clusters"`
+	Replicates        int           `json:"replicates"`
+	Failed            int           `json:"failed_resamples"`
+	NoRoot            int           `json:"no_root_resamples"`
+	Supported         bool          `json:"supported"`
+	UnsupportedReason *string       `json:"unsupported_reason"`
+	Lower             *jsonInterval `json:"censoring_low_sampling_interval"`
+	Upper             *jsonInterval `json:"censoring_high_sampling_interval"`
+}
+
+type jsonCalibrationEstimate struct {
+	Pooled    bool                   `json:"pooled"`
+	Contexts  []jsonContext          `json:"recommendation_contexts"`
+	Offers    int                    `json:"offers"`
+	Exact     int                    `json:"exact"`
+	Bounded   int                    `json:"bounded"`
+	Exposures int                    `json:"exposures"`
+	Decisions int                    `json:"decisions"`
+	Unlinked  int                    `json:"unlinked"`
+	Censoring *jsonInterval          `json:"censoring_bounds"`
+	Sampling  []jsonClusterBootstrap `json:"sampling"`
+}
+
+func intervalToJSON(iv *calibrate.Interval) *jsonInterval {
+	if iv == nil {
+		return nil
+	}
+	return &jsonInterval{Low: round(iv.Low, 4), High: round(iv.High, 4)}
+}
+
+func contextsToJSON(contexts []calibrate.RecommendationContext) []jsonContext {
+	out := make([]jsonContext, len(contexts))
+	for i, c := range contexts {
+		out[i] = jsonContext{Offers: c.Offers}
+		if c.Linked {
+			semantics, tier := c.Semantics, c.TierMinutes
+			out[i].Semantics, out[i].TierMinutes = &semantics, &tier
+		}
+	}
+	return out
+}
+
+func estimatesToJSON(estimates []calibrate.Estimate) []jsonCalibrationEstimate {
+	out := make([]jsonCalibrationEstimate, len(estimates))
+	for i, e := range estimates {
+		sampling := make([]jsonClusterBootstrap, len(e.Sampling))
+		for j, b := range e.Sampling {
+			sampling[j] = jsonClusterBootstrap{
+				Scheme: b.Scheme, Clusters: b.Clusters, Replicates: b.Replicates, Failed: b.Failed, NoRoot: b.NoRoot,
+				Supported: b.Unsupported == "", Lower: intervalToJSON(b.Lower), Upper: intervalToJSON(b.Upper),
+			}
+			if b.Unsupported != "" {
+				reason := b.Unsupported
+				sampling[j].UnsupportedReason = &reason
+			}
+		}
+		out[i] = jsonCalibrationEstimate{
+			Pooled: e.Pooled, Contexts: contextsToJSON(e.Contexts), Offers: e.Offers, Exact: e.Exact, Bounded: e.Bounded,
+			Exposures: e.Exposures, Decisions: e.Decisions, Unlinked: e.Unlinked,
+			Censoring: intervalToJSON(e.Censoring), Sampling: sampling,
+		}
+	}
+	return out
+}
+
 func strataToJSON(strata []calibrate.Stratum) []jsonStratum {
 	out := make([]jsonStratum, len(strata))
 	for i, s := range strata {
-		contexts := make([]jsonContext, len(s.Contexts))
-		for j, c := range s.Contexts {
-			contexts[j] = jsonContext{Offers: c.Offers}
-			if c.Linked {
-				semantics, tier := c.Semantics, c.TierMinutes
-				contexts[j].Semantics, contexts[j].TierMinutes = &semantics, &tier
-			}
-		}
 		g := s.Suggested
 		out[i] = jsonStratum{
 			Origin: s.Origin, Outcome: s.Outcome, Offers: s.Offers,
@@ -156,7 +217,7 @@ func strataToJSON(strata []calibrate.Stratum) []jsonStratum {
 				QtyAbove: g.QtyAbove, QtyAt: g.QtyAt, QtyBelow: g.QtyBelow,
 			},
 			OrderSize: jsonOrderSize{Min: s.OrderSize.Min, Median: s.OrderSize.Median, Max: s.OrderSize.Max},
-			Contexts:  contexts,
+			Contexts:  contextsToJSON(s.Contexts),
 			Concentration: jsonConcentration{
 				Items: s.Concentration.Items, Days: s.Concentration.Days, ItemDays: s.Concentration.ItemDays,
 				TopItemShare:    round(s.Concentration.TopItemShare, 4),
@@ -202,6 +263,9 @@ type jsonLeg struct {
 	// Strata hold every counted Offer on the leg, once, by origin and
 	// outcome -- including the discards and early cancellations above.
 	Strata []jsonStratum `json:"strata"`
+	// Estimates report censoring bounds and clustered sampling intervals as
+	// separate fields: the pooled leg first, then one per context.
+	Estimates []jsonCalibrationEstimate `json:"estimates"`
 }
 
 type jsonCalibrateOut struct {
@@ -261,8 +325,9 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 			N: l.Legacy.N, NItems: l.Legacy.NItems, Spearman: round(l.Legacy.Spearman, 4),
 			Sweep: sweepToJSON(l.Legacy.Sweep),
 		},
-		Warning: "exact_horizon and bias_bounds use raw cumulative observations when available; legacy_completed_within is retained only for historical comparison",
-		Strata:  strataToJSON(l.Strata),
+		Warning:   "exact_horizon and bias_bounds use raw cumulative observations when available; legacy_completed_within is retained only for historical comparison",
+		Strata:    strataToJSON(l.Strata),
+		Estimates: estimatesToJSON(l.Estimates),
 	}
 	if r, ok := l.Legacy.ZeroBiasRate(); ok {
 		v := round(r, 4)
@@ -308,13 +373,17 @@ func newCalibrateFillCmd() *cobra.Command {
 			"from raw RuneLite observations, and keeps wider bounds across gaps and legacy rows.\n" +
 			"It reports the old completed-within diagnostic separately. It does not\n" +
 			"update offer or market rows and does not change recommendation behavior.\n" +
-			"Each Offer is one exposure: Recommendations and Decisions are read only to\n" +
-			"compare an Offer's actual price with its linked accepted Decision's, however\n" +
-			"many polls repeated the Suggestion.\n" +
+			"Recommendations and Decisions are read to compare an Offer's actual price\n" +
+			"with its linked accepted Decision's and to label its semantics, tier and\n" +
+			"Exposure.\n" +
 			"Strata report every counted Offer once per leg by origin (posted, adopted,\n" +
 			"imported) and outcome (exact, bounded, early cancellation, zero eligible flow,\n" +
 			"coverage gap, or a discard), with repricing, passive/marketable/unknown\n" +
-			"execution evidence and production matched-lot money.",
+			"execution evidence and production matched-lot money.\n" +
+			"Estimates report censoring bounds (what the observations allow) apart from\n" +
+			"sampling intervals that resample item-day and weekly clusters, counting\n" +
+			"repeated polls of one Market snapshot as one Exposure. Each is labelled by\n" +
+			"semantics and tier; too few clusters report the interval as unsupported.",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	addPortfolioFlags(cmd, &userID, &characterID)
@@ -390,6 +459,8 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 		fmt.Printf("  exact-horizon zero-bias rate: c = %.3f", r)
 		if ci, ok := l.ZeroBiasCI(); ok {
 			fmt.Printf(" (item-day bootstrap 95%% CI %.3f..%.3f)", ci.Low, ci.High)
+		} else {
+			fmt.Printf(" (item-day sampling interval unsupported: fewer than %d clusters or failed resamples)", calibrate.MinBootstrapClusters)
 		}
 		fmt.Println()
 	} else {
@@ -407,6 +478,8 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 			fmt.Printf("  %-8.3f %10.4f %10.4f\n", b.C, b.Low, b.High)
 		}
 	}
+
+	printCalibrateEstimates(l.Estimates)
 
 	fmt.Printf("  -- legacy completed-within diagnostic: n=%d (%d items), Spearman=%.3f --\n",
 		l.Legacy.N, l.Legacy.NItems, l.Legacy.Spearman)
@@ -451,6 +524,48 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 	fmt.Println()
 }
 
+// printCalibrateEstimates prints each estimate's censoring bounds apart from
+// its clustered sampling intervals, labelled by every context it holds.
+func printCalibrateEstimates(estimates []calibrate.Estimate) {
+	if len(estimates) == 0 {
+		return
+	}
+	fmt.Println("  -- uncertainty: censoring bounds (identification) vs clustered sampling (95%) --")
+	for _, e := range estimates {
+		label := "context"
+		if e.Pooled {
+			label = "pooled"
+		}
+		fmt.Printf("  %s%s offers=%d exact=%d bounded=%d exposures=%d decisions=%d unlinked=%d\n",
+			label, formatContexts(e.Contexts), e.Offers, e.Exact, e.Bounded, e.Exposures, e.Decisions, e.Unlinked)
+		if e.Censoring != nil {
+			fmt.Printf("    censoring bounds %.3f..%.3f\n", e.Censoring.Low, e.Censoring.High)
+		} else {
+			fmt.Printf("    censoring bounds: not identified in [0,1]\n")
+		}
+		for _, b := range e.Sampling {
+			fmt.Printf("    %s sampling: clusters=%d replicates=%d failed=%d no_root=%d", b.Scheme, b.Clusters, b.Replicates, b.Failed, b.NoRoot)
+			if b.Unsupported != "" {
+				fmt.Printf(" unsupported (%s)\n", b.Unsupported)
+				continue
+			}
+			fmt.Printf(" low %.3f..%.3f high %.3f..%.3f\n", b.Lower.Low, b.Lower.High, b.Upper.Low, b.Upper.High)
+		}
+	}
+}
+
+func formatContexts(contexts []calibrate.RecommendationContext) string {
+	var out string
+	for _, c := range contexts {
+		if c.Linked {
+			out += fmt.Sprintf(" semantics=%d/tier=%dm:%d", c.Semantics, c.TierMinutes, c.Offers)
+		} else {
+			out += fmt.Sprintf(" unlinked:%d", c.Offers)
+		}
+	}
+	return out
+}
+
 // printCalibrateStrata prints one block per origin/outcome row. Every counted
 // Offer on the leg appears in exactly one row.
 func printCalibrateStrata(strata []calibrate.Stratum) {
@@ -476,15 +591,8 @@ func printCalibrateStrata(strata []calibrate.Stratum) {
 				g.QtyAbove, g.QtyAt, g.QtyBelow)
 		}
 		fmt.Println()
-		fmt.Printf("    order size min=%d median=%.1f max=%d; contexts:", s.OrderSize.Min, s.OrderSize.Median, s.OrderSize.Max)
-		for _, c := range s.Contexts {
-			if c.Linked {
-				fmt.Printf(" semantics=%d/tier=%dm:%d", c.Semantics, c.TierMinutes, c.Offers)
-			} else {
-				fmt.Printf(" unlinked:%d", c.Offers)
-			}
-		}
-		fmt.Println()
+		fmt.Printf("    order size min=%d median=%.1f max=%d; contexts:%s\n",
+			s.OrderSize.Min, s.OrderSize.Median, s.OrderSize.Max, formatContexts(s.Contexts))
 		c := s.Concentration
 		fmt.Printf("    concentration items=%d days=%d item_days=%d top_item=%.0f%% top_day=%.0f%% top_item_day=%.0f%%\n",
 			c.Items, c.Days, c.ItemDays, c.TopItemShare*100, c.TopDayShare*100, c.TopItemDayShare*100)

@@ -12,6 +12,13 @@
 // suggested prices come only from the Offer's linked accepted Decision; money
 // is production matched-lot money (tradelog/matching) under the Portfolio's
 // overrides. Every read goes through the owner's journal.Portfolio.
+//
+// Estimates keep censoring bounds (identification) apart from sampling
+// uncertainty, which resamples item-day and weekly clusters rather than
+// Offers. Repeated served polls of one Market snapshot are one Exposure
+// (grade.ServedExposure) while each Decision stays distinct, every estimate
+// names the semantics and tiers it holds, and an interval from too few
+// clusters or mostly failed resamples is reported unsupported, not printed.
 package calibrate
 
 import (
@@ -137,6 +144,11 @@ type LegResult struct {
 	// the fixed exposure window ended.
 	BoundsN int
 	Bounds  []BiasBoundPoint
+
+	// Estimates separate censoring bounds from clustered sampling
+	// uncertainty over the same selected Offers: first the pooled leg, whose
+	// Contexts label every semantics and tier it pools, then one per context.
+	Estimates []Estimate
 
 	rate       *float64
 	rateCI     *Interval
@@ -661,7 +673,7 @@ func sampleObservationBlocks(blocks map[blockKey][]observation, keys []blockKey,
 
 func bootstrapCI(obs []observation) *Interval {
 	blocks, keys := observationBlocks(obs)
-	if len(blocks) < 2 {
+	if len(blocks) < MinBootstrapClusters {
 		return nil
 	}
 	rng := rand.New(rand.NewSource(1))
@@ -770,6 +782,7 @@ type legAccumulator struct {
 	horizonItems     map[int64]struct{}
 	horizonClusters  map[blockKey]struct{}
 	horizonCohorts   HorizonCohorts
+	sampled          []sampledOffer
 }
 
 func newLegAccumulator() *legAccumulator {
@@ -807,7 +820,9 @@ func (a *legAccumulator) add(c classified) {
 	}
 }
 
-func (a *legAccumulator) addHorizon(c classified, outcome horizonOutcome) {
+// addHorizon adds a market-eligible Offer's horizon outcome. link is its
+// linked accepted Decision, if any, and postedAtMs its posted time.
+func (a *legAccumulator) addHorizon(c classified, outcome horizonOutcome, link *suggestionLink, postedAtMs int64) {
 	if c.reason != "" {
 		return
 	}
@@ -825,6 +840,11 @@ func (a *legAccumulator) addHorizon(c classified, outcome horizonOutcome) {
 	if outcome.gap {
 		a.horizonCohorts.ObservationGaps++
 	}
+	sampled := sampledOffer{bound: outcome.bound, exact: outcome.exact, link: link, atMs: postedAtMs}
+	if link != nil {
+		sampled.atMs = link.exposureAtMs
+	}
+	a.sampled = append(a.sampled, sampled)
 	if outcome.exact {
 		a.horizonCohorts.Exact++
 		exact := outcome.bound.observation
@@ -1003,7 +1023,7 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 		if !anchored && len(rows) > 0 {
 			evidence.Unanchored++
 		}
-		a.addHorizon(classified, outcome)
+		a.addHorizon(classified, outcome, audit.link, *o.PostedAtMs)
 		audit.outcome, audit.horizon = outcomeForHorizon(outcome), &outcome
 		strata.add(audit)
 	}
@@ -1033,6 +1053,7 @@ func buildLegResult(a *legAccumulator, windowSeconds float64) LegResult {
 		},
 		NCensored: len(a.censored), BoundsN: len(a.horizonBounds),
 		Bounds: boundedBiasBounds(a.horizonBounds), rateBounds: zeroBiasInterval(a.horizonBounds),
+		Estimates: buildEstimates(a.sampled),
 	}
 	if r, ok := zeroBiasRate(a.horizonExact); ok {
 		res.rate = &r

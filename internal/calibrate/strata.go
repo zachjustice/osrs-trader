@@ -173,10 +173,23 @@ func observedMoneyByOffer(all []journal.Offer, overrides map[string]string) map[
 	return out
 }
 
-// suggestionLink is what an Offer's linked accepted Decision showed.
+// suggestionLink is what an Offer's linked accepted Decision showed, and
+// which Decision and Exposure it was.
 type suggestionLink struct {
 	buy, sell, qty int64
 	context        RecommendationContext
+	decision       int64
+	exposure       exposureID
+	// exposureAtMs is when the Exposure's market was observed: its Market
+	// Snapshot's score time, else its Recommendation's creation.
+	exposureAtMs int64
+}
+
+// exposureID is grade's Exposure for a served Recommendation with a known
+// snapshot; any other Recommendation's item is its own exposure.
+type exposureID struct {
+	served                   grade.Exposure
+	recommendationID, itemID int64
 }
 
 // linkSuggestions maps Offer UUIDs to their earliest linked accepted
@@ -207,10 +220,17 @@ func linkSuggestions(decisions []journal.Decision, recommendations []journal.Rec
 		if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 			sug = &s
 		}
-		out[*d.OfferUUID] = suggestionLink{
+		tier := grade.DecisionTierMinutes(r, sug)
+		link := suggestionLink{
 			buy: d.Buy, sell: d.Sell, qty: d.Qty,
-			context: RecommendationContext{Linked: true, Semantics: r.Semantics, TierMinutes: grade.DecisionTierMinutes(r, sug)},
+			context:  RecommendationContext{Linked: true, Semantics: r.Semantics, TierMinutes: tier},
+			decision: d.RowID, exposure: exposureID{recommendationID: r.RecommendationID, itemID: d.ItemID},
+			exposureAtMs: r.CreatedAtMs,
 		}
+		if e, ok := grade.ServedExposure(r.Semantics, d.ItemID, tier, r.ScoreGeneratedAtMs); ok {
+			link.exposure, link.exposureAtMs = exposureID{served: e}, *r.ScoreGeneratedAtMs
+		}
+		out[*d.OfferUUID] = link
 	}
 	return out
 }
