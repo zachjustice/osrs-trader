@@ -35,13 +35,64 @@
 //
 // # Research variants have identities
 //
-// A research variant (the wide grid, relative touch, recency half-lives)
-// runs only through EvaluateExperiment under an Experiment: a registered
-// name plus every parameter it declares, which `flip explain` and
-// `flip backtest` record in their reports. The zero Experiment is the
+// A research variant (the wide grid, relative touch, recency half-lives,
+// joint paths) runs only through EvaluateExperiment under an Experiment: a
+// registered name plus every parameter it declares, which `flip explain`
+// and `flip backtest` record in their reports. The zero Experiment is the
 // control and runs Evaluate itself. Production calls Evaluate or
 // EvaluateGlobal, which take no Experiment, and
 // TestOnlyResearchCallersNameExperiments fails if anything else names one.
+//
+// # The joint-paths experiment reopens ADR-0001 and refines ADR-0007
+//
+// The shipped Score approximates a sequential trade from marginal legs: the
+// buy leg is charged a conditional median fill time, the sell leg a median
+// FIRST-touch delay that ignores the position's size and is charged even
+// when nothing was bought, and the sell ladder is read at the MEAN units
+// acquired. Quote.sellLegHours records why ADR-0001 kept that asymmetry.
+// The joint-paths experiment deliberately reopens it: each plan is priced
+// on paired historical paths (estimators.JointPaths) whose sell leg starts
+// at its own buy's close or deadline with the units that buy acquired, so a
+// path that bought nothing charges no sell time, and a larger order changes
+// both when the sell starts and what it has to sell. It refines ADR-0007
+// rather than replacing it: the events are still sequential and windowed,
+// but one population carries both legs instead of two populations whose
+// answers are multiplied. JointExecution aggregates units, sold profit,
+// Holding valuation and mean physical Slot time over those paths; the
+// Score is its ProfitLower over its SlotH. Uncertainty is taken on that
+// joint economic profit, never by relabelling p_buy's or p_sell's Wilson
+// bound, and it is a sampling bound at one size, not a confidence bound on
+// the searched ratio. The price grid, the geometric size search, FullFlow
+// and the liquidity check are unchanged, so a smaller order still cannot
+// make a thin market look liquid (ADR-0008).
+//
+// # The cleaned-hourly sell fallback and its window support
+//
+// The sell leg (RoundTrip and SellFillCurve) reads the raw 5-minute
+// lookback slice unless one of two fallbacks moves it onto the CLEANED
+// hourly rollup (divergence #3 below, ADR-0005, ADR-0007): a sell window
+// above LongSellWindowH, or a 5-minute fit with fewer than RTMinConditioning
+// conditioning buckets when hourly history exists. No shipped tier (30 to
+// 480 minutes, so at most 4h per leg) reaches LongSellWindowH, so in
+// practice only the starvation refit fires. The two series support very
+// different windows:
+//
+//   - On the 5-minute slice (LookbackHours of history) a conditioning start
+//     needs a whole sell window of ask history after it, so only bid touches
+//     in roughly the first LookbackHours minus the sell window count, and a
+//     window of LookbackHours or more has no start at all.
+//   - On the hourly rollup a window becomes whole hours, max(1, half-to-even
+//     rounding of its length), so a 15- or 30-minute sell window is scored
+//     as a 1h window and 1.5h and 2.5h windows both as 2h. Its span is
+//     whatever hourly history the caller supplies: the wiki's hourly series
+//     live, completed stored hours in a replay, or the 5-minute slice rolled
+//     up when there is none, which then supports no more than the slice.
+//
+// The buy leg always stays on raw 5-minute buckets. The joint-paths
+// experiment does not change this fallback: it lays both legs on whichever
+// series the round trip chose, so on the hourly rollup its buy leg is
+// walked on cleaned whole-hour buckets as well, a divergence from Rule 3
+// forced by walking the two legs on one history.
 //
 // # Two prefilter gates, not one
 //

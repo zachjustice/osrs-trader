@@ -255,6 +255,14 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 		HorizonH: buyWin.H, SellWindowH: sellWin.H,
 		Fill: curve.Ladder(), SellFill: sellCurve.Ladder(),
 	}
+	// The joint-paths experiment walks both legs on one history, so it lays
+	// its paths on the series the round trip chose: the sell evidence keeps
+	// the control's fallback, and on the hourly rollup the buy leg follows
+	// it there (see the package doc).
+	if o.jointPaths {
+		base.Joint = estimators.NewJointPaths(sellSeries, buy, sell, buyWin, sellWin, now,
+			estimators.BuyQueueShare, estimators.SellQueueShare)
+	}
 	limit := item.Limit
 	sizing := SizeQty(s5mClean, curve, sellCurve, base, buyWin.H, now, &limit)
 
@@ -281,7 +289,9 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 	// fills is really freed at the horizon, so this over-charges low-p_buy
 	// items. That is the conservative direction (they are exactly the items
 	// that get stuck), and it is a different defect — conditioning, not
-	// first-unit-vs-last-unit — so it gets its own change.
+	// first-unit-vs-last-unit — so it gets its own change. The joint-paths
+	// experiment is that change, under test: it charges no sell time on a
+	// path that bought nothing.
 	out := base
 	out.Qty = sizing.Qty
 	out.FillH, out.FillComplete = sizing.FillH, sizing.FillComplete
@@ -356,6 +366,7 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 type evalOpts struct {
 	relativeTouch   bool
 	wideGrid        bool
+	jointPaths      bool
 	buyWin, sellWin estimators.Window
 	// profile is the Personal-preference profile the check table judges
 	// against. Only the min_profit check reads it.

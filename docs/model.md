@@ -56,7 +56,10 @@ Tax (`internal/taxes`) is applied to the sell side before margin and profit.
 `flip explain` is the required audit path for any scoring or filtering change.
 Research variants run only under a named experiment identity
 (`--experiment name:key=value,...` on `flip explain` and `flip backtest`, recorded
-in both reports); production never selects one.
+in both reports); production never selects one. `joint-paths` prices each plan
+on paired historical buy-then-sell paths instead of marginal legs, reopening
+ADR-0001's sell-time asymmetry; the `evaluate` package doc records what it
+changes and the hourly sell fallback it inherits.
 
 ## Configuration dependencies
 

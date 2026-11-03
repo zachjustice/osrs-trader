@@ -202,6 +202,20 @@ type Quote struct {
 	// SellComplete is the recency-weighted fraction of touched conditioning
 	// starts whose position cleared inside the sell window. Audit only.
 	SellComplete float64
+	// Joint is the paired-path execution model the joint-paths experiment
+	// prices this quote by (estimators.JointPaths). nil on the control and
+	// on every other experiment, and then nothing below reads it.
+	//
+	// When it is set, Units, SoldUnits, StuckUnits, EProfit, SlotHours,
+	// CycleProfit and ProfitBranches answer from the paths at the quote's
+	// Qty instead of from the marginal legs above, so the size search, the
+	// check table, the ranking and CapQuoteToBudget all judge the one
+	// objective. The marginal fields stay populated as an audit of the legs
+	// the paths replace. See JointExecution.
+	//
+	// A Market Snapshot never carries it (production scores the control), so
+	// the generation file leaves it out rather than changing its layout.
+	Joint *estimators.JointPaths `snapshot:"-"`
 }
 
 // SlotHours is the expected slot occupancy, one term per leg:
@@ -223,6 +237,9 @@ type Quote struct {
 // present this reduces to HorizonH + SellWindowH exactly, whatever the
 // probabilities are.
 func (q Quote) SlotHours() float64 {
+	if q.Joint != nil {
+		return q.jointAt(q.Qty).SlotH
+	}
 	return q.buyLegHours() + q.sellLegHours()
 }
 
@@ -283,6 +300,9 @@ func (q Quote) buyLegHours() float64 {
 // a constant — a strategy that clears its position faster earns almost no
 // credit for it there. That is a limitation of the ruler, not evidence the
 // charge is wrong, which is why SellH is kept rather than deleted.
+//
+// The joint-paths experiment is where that question is reopened: a quote
+// carrying Joint never reads this method (see SlotHours).
 func (q Quote) sellLegHours() float64 {
 	p := q.RT.Est.LCB()
 	eff := q.SellWindowH
@@ -377,7 +397,14 @@ func (q Quote) soldUnits(units float64) float64 {
 // window, at the quote's own size. Display only — `flip explain` prints it
 // beside Units() so the sold/stuck split is visible rather than folded into
 // e_profit. The scoring path calls value(), which cannot drift.
-func (q Quote) SoldUnits() float64 { return q.soldUnits(q.Units()) }
+//
+// Under the joint-paths model it is the paths' expected sold units.
+func (q Quote) SoldUnits() float64 {
+	if q.Joint != nil {
+		return q.jointAt(q.Qty).Sold
+	}
+	return q.soldUnits(q.Units())
+}
 
 // StuckUnits is the expected units left unsold when the sell window closes,
 // at the quote's own size — the count markPerUnit is charged against.
@@ -386,6 +413,9 @@ func (q Quote) SoldUnits() float64 { return q.soldUnits(q.Units()) }
 // how much of the position it applies to. Nothing in the scoring path
 // should call it; value() is the shared helper that cannot drift.
 func (q Quote) StuckUnits() float64 {
+	if q.Joint != nil {
+		return q.jointAt(q.Qty).Held
+	}
 	u := q.Units()
 	return u - q.soldUnits(u)
 }
@@ -406,7 +436,14 @@ func (q Quote) StuckUnits() float64 {
 // Units() saturates, and now the sold/stuck split inside value() saturates
 // again on the sell side. Allocate and CapQuoteToBudget therefore RE-DERIVE
 // a capped quote's score rather than scaling it — see CapQuoteToBudget.
+//
+// Under the joint-paths model it is JointExecution.ProfitLower instead: the
+// uncertainty is taken on the joint economics, not on the two legs'
+// probabilities.
 func (q Quote) EProfit() float64 {
+	if q.Joint != nil {
+		return q.jointAt(q.Qty).ProfitLower
+	}
 	return q.PBuy.LCB() * q.value(q.Units())
 }
 
@@ -428,7 +465,14 @@ func (q Quote) EProfit() float64 {
 // Qty) scores zero rather than falling back to Qty. "No evidence about
 // what fills" must not read as "everything fills"; that is the direction
 // that costs money.
+//
+// Under the joint-paths model it is the paths' expected units bought, which
+// counts a path that bought nothing as zero rather than conditioning on a
+// touch.
 func (q Quote) Units() float64 {
+	if q.Joint != nil {
+		return q.jointAt(q.Qty).Bought
+	}
 	return q.Fill.Bought(float64(q.Qty))
 }
 
@@ -437,7 +481,15 @@ func (q Quote) Units() float64 {
 // stuck position (buy fills, sell does not, marks out at markPerUnit and
 // so is <= 0). They sum to EProfit exactly — `flip explain` prints both so
 // the charge stays visible rather than folded into one number.
+//
+// Under the joint-paths model completed is the expected sold profit and
+// stuck the rest of EProfit: the Holding valuation plus the uncertainty
+// haircut, which JointExecution reports apart.
 func (q Quote) ProfitBranches() (completed, stuck float64) {
+	if q.Joint != nil {
+		je := q.jointAt(q.Qty)
+		return je.SoldProfit, je.ProfitLower - je.SoldProfit
+	}
 	completed = q.PBuy.LCB() * q.soldUnits(q.Units()) * q.NetUnit
 	// Derived by subtraction rather than rebuilt, so the two cannot fail to
 	// sum to EProfit as value()'s branches change. They have already gained
@@ -487,13 +539,28 @@ func (q Quote) PartialMarkPerUnit() float64 { return PartialMarkoutFrac * float6
 // expected to absorb, so an item whose buy side can supply a whole cycle
 // into a market that cannot take it back no longer clears it on the
 // strength of the buy side alone.
+//
+// Under the joint-paths model the cycle-sized order, in whole units, is
+// walked along the paths and judged by the same ProfitLower EProfit is.
 func (q Quote) CycleProfit(limit int64) float64 {
 	cycleQty := math.Min(float64(limit), q.FullFlow)
+	if q.Joint != nil {
+		return q.jointAt(int(cycleQty)).ProfitLower
+	}
 	return q.PBuy.LCB() * q.value(q.Fill.Bought(cycleQty))
 }
 
 // Score is gp per slot-hour — the ranking objective.
+//
+// Under the joint-paths model it is ProfitLower over the mean physical Slot
+// time of the same paths, taken from one walk of them.
 func (q Quote) Score() float64 {
+	if q.Joint != nil {
+		if je := q.jointAt(q.Qty); je.SlotH > 0 {
+			return je.ProfitLower / je.SlotH
+		}
+		return 0.0
+	}
 	if sh := q.SlotHours(); sh > 0 {
 		return q.EProfit() / sh
 	}

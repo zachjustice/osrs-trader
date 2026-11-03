@@ -246,3 +246,33 @@ func TestPublishGenerationNumbersOnlyIncrease(t *testing.T) {
 		t.Error("published over an unreadable published number, which could reuse a number")
 	}
 }
+
+// TestGenerationFileLeavesOutResearchOnlyFields: a `snapshot:"-"` field is
+// not part of the layout and decodes as its zero value, so research state
+// on a Quote (the joint-paths experiment's paths) neither changes the
+// format version of published files nor reaches flip web.
+func TestGenerationFileLeavesOutResearchOnlyFields(t *testing.T) {
+	var desc strings.Builder
+	describe(&desc, reflect.TypeFor[evaluate.Quote](), 0)
+	if strings.Contains(desc.String(), "Joint:") {
+		t.Errorf("the Quote layout describes its research-only paths:\n%s", desc.String())
+	}
+
+	type carrier struct {
+		Kept     int64
+		Research *int64 `snapshot:"-"`
+		After    float64
+	}
+	c := compile(reflect.TypeFor[carrier]())
+	research := int64(7)
+	e := &encoder{}
+	c.enc(e, reflect.ValueOf(carrier{Kept: 3, Research: &research, After: 1.5}))
+	var got carrier
+	d := &decoder{b: e.b}
+	if err := c.dec(d, reflect.ValueOf(&got).Elem()); err != nil {
+		t.Fatal(err)
+	}
+	if want := (carrier{Kept: 3, After: 1.5}); got != want || d.off != len(e.b) {
+		t.Errorf("decoded %+v from %d of %d bytes, want %+v from all of them", got, d.off, len(e.b), want)
+	}
+}
