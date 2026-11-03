@@ -32,8 +32,14 @@
 // scored on holes, even if SimulateFlip found an apparent touch in what
 // little data is there.
 //
-// Calibration aggregates (predicted vs. realized fill rates, hold time,
-// profit) must be grouped by recommendations.semantics, never by comparing a
+// Grade's profit is a touch diagnostic (TouchDiagnosticVersion), not a
+// realized one: a touch credits the suggestion's whole quantity at its
+// quoted prices, because the fill walk runs without a quantity. Touch rates,
+// waits and holds are what grade measures; how much a Portfolio actually
+// sells is the replay's question.
+//
+// Calibration aggregates (predicted vs. realized touch rates, hold time,
+// touch-imputed profit) must be grouped by recommendations.semantics, never by comparing a
 // suggestion's timestamp against git history. semantics is the version of
 // what a journaled row's own columns *mean* — a rewrite that changes how
 // e.g. p_buy or net_unit is computed bumps it — so two rows can sit next to
@@ -151,6 +157,18 @@ func WilsonInterval(successes, trials int, z float64) (float64, float64) {
 	return math.Max(0, center-half), math.Min(1, center+half)
 }
 
+// TouchDiagnosticVersion identifies the meaning of TouchImputedProfit, on a
+// graded row and summed in a CalibrationSummary: the full quoted quantity at
+// the quoted prices when both prices touched, and the full quantity marked
+// at the last bid when only the buy did. It is a touch statistic, not a
+// fill: a price touch says nothing about how many units the market would
+// have taken, so the figure is reported under this name and version and is
+// never called realized or Flip profit. Sold profit, from walking quantity
+// through persistent resources, is `flip backtest`'s
+// economics.sold_profit_gp. The version changes whenever the definition
+// does.
+const TouchDiagnosticVersion = 1
+
 // MinCoverage is the floor on a graded suggestion's fraction of present
 // (vs. expected) 5-minute buckets across its searched span. Below this, a
 // suggestion is reported as "no_data" regardless of what SimulateFlip found
@@ -208,12 +226,15 @@ type GradedSuggestion struct {
 	// side never touched (or was never graded far enough to check).
 	BuyTouchTS  *int64
 	SellTouchTS *int64
-	// RealizedProfit is gp. For StatusFilled it is the journaled
-	// net_unit*qty (the trade happened exactly as quoted — never
-	// recomputed on a real fill). For StatusBuyOnly it is an
-	// end-of-horizon mark-to-market of the leftover position at the last
-	// observed raw bid, post-tax. Zero for StatusNoFill and StatusNoData.
-	RealizedProfit float64
+	// TouchImputedProfit is the touch diagnostic (TouchDiagnosticVersion),
+	// in gp. For StatusFilled it is the journaled net_unit*qty: the whole
+	// quantity credited at the quoted prices because both prices touched,
+	// however few units the touching buckets could actually have filled.
+	// For StatusBuyOnly it is the whole quantity marked post-tax at the
+	// last observed raw bid. Zero for StatusNoFill and StatusNoData. It is
+	// not realized profit: no quantity is walked, so it is neither sold
+	// units nor a Flip's profit.
+	TouchImputedProfit float64
 	// Coverage is the fraction (present buckets / expected buckets) of
 	// the searched span actually found in market.db.
 	Coverage float64
@@ -358,7 +379,7 @@ func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, se
 			Status:                    StatusFilled,
 			BuyTouchTS:                outcome.BuyTouchTS,
 			SellTouchTS:               outcome.SellTouchTS,
-			RealizedProfit:            sug.NetUnit * float64(sug.Qty),
+			TouchImputedProfit:        sug.NetUnit * float64(sug.Qty),
 			Coverage:                  coverage,
 		}
 	}
@@ -375,7 +396,7 @@ func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, se
 		RecommendationCreatedAtMs: recommendationCreatedAtMs,
 		Status:                    StatusBuyOnly,
 		BuyTouchTS:                outcome.BuyTouchTS,
-		RealizedProfit:            mark,
+		TouchImputedProfit:        mark,
 		Coverage:                  coverage,
 	}
 }
@@ -570,9 +591,10 @@ type CalibrationSummary struct {
 	// p_sell vs. the observed sell rate, both over buy-filled rows only.
 	PredPSell float64
 	RealPSell float64
-	// ExpectedProfit/RealizedProfit are gp, summed over scored rows.
-	ExpectedProfit float64
-	RealizedProfit float64
+	// ExpectedProfit is the journaled e_profit and TouchImputedProfit the
+	// touch diagnostic, both gp summed over scored rows.
+	ExpectedProfit     float64
+	TouchImputedProfit float64
 	// PredHoldH/RealHoldH are medians (hours) over completed round trips
 	// only — predicted expected_hold_h vs. realized buy-touch->sell-touch
 	// gap. nil when there are no filled round trips (or, for PredHoldH,
@@ -667,24 +689,24 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 
 	sumPBuy := 0.0
 	sumEProfit := 0.0
-	sumRealizedProfit := 0.0
+	sumTouchImputedProfit := 0.0
 	for _, g := range scored {
 		sumPBuy += g.Sug.PBuy
 		sumEProfit += g.Sug.EProfit
-		sumRealizedProfit += g.RealizedProfit
+		sumTouchImputedProfit += g.TouchImputedProfit
 	}
 
 	summ := CalibrationSummary{
-		N:              n,
-		NoData:         len(graded) - n,
-		PredPBuy:       sumPBuy / float64(n),
-		RealPBuy:       float64(len(buyFilled)) / float64(n),
-		ExpectedProfit: sumEProfit,
-		RealizedProfit: sumRealizedProfit,
-		PredHoldH:      median(predictedHolds),
-		RealHoldH:      median(realizedHolds),
-		PredBuyWaitH:   median(predictedWaits),
-		RealBuyWaitH:   median(realizedWaits),
+		N:                  n,
+		NoData:             len(graded) - n,
+		PredPBuy:           sumPBuy / float64(n),
+		RealPBuy:           float64(len(buyFilled)) / float64(n),
+		ExpectedProfit:     sumEProfit,
+		TouchImputedProfit: sumTouchImputedProfit,
+		PredHoldH:          median(predictedHolds),
+		RealHoldH:          median(realizedHolds),
+		PredBuyWaitH:       median(predictedWaits),
+		RealBuyWaitH:       median(realizedWaits),
 	}
 	if len(buyFilled) > 0 {
 		sumPSell := 0.0

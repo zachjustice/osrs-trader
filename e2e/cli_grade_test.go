@@ -55,21 +55,23 @@ type gradedRowJSON struct {
 	Status             string   `json:"status"`
 	RealizedHoldH      *float64 `json:"realized_hold_h"`
 	EProfit            float64  `json:"e_profit"`
-	RealizedProfit     float64  `json:"realized_profit"`
+	TouchImputedProfit float64  `json:"touch_imputed_profit"`
 	Coverage           float64  `json:"coverage"`
 }
 
 type calibrationJSON struct {
-	Semantics   int `json:"semantics"`
-	TierMinutes int `json:"tier_minutes"`
-	Scored      int `json:"scored"`
-	NoData      int `json:"no_data"`
+	Semantics          int     `json:"semantics"`
+	TierMinutes        int     `json:"tier_minutes"`
+	Scored             int     `json:"scored"`
+	NoData             int     `json:"no_data"`
+	ProfitTouchImputed float64 `json:"profit_touch_imputed"`
 }
 
 type gradeJSONOut struct {
-	Rows        []gradedRowJSON   `json:"rows"`
-	Calibration []calibrationJSON `json:"calibration"`
-	Pending     int               `json:"pending"`
+	TouchDiagnosticVersion int               `json:"touch_diagnostic_version"`
+	Rows                   []gradedRowJSON   `json:"rows"`
+	Calibration            []calibrationJSON `json:"calibration"`
+	Pending                int               `json:"pending"`
 }
 
 // TestGradeEmptyJournal: a fresh journal.db with no Recommendations at all must report
@@ -118,11 +120,11 @@ func TestGradeHelpCallsSavedRowsRecommendations(t *testing.T) {
 //   - filled:   buy touches early in the buy window, sell touches early in
 //     the sell window (dense coverage throughout).
 //   - buy_only: buy touches, sell price is never reached in the whole sell
-//     window -- graded status "buy_only", `realized_profit` marks the
+//     window -- graded status "buy_only", `touch_imputed_profit` marks the
 //     leftover position to the last observed raw bid (post-tax, via the
 //     REAL internal/taxes per internal/grade's `postTaxExit`).
 //   - no_fill:  bid never reaches the buy price at all -- "no_fill",
-//     realized_profit 0.
+//     touch_imputed_profit 0.
 //   - no_data:  buy/sell touch normally, but only 1-in-3 buckets are
 //     present (coverage ~0.33) -- GradeAll's MinCoverage=0.5 downgrade
 //     forces status "no_data" regardless of what SimulateFlip found,
@@ -216,12 +218,11 @@ func TestGradeStatuses(t *testing.T) {
 	if r, ok := byID[999]; !ok || r.Status != "filled" {
 		t.Errorf("item 999: expected status=filled, got %+v", r)
 	} else {
-		// realized_profit for "filled" is sug.net_unit * sug.qty = 8*10 = 80,
-		// taken verbatim from the journaled row (internal/grade never
-		// recomputes net_unit on a real fill -- the trade happened exactly
-		// as quoted).
-		if r.RealizedProfit != 80 {
-			t.Errorf("item 999 (filled): expected realized_profit=80 (net_unit*qty), got %v", r.RealizedProfit)
+		// touch_imputed_profit for "filled" is sug.net_unit * sug.qty =
+		// 8*10 = 80, taken verbatim from the journaled row: a touch credits
+		// the whole quantity at the quoted prices.
+		if r.TouchImputedProfit != 80 {
+			t.Errorf("item 999 (filled): expected touch_imputed_profit=80 (net_unit*qty), got %v", r.TouchImputedProfit)
 		}
 		if r.RealizedHoldH == nil {
 			t.Errorf("item 999 (filled): expected a non-null realized_hold_h (a completed round trip)")
@@ -230,17 +231,17 @@ func TestGradeStatuses(t *testing.T) {
 
 	if r, ok := byID[998]; !ok || r.Status != "buy_only" {
 		t.Errorf("item 998: expected status=buy_only, got %+v", r)
-	} else if r.RealizedProfit >= 0 {
+	} else if r.TouchImputedProfit >= 0 {
 		// Marked to the last observed bid (90) minus tax minus the 100 buy
 		// price -> negative per unit -- the position is underwater, which is
 		// exactly why it's flagged buy_only rather than counted as a win.
-		t.Errorf("item 998 (buy_only): expected a negative mark (exit bid 90 < buy 100), got %v", r.RealizedProfit)
+		t.Errorf("item 998 (buy_only): expected a negative mark (exit bid 90 < buy 100), got %v", r.TouchImputedProfit)
 	}
 
 	if r, ok := byID[997]; !ok || r.Status != "no_fill" {
 		t.Errorf("item 997: expected status=no_fill, got %+v", r)
-	} else if r.RealizedProfit != 0 {
-		t.Errorf("item 997 (no_fill): expected realized_profit=0, got %v", r.RealizedProfit)
+	} else if r.TouchImputedProfit != 0 {
+		t.Errorf("item 997 (no_fill): expected touch_imputed_profit=0, got %v", r.TouchImputedProfit)
 	}
 
 	if r, ok := byID[996]; !ok || r.Status != "no_data" {
@@ -352,7 +353,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 27 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 28 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -384,7 +385,9 @@ func TestGradeCSVHeader(t *testing.T) {
 	want := []string{"run_id", "created_at_ms", "item", "id", "buy", "sell", "qty", "status",
 		"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 		"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
-		"realized_hold_h", "e_profit", "realized_profit", "coverage",
+		// touch_imputed_profit is the touch diagnostic, renamed in place
+		// from realized_profit, which it never was.
+		"realized_hold_h", "e_profit", "touch_imputed_profit", "coverage",
 		// Appended by schema v4, at the END on purpose: every column above
 		// keeps the index a consumer already reads it from.
 		"expected_buy_wait_h", "realized_buy_wait_h",
@@ -399,9 +402,11 @@ func TestGradeCSVHeader(t *testing.T) {
 		// The Recommendation's semantics, the scores' age at the request
 		// (created_at_ms - score_generated_at_ms) and whether the row only
 		// repeats an earlier poll's Market Snapshot exposure.
-		"semantics", "score_age_ms", "polling_copy"}
-	if len(header) != 27 {
-		t.Fatalf("expected 27 columns, got %d: %v", len(header), header)
+		"semantics", "score_age_ms", "polling_copy",
+		// The touch diagnostic's contract version.
+		"touch_diagnostic_version"}
+	if len(header) != 28 {
+		t.Fatalf("expected 28 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
@@ -426,6 +431,62 @@ func TestGradeCSVHeader(t *testing.T) {
 	if rows[0]["semantics"] != "6" || rows[0]["score_age_ms"] != "5000" || rows[0]["polling_copy"] != "false" {
 		t.Errorf("semantics/score_age_ms/polling_copy = %q/%q/%q, want 6/5000/false",
 			rows[0]["semantics"], rows[0]["score_age_ms"], rows[0]["polling_copy"])
+	}
+	if rows[0]["touch_imputed_profit"] != "80" || rows[0]["touch_diagnostic_version"] != "1" {
+		t.Errorf("touch_imputed_profit/touch_diagnostic_version = %q/%q, want 80/1",
+			rows[0]["touch_imputed_profit"], rows[0]["touch_diagnostic_version"])
+	}
+}
+
+// TestGradeNamesItsProfitATouchDiagnostic pins that grade's touch-imputed
+// profit is called that, with its contract version, in the report and in
+// --json, and that no profit in either is called realized. The CSV's names
+// are pinned by TestGradeCSVHeader.
+func TestGradeNamesItsProfitATouchDiagnostic(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	runTS := gradeNow - 41*3600
+	const runID = 41
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+	w.SeedMarket(t, genGradeRows(989, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: runID, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	sw := 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{{
+		RecommendationID: runID, ItemID: 989, Name: "Touch item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
+	}})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	if out.TouchDiagnosticVersion != 1 {
+		t.Errorf("touch_diagnostic_version = %d, want 1", out.TouchDiagnosticVersion)
+	}
+	if len(out.Rows) != 1 || out.Rows[0].TouchImputedProfit != 80 {
+		t.Errorf("rows = %+v, want one row with touch_imputed_profit 80", out.Rows)
+	}
+	if len(out.Calibration) != 1 || out.Calibration[0].ProfitTouchImputed != 80 {
+		t.Errorf("calibration = %+v, want one stratum with profit_touch_imputed 80", out.Calibration)
+	}
+	for _, old := range []string{`"realized_profit"`, `"profit_realized"`} {
+		if contains(res.Stdout, old) {
+			t.Errorf("--json still names a touch-imputed profit %s:\n%s", old, res.Stdout)
+		}
+	}
+
+	report := w.MustRun(t, "", float64(gradeNow), "grade").Stdout
+	for _, want := range []string{"Touch diagnostic v1:", "It is not realized profit", "touch-imputed 80 (touch diagnostic v1;"} {
+		if !contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	if contains(report, "realized 80") {
+		t.Errorf("report still calls the touch-imputed profit realized:\n%s", report)
 	}
 }
 
@@ -507,7 +568,7 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 		},
 		// The other Account's row for the SAME item, at the SAME moment,
 		// with numbers deliberately different enough (qty, net_unit) that
-		// any blending would show up in realized_profit below.
+		// any blending would show up in touch_imputed_profit below.
 		{
 			Owner: otherAccount, RecommendationID: 602, ItemID: itemID, Name: "Theirs", BuyPrice: 100, SellPrice: 110, Qty: 999,
 			NetUnit: 800, EProfit: 8000, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
@@ -522,8 +583,8 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 	if len(out.Rows) != 1 {
 		t.Fatalf("graded %d rows for item %d shared by two Accounts, want exactly 1 (our own): %+v", len(out.Rows), itemID, out.Rows)
 	}
-	if out.Rows[0].RealizedProfit != 80 {
-		t.Errorf("realized_profit = %v, want 80 (our own net_unit(8)*qty(10)); got the other Account's numbers instead", out.Rows[0].RealizedProfit)
+	if out.Rows[0].TouchImputedProfit != 80 {
+		t.Errorf("touch_imputed_profit = %v, want 80 (our own net_unit(8)*qty(10)); got the other Account's numbers instead", out.Rows[0].TouchImputedProfit)
 	}
 }
 

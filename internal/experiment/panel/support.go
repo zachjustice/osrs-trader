@@ -143,10 +143,10 @@ func (s Settings) Write(name, body string) error {
 	return os.WriteFile(filepath.Join(s.OutDir, name), []byte(body), 0o644)
 }
 
-// Tradable is the candidate filter every arm shares: labelled (so an
-// outcome exists), admitted by the control's own check table (so no arm
-// can trade what the strategy itself would refuse), and sized to at least
-// one unit.
+// Tradable is the candidate filter every conditional diagnostic shares:
+// labelled (so an outcome exists), admitted by the control's own check
+// table (so no ranking can favour what the strategy itself would refuse),
+// and sized to at least one unit.
 func Tradable(s Sample) bool {
 	return s.Labelled && s.Reject == "" && s.Qty() >= 1
 }

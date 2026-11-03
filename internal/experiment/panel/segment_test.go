@@ -1,10 +1,7 @@
 package panel_test
 
 import (
-	"fmt"
-	"math"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
@@ -13,24 +10,27 @@ import (
 type bucketStat struct {
 	n              int
 	pnl, sold, mrk float64
-	slots          float64
 	qty, bought    float64
 }
 
-func (b *bucketStat) add(s panel.Sample, slotH float64) {
+func (b *bucketStat) add(s panel.Sample) {
 	b.n++
 	b.pnl += s.PnL
 	b.sold += s.SoldPnL
 	b.mrk += s.MarkPnL
-	b.slots += slotH
 	b.qty += float64(s.Qty())
 	b.bought += float64(s.Bought)
 }
 
-// TestSegmentDiagnosis attributes the thin-liquidity segment's losses. It
-// asks the only question that matters for what to fix next: is the money
-// lost on flips that COMPLETED at a bad price, or on flips that never
-// finished and got marked out?
+// TestSegmentDiagnosis attributes the thin-liquidity segment's labelled
+// losses. It asks the only question that matters for what to fix next: is
+// the money lost on candidates that COMPLETED at a bad price, or on ones that
+// never finished and got marked out?
+//
+// It is a conditional item diagnostic: each candidate's own label at its own
+// full quantity. A segment restricted to itself is a filter on the panel's
+// candidates, which no evaluate.Experiment expresses, so it has no Portfolio
+// economics and this driver reports none -- no gp/slot-hr, no drawdown.
 func TestSegmentDiagnosis(t *testing.T) {
 	env, cfg := setup(t)
 	samples := mustLoad(t, env)
@@ -63,96 +63,60 @@ func TestSegmentDiagnosis(t *testing.T) {
 		{"all candidates", func(panel.Sample) bool { return true }},
 	}
 
-	var out strings.Builder
-	w := func(f string, a ...any) {
-		line := fmt.Sprintf(f, a...)
-		out.WriteString(line + "\n")
-		t.Log(line)
-	}
-	w("thin-liquidity attribution — control arm, whole panel")
-	w("medians: full_flow %.1f, margin %.4f  (%d ticks)", flowMed, marginMed, len(ticks))
+	r := panel.NewConditionalReport("thin-liquidity attribution — control quotes, whole panel")
+	r.Line("medians: full_flow %.1f, margin %.4f  (%d ticks)", flowMed, marginMed, len(ticks))
 
 	for _, seg := range segs {
-		segTick := panel.FilterTicks(byTick, seg.keep)
-		arm := panel.Simulate(segTick, ticks, panel.BaselineScore, cfg)
-
-		// Re-walk the same selection to attribute it by outcome status.
 		stats := map[string]*bucketStat{}
+		var all bucketStat
 		var adverse []float64
-		for ts, ids := range arm.Selected {
-			chosen := map[int64]bool{}
-			for _, id := range ids {
-				chosen[id] = true
-			}
-			for _, s := range segTick[ts] {
-				if !chosen[s.ItemID] {
-					continue
-				}
+		for _, rows := range panel.FilterTicks(byTick, seg.keep) {
+			for _, s := range rows {
 				st := panel.Status(s)
 				if stats[st] == nil {
 					stats[st] = &bucketStat{}
 				}
-				slotH := 0.0
-				if s.YBuy {
-					slotH = s.TBuyH
-					if s.YSell && !math.IsNaN(s.HoldH) {
-						slotH += s.HoldH
-					} else {
-						slotH += cfg.SellWindowHours
-					}
-				} else {
-					slotH = cfg.HorizonHours
-				}
-				stats[st].add(s, slotH)
+				stats[st].add(s)
+				all.add(s)
 				if st == "buy_only" && s.Bought > 0 {
 					adverse = append(adverse, s.MarkPnL/float64(s.Bought)/float64(s.Buy()))
 				}
 			}
 		}
 
-		w("")
-		w("=== %s ===", seg.name)
-		w("  overall  %d trades  P&L %14.0f  over %8.1f slot-h  => %10.1f gp/slot-hr",
-			arm.Trades, arm.PnL, arm.SlotHours, arm.GPPerSlotH)
-		w("  %-9s %7s %7s %16s %16s %16s", "status", "n", "share", "P&L", "of which sold", "of which marked")
+		r.Line("")
+		r.Line("=== %s ===", seg.name)
+		r.Line("  %d candidates, labelled P&L %14.0f", all.n, all.pnl)
+		r.Line("  %-9s %7s %7s %16s %16s %16s", "status", "n", "share", "P&L", "of which sold", "of which marked")
 		for _, st := range []string{"filled", "buy_only", "no_fill"} {
 			b := stats[st]
 			if b == nil {
 				continue
 			}
-			w("  %-9s %7d %6.1f%% %16.0f %16.0f %16.0f",
-				st, b.n, float64(b.n)/float64(arm.Trades)*100, b.pnl, b.sold, b.mrk)
+			r.Line("  %-9s %7d %6.1f%% %16.0f %16.0f %16.0f",
+				st, b.n, float64(b.n)/float64(all.n)*100, b.pnl, b.sold, b.mrk)
 		}
 		if len(adverse) > 0 {
 			sort.Float64s(adverse)
-			w("  buy_only exit vs buy price: median %+.2f%%  p10 %+.2f%%  p90 %+.2f%%  (n=%d)",
+			r.Line("  buy_only exit vs buy price: median %+.2f%%  p10 %+.2f%%  p90 %+.2f%%  (n=%d)",
 				adverse[len(adverse)/2]*100, adverse[len(adverse)/10]*100,
 				adverse[len(adverse)*9/10]*100, len(adverse))
 		}
 		if b := stats["filled"]; b != nil && b.qty > 0 {
-			w("  filled rows: mean bought/qty %.3f", b.bought/b.qty)
+			r.Line("  filled rows: mean bought/qty %.3f", b.bought/b.qty)
 		}
 	}
 
-	// The blocks above restrict the candidate POOL to one segment, which
-	// answers "could you trade this segment alone?" — the question the
-	// pre-registered criterion asked. It is not the same as "what does this
-	// segment contribute in normal operation", where the ranker picks from
-	// everything and mostly avoids the worst of both. That second question
-	// is the operationally relevant one, so answer it explicitly rather
-	// than letting the first stand in for it.
-	full := panel.Simulate(byTick, ticks, panel.BaselineScore, cfg)
+	// The blocks above restrict the candidate POOL to one segment. Under
+	// normal operation the ranker picks from everything and mostly avoids
+	// the worst of both, so this asks which segments the control's ranking
+	// puts in each tick's top NSlots -- a ranking, not a deployment.
 	contrib := map[string]*bucketStat{}
 	statusIn := map[string]map[string]*bucketStat{}
-	for ts, ids := range full.Selected {
-		chosen := map[int64]bool{}
-		for _, id := range ids {
-			chosen[id] = true
-		}
-		for _, s := range byTick[ts] {
-			if !chosen[s.ItemID] {
-				continue
-			}
+	total := 0
+	for _, rows := range panel.TopRanked(byTick, ticks, panel.BaselineScore, cfg.NSlots) {
+		for _, s := range rows {
+			total++
 			name := "other"
 			for _, seg := range segs[:2] {
 				if seg.keep(s) {
@@ -163,25 +127,17 @@ func TestSegmentDiagnosis(t *testing.T) {
 				contrib[name] = &bucketStat{}
 				statusIn[name] = map[string]*bucketStat{}
 			}
-			slotH := cfg.HorizonHours
-			if s.YBuy {
-				slotH = s.TBuyH + cfg.SellWindowHours
-				if s.YSell && !math.IsNaN(s.HoldH) {
-					slotH = s.TBuyH + s.HoldH
-				}
-			}
-			contrib[name].add(s, slotH)
+			contrib[name].add(s)
 			st := panel.Status(s)
 			if statusIn[name][st] == nil {
 				statusIn[name][st] = &bucketStat{}
 			}
-			statusIn[name][st].add(s, slotH)
+			statusIn[name][st].add(s)
 		}
 	}
-	w("")
-	w("=== segment contribution under UNRESTRICTED selection ===")
-	w("  (the ranker picks from every candidate; this is normal operation)")
-	w("  %-26s %7s %7s %16s %12s", "segment", "n", "share", "P&L", "gp/slot-hr")
+	r.Line("")
+	r.Line("=== segment share of the control's top %d per tick ===", cfg.NSlots)
+	r.Line("  %-26s %7s %7s %16s", "segment", "n", "share", "labelled P&L")
 	names := make([]string, 0, len(contrib))
 	for k := range contrib {
 		names = append(names, k)
@@ -189,19 +145,16 @@ func TestSegmentDiagnosis(t *testing.T) {
 	sort.Strings(names)
 	for _, name := range names {
 		b := contrib[name]
-		gp := math.NaN()
-		if b.slots > 0 {
-			gp = b.pnl / b.slots
-		}
-		w("  %-26s %7d %6.1f%% %16.0f %12.1f", name, b.n, float64(b.n)/float64(full.Trades)*100, b.pnl, gp)
+		r.Line("  %-26s %7d %6.1f%% %16.0f", name, b.n, float64(b.n)/float64(total)*100, b.pnl)
 		for _, st := range []string{"filled", "buy_only", "no_fill"} {
 			if sb := statusIn[name][st]; sb != nil {
-				w("      %-8s %7d %16.0f", st, sb.n, sb.pnl)
+				r.Line("      %-8s %7d %16.0f", st, sb.n, sb.pnl)
 			}
 		}
 	}
 
-	if err := env.Write("segments.txt", out.String()); err != nil {
+	t.Log("\n" + r.String())
+	if err := env.Write("segments.txt", r.String()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("wrote artefact to %s", env.OutDir)

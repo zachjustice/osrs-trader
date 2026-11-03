@@ -140,7 +140,11 @@ and response contracts to the Swagger under `internal/tradelog/web/docs/`.
 
 Each Recommendation (one saved shortlist) is journaled. Once the relevant
 windows have elapsed and market coverage exists, `flip grade` compares
-predictions with observed outcomes. Replay may use only information available
+predicted touch probabilities, waits and holds with what the market did. Its
+profit is a versioned touch diagnostic (`touch_imputed_profit`): a touch
+credits the whole quantity at the quoted prices, so it is not sold or realized
+profit; only replay walks quantity. Portfolio economics, including the
+experiment panel's arm comparisons, come only from replay. Replay may use only information available
 at each decision time and carries gold, inventory and physical slots across
 decisions, so a result cannot be flattered by hindsight or by reusing capital.
 It uses the same canonical simulation and event definitions as the estimator

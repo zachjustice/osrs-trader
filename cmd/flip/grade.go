@@ -54,28 +54,30 @@ type jsonGradedRow struct {
 	ExpectedBuyWaitH *float64 `json:"expected_buy_wait_h"`
 	RealizedBuyWaitH *float64 `json:"realized_buy_wait_h"`
 	EProfit          float64  `json:"e_profit"`
-	RealizedProfit   float64  `json:"realized_profit"`
-	Coverage         float64  `json:"coverage"`
+	// TouchImputedProfit is grade's touch diagnostic, never realized profit
+	// (grade.TouchDiagnosticVersion).
+	TouchImputedProfit float64 `json:"touch_imputed_profit"`
+	Coverage           float64 `json:"coverage"`
 }
 
 // jsonCalibration is one (semantics, tier) stratum. Both keys are emitted:
 // a consumer that groups on semantics alone would blend a 30-minute fill
 // rate with an 8-hour one (see internal/grade's package doc).
 type jsonCalibration struct {
-	Semantics      int64    `json:"semantics"`
-	TierMinutes    int      `json:"tier_minutes"`
-	Scored         int      `json:"scored"`
-	NoData         int      `json:"no_data"`
-	PBuyPred       float64  `json:"p_buy_pred"`
-	PBuyReal       float64  `json:"p_buy_real"`
-	PSellPred      float64  `json:"p_sell_pred"`
-	PSellReal      float64  `json:"p_sell_real"`
-	HoldPred       *float64 `json:"hold_pred"`
-	HoldReal       *float64 `json:"hold_real"`
-	BuyWaitPred    *float64 `json:"buy_wait_pred"`
-	BuyWaitReal    *float64 `json:"buy_wait_real"`
-	ProfitExpected float64  `json:"profit_expected"`
-	ProfitRealized float64  `json:"profit_realized"`
+	Semantics          int64    `json:"semantics"`
+	TierMinutes        int      `json:"tier_minutes"`
+	Scored             int      `json:"scored"`
+	NoData             int      `json:"no_data"`
+	PBuyPred           float64  `json:"p_buy_pred"`
+	PBuyReal           float64  `json:"p_buy_real"`
+	PSellPred          float64  `json:"p_sell_pred"`
+	PSellReal          float64  `json:"p_sell_real"`
+	HoldPred           *float64 `json:"hold_pred"`
+	HoldReal           *float64 `json:"hold_real"`
+	BuyWaitPred        *float64 `json:"buy_wait_pred"`
+	BuyWaitReal        *float64 `json:"buy_wait_real"`
+	ProfitExpected     float64  `json:"profit_expected"`
+	ProfitTouchImputed float64  `json:"profit_touch_imputed"`
 	// PollingCopies is how many graded rows this stratum did not count
 	// because they repeat an exposure (grade.CalibrationByStratum).
 	PollingCopies int `json:"polling_copies"`
@@ -106,10 +108,13 @@ type jsonDecisionCalibration struct {
 }
 
 type jsonGradeOut struct {
-	Rows                []jsonGradedRow           `json:"rows"`
-	Calibration         []jsonCalibration         `json:"calibration"`
-	DecisionCalibration []jsonDecisionCalibration `json:"decision_calibration"`
-	Pending             int                       `json:"pending"`
+	// TouchDiagnosticVersion versions every touch_imputed_profit and
+	// profit_touch_imputed in the object.
+	TouchDiagnosticVersion int                       `json:"touch_diagnostic_version"`
+	Rows                   []jsonGradedRow           `json:"rows"`
+	Calibration            []jsonCalibration         `json:"calibration"`
+	DecisionCalibration    []jsonDecisionCalibration `json:"decision_calibration"`
+	Pending                int                       `json:"pending"`
 }
 
 func realizedHoldH(g grade.GradedSuggestion) *float64 {
@@ -142,7 +147,7 @@ func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 		EssBuy: s.EssBuy, EssSell: s.EssSell, SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
 		RealizedHoldH: realizedHoldH(g), ExpectedBuyWaitH: s.ExpectedBuyWaitH,
 		RealizedBuyWaitH: realizedBuyWaitH(g),
-		EProfit:          round0(s.EProfit), RealizedProfit: round0(g.RealizedProfit),
+		EProfit:          round0(s.EProfit), TouchImputedProfit: round0(g.TouchImputedProfit),
 		Coverage: round3(g.Coverage),
 	}
 }
@@ -154,7 +159,7 @@ func calibrationToJSON(k grade.CalibrationKey, summ grade.CalibrationSummary) js
 		PSellPred: summ.PredPSell, PSellReal: summ.RealPSell,
 		HoldPred: summ.PredHoldH, HoldReal: summ.RealHoldH,
 		BuyWaitPred: summ.PredBuyWaitH, BuyWaitReal: summ.RealBuyWaitH,
-		ProfitExpected: summ.ExpectedProfit, ProfitRealized: summ.RealizedProfit,
+		ProfitExpected: summ.ExpectedProfit, ProfitTouchImputed: summ.TouchImputedProfit,
 		PollingCopies: summ.PollingCopies,
 	}
 }
@@ -260,7 +265,7 @@ func newGradeCmd() *cobra.Command {
 
 		if len(graded) == 0 && len(pending) == 0 && len(decisionByGroup) == 0 {
 			if jsonOutput {
-				printJSON(jsonGradeOut{Rows: []jsonGradedRow{}, Calibration: []jsonCalibration{}, DecisionCalibration: []jsonDecisionCalibration{}, Pending: 0})
+				printJSON(jsonGradeOut{TouchDiagnosticVersion: grade.TouchDiagnosticVersion, Rows: []jsonGradedRow{}, Calibration: []jsonCalibration{}, DecisionCalibration: []jsonDecisionCalibration{}, Pending: 0})
 			} else {
 				fmt.Println("No journaled suggestions found for this Character.")
 			}
@@ -289,7 +294,7 @@ func newGradeCmd() *cobra.Command {
 				rows = append(rows, gradedRowToJSON(g))
 			}
 			groups := sortedDecisionCalibration(decisionByGroup)
-			printJSON(jsonGradeOut{Rows: rows, Calibration: cal, DecisionCalibration: groups, Pending: len(pending)})
+			printJSON(jsonGradeOut{TouchDiagnosticVersion: grade.TouchDiagnosticVersion, Rows: rows, Calibration: cal, DecisionCalibration: groups, Pending: len(pending)})
 			return nil
 		}
 
@@ -298,6 +303,9 @@ func newGradeCmd() *cobra.Command {
 		// interleaved by timestamp invites exactly the pooling
 		// internal/grade refuses to do in its aggregates.
 		byTier, tiers := groupGradedByTier(graded)
+		fmt.Printf("Touch diagnostic v%d: touch-imputed profit credits the whole quantity at the quoted prices when both touch, "+
+			"and marks it at the last bid when only the buy does. It is not realized profit; `flip backtest` reports sold profit.\n",
+			grade.TouchDiagnosticVersion)
 		for _, tier := range tiers {
 			fmt.Printf("Suggestion grades, %s tier (oldest first)\n", tierLabel(tier))
 			for _, g := range byTier[tier] {
@@ -305,7 +313,7 @@ func newGradeCmd() *cobra.Command {
 				dt := time.UnixMilli(g.RecommendationCreatedAtMs).UTC().Format("01-02 15:04")
 				fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
 					dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
-					fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
+					fmtGP(s.EProfit), touchImputedStr(g), g.Coverage*100)
 			}
 		}
 
@@ -345,8 +353,8 @@ func newGradeCmd() *cobra.Command {
 			}
 			fmt.Printf("  Buy wait: predicted %s  realized %s (median over buy-filled rows; predicted is blank before schema v4)\n", waitPred, waitReal)
 			fmt.Printf("  Hold: predicted %s  realized %s (median over filled round trips)\n", holdPred, holdReal)
-			fmt.Printf("  Profit: expected %s  realized %s (buy_only rows use an end-of-horizon exit mark)\n",
-				fmtGP(summ.ExpectedProfit), fmtGP(summ.RealizedProfit))
+			fmt.Printf("  Profit: expected %s  touch-imputed %s (touch diagnostic v%d; buy_only rows use an end-of-horizon exit mark)\n",
+				fmtGP(summ.ExpectedProfit), fmtGP(summ.TouchImputedProfit), grade.TouchDiagnosticVersion)
 		}
 		groups := sortedDecisionCalibration(decisionByGroup)
 		for _, g := range groups {
@@ -391,17 +399,20 @@ func valueOrZero(v *float64) float64 {
 	return *v
 }
 
-func realizedStr(g grade.GradedSuggestion) string {
+func touchImputedStr(g grade.GradedSuggestion) string {
 	if g.Status == grade.StatusNoData {
 		return "-"
 	}
-	return fmtGP(g.RealizedProfit)
+	return fmtGP(g.TouchImputedProfit)
 }
 
 var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "sell", "qty", "status",
 	"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 	"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
-	"realized_hold_h", "e_profit", "realized_profit", "coverage",
+	// touch_imputed_profit is the touch diagnostic, renamed in place from
+	// realized_profit: it never was realized, and a consumer reading the
+	// old name should fail rather than keep calling it that.
+	"realized_hold_h", "e_profit", "touch_imputed_profit", "coverage",
 	// Appended (schema v4), deliberately at the END rather than beside the
 	// hold columns they mirror: this header is a machine contract, and
 	// appending keeps every existing column at the index a consumer
@@ -424,7 +435,10 @@ var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "s
 	// Market Snapshot exposure an earlier poll already holds) let a consumer
 	// stratify and deduplicate exactly as `flip grade` does. Appended for
 	// the same reason again.
-	"semantics", "score_age_ms", "polling_copy"}
+	"semantics", "score_age_ms", "polling_copy",
+	// The touch diagnostic's contract version, on every row so a file read
+	// on its own still says what touch_imputed_profit means.
+	"touch_diagnostic_version"}
 
 func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 	f, err := os.Create(path)
@@ -465,12 +479,13 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			optF(s.EssBuy), optF(s.EssSell),
 			optF(s.SellWindowHours), optF(s.ExpectedHoldH),
 			realized,
-			formatFloat(round0(s.EProfit)), formatFloat(round0(g.RealizedProfit)),
+			formatFloat(round0(s.EProfit)), formatFloat(round0(g.TouchImputedProfit)),
 			formatFloat(round3(g.Coverage)),
 			optF(s.ExpectedBuyWaitH), optF(realizedBuyWaitH(g)),
 			strconv.Itoa(grade.TierMinutesOf(s)),
 			optI(g.ScoreGeneratedAtMs),
 			strconv.FormatInt(g.Semantics, 10), optI(g.ScoreAgeMs()), strconv.FormatBool(g.PollingCopy),
+			strconv.Itoa(grade.TouchDiagnosticVersion),
 		}
 		if err := w.Write(row); err != nil {
 			return err

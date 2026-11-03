@@ -22,8 +22,10 @@ smaller model, spawn a general-purpose agent with `model: "opus"` to do steps
 
 ## 2. Gather evidence — never tune on one anecdote alone
 
-- `bin/flip grade` — predicted vs realized fill calibration and profit over
-  all journaled suggestions. This is the primary objective signal.
+- `bin/flip grade` — predicted vs realized touch calibration over all
+  journaled suggestions. This is the primary objective signal. Its
+  `touch_imputed_profit` is a touch diagnostic (whole quantity at the quoted
+  prices), not realized profit; sold profit comes from `flip backtest`.
 - `bin/flip explain "<item>" -c config.yaml` for each item named in
   feedback — shows every filter's pass/fail and the fitted levels, so you can
   see *which component* produced the bad suggestion.

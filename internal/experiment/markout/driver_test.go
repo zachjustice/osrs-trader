@@ -32,11 +32,17 @@ func setup(t *testing.T) (panel.Settings, *config.Config) {
 
 type armRow struct {
 	name string
-	res  panel.ArmResult
 	mech markout.Mechanism
 }
 
-// TestMarkoutCharge runs the pre-registered experiment.
+// TestMarkoutCharge runs the experiment's conditional item diagnostics.
+//
+// A charge is a scoring delta the evaluate registry cannot express, so the
+// canonical replay cannot run it, and this driver reports no Portfolio
+// economics: no gp/slot-hr, P&L, drawdown or difference in any of them. What
+// it can show is whether each arm's top-ranked candidates per tick are the
+// ones that get stuck less and mark out less (the mechanism), and which
+// candidates the charge demotes (rank shift).
 func TestMarkoutCharge(t *testing.T) {
 	env, cfg := setup(t)
 	samples, err := env.Load()
@@ -48,98 +54,54 @@ func TestMarkoutCharge(t *testing.T) {
 	embargoS := int64((cfg.HorizonHours + cfg.SellWindowHours) * 3600)
 	splits := panel.MakeSplits(ticks, []float64{0.6, 0.8, 1.0}, embargoS)
 
-	var out strings.Builder
-	w := func(f string, a ...any) {
-		line := fmt.Sprintf(f, a...)
-		out.WriteString(line + "\n")
-		t.Log(line)
-	}
+	r := panel.NewConditionalReport(fmt.Sprintf("mark-out charge experiment — panel pinned at end_ts=%d", env.EndTS))
+	r.Line("Portfolio economics: none; a mark-out charge is not a registered experiment, so the replay cannot run it")
+	r.Line("%d ticks, %d tradable candidates, top %d per tick by each arm's score",
+		len(ticks), len(panel.RowsFor(byTick, ticks)), cfg.NSlots)
 
-	w("mark-out charge experiment — panel pinned at end_ts=%d", env.EndTS)
-	w("%d ticks, %d tradable candidates, %d slots, %d gp",
-		len(ticks), len(panel.RowsFor(byTick, ticks)), cfg.NSlots, cfg.AvailableGold)
-
-	// Absolute differences per arm per window, for the frozen criteria.
-	absDiff := map[string][]float64{}
-	ddWorse := map[string]int{}
 	mechPass := map[string]int{}
-	winsAbs := map[string]int{}
-
 	for _, sp := range splits {
 		trainRows := panel.RowsFor(byTick, sp.Train)
 		charge := markout.FitCharge(trainRows)
-		flowMed, marginMed := panel.Medians(trainRows)
 
-		ctl := panel.Simulate(byTick, sp.Eval, panel.BaselineScore, cfg)
-		ctlMech := markout.Measure(byTick, ctl)
-
+		ctlMech := markout.Measure(panel.TopRanked(byTick, sp.Eval, panel.BaselineScore, cfg.NSlots))
 		arms := []armRow{}
 		for _, a := range []struct {
 			name   string
 			byFlow bool
 		}{{"A flat", false}, {"B by-liquidity", true}} {
-			r := panel.Simulate(byTick, sp.Eval, charge.Scorer(a.byFlow), cfg)
-			arms = append(arms, armRow{a.name, r, markout.Measure(byTick, r)})
+			top := panel.TopRanked(byTick, sp.Eval, charge.Scorer(a.byFlow), cfg.NSlots)
+			arms = append(arms, armRow{a.name, markout.Measure(top)})
 		}
-		cRes := panel.Simulate(markout.ThinExclusion(byTick, flowMed, marginMed), sp.Eval, panel.BaselineScore, cfg)
-		arms = append(arms, armRow{"C thin-exclusion", cRes, markout.Measure(byTick, cRes)})
 
-		w("")
-		w("=== %s ===  train %d | tune %d | eval %d ticks",
+		r.Line("")
+		r.Line("=== %s ===  train %d | tune %d | eval %d ticks",
 			sp.Name, len(sp.Train), len(sp.Tune), len(sp.Eval))
-		w("  fitted mark-out: flat %.4f  by flow quintile %v", charge.Flat, fmtFloats(charge.ByFlow))
-		w("                   stuck training rows per quintile %v", charge.NStuck)
-		w("")
-		w("  %-18s %11s %11s %9s %14s %11s %8s %13s",
-			"arm", "gp/slot-hr", "abs diff", "pct", "P&L", "drawdown", "stuck%", "mark loss")
-		w("  %-18s %11.1f %11s %9s %14.0f %11.0f %7.1f%% %13.0f",
-			"control", ctl.GPPerSlotH, "—", "—", ctl.PnL, ctl.MaxDD,
-			ctlMech.StuckShare*100, ctlMech.MarkLoss)
+		r.Line("  fitted mark-out: flat %.4f  by flow quintile %v", charge.Flat, fmtFloats(charge.ByFlow))
+		r.Line("                   stuck training rows per quintile %v", charge.NStuck)
+		r.Line("")
+		r.Line("  %-18s %11s %8s %13s", "arm", "candidates", "stuck%", "mark loss")
+		r.Line("  %-18s %11d %7.1f%% %13.0f", "control", ctlMech.Candidates, ctlMech.StuckShare*100, ctlMech.MarkLoss)
 		for _, a := range arms {
-			d := a.res.GPPerSlotH - ctl.GPPerSlotH
-			absDiff[a.name] = append(absDiff[a.name], d)
-			if d > 0 {
-				winsAbs[a.name]++
-			}
-			if a.res.MaxDD > ctl.MaxDD {
-				ddWorse[a.name]++
-			}
 			if a.mech.StuckShare < ctlMech.StuckShare && a.mech.MarkLoss > ctlMech.MarkLoss {
 				mechPass[a.name]++
 			}
-			w("  %-18s %11.1f %+11.1f %+8.1f%% %14.0f %11.0f %7.1f%% %13.0f",
-				a.name, a.res.GPPerSlotH, d, panel.PctDelta(a.res.GPPerSlotH, ctl.GPPerSlotH),
-				a.res.PnL, a.res.MaxDD, a.mech.StuckShare*100, a.mech.MarkLoss)
+			r.Line("  %-18s %11d %7.1f%% %13.0f", a.name, a.mech.Candidates, a.mech.StuckShare*100, a.mech.MarkLoss)
 		}
 
-		for _, a := range arms[:2] {
-			lo, hi := panel.BootstrapCI(a.res, ctl, 2000, 42)
-			w("  %-18s paired bootstrap 90%% CI on the difference: [%.0f, %.0f]", a.name, lo, hi)
-		}
-
-		w("  rank shift by flow quintile (thin -> thick; negative = demoted):")
-		w("    A flat        %v", fmtFloats(markout.RankShiftByCharge(byTick, sp.Eval, charge, false, cfg)))
-		w("    B by-liquidity %v", fmtFloats(markout.RankShiftByCharge(byTick, sp.Eval, charge, true, cfg)))
+		r.Line("  rank shift by flow quintile (thin -> thick; negative = demoted):")
+		r.Line("    A flat        %v", fmtFloats(markout.RankShiftByCharge(byTick, sp.Eval, charge, false, cfg)))
+		r.Line("    B by-liquidity %v", fmtFloats(markout.RankShiftByCharge(byTick, sp.Eval, charge, true, cfg)))
 	}
 
-	w("")
-	w("=== pre-registered criteria ===")
-	for _, name := range []string{"A flat", "B by-liquidity", "C thin-exclusion"} {
-		d := absDiff[name]
-		mean := meanOf(d)
-		exW3 := meanOf(d[:len(d)-1])
-		w("  %-18s abs diffs %v", name, fmtFloats(d))
-		w("  %-18s mean %+.1f | mean excl. window-3 %+.1f | wins %d/3 | drawdown worse %d/3 | mechanism %d/3",
-			"", mean, exW3, winsAbs[name], ddWorse[name], mechPass[name])
-	}
-	cMean := meanOf(absDiff["C thin-exclusion"])
+	r.Line("")
+	r.Line("=== mechanism across windows ===")
 	for _, name := range []string{"A flat", "B by-liquidity"} {
-		w("  %s vs arm C on mean absolute: %+.1f vs %+.1f -> %s",
-			name, meanOf(absDiff[name]), cMean,
-			passFail(meanOf(absDiff[name]) > cMean))
+		r.Line("  %-18s fewer stuck and less mark loss than the control in %d/%d windows", name, mechPass[name], len(splits))
 	}
 
-	if err := env.Write("markout.txt", out.String()); err != nil {
+	t.Log("\n" + r.String())
+	if err := env.Write("markout.txt", r.String()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("wrote results to %s", env.OutDir)
@@ -164,21 +126,15 @@ func fmtFloats(xs []float64) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-func passFail(ok bool) string {
-	if ok {
-		return "PASS"
-	}
-	return "FAIL"
-}
-
 // TestMarkoutSensitivity sweeps the charge fraction instead of fitting it.
 //
 // The fitted value lands near -0.0245 in every window, which is either a
 // stable property of the market or a coincidence this experiment cannot
-// see. Sweeping separates those: if the result only survives in a narrow
+// see. Sweeping separates those: if the mechanism only appears in a narrow
 // band around the fitted value, the charge is a tuned parameter wearing a
-// mechanism's clothes. If it holds across a wide band, the exact number
-// does not matter and a single named constant is defensible.
+// mechanism's clothes. Like TestMarkoutCharge it is a conditional item
+// diagnostic over each window's top-ranked candidates, with no Portfolio
+// economics.
 func TestMarkoutSensitivity(t *testing.T) {
 	env, cfg := setup(t)
 	samples, err := env.Load()
@@ -189,45 +145,39 @@ func TestMarkoutSensitivity(t *testing.T) {
 	embargoS := int64((cfg.HorizonHours + cfg.SellWindowHours) * 3600)
 	splits := panel.MakeSplits(ticks, []float64{0.6, 0.8, 1.0}, embargoS)
 
-	var out strings.Builder
-	w := func(f string, a ...any) {
-		line := fmt.Sprintf(f, a...)
-		out.WriteString(line + "\n")
-		t.Log(line)
-	}
-	w("mark-out sensitivity — fixed charge fractions, not fitted")
-	w("%-10s %12s %12s %12s %12s %10s", "frac", "w1 abs", "w2 abs", "w3 abs", "mean", "wins")
+	r := panel.NewConditionalReport("mark-out sensitivity — fixed charge fractions, not fitted")
+	r.Line("stuck-share change vs the control's top %d per tick, by window (negative = fewer stuck)", cfg.NSlots)
+	r.Line("%-10s %-30s %10s %10s", "frac", "per window (pct points)", "mean", "mechanism")
 
 	for _, frac := range []float64{0, -0.005, -0.01, -0.0245, -0.05, -0.10, -0.20} {
 		c := markout.Charge{Flat: frac, ByFlow: make([]float64, markout.NQuintiles), NStuck: make([]int, markout.NQuintiles)}
 		var diffs []float64
 		wins := 0
 		for _, sp := range splits {
-			ctl := panel.Simulate(byTick, sp.Eval, panel.BaselineScore, cfg)
-			arm := panel.Simulate(byTick, sp.Eval, c.Scorer(false), cfg)
-			d := arm.GPPerSlotH - ctl.GPPerSlotH
-			diffs = append(diffs, d)
-			if d > 0 {
+			ctl := markout.Measure(panel.TopRanked(byTick, sp.Eval, panel.BaselineScore, cfg.NSlots))
+			arm := markout.Measure(panel.TopRanked(byTick, sp.Eval, c.Scorer(false), cfg.NSlots))
+			diffs = append(diffs, (arm.StuckShare-ctl.StuckShare)*100)
+			if arm.StuckShare < ctl.StuckShare && arm.MarkLoss > ctl.MarkLoss {
 				wins++
 			}
 		}
-		w("%-10.4f %+12.1f %+12.1f %+12.1f %+12.1f %8d/3",
-			frac, diffs[0], diffs[1], diffs[2], meanOf(diffs), wins)
+		r.Line("%-10.4f %-30s %+10.2f %8d/%d", frac, fmtFloats(diffs), meanOf(diffs), wins, len(splits))
 	}
 
 	// The breakeven reading: with a mark-out of m and a margin of n (both
 	// as fractions of buy price), a flip only has positive expected value
 	// when p_sell exceeds m/(n+m). This is the charge restated as a rule
 	// an operator can apply by hand.
-	w("")
-	w("breakeven P(sell) by margin, at a 2.45%% mark-out:")
-	w("  %-14s %s", "margin", "needs P(sell) above")
+	r.Line("")
+	r.Line("breakeven P(sell) by margin, at a 2.45%% mark-out:")
+	r.Line("  %-14s %s", "margin", "needs P(sell) above")
 	for _, marginPct := range []float64{0.5, 1, 2, 3, 5, 10} {
 		m := 2.45
-		w("  %-14.1f%% %.0f%%", marginPct, m/(marginPct+m)*100)
+		r.Line("  %-14.1f%% %.0f%%", marginPct, m/(marginPct+m)*100)
 	}
 
-	if err := env.Write("markout-sensitivity.txt", out.String()); err != nil {
+	t.Log("\n" + r.String())
+	if err := env.Write("markout-sensitivity.txt", r.String()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -235,12 +185,12 @@ func TestMarkoutSensitivity(t *testing.T) {
 // TestChargeCalibration checks whether the charge, at its measured
 // fraction, actually equals the loss it is meant to price.
 //
-// The sensitivity sweep found the best mean result at roughly four times
-// the measured mark-out, which is a warning: a charge that works best at
-// the wrong magnitude may be acting as a general tilt rather than pricing
+// The sensitivity sweep once found the best mean result at roughly four
+// times the measured mark-out, which is a warning: a charge that works best
+// at the wrong magnitude may be acting as a general tilt rather than pricing
 // a specific cost. This test asks the direct question — over the control's
-// own selections, does sum[(1 - p_sell_lcb) * mark * qty] match the mark
-// loss that actually happened?
+// top-ranked candidates per tick, does sum[(1 - p_sell_lcb) * mark * qty]
+// match their labelled mark loss? It is a conditional item diagnostic.
 func TestChargeCalibration(t *testing.T) {
 	env, cfg := setup(t)
 	samples, err := env.Load()
@@ -251,20 +201,11 @@ func TestChargeCalibration(t *testing.T) {
 	trainRows := panel.RowsFor(byTick, ticks)
 	charge := markout.FitCharge(trainRows)
 
-	ctl := panel.Simulate(byTick, ticks, panel.BaselineScore, cfg)
-
 	var predStuck, realStuck float64
 	var predLoss, realLoss float64
 	var n int
-	for ts, ids := range ctl.Selected {
-		chosen := map[int64]bool{}
-		for _, id := range ids {
-			chosen[id] = true
-		}
-		for _, s := range byTick[ts] {
-			if !chosen[s.ItemID] {
-				continue
-			}
+	for _, rows := range panel.TopRanked(byTick, ticks, panel.BaselineScore, cfg.NSlots) {
+		for _, s := range rows {
 			n++
 			predStuck += 1 - s.PSellLCB()
 			if panel.Status(s) == "buy_only" {
@@ -275,13 +216,8 @@ func TestChargeCalibration(t *testing.T) {
 		}
 	}
 
-	var out strings.Builder
-	w := func(f string, a ...any) {
-		line := fmt.Sprintf(f, a...)
-		out.WriteString(line + "\n")
-		t.Log(line)
-	}
-	w("charge calibration over %d control-selected trades", n)
+	r := panel.NewConditionalReport(fmt.Sprintf("charge calibration over the control's top %d candidates per tick (%d)", cfg.NSlots, n))
+	w := r.Line
 	w("  P(stuck):    charged %.3f   actual %.3f   ratio %.2fx",
 		predStuck/float64(n), realStuck/float64(n), (realStuck/float64(n))/(predStuck/float64(n)))
 	w("  mark loss:   charged %14.0f   actual %14.0f   ratio %.2fx",
@@ -294,7 +230,8 @@ func TestChargeCalibration(t *testing.T) {
 	w("  against a realized 59%%. Inflating the mark-out fraction to")
 	w("  compensate would be fixing the wrong term.")
 
-	if err := env.Write("markout-calibration.txt", out.String()); err != nil {
+	t.Log("\n" + r.String())
+	if err := env.Write("markout-calibration.txt", r.String()); err != nil {
 		t.Fatal(err)
 	}
 }
