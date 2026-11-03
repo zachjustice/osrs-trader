@@ -47,6 +47,19 @@ package backtest
 // at or after it cancels it, and its walk runs to that revisit; a cancelled
 // Offer then waits for the following revisit's collection, its Departure.
 //
+// Every walk draws from one shared ledger of modelled public flow per item
+// and side (estimators.SharedFlow): a bucket's allowance is ReplayFillRate
+// times its traded volume, and Offers competing for one item, side and
+// bucket cannot together be credited more than that. An Offer's walk is
+// computed when it is placed, so priority is placement order: an Offer
+// placed earlier draws first on every bucket of its window, and Offers
+// placed at one instant draw in the order the replay places them -- at a
+// decision in allocation order, at a revisit in selection order, and at a
+// liquidation in lot order. Under the production eligibility policy
+// (personal.go) the replay's own Offers never walk overlapping windows of
+// one item, so today the ledger changes no replay's fills; it keeps that
+// true of any commitment placed outside the policy.
+//
 // Selling a partial fill from a second slot, while the buy was still
 // filling, was the policy until 2026-09. It disagreed with the shipped
 // scoring model (which charges the buy leg the time to fill the WHOLE
@@ -251,6 +264,29 @@ type replayState struct {
 	liquidation  *LiquidationSchedule
 	liquidations []*replayTrade
 	liqRecords   []liquidationEntry
+	// personal is the initial Personal context (personal.go), nil when the
+	// state was built directly; flows is the shared modelled flow by item
+	// and side.
+	personal *PersonalContext
+	flows    map[flowKey]estimators.SharedFlow
+}
+
+// flowKey is one item's side of the market: the bid flow buys fill from,
+// or the ask flow sells fill from.
+type flowKey struct {
+	itemID int64
+	buy    bool
+}
+
+// flow is the shared ledger every walk on itemID's side draws from.
+func (r *replayState) flow(itemID int64, buy bool) estimators.SharedFlow {
+	k := flowKey{itemID, buy}
+	f := r.flows[k]
+	if f == nil {
+		f = estimators.SharedFlow{}
+		r.flows[k] = f
+	}
+	return f
 }
 
 func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
@@ -277,6 +313,7 @@ func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 		sellWindowH: cfg.SellWindowHours,
 		mark:        MarkBid,
 		liquidation: grid.liquidation,
+		flows:       map[flowKey]estimators.SharedFlow{},
 	}
 	for _, ts := range r.revisits {
 		r.push(replayEvent{ts: ts, prio: prioRevisit, seq: -1, kind: evRevisit})
@@ -597,7 +634,8 @@ func (r *replayState) placeSellFor(tr *replayTrade, ts, windowS int64) error {
 	end, walkH, cancelAt := r.offerWindow(ts, ts+windowS, float64(windowS)/3600.0)
 	rows := sliceInclusive(tr.item.Buckets5m, ts, end)
 	s := series.FromDB(rows, ts, end, bucketSeconds5m)
-	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), walkH, tr.buyFills, estimators.ReplayFillRate)
+	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), walkH, tr.buyFills, estimators.ReplayFillRate,
+		r.flow(tr.item.Meta.ID, false))
 
 	// ts is the buy's collection, so the slot it held is free right now and
 	// this cannot fail. The branch stays as an internal-error report: if a
@@ -661,19 +699,20 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	if !r.causal && len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
 		return nil
 	}
+	offer, ok := r.pf.OpenBuy(it.Meta.ID, qty, int64(q.Buy), t0, t0+r.horizonS)
+	if !ok {
+		// AllocatePersonal already priced this pick against exactly these
+		// resources, so this is unreachable in practice; skipping rather
+		// than failing keeps a future allocator change from turning a
+		// resource shortfall into a hard error. It is checked before the
+		// walk, so an Offer never placed draws no shared flow.
+		return nil
+	}
 	end, walkH, cancelAt := r.offerWindow(t0, t0+r.horizonS, r.horizonH)
 	rows := sliceInclusive(it.Buckets5m, t0, end)
 	s := series.FromDB(rows, t0, end, bucketSeconds5m)
-	out := estimators.SimulateBuyLeg(s, q.Buy, float64(t0), walkH, qty, estimators.ReplayFillRate)
-
-	offer, ok := r.pf.OpenBuy(it.Meta.ID, qty, int64(q.Buy), t0, t0+r.horizonS)
-	if !ok {
-		// AllocateLive already priced this pick against exactly these
-		// resources, so this is unreachable in practice; skipping rather
-		// than failing keeps a future allocator change from turning a
-		// resource shortfall into a hard error.
-		return nil
-	}
+	out := estimators.SimulateBuyLeg(s, q.Buy, float64(t0), walkH, qty, estimators.ReplayFillRate,
+		r.flow(it.Meta.ID, true))
 	tax := taxes.GeTaxDefault(q.Sell, int(it.Meta.ID))
 	tr := &replayTrade{
 		seq: len(r.trades), cycleTS: t0, item: it, quote: q, qty: qty,
@@ -812,21 +851,24 @@ func (r *replayState) finishEvidence() *OutcomeSummary {
 // four-hour window is exactly equivalent to having checked at each fill
 // event as it landed -- a window's occupancy can only rise at a fill -- so
 // nothing is asserted here that a per-event check would have caught first.
+// Prior buys from the initial Personal context count in each window, but
+// only the replay's own fills are checked: a context may state a limit
+// already exceeded, which then simply leaves nothing to buy.
 //
 // ledgerAware is replayOnGrid's rankByScore. The rolling-window bound is a
 // real invariant only on that path, and it is not a coincidence that it
-// holds there: evaluate.AllocateLive caps each order at
-// `limit - recentBuys(t0)` from this portfolio's own ledger, and a buy
-// offer's deadline is exactly one horizon after its tick, which IS the next
-// tick -- so every unit an order will ever fill is already in the ledger by
-// the time the next cycle allocates, and a window ending later than t0 can
-// only drop older fills. The legacy input-order path deliberately passes no
-// ledger to evaluate.CapQuoteToBudget (see replayOnGridPortfolio), sizing
-// each order against the item's FULL limit every cycle, so four consecutive
-// one-hour cycles on one item legitimately exceed the four-hour limit
-// there. That path exists to keep package parity fixtures on their historic
-// walk; asserting a bound it never claimed to honour would be asserting
-// against the fixture, not against the portfolio.
+// holds there: evaluate.AllocatePersonal caps each order at
+// `limit - recentBuys(t0)` from this portfolio's own ledger, and an item
+// with an active buy is ineligible (personal.go), so every unit an earlier
+// order will ever fill is already in the ledger whenever the item can be
+// allocated again, and a window ending later than t0 can only drop older
+// fills. The legacy input-order path deliberately passes no ledger to
+// evaluate.CapQuoteToBudget (see replayOnGridPortfolio), sizing each order
+// against the item's FULL limit every cycle, so consecutive cycles on one
+// item legitimately exceed the four-hour limit there. That path exists to
+// keep package parity fixtures on their historic walk; asserting a bound it
+// never claimed to honour would be asserting against the fixture, not
+// against the portfolio.
 //
 // Everything below the window check is unconditional, because a
 // non-positive fill quantity or an order larger than the item's whole limit
@@ -860,9 +902,10 @@ func (r *replayState) checkBuyLimits(items []itemSeries, ledgerAware bool) error
 		if !ledgerAware || !known || limit <= 0 {
 			continue
 		}
+		ledger := r.pf.limitLedger(id)
 		for _, f := range fills {
 			used := int64(0)
-			for _, g := range fills {
+			for _, g := range ledger {
 				if g.Timestamp > f.Timestamp-window && g.Timestamp <= f.Timestamp {
 					used += int64(g.Quantity)
 				}

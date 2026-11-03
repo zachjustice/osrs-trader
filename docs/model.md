@@ -181,6 +181,22 @@ boundary, the spendable, reserved and uncollected gold, the units bought,
 sold, held and in Offers, Tax and occupied slots; the replay checks after
 every event that they reconcile.
 
+Each decision allocates through the policy a personal Recommendation uses
+(`evaluate.AllocatePersonal`), against the replay's own Personal context: an
+item held (a Holding, an unsold sell remainder or a buy awaiting collection)
+or in an active Offer gets no new Offer, picks never outnumber the free Slots
+or spend more than the spendable gold, and each order is capped by the Buy
+limit the trailing four hours of fills leave. So an item with unsold units
+gets no further Offer unless a liquidation sells them. `--personal-context
+FILE` starts the replay from an initial Personal context (spendable gold,
+free Slots, Active Offers, Holdings and recent buys) instead of the
+configured gold and Slots, and every report echoes its starting context as
+`personal_context`. An initial Active Offer or Holding carries no price or
+deadline, so the replay never ends or sells it and its item stays ineligible
+throughout. Simulated Offers share each item, side and bucket's modelled
+flow: together they fill no more than the bucket's allowance, and an Offer
+placed earlier draws first (see the `backtest` package doc).
+
 On either clock, a DB replay keeps every candidate its universe admitted:
 whether an item trades after a decision cannot remove it from that decision.
 An Offer whose window held no trade is a `no-fill` when the collector covered

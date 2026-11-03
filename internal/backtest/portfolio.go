@@ -47,6 +47,9 @@ type Portfolio struct {
 	sells    map[int]*SellOffer
 	holdings map[int]*Holding               // lot -> units no Offer is working on
 	buyFills map[int64][]estimators.BuyFill // itemID -> fills, for the rolling GE buy-limit ledger
+	// priorBuys are fills from before the replay (PriorBuy): they consume the
+	// Buy limit like buyFills, but bought nothing this Portfolio owns.
+	priorBuys map[int64][]estimators.BuyFill
 }
 
 // Holding is one lot of units the operator owns outside the GE: what a sell
@@ -109,7 +112,15 @@ func NewPortfolio(startCash int64, nSlots int) *Portfolio {
 		sells:    make(map[int]*SellOffer),
 		holdings: make(map[int]*Holding),
 		buyFills: make(map[int64][]estimators.BuyFill),
+
+		priorBuys: make(map[int64][]estimators.BuyFill),
 	}
+}
+
+// PriorBuy records qty units of itemID filled at ts before the replay began.
+// They count against the item's rolling Buy limit and nothing else.
+func (p *Portfolio) PriorBuy(itemID int64, ts int64, qty int) {
+	p.priorBuys[itemID] = append(p.priorBuys[itemID], estimators.BuyFill{Timestamp: ts, Quantity: qty})
 }
 
 // FreeSlots returns the number of physical slots holding no Offer, active
@@ -126,10 +137,17 @@ func (p *Portfolio) FreeCash() int64 {
 
 // RemainingBuyLimit reports the units of itemID still purchasable at
 // decisionTS under the GE's rolling four-hour limit, from this portfolio's
-// own fill ledger. It defers to the package's existing remainingBuyLimit
-// arithmetic (see replay.go) so the boundary rule has one implementation.
+// own fill ledger and its prior buys. It defers to the package's existing
+// remainingBuyLimit arithmetic (see replay.go) so the boundary rule has one
+// implementation.
 func (p *Portfolio) RemainingBuyLimit(itemID int64, limit int64, decisionTS int64) int64 {
-	return remainingBuyLimit(limit, p.buyFills[itemID], decisionTS)
+	return remainingBuyLimit(limit, p.limitLedger(itemID), decisionTS)
+}
+
+// limitLedger is every fill that consumes itemID's Buy limit: prior buys,
+// then this portfolio's own.
+func (p *Portfolio) limitLedger(itemID int64) []estimators.BuyFill {
+	return append(append([]estimators.BuyFill{}, p.priorBuys[itemID]...), p.buyFills[itemID]...)
 }
 
 // freeSlotID returns the lowest-numbered slot holding neither an open buy
@@ -316,35 +334,19 @@ func (p *Portfolio) Holdings() []Holding {
 	return out
 }
 
-// RecentBought is the units of itemID this portfolio actually FILLED inside
-// the GE's rolling four-hour window ending at ts -- the numerator
+// RecentBought is the units of itemID FILLED inside the GE's rolling
+// four-hour window ending at ts, prior buys included -- the numerator
 // RemainingBuyLimit subtracts, exposed on its own because
-// evaluate.AllocateLive wants the used quantity rather than the remainder.
+// evaluate.PersonalContext wants the used quantity rather than the remainder.
 func (p *Portfolio) RecentBought(itemID int64, ts int64) int64 {
 	used := int64(0)
 	cutoff := ts - int64(evaluate.BuyLimitWindowHours*3600)
-	for _, f := range p.buyFills[itemID] {
+	for _, f := range p.limitLedger(itemID) {
 		if f.Timestamp > cutoff && f.Timestamp <= ts {
 			used += int64(f.Quantity)
 		}
 	}
 	return used
-}
-
-// OpenBuyRemaining is the units of itemID still unfilled on its active buy
-// offers; a terminal buy will fill no more. The replay adds it to RecentBought when sizing a new order: on the
-// legacy grid a buy always closes by the next decision, so it is zero there,
-// but a controlled schedule may decide again while an earlier buy is still
-// filling, and those units will land inside the same rolling buy-limit
-// window as the new order's.
-func (p *Portfolio) OpenBuyRemaining(itemID int64) int64 {
-	remaining := int64(0)
-	for _, b := range p.buys {
-		if b.ItemID == itemID && !b.Terminal {
-			remaining += int64(b.Qty - b.Filled)
-		}
-	}
-	return remaining
 }
 
 // ReservedCash is the gold committed to active buy offers' unspent

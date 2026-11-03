@@ -47,7 +47,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	i0 := s.IndexOf(t0)
 	buyLo, buyHi := i0+1, i0+bw
 
-	bl := walkBuyLeg(s, buy, buyLo, buyHi, qty, participation)
+	bl := walkBuyLeg(s, buy, buyLo, buyHi, qty, participation, nil)
 	buyTouchIdx, bought, buyFills, buyCompleteTS := bl.touchIdx, bl.bought, bl.fills, bl.completeTS
 
 	if buyTouchIdx == nil {
@@ -62,7 +62,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	sellLo, sellHi := *buyTouchIdx+1, *buyTouchIdx+sw
 	buyTouchTs := s.Start + int64(*buyTouchIdx)*s.BucketS
 
-	sl := walkSellLeg(s, sell, sellLo, sellHi, qty, buyFills, bought, participation)
+	sl := walkSellLeg(s, sell, sellLo, sellHi, qty, buyFills, bought, participation, nil)
 	sellTouchIdx, sold, sellFills, sellCompleteTS := sl.touchIdx, sl.sold, sl.fills, sl.completeTS
 
 	exitHi := sellHi
@@ -104,6 +104,50 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 // SimulateBuyLeg/SimulateSellLeg execute the identical loops; changing one
 // changes both.
 
+// SharedFlow is the modelled public flow of one item's side, shared by every
+// simulated Offer walked against it. A bucket's allowance is participation
+// times its traded volume, the flow one walk would be credited with on its
+// own; SharedFlow records, by bucket timestamp, how much of that allowance
+// earlier walks have already taken, so a later walk is credited only what is
+// left and competing commitments cannot together fill more than the bucket
+// declared. Walks draw in the order they are made: the caller's order is
+// the priority.
+//
+// A walk is credited all of what is left, exactly as an unshared walk is
+// credited the whole bucket, so the first walk over an empty SharedFlow is
+// the unshared walk unit for unit. It takes only the part it uses: what
+// still brings it to its target, or for a sell short of causal inventory,
+// what the units it could sell there needed. Flow it cannot use stays for
+// the next. The allowance is flow, not units: each walk floors its own
+// cumulative credit to whole units as it always has, so a walk may complete
+// a unit in a bucket with less than one unit of flow left, carried from its
+// own earlier buckets.
+//
+// A nil SharedFlow shares nothing; every walk sees the whole bucket.
+type SharedFlow map[int64]float64
+
+// withheld is the part of bucket ts's allowance earlier walks took, which
+// the current walk must not be credited.
+//
+// The walkers credit the whole allowance and subtract this, rather than
+// adding what is left, so an unshared walk's arithmetic is the expression it
+// has always been: Go may fuse acc += participation*vol into one rounding,
+// and the parity fixtures pin that rounding.
+func (f SharedFlow) withheld(ts int64, allowance float64) float64 {
+	if f == nil {
+		return 0
+	}
+	return min(f[ts], allowance)
+}
+
+// take records that the current walk used used of the left flow bucket ts
+// still had for it.
+func (f SharedFlow) take(ts int64, left, used float64) {
+	if f != nil {
+		f[ts] += min(left, max(used, 0))
+	}
+}
+
 // buyLegWalk is walkBuyLeg's result in GRID INDEX terms, which is what
 // SimulateFlip needs (it anchors the sell window on the touch INDEX).
 type buyLegWalk struct {
@@ -114,9 +158,9 @@ type buyLegWalk struct {
 }
 
 // walkBuyLeg accumulates participation * bid volume over the touched
-// buckets of [lo, hi] until qty is filled. qty == nil is the touch-only
-// call: it finds the first touch and stops.
-func walkBuyLeg(s series.MarketSeries, buy int, lo, hi int, qty *int, participation float64) buyLegWalk {
+// buckets of [lo, hi] until qty is filled, drawing that flow from flow.
+// qty == nil is the touch-only call: it finds the first touch and stops.
+func walkBuyLeg(s series.MarketSeries, buy int, lo, hi int, qty *int, participation float64, flow SharedFlow) buyLegWalk {
 	n := s.Len()
 	bidP, bidVol := s.Bid(), s.BidVol()
 
@@ -139,13 +183,17 @@ func walkBuyLeg(s series.MarketSeries, buy int, lo, hi int, qty *int, participat
 				idx := i
 				out.touchIdx = &idx
 			}
+			ts := s.Start + int64(i)*s.BucketS
+			need := float64(*qty) - acc
 			acc += participation * bidVol[i]
+			withheld := flow.withheld(ts, participation*bidVol[i])
+			acc -= withheld
+			flow.take(ts, participation*bidVol[i]-withheld, need)
 			newBought := int(acc)
 			if newBought > *qty {
 				newBought = *qty
 			}
 			if newBought > lastBought {
-				ts := s.Start + int64(i)*s.BucketS
 				out.fills = append(out.fills, BuyFill{Timestamp: ts, Quantity: newBought - lastBought})
 				lastBought = newBought
 				if newBought == *qty {
@@ -178,7 +226,8 @@ type sellLegWalk struct {
 	completeTS *int64
 }
 
-// walkSellLeg clears `target` units against the ask capacity of [lo, hi].
+// walkSellLeg clears `target` units against the ask capacity of [lo, hi],
+// drawing that capacity from flow.
 //
 // Causal inventory: a bucket's ask capacity may only sell units whose
 // BuyFill is dated at or before that bucket's own timestamp. acc is the
@@ -193,7 +242,7 @@ type sellLegWalk struct {
 // carry no intrabucket sequencing).
 //
 // inventory MUST be ascending by Timestamp — BuyFill ledgers always are.
-func walkSellLeg(s series.MarketSeries, sell int, lo, hi int, qty *int, inventory []BuyFill, target int, participation float64) sellLegWalk {
+func walkSellLeg(s series.MarketSeries, sell int, lo, hi int, qty *int, inventory []BuyFill, target int, participation float64, flow SharedFlow) sellLegWalk {
 	n := s.Len()
 	askP, askVol := s.Ask(), s.AskVol()
 
@@ -226,22 +275,35 @@ func walkSellLeg(s series.MarketSeries, sell int, lo, hi int, qty *int, inventor
 				idx := i
 				out.touchIdx = &idx
 			}
+			// carry is the sub-unit credit this walk brings from its own
+			// earlier buckets; need is the flow that would sell the rest.
+			carry := acc - float64(prevFloor)
+			need := float64(target-out.sold) - carry
 			acc += participation * askVol[i]
+			withheld := flow.withheld(ts, participation*askVol[i])
+			acc -= withheld
 			newCapacity := int(acc) - prevFloor
 			prevFloor = int(acc)
+			used := need
 			if newCapacity > 0 {
 				room := available - out.sold
 				if room < 0 {
 					room = 0
 				}
 				if newCapacity > room {
+					// Short of inventory, the capacity past room is
+					// discarded, so the walk used what room needed plus
+					// the fraction it still carries forward, which is
+					// this walk's and no competing walk's.
 					newCapacity = room
+					used = float64(room) - carry + (acc - float64(prevFloor))
 				}
 				if newCapacity > 0 {
 					out.fills = append(out.fills, SellFill{Timestamp: ts, Quantity: newCapacity})
 					out.sold += newCapacity
 				}
 			}
+			flow.take(ts, participation*askVol[i]-withheld, used)
 			if out.sold >= target {
 				out.completeTS = &ts
 				break
@@ -287,11 +349,11 @@ type SellLegOutcome struct {
 //
 // s must START at or before placedTS on the same grid; series.IndexOf
 // clamps, so a placedTS before the series would silently walk the wrong
-// window.
-func SimulateBuyLeg(s series.MarketSeries, buy int, placedTS float64, windowH float64, qty int, participation float64) BuyLegOutcome {
+// window. flow is the item's shared bid-side flow; nil shares nothing.
+func SimulateBuyLeg(s series.MarketSeries, buy int, placedTS float64, windowH float64, qty int, participation float64, flow SharedFlow) BuyLegOutcome {
 	bw := windowBuckets(windowH, s.BucketS)
 	i0 := s.IndexOf(placedTS)
-	w := walkBuyLeg(s, buy, i0+1, i0+bw, &qty, participation)
+	w := walkBuyLeg(s, buy, i0+1, i0+bw, &qty, participation, flow)
 	out := BuyLegOutcome{Bought: w.bought, Fills: w.fills, CompleteTS: w.completeTS}
 	if w.touchIdx != nil {
 		ts := s.Start + int64(*w.touchIdx)*s.BucketS
@@ -312,8 +374,9 @@ func SimulateBuyLeg(s series.MarketSeries, buy int, placedTS float64, windowH fl
 //
 // The target is the whole of inventory: a sell offer is placed for the
 // position the buy leg will acquire, and the causal walk is what prevents
-// it clearing units it does not hold yet.
-func SimulateSellLeg(s series.MarketSeries, sell int, placedTS float64, windowH float64, inventory []BuyFill, participation float64) SellLegOutcome {
+// it clearing units it does not hold yet. flow is the item's shared ask-side
+// flow; nil shares nothing.
+func SimulateSellLeg(s series.MarketSeries, sell int, placedTS float64, windowH float64, inventory []BuyFill, participation float64, flow SharedFlow) SellLegOutcome {
 	sw := windowBuckets(windowH, s.BucketS)
 	i0 := s.IndexOf(placedTS)
 	lo, hi := i0+1, i0+sw
@@ -322,7 +385,7 @@ func SimulateSellLeg(s series.MarketSeries, sell int, placedTS float64, windowH 
 		target += f.Quantity
 	}
 	q := target
-	w := walkSellLeg(s, sell, lo, hi, &q, inventory, target, participation)
+	w := walkSellLeg(s, sell, lo, hi, &q, inventory, target, participation, flow)
 	out := SellLegOutcome{Sold: w.sold, Fills: w.fills, CompleteTS: w.completeTS}
 	if w.touchIdx != nil {
 		ts := s.Start + int64(*w.touchIdx)*s.BucketS

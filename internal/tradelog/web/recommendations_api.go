@@ -306,22 +306,13 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		personalPrefs := portfolio.preferences.Preferences
 		personalPrefs.Members = req.game.effectiveMembers()
 		slots := req.slots
-		exclude := make(map[int64]struct{}, len(req.exclude)+len(portfolio.holding)+len(portfolio.openItems))
-		for id := range req.exclude {
-			exclude[id] = struct{}{}
-		}
-		for id := range portfolio.holding {
-			exclude[id] = struct{}{}
-		}
-		for id := range portfolio.openItems {
-			exclude[id] = struct{}{}
-		}
 		var picks []evaluate.Pick
 		guidance := []sellGuidance{}
 		if decision.OffersNewBuys() {
-			picks = snap.Recommend(snapshot.Live{
-				Profile: profile, Exclude: exclude, Gold: req.gold, Slots: slots, RecentBuys: portfolio.recentBuys,
-			})
+			picks = snap.Recommend(snapshot.Live{Profile: profile, Personal: evaluate.PersonalContext{
+				Gold: req.gold, Slots: slots, ActiveOffers: portfolio.openItems, Holdings: portfolio.holding,
+				Skip: req.exclude, RecentBuys: portfolio.recentBuys,
+			}})
 		} else {
 			holdings, err := offers.AllocatedHoldings(liveOffers(req.activeOffers))
 			if err != nil {

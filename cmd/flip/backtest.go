@@ -222,6 +222,7 @@ func newBacktestCmd() *cobra.Command {
 	var liquidationFlags backtestLiquidationFlags
 	var conservation bool
 	var holdingMark string
+	var personalPath string
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
@@ -250,6 +251,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&holdingMark, "holding-mark", string(backtest.MarkBid), "Boundary valuation of owned units: 'bid' or 'ask' (last observed since the buying decision, less Tax) or 'none'; it changes equity only")
 	cmd.Flags().Int64Var(&liquidationFlags.atTS, "liquidate-at", 0, "Controlled clock: offer every Holding for sale at its last bid at this epoch-second timestamp (a revisit, under manual revisits)")
 	cmd.Flags().DurationVar(&liquidationFlags.window, "liquidate-window", 0, "Controlled clock: how long a liquidation's sell Offers work, e.g. 2h")
+	cmd.Flags().StringVar(&personalPath, "personal-context", "", "Initial Personal context (--source db): a JSON file of gold, slots, active_offers, holdings and recent_buys the replay starts from, in place of the configured gold and Slots")
 	expFlags := addExperimentFlags(cmd, "relative-touch", "wide-grid")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().StringVar(&admissionAudit, "admission-audit", "", "Experiment: comma-separated item IDs to audit at every historical admission epoch")
@@ -307,6 +309,21 @@ func newBacktestCmd() *cobra.Command {
 		if conservation && source != "db" && itemIDs == "" {
 			fmt.Fprintln(os.Stderr, "--conservation requires --source db")
 			os.Exit(1)
+		}
+		var personal *backtest.PersonalContext
+		if personalPath != "" {
+			if source != "db" && itemIDs == "" {
+				fmt.Fprintln(os.Stderr, "--personal-context requires --source db")
+				os.Exit(1)
+			}
+			raw, readErr := os.ReadFile(personalPath)
+			if readErr == nil {
+				personal, readErr = backtest.ParsePersonalContext(raw)
+			}
+			if readErr != nil {
+				fmt.Fprintf(os.Stderr, "--personal-context: %v\n", readErr)
+				os.Exit(1)
+			}
 		}
 		if cmd.Flags().Changed("start-ts") && source == "api" && !exp.IsControl() {
 			return fmt.Errorf("--start-ts is not supported with an experiment for --source api")
@@ -385,6 +402,7 @@ func newBacktestCmd() *cobra.Command {
 			ExportConservation: conservation,
 			HoldingMark:        mark,
 			Experiment:         exp,
+			Personal:           personal,
 			RankByScore:        true,
 		})
 		if err != nil {
@@ -435,6 +453,10 @@ func newBacktestCmd() *cobra.Command {
 				rv.Schedule.Count, rv.Schedule.FirstTS, rv.Schedule.LastTS, strings.Join(rv.Actions, ", "))
 		} else {
 			fmt.Printf("Revisits: %s (sensitivity case: every Offer is collected, cancelled and followed by its sell at its own event instant)\n", rv.Mode)
+		}
+		if p := res.Personal; p != nil {
+			fmt.Printf("Personal context: gold %s   free slots: %d   active offers: %d   holdings: %d   recent buys: %d\n",
+				commaInt(p.Gold), p.Slots, len(p.ActiveOffers), len(p.Holdings), len(p.RecentBuys))
 		}
 		if res.Admission != nil {
 			// The admission line already reports the universe hash: for a
@@ -554,6 +576,9 @@ func newBacktestCmd() *cobra.Command {
 				}
 				if row.Allocation != "" {
 					line += " allocation=" + row.Allocation
+				}
+				if row.AllocationReason != "" {
+					line += " allocation_reason=" + row.AllocationReason
 				}
 				if o := row.Outcome; o != nil {
 					line += fmt.Sprintf(" status=%s evidence=%s bought=%d/%d buy_window_collected=%d/%d",
