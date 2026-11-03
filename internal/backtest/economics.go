@@ -70,8 +70,9 @@ type Economics struct {
 
 	// Evidence is "bounded" when any selected Offer's outcome rests on a
 	// window the collector did not fully cover, so its sold units and the
-	// occupancy that followed are only what the recorded data allowed;
-	// "complete" otherwise. It is empty on a replay without a collection
+	// occupancy that followed are only what the recorded data allowed. A
+	// liquidation's sell window counts like any Offer's. "complete"
+	// otherwise. It is empty on a replay without a collection
 	// record.
 	Evidence OutcomeEvidence `json:"evidence,omitempty"`
 }
@@ -181,6 +182,11 @@ func (r *replayState) economics(bs *BoundaryState) Economics {
 		e.Evidence = EvidenceComplete
 		for _, tr := range r.trades {
 			if tr.evidence == EvidenceBounded {
+				e.Evidence = EvidenceBounded
+			}
+		}
+		for _, leg := range r.liquidations {
+			if leg.sellWindow != nil && !leg.sellWindow.complete() {
 				e.Evidence = EvidenceBounded
 			}
 		}

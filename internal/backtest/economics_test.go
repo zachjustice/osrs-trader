@@ -222,6 +222,54 @@ func TestEconomicsLossTail(t *testing.T) {
 	}
 }
 
+// A liquidation's sell window the collector did not fully cover bounds the
+// report even when every selected Offer's own windows are complete.
+func TestEconomicsEvidenceCountsLiquidationWindows(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gap  bool
+		want OutcomeEvidence
+	}{{"covered", false, EvidenceComplete}, {"gap in liquidation window", true, EvidenceBounded}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := evItem(evItemA, "A", []evBucket{{DT: 300, Bid: 100, BidVol: 100}, {DT: 600, Ask: 110, AskVol: 100}})
+			b := evItem(evItemB, "B", []evBucket{
+				{DT: 300, Bid: 100, BidVol: 100}, {DT: 1200, Bid: 90, BidVol: 5},
+				{DT: 2400, Ask: 95, AskVol: 100},
+			})
+			sched := Schedule{Decisions: []int64{evT0, evT0 + 1800}, CutoffTS: evT0 + 5400,
+				Liquidation: &LiquidationSchedule{AtTS: evT0 + 2100, WindowSeconds: 1800}}
+			grid, err := controlledGrid(sched, evT0-int64(evaluate.LookbackHours*3600), sched.CutoffTS, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := newReplayState(evCfg(2000, 2), grid)
+			r.collected = map[int64]struct{}{}
+			for ts := evT0; ts <= sched.CutoffTS+bucketSeconds5m; ts += bucketSeconds5m {
+				r.collected[ts] = struct{}{}
+			}
+			if tc.gap {
+				delete(r.collected, evT0+2400)
+			}
+			for _, it := range []*itemSeries{&a, &b} {
+				if err := r.openTrade(evT0, it, evQuote()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rvDrain(t, r, r.boundaryTS)
+			r.finishEvidence()
+			for _, tr := range r.trades {
+				if tc.gap && tr.evidence != EvidenceComplete {
+					t.Fatalf("trade %d evidence = %v; the gap must lie only in the liquidation window", tr.item.Meta.ID, tr.evidence)
+				}
+			}
+			e := r.economics(r.closeBoundary())
+			if e.Evidence != tc.want {
+				t.Errorf("evidence = %q, want %q", e.Evidence, tc.want)
+			}
+		})
+	}
+}
+
 // economicsEqual compares two contracts, allowing float rounding in the
 // derived hours and ratios.
 func economicsEqual(a, b Economics) bool {
