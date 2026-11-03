@@ -17,6 +17,7 @@ func (q Quote) Clone() Quote {
 	q.FillH = cloneFloat(q.FillH)
 	q.SellFill = q.SellFill.Clone()
 	q.SellH = cloneFloat(q.SellH)
+	q.Joint = q.Joint.Clone()
 	return q
 }
 

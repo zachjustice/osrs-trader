@@ -130,3 +130,23 @@ func TestScoreWithPerUnitDeltaIsAdditive(t *testing.T) {
 		}
 	}
 }
+
+// A joint-paths Quote has no P(buy) factor for a per-unit delta to be
+// weighted by, so the seam refuses it; the control is untouched.
+func TestScoreWithPerUnitDeltaRejectsJoint(t *testing.T) {
+	q := quotes()["ordinary"]
+	before := panel.ScoreWithPerUnitDelta(q, -3)
+	q.Joint = &estimators.JointPaths{}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("ScoreWithPerUnitDelta on a joint quote did not panic")
+			}
+		}()
+		panel.ScoreWithPerUnitDelta(q, -3)
+	}()
+	q.Joint = nil
+	if got := panel.ScoreWithPerUnitDelta(q, -3); got != before {
+		t.Errorf("control quote changed: %v != %v", got, before)
+	}
+}

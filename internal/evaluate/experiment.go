@@ -77,6 +77,13 @@ var experiments = []experimentDef{
 		summary: "price over QGrid unioned with spread-anchored plans, not QGrid alone",
 		apply:   func(o *evalOpts, _ map[string]float64) { o.wideGrid = true },
 	},
+	{
+		name: "joint-paths",
+		summary: "price each plan on paired historical buy-then-sell paths: the sell starts at the buy's close " +
+			"or deadline with the units bought, and the Score is the valuation-inclusive profit's lower bound " +
+			"over mean physical Slot time",
+		apply: func(o *evalOpts, _ map[string]float64) { o.jointPaths = true },
+	},
 }
 
 func lookupExperiment(name string) (experimentDef, bool) {

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/series"
@@ -96,6 +97,55 @@ type jsonBest struct {
 	StuckMarkoutFrac   float64 `json:"stuck_markout_frac"`
 	PartialMarkoutFrac float64 `json:"partial_markout_frac"`
 	MarkPerUnit        float64 `json:"mark_per_unit"`
+	// JointExecution is the joint-paths experiment's model at qty, absent
+	// on every other arm. When it is present, e_bought, e_sold, e_profit,
+	// the two e_profit branches, slot_hours and score above are its values;
+	// p_buy, p_sell and the fill_*/sell_* fields stay the marginal legs'
+	// audit and are not a bound on score.
+	JointExecution *jsonJointExecution `json:"joint_execution,omitempty"`
+}
+
+// jsonJointExecution is evaluate.JointExecution: expected units, sold
+// profit apart from the Holding valuation, the uncertainty of their sum,
+// and mean physical Slot time, all over the same paired paths.
+type jsonJointExecution struct {
+	Bought           float64 `json:"bought"`
+	Sold             float64 `json:"sold"`
+	Held             float64 `json:"held"`
+	SoldProfit       float64 `json:"sold_profit"`
+	HoldingValuation float64 `json:"holding_valuation"`
+	EconomicProfit   float64 `json:"economic_profit"`
+	ProfitSD         float64 `json:"profit_sd"`
+	ProfitLower      float64 `json:"profit_lower"`
+	BuySlotHours     float64 `json:"buy_slot_hours"`
+	SellSlotHours    float64 `json:"sell_slot_hours"`
+	MeanSlotHours    float64 `json:"mean_slot_hours"`
+	NoBuyShare       float64 `json:"no_buy_share"`
+	Support          struct {
+		Paths         int     `json:"paths"`
+		NEff          float64 `json:"n_eff"`
+		SpanHours     float64 `json:"span_hours"`
+		BucketMinutes float64 `json:"bucket_minutes"`
+		BuyWindowH    float64 `json:"buy_window_hours"`
+		SellWindowH   float64 `json:"sell_window_hours"`
+	} `json:"support"`
+}
+
+func jointExecutionToJSON(je *evaluate.JointExecution) *jsonJointExecution {
+	if je == nil {
+		return nil
+	}
+	out := &jsonJointExecution{
+		Bought: je.Bought, Sold: je.Sold, Held: je.Held,
+		SoldProfit: je.SoldProfit, HoldingValuation: je.HoldingValuation, EconomicProfit: je.EconomicProfit,
+		ProfitSD: je.ProfitSD, ProfitLower: je.ProfitLower,
+		BuySlotHours: je.BuySlotH, SellSlotHours: je.SellSlotH, MeanSlotHours: je.SlotH,
+		NoBuyShare: je.NoBuyShare,
+	}
+	out.Support.Paths, out.Support.NEff, out.Support.SpanHours = je.Support.Paths, je.Support.NEff, je.Support.SpanH
+	out.Support.BucketMinutes = je.Support.BucketH * 60
+	out.Support.BuyWindowH, out.Support.SellWindowH = je.Support.BuyWindowH, je.Support.SellWindowH
+	return out
 }
 
 type jsonExplainOut struct {
@@ -154,6 +204,7 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 			ESold: b.SoldUnits(), SellH: b.SellH,
 			SellComplete: b.SellComplete, SellCapacity: b.SellFill.Capacity(),
 			Source: planSourceJSON(b.Source), SpreadAlpha: b.SpreadAlpha,
+			JointExecution: jointExecutionToJSON(b.JointExecution()),
 		}
 		best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
 	}
@@ -287,21 +338,25 @@ func newExplainCmd() *cobra.Command {
 			}
 			fmt.Printf("Chosen %s: buy %d → sell %d, net/unit %.0f, qty %d\n", planStr, b.Buy, b.Sell, b.NetUnit, b.Qty)
 			fmt.Printf("  size:        qty %d, the best gp/slot-hr of %d candidate sizes\n", b.Qty, b.SizesConsidered)
-			fmt.Printf("  fill:        expect %.1f of %d units  (capacity %.1f, finishes %.0f%% of the time, full fill %s)\n",
-				b.Units(), b.Qty, b.Fill.Capacity(), b.FillComplete*100, fillStr)
-			fmt.Printf("  sell:        expect %.1f of %.1f bought units  (capacity %.1f, clears %.0f%% of the time, full sale %s)\n",
-				b.SoldUnits(), b.Units(), b.SellFill.Capacity(), b.SellComplete*100, sellStr)
-			fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
-			fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
-			completed, stuck := b.ProfitBranches()
-			fmt.Printf("  completed:   %s  (sell fills: %.0f%% x net %s)\n",
-				fmtGP(completed), b.RT.Est.LCB()*100, fmtGP(b.NetUnit))
-			fmt.Printf("  stuck:       %s  (%.1f units unsold; mark-out %s/unit at %.2f%% of buy when the ask is never reached, %s at %.2f%% when it is)\n",
-				fmtGP(stuck), b.StuckUnits(),
-				fmtGP(b.MarkPerUnit()), evaluate.StuckMarkoutFrac*100,
-				fmtGP(b.PartialMarkPerUnit()), evaluate.PartialMarkoutFrac*100)
-			fmt.Printf("  E[profit] (LCB): %s  buy-wait %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
-				fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours(), fmtGP(b.Score()))
+			if je := b.JointExecution(); je != nil {
+				printJointExecution(b, je)
+			} else {
+				fmt.Printf("  fill:        expect %.1f of %d units  (capacity %.1f, finishes %.0f%% of the time, full fill %s)\n",
+					b.Units(), b.Qty, b.Fill.Capacity(), b.FillComplete*100, fillStr)
+				fmt.Printf("  sell:        expect %.1f of %.1f bought units  (capacity %.1f, clears %.0f%% of the time, full sale %s)\n",
+					b.SoldUnits(), b.Units(), b.SellFill.Capacity(), b.SellComplete*100, sellStr)
+				fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
+				fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
+				completed, stuck := b.ProfitBranches()
+				fmt.Printf("  completed:   %s  (sell fills: %.0f%% x net %s)\n",
+					fmtGP(completed), b.RT.Est.LCB()*100, fmtGP(b.NetUnit))
+				fmt.Printf("  stuck:       %s  (%.1f units unsold; mark-out %s/unit at %.2f%% of buy when the ask is never reached, %s at %.2f%% when it is)\n",
+					fmtGP(stuck), b.StuckUnits(),
+					fmtGP(b.MarkPerUnit()), evaluate.StuckMarkoutFrac*100,
+					fmtGP(b.PartialMarkPerUnit()), evaluate.PartialMarkoutFrac*100)
+				fmt.Printf("  E[profit] (LCB): %s  buy-wait %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
+					fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours(), fmtGP(b.Score()))
+			}
 		}
 		if ev.DriftPerHorizon != nil {
 			fmt.Printf("  drift_per_horizon: %+.1f gp/horizon\n", *ev.DriftPerHorizon)
@@ -356,4 +411,25 @@ func savedExplainContext(cfg *config.Config, user, character string, id int64) (
 
 func explainContext(owner journal.PortfolioOwner) jsonExplainContext {
 	return jsonExplainContext{UserID: string(owner.UserID), CharacterID: owner.CharacterID}
+}
+
+// printJointExecution is explain's report of a joint-paths quote: the
+// paths' support, then units, money and Slot time from the same walk, then
+// the Score they make. The marginal touch probabilities are printed as the
+// legs' own evidence and labelled as not bounding the Score.
+func printJointExecution(b *evaluate.Quote, je *evaluate.JointExecution) {
+	sup := je.Support
+	fmt.Printf("  paths:       %d paired buy-then-sell paths on %.0fm buckets (buy window %.2fh, sell window %.2fh), n_eff %.1f over %.1fh; %.0f%% bought nothing\n",
+		sup.Paths, sup.BucketH*60, sup.BuyWindowH, sup.SellWindowH, sup.NEff, sup.SpanH, je.NoBuyShare*100)
+	fmt.Printf("  units:       expect %.1f bought, %.1f sold, %.1f held of %d ordered\n", je.Bought, je.Sold, je.Held, b.Qty)
+	fmt.Printf("  sold profit: %s realized  Holding valuation %s  economic %s  (sd %s per path)\n",
+		fmtGP(je.SoldProfit), fmtGP(je.HoldingValuation), fmtGP(je.EconomicProfit), fmtGP(je.ProfitSD))
+	fmt.Printf("  occupancy:   mean %.2fh buy + %.2fh sell = %.2fh physical Slot time (no sell time on a path that bought nothing)\n",
+		je.BuySlotH, je.SellSlotH, je.SlotH)
+	fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f  (marginal touch evidence, not a bound on the Score)\n",
+		b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
+	fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f  (marginal touch evidence, not a bound on the Score)\n",
+		b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
+	fmt.Printf("  E[profit] (lower, z=%.0f): %s  slot-hours %.2fh  gp/slot-hr %s  (sampling bound at this size, not a confidence bound on the searched ratio)\n",
+		estimators.WilsonZ, fmtGP(je.ProfitLower), je.SlotH, fmtGP(b.Score()))
 }

@@ -29,6 +29,7 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 		{"recency-half-life:buy_half_life_h=0,sell_half_life_h=24", true, func(o *evalOpts) {
 			o.buyWin.HalfLifeH, o.sellWin.HalfLifeH = 0, 24
 		}},
+		{"joint-paths", true, func(o *evalOpts) { o.jointPaths = true }},
 	}
 	for _, arm := range arms {
 		exp, err := ParseExperiment(arm.spec)

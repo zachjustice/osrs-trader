@@ -22,6 +22,11 @@ package snapshot
 // pointer and slice records whether it is nil, because several of them mean
 // "unknown" rather than zero.
 //
+// A field tagged `snapshot:"-"` is research-only state that no Snapshot
+// carries: production scores the control, which leaves it zero. It is
+// neither described nor written, so adding one leaves the layout digest and
+// every published file unchanged, and it decodes as its zero value.
+//
 // A reader refuses an unknown version, a file shorter than its header says,
 // bytes after the checksum, and a payload that fails its checksum or does
 // not decode to exactly its stated length. Nothing about a refused file is
@@ -384,6 +389,9 @@ func describe(b *strings.Builder, t reflect.Type, depth int) {
 		b.WriteString("{")
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
+			if notCarried(f) {
+				continue
+			}
 			b.WriteString(f.Name + ":")
 			describe(b, f.Type, depth+1)
 			b.WriteString(";")
@@ -548,6 +556,13 @@ func compile(t reflect.Type) *typeCodec {
 		}
 		fields := make([]*typeCodec, t.NumField())
 		for i := range fields {
+			if notCarried(t.Field(i)) {
+				fields[i] = &typeCodec{
+					enc: func(*encoder, reflect.Value) {},
+					dec: func(*decoder, reflect.Value) error { return nil },
+				}
+				continue
+			}
 			if !t.Field(i).IsExported() {
 				panic("snapshot: generation layout cannot set unexported field " + t.String() + "." + t.Field(i).Name)
 			}
@@ -571,6 +586,9 @@ func compile(t reflect.Type) *typeCodec {
 	}
 	panic("snapshot: generation layout cannot carry " + t.String())
 }
+
+// notCarried reports a field tagged `snapshot:"-"`; see the file doc.
+func notCarried(f reflect.StructField) bool { return f.Tag.Get("snapshot") == "-" }
 
 type encoder struct{ b []byte }
 
