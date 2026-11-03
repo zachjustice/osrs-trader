@@ -522,10 +522,11 @@ func TestRunDBPrefilterResolvesEndToCollectedTimestamp(t *testing.T) {
 }
 
 // legacyJSONResult mirrors Result immediately before admission metadata was
-// added, plus the two fields every report has gained since: the clock, which
-// a legacy-grid replay must name so its output cannot pass for a controlled
-// comparison (#532), and the revisit policy, which must label zero delay as
-// the sensitivity case (#534). Marshaling through it proves nil optional fields leave
+// added, plus the fields every report has gained since: the clock, which a
+// legacy-grid replay must name so its output cannot pass for a controlled
+// comparison (#532); the revisit policy, which must label zero delay as the
+// sensitivity case (#534); and the economic result contract, which replaced
+// slot_hours and gp_per_slot_h (#537). Marshaling through it proves nil optional fields leave
 // compatibility mode otherwise byte-for-byte unchanged, including field
 // order and nil slices.
 type legacyJSONResult struct {
@@ -547,8 +548,7 @@ type legacyJSONResult struct {
 	ProfitableFrac float64
 	Total          float64
 	MaxDrawdown    float64
-	SlotHours      float64 `json:"slot_hours"`
-	GPPerSlotH     float64 `json:"gp_per_slot_h"`
+	Economics      Economics `json:"economics"`
 	HasBuyTouch    bool
 	PredBuyTouch   float64
 	RealBuyTouch   float64
@@ -569,7 +569,8 @@ func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	current := Result{
 		StartTS: 1, EndTS: 2, StepHours: 4, LastDecisionTS: 3, Clock: legacyClock(), Revisit: zeroDelayPolicy(), UniverseSize: 75,
 		Cycles: 2, GPPerCycle: 1.5, GPPerHour: .25, ProfitableFrac: .5,
-		Total: 3, MaxDrawdown: 4, SlotHours: 5, GPPerSlotH: .6,
+		Total: 3, MaxDrawdown: 4,
+		Economics:   Economics{Version: EconomicsVersion, SoldProfitGP: 3, OccupiedSlotHours: 5, RealizedGPPerSlotHour: ptr(.6)},
 		HasBuyTouch: true, PredBuyTouch: .7, RealBuyTouch: .8,
 		HasBuyFrac: true, MeanBuyFrac: .9, HasSellTouch: true,
 		PredSellTouch: .4, RealSellTouch: .3, HasSellFrac: true, MeanSellFrac: .2,

@@ -553,6 +553,29 @@ func TestReplayPortfolioReconcilesToResult(t *testing.T) {
 					pf.FreeCash(), pf.ReservedCash(), pf.UncollectedCash(), inventory, got,
 					cfg.AvailableGold, res.Total, want)
 			}
+
+			// The economic contract reads the same account: sold profit is
+			// Total, valuation-inclusive profit is the boundary's equity less
+			// the starting gold, and occupancy fits in the period's slots.
+			e := res.Economics
+			if e.SoldProfitGP != res.Total {
+				t.Errorf("sold profit %v, Total %v", e.SoldProfitGP, res.Total)
+			}
+			equity := float64(cfg.AvailableGold + int64(res.Total))
+			if b := res.Boundary; b != nil && b.Equity.EquityGP != nil {
+				equity = float64(*b.Equity.EquityGP)
+			}
+			if v := e.ValuationInclusiveProfitGP; v == nil || *v != equity-float64(cfg.AvailableGold) {
+				t.Errorf("valuation-inclusive profit %v, want equity %v less %d", v, equity, cfg.AvailableGold)
+			}
+			if e.OccupiedSlotHours < 0 || e.OccupiedSlotHours > e.AvailableSlotHours+1e-9 ||
+				e.IdleSlotHours != e.AvailableSlotHours-e.OccupiedSlotHours {
+				t.Errorf("occupied %v, available %v, idle %v Slot-hours", e.OccupiedSlotHours, e.AvailableSlotHours, e.IdleSlotHours)
+			}
+			if (e.RealizedGPPerSlotHour == nil) != (e.OccupiedSlotHours == 0) {
+				t.Errorf("realized gp/slot-hr %v over %v occupied Slot-hours: want it unavailable exactly when nothing occupied a slot",
+					e.RealizedGPPerSlotHour, e.OccupiedSlotHours)
+			}
 		})
 	}
 }

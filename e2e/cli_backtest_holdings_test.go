@@ -147,11 +147,19 @@ func TestBacktestHoldingsAndValuation(t *testing.T) {
 		t.Errorf("equity %+v (equity_gp %v): want every gp the account holds plus the marked Holdings", e, deref(e.EquityGP))
 	}
 
-	// Only the valuations and equity may move with the mark.
+	// Only the valuations, equity and the economics' valuation-inclusive
+	// figures may move with the mark.
 	strip := func(raw string) map[string]any {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(raw), &m); err != nil {
 			t.Fatal(err)
+		}
+		economics := m["economics"].(map[string]any)
+		delete(economics, "mark")
+		delete(economics, "valuation_inclusive_profit_gp")
+		terminal := economics["terminal_inventory"].(map[string]any)
+		for _, field := range []string{"marked_units", "marked_value_gp", "unvalued_units", "unrealized_gp"} {
+			delete(terminal, field)
 		}
 		boundary := m["boundary"].(map[string]any)
 		delete(boundary, "equity")

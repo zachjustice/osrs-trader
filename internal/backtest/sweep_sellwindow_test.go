@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -157,13 +158,9 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 			t.Errorf("arm S=%g: UniverseSize %d != %d (arms not comparable)",
 				sweepSellWindows[i], res.UniverseSize, ref.UniverseSize)
 		}
-		if res.SlotHours <= 0 {
-			t.Errorf("arm S=%g: SlotHours is %v, expected a positive realized occupancy",
-				sweepSellWindows[i], res.SlotHours)
-		}
-		if res.SlotHours > 0 && res.GPPerSlotH == 0 && res.Total != 0 {
-			t.Errorf("arm S=%g: GPPerSlotH is 0 with Total %v -- field not populated",
-				sweepSellWindows[i], res.Total)
+		if res.Economics.RealizedGPPerSlotHour == nil {
+			t.Errorf("arm S=%g: occupied Slot-hours are %v, expected a positive realized occupancy",
+				sweepSellWindows[i], res.Economics.OccupiedSlotHours)
 		}
 	}
 
@@ -176,12 +173,12 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 	for i, res := range results {
 		fmt.Fprintf(&b, "%5g %7d %6.2f %11d %6d %14.0f %12.0f %12.0f %10.1f %11.1f %9.3f %9.3f %10.3f %10.3f\n",
 			sweepSellWindows[i], res.Cycles, res.StepHours, res.EndTS, res.UniverseSize,
-			res.Total, res.GPPerCycle, res.GPPerHour, res.SlotHours, res.GPPerSlotH,
+			res.Total, res.GPPerCycle, res.GPPerHour, res.Economics.OccupiedSlotHours, realizedRate(res),
 			res.RealBuyTouch, res.MeanBuyFrac, res.RealSellTouch, res.MeanSellFrac)
 	}
 
 	byHour := rankDesc(sweepSellWindows, func(i int) float64 { return results[i].GPPerHour })
-	bySlot := rankDesc(sweepSellWindows, func(i int) float64 { return results[i].GPPerSlotH })
+	bySlot := rankDesc(sweepSellWindows, func(i int) float64 { return realizedRate(results[i]) })
 	agree := true
 	for i := range byHour {
 		if byHour[i] != bySlot[i] {
@@ -215,4 +212,13 @@ func TestSweepSellWindowSlotAccounting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outDir, "sweep-sellwindow.txt"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// realizedRate is res's realized gp/slot-hr for a sweep table; every arm has
+// already been checked to have one.
+func realizedRate(res *Result) float64 {
+	if rate := res.Economics.RealizedGPPerSlotHour; rate != nil {
+		return *rate
+	}
+	return math.NaN()
 }

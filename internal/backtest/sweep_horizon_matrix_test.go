@@ -43,10 +43,13 @@ const (
 	envHorizonMatrixOut      = "SWEEP_HORIZON_MATRIX_OUT"
 	envHorizonMatrixUniverse = "SWEEP_HORIZON_MATRIX_UNIVERSE"
 	envHorizonMatrixWorkers  = "SWEEP_HORIZON_MATRIX_WORKERS"
-	horizonMatrixVersion     = 1
-	horizonMatrixTopN        = 200
-	defaultMatrixWorkers     = 2
-	maxMatrixWorkers         = 4
+	// horizonMatrixVersion is in every cell's identity: bump it whenever a
+	// cached result.json would no longer decode into the same Result, so a
+	// stale cell is measured again rather than reused.
+	horizonMatrixVersion = 2
+	horizonMatrixTopN    = 200
+	defaultMatrixWorkers = 2
+	maxMatrixWorkers     = 4
 )
 
 var horizonMatrixWindows = []float64{0.25, 0.5, 1.5, 2, 2.5, 3}
@@ -388,7 +391,7 @@ func runHorizonMatrix(t *testing.T, setup horizonMatrixSetup, specs []horizonMat
 			}
 			t.Logf("%s %s H=%g S=%g: %d/%d, %.1f gp/slot-hr (%.1fs)",
 				state, spec.Span.Name, spec.HorizonHours, spec.SellWindowHours,
-				done, len(specs), cell.Result.GPPerSlotH, cell.Elapsed)
+				done, len(specs), realizedRate(&cell.Result), cell.Elapsed)
 		}
 	}
 
@@ -507,11 +510,9 @@ func verifyHorizonMatrix(universe UniverseMode, cells []horizonMatrixCell) error
 			if *r.UniverseSHA256 != *ref.UniverseSHA256 {
 				return fmt.Errorf("%s UniverseSHA256=%s, reference=%s", label, *r.UniverseSHA256, *ref.UniverseSHA256)
 			}
-			if r.SlotHours <= 0 {
-				return fmt.Errorf("%s SlotHours=%g is not positive", label, r.SlotHours)
-			}
-			if r.Total != 0 && r.GPPerSlotH == 0 {
-				return fmt.Errorf("%s nonzero P&L has zero GPPerSlotH", label)
+			if r.Economics.OccupiedSlotHours <= 0 || r.Economics.RealizedGPPerSlotHour == nil {
+				return fmt.Errorf("%s occupied Slot-hours %g is not positive, so its realized gp/slot-hr is unavailable",
+					label, r.Economics.OccupiedSlotHours)
 			}
 			if universe == UniversePrefilter {
 				if r.Admission == nil {
@@ -559,11 +560,14 @@ func summarizeHorizonMatrix(setup horizonMatrixSetup, cells []horizonMatrixCell)
 		c := horizonMatrixCellSummary{
 			Span: cell.Identity.Span.Name, HorizonHours: cell.Identity.HorizonHours,
 			SellWindowHours: cell.Identity.SellWindowHours, Cycles: r.Cycles,
-			Total: r.Total, SlotHours: r.SlotHours, GPPerSlotH: r.GPPerSlotH,
+			Total: r.Total, SlotHours: r.Economics.OccupiedSlotHours,
 			MaxDrawdown: r.MaxDrawdown, RealBuyTouch: r.RealBuyTouch, MeanBuyFrac: r.MeanBuyFrac,
 			RealSellTouch: r.RealSellTouch, MeanSellFrac: r.MeanSellFrac,
 			StartTS: r.StartTS, EndTS: r.EndTS, LastDecisionTS: r.LastDecisionTS,
 			MaxWindowTS: r.MaxWindowTS, UniverseSize: r.UniverseSize,
+		}
+		if rate := r.Economics.RealizedGPPerSlotHour; rate != nil {
+			c.GPPerSlotH = *rate
 		}
 		if r.UniverseSHA256 != nil {
 			c.UniverseSHA256 = *r.UniverseSHA256

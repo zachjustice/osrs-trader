@@ -269,6 +269,16 @@ type replayState struct {
 	// and side.
 	personal *PersonalContext
 	flows    map[flowKey]estimators.SharedFlow
+	// The running aggregates behind Economics (economics.go): the profit
+	// sold so far; committed capital integrated through capitalTS; each
+	// item's slot time; and the Offers closeBoundary found still in a slot,
+	// with the hours it charged them.
+	realized         float64
+	capitalTS        int64
+	capitalGPSeconds float64
+	itemSlotSeconds  map[int64]float64
+	undeparted       int
+	undepartedHours  float64
 }
 
 // flowKey is one item's side of the market: the bid flow buys fill from,
@@ -314,6 +324,11 @@ func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 		mark:        MarkBid,
 		liquidation: grid.liquidation,
 		flows:       map[flowKey]estimators.SharedFlow{},
+
+		itemSlotSeconds: map[int64]float64{},
+	}
+	if len(grid.CycleStarts) > 0 {
+		r.capitalTS = grid.CycleStarts[0]
 	}
 	for _, ts := range r.revisits {
 		r.push(replayEvent{ts: ts, prio: prioRevisit, seq: -1, kind: evRevisit})
@@ -371,6 +386,7 @@ func (r *replayState) cycleIndex(ts int64) int {
 
 func (r *replayState) credit(tr *replayTrade, ts int64, pnl float64) {
 	tr.pnl += pnl
+	r.realized += pnl
 	r.cyclePnl[r.cycleIndex(ts)] += pnl
 }
 
@@ -389,6 +405,7 @@ func (r *replayState) credit(tr *replayTrade, ts int64, pnl float64) {
 func (r *replayState) drainThrough(limit int64) error {
 	for r.q.Len() > 0 && r.q.peek().ts <= limit {
 		ev := heap.Pop(&r.q).(replayEvent)
+		r.advance(ev.ts)
 		if err := r.apply(ev); err != nil {
 			return err
 		}
@@ -567,7 +584,7 @@ func (r *replayState) departBuy(tr *replayTrade, ts int64) error {
 		return fmt.Errorf("backtest replay at ts %d: collecting a buy that has not ended (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.buyDepartTS = ts
-	r.slotHours += float64(ts-tr.cycleTS) / 3600.0
+	r.occupy(tr.item.Meta.ID, ts-tr.cycleTS)
 	return nil
 }
 
@@ -602,7 +619,7 @@ func (r *replayState) collectSell(tr *replayTrade, ts int64) error {
 		return nil
 	}
 	tr.sellDepartTS = ts
-	r.slotHours += float64(ts-tr.sellPlacedTS) / 3600.0
+	r.occupy(tr.item.Meta.ID, ts-tr.sellPlacedTS)
 	if leftover <= 0 {
 		return nil
 	}
@@ -699,6 +716,7 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	if !r.causal && len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
 		return nil
 	}
+	r.advance(t0)
 	offer, ok := r.pf.OpenBuy(it.Meta.ID, qty, int64(q.Buy), t0, t0+r.horizonS)
 	if !ok {
 		// AllocatePersonal already priced this pick against exactly these
@@ -744,11 +762,17 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 // (boundaryPositions). Nothing here scores an outcome: owned units keep
 // their purchase cost committed, and a mark changes only Equity.
 func (r *replayState) closeBoundary() *BoundaryState {
+	r.advance(r.boundaryTS)
+	charge := func(itemID, placedTS int64) {
+		r.occupy(itemID, r.boundaryTS-placedTS)
+		r.undeparted++
+		r.undepartedHours += float64(r.boundaryTS-placedTS) / 3600.0
+	}
 	for _, b := range r.pf.OpenBuyOffers() {
-		r.slotHours += float64(r.boundaryTS-b.PlacedTS) / 3600.0
+		charge(b.ItemID, b.PlacedTS)
 	}
 	for _, s := range r.pf.OpenSellOffers() {
-		r.slotHours += float64(r.boundaryTS-s.PlacedTS) / 3600.0
+		charge(s.ItemID, s.PlacedTS)
 	}
 	bs := &BoundaryState{
 		TS: r.boundaryTS, ReservedGP: r.pf.ReservedCash(), UncollectedGP: r.pf.UncollectedCash(),
