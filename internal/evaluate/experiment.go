@@ -50,6 +50,9 @@ type experimentDef struct {
 	name, summary string
 	params        []experimentParam
 	apply         func(o *evalOpts, p map[string]float64)
+	// rerankLive replaces live allocation's walk as well as changing
+	// evaluation; see AllocatePersonalExperiment.
+	rerankLive bool
 }
 
 // experiments is the registry, in the order valid experiments are listed.
@@ -83,6 +86,14 @@ var experiments = []experimentDef{
 			"or deadline with the units bought, and the Score is the valuation-inclusive profit's lower bound " +
 			"over mean physical Slot time",
 		apply: func(o *evalOpts, _ map[string]float64) { o.jointPaths = true },
+	},
+	{
+		name: "live-rerank",
+		summary: "after each live allocation, re-size every remaining candidate to what the gold left and its " +
+			"remaining Buy limit allow, re-read its fill time and profit at that size, and rerank before the " +
+			"next pick; the price grid and each proposal are the control's",
+		apply:      func(o *evalOpts, _ map[string]float64) { o.liveCurves = true },
+		rerankLive: true,
 	},
 }
 

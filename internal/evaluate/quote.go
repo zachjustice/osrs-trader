@@ -263,6 +263,12 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 		base.Joint = estimators.NewJointPaths(sellSeries, buy, sell, buyWin, sellWin, now,
 			estimators.BuyQueueShare, estimators.SellQueueShare)
 	}
+	// The live-rerank experiment re-sizes this quote inside live allocation
+	// and re-reads its fill facts there, so it keeps the curves the search
+	// read. Pricing is untouched: the search below ignores them.
+	if o.liveCurves {
+		base.curves = &fillCurves{buy: curve, sell: sellCurve}
+	}
 	limit := item.Limit
 	sizing := SizeQty(s5mClean, curve, sellCurve, base, buyWin.H, now, &limit)
 
@@ -367,6 +373,7 @@ type evalOpts struct {
 	relativeTouch   bool
 	wideGrid        bool
 	jointPaths      bool
+	liveCurves      bool
 	buyWin, sellWin estimators.Window
 	// profile is the Personal-preference profile the check table judges
 	// against. Only the min_profit check reads it.

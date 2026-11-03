@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -161,6 +162,40 @@ type jsonExplainOut struct {
 	Best            *jsonBest                    `json:"best"`
 	DriftPerHorizon *float64                     `json:"drift_per_horizon"`
 	Rejected        *string                      `json:"rejected"`
+	// LiveAllocation is the live-rerank experiment's allocation of this item
+	// alone, absent on every other arm and for an item the checks rejected.
+	LiveAllocation *jsonLiveAllocation `json:"live_allocation,omitempty"`
+}
+
+// jsonLiveAllocation is a live allocation of the explained item against
+// --gold and --slots and its whole Buy limit: the Capacity reasons that
+// changed its plan, never a market rejection, and the Quote it would place,
+// every component re-read at the placed size. Placed is null when nothing
+// fits; capacity_reasons is never null.
+type jsonLiveAllocation struct {
+	Gold            int64     `json:"gold"`
+	Slots           int       `json:"slots"`
+	BuyLimit        int64     `json:"buy_limit"`
+	FullQty         int       `json:"full_qty"`
+	CapacityReasons []string  `json:"capacity_reasons"`
+	Placed          *jsonBest `json:"placed"`
+}
+
+// liveAllocation allocates ev alone under exp against cfg's gold and Slots,
+// through the policy the replay runs. Nil for an arm that keeps no Capacity
+// account, and for an item that never reaches allocation.
+func liveAllocation(exp evaluate.Experiment, ev evaluate.Evaluation, cfg *config.Config) *jsonLiveAllocation {
+	c := evaluate.PersonalContext{Gold: cfg.AvailableGold, Slots: cfg.NSlots}
+	alloc := evaluate.AllocatePersonalExperiment(exp, []evaluate.Evaluation{ev}, evaluate.ConfigProfile(cfg), c)
+	if alloc.Capacity == nil || ev.Rejected() != nil || ev.Best == nil {
+		return nil
+	}
+	out := &jsonLiveAllocation{Gold: c.Gold, Slots: c.Slots, BuyLimit: ev.Item.Limit, FullQty: ev.Best.Qty,
+		CapacityReasons: append([]string{}, alloc.Capacity[ev.Item.ID]...)}
+	if len(alloc.Picks) == 1 {
+		out.Placed = quoteToJSON(&alloc.Picks[0].Quote)
+	}
+	return out
 }
 
 type jsonExplainContext struct {
@@ -187,27 +222,33 @@ func planSourceJSON(s evaluate.PlanSource) string {
 	return "quantile"
 }
 
-func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
-	var best *jsonBest
-	if ev.Best != nil {
-		b := ev.Best
-		best = &jsonBest{
-			Q: b.Q, Buy: b.Buy, Sell: b.Sell, Qty: b.Qty, NetUnit: b.NetUnit,
-			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours(),
-			BuyWaitH: b.BuyWaitH, HoldH: b.RT.HoldH,
-			PBuy:             jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
-			PSell:            jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
-			StuckMarkoutFrac: evaluate.StuckMarkoutFrac, MarkPerUnit: b.MarkPerUnit(),
-			PartialMarkoutFrac: evaluate.PartialMarkoutFrac,
-			EBought:            b.Units(), FillH: b.FillH, SizesConsidered: b.SizesConsidered,
-			FillComplete: b.FillComplete, FillCapacity: b.Fill.Capacity(),
-			ESold: b.SoldUnits(), SellH: b.SellH,
-			SellComplete: b.SellComplete, SellCapacity: b.SellFill.Capacity(),
-			Source: planSourceJSON(b.Source), SpreadAlpha: b.SpreadAlpha,
-			JointExecution: jointExecutionToJSON(b.JointExecution()),
-		}
-		best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
+// quoteToJSON is one Quote's components as explain reports them, each read
+// at the Quote's own Qty.
+func quoteToJSON(b *evaluate.Quote) *jsonBest {
+	if b == nil {
+		return nil
 	}
+	best := &jsonBest{
+		Q: b.Q, Buy: b.Buy, Sell: b.Sell, Qty: b.Qty, NetUnit: b.NetUnit,
+		EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours(),
+		BuyWaitH: b.BuyWaitH, HoldH: b.RT.HoldH,
+		PBuy:             jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
+		PSell:            jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
+		StuckMarkoutFrac: evaluate.StuckMarkoutFrac, MarkPerUnit: b.MarkPerUnit(),
+		PartialMarkoutFrac: evaluate.PartialMarkoutFrac,
+		EBought:            b.Units(), FillH: b.FillH, SizesConsidered: b.SizesConsidered,
+		FillComplete: b.FillComplete, FillCapacity: b.Fill.Capacity(),
+		ESold: b.SoldUnits(), SellH: b.SellH,
+		SellComplete: b.SellComplete, SellCapacity: b.SellFill.Capacity(),
+		Source: planSourceJSON(b.Source), SpreadAlpha: b.SpreadAlpha,
+		JointExecution: jointExecutionToJSON(b.JointExecution()),
+	}
+	best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
+	return best
+}
+
+func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
+	best := quoteToJSON(ev.Best)
 	checks := make([]jsonCheck, 0, len(ev.Checks))
 	for _, c := range ev.Checks {
 		checks = append(checks, jsonCheck{Name: c.Name, Passed: c.Passed, Detail: c.Detail})
@@ -283,10 +324,12 @@ func newExplainCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
+		live := liveAllocation(exp, *ev, cfg)
 		if jsonOutput {
 			out := evaluationToJSON(*ev)
 			out.Context = view
 			out.Experiment = exp.Identity()
+			out.LiveAllocation = live
 			printJSON(out)
 			return nil
 		}
@@ -368,6 +411,9 @@ func newExplainCmd() *cobra.Command {
 		} else {
 			fmt.Println("PASSES all filters.")
 		}
+		if live != nil {
+			printLiveAllocation(live)
+		}
 		return nil
 	}
 
@@ -432,4 +478,27 @@ func printJointExecution(b *evaluate.Quote, je *evaluate.JointExecution) {
 		b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
 	fmt.Printf("  E[profit] (lower, z=%.0f): %s  slot-hours %.2fh  gp/slot-hr %s  (sampling bound at this size, not a confidence bound on the searched ratio)\n",
 		estimators.WilsonZ, fmtGP(je.ProfitLower), je.SlotH, fmtGP(b.Score()))
+}
+
+// printLiveAllocation is explain's report of the live-rerank allocation:
+// the context, what was placed against the proposal and why it differs,
+// then the placed Quote's own fill, profit and Slot time.
+func printLiveAllocation(l *jsonLiveAllocation) {
+	reasons := "none"
+	if len(l.CapacityReasons) > 0 {
+		reasons = strings.Join(l.CapacityReasons, ", ")
+	}
+	fmt.Printf("Live allocation: gold %s, Slots %d, Buy limit %s\n", commaInt(l.Gold), l.Slots, commaInt(l.BuyLimit))
+	p := l.Placed
+	if p == nil {
+		fmt.Printf("  placed:      nothing of %d units  (Capacity reasons: %s)\n", l.FullQty, reasons)
+		return
+	}
+	fillStr := "-"
+	if p.FillH != nil {
+		fillStr = fmt.Sprintf("%.2fh", *p.FillH)
+	}
+	fmt.Printf("  placed:      qty %d of %d  (Capacity reasons: %s)\n", p.Qty, l.FullQty, reasons)
+	fmt.Printf("  at qty %d:   expect %.1f bought, %.1f sold, full fill %s  E[profit] (LCB) %s  slot-hours %.2fh  gp/slot-hr %s\n",
+		p.Qty, p.EBought, p.ESold, fillStr, fmtGP(p.EProfit), p.SlotHours, fmtGP(p.Score))
 }

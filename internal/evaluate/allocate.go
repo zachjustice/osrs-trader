@@ -44,7 +44,10 @@ func RemainingBuyLimit(limit, bought int64) int64 {
 // scaling would predict. Nothing here has to do the re-derivation by hand
 // — Units() and SlotHours() are methods over the stored inputs, and the
 // only requirement is that no caller cache a score across a Qty change.
-// TestCapQuoteToBudgetRederivesScore pins that.
+// TestCapQuoteToBudgetRederivesScore pins that. One input is still fixed
+// at the uncapped size on the control: FillH, so a capped copy is charged
+// the larger order's buy-leg time. Under the live-rerank experiment the
+// quote carries its curves and the cap re-reads it (Quote.resized).
 //
 // limit nil means "use ev.Item.Limit" (the item's full static buy limit) —
 // a no-op for existing callers, since quote.Qty is already <=
@@ -67,31 +70,35 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, profile Profile,
 	if limit != nil {
 		lim = *limit
 	}
-	out := quote
+	qty := int64(quote.Qty)
 	capped := false
 
-	if int64(out.Qty) > lim {
+	if qty > lim {
 		if lim < 1 {
 			return nil
 		}
-		out.Qty = int(lim)
+		qty = lim
 		capped = true
 	}
-	if int64(out.Buy)*int64(out.Qty) > budget {
+	if int64(quote.Buy)*qty > budget {
 		var newQty int64
-		if out.Buy > 0 {
-			// budget and out.Buy are both non-negative here, so Go's
+		if quote.Buy > 0 {
+			// budget and quote.Buy are both non-negative here, so Go's
 			// truncating integer division is equivalent to floor division.
-			newQty = budget / int64(out.Buy)
+			newQty = budget / int64(quote.Buy)
 		}
 		if newQty < 1 {
 			return nil
 		}
-		out.Qty = int(newQty)
+		qty = newQty
 		capped = true
 	}
-	if capped && !MinProfitCheck(out, lim, profile).Passed {
-		return nil
+	out := quote
+	if capped {
+		out = quote.resized(int(qty))
+		if !MinProfitCheck(out, lim, profile).Passed {
+			return nil
+		}
 	}
 	return &out
 }

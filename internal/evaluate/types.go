@@ -153,7 +153,8 @@ type Quote struct {
 	// budget-capped copy carries the ORIGINAL, larger order's fill time. A
 	// smaller order fills no slower, so that over-charges the slot — the
 	// conservative direction, and the only one available without carrying
-	// the whole start population on the quote.
+	// the whole start population on the quote. The live-rerank experiment
+	// carries it (curves) and re-reads this at the capped size.
 	FillH *float64
 	// FillComplete is the recency-weighted fraction of touched starts
 	// whose order finished inside the buy window. Audit only — `flip
@@ -216,6 +217,45 @@ type Quote struct {
 	// A Market Snapshot never carries it (production scores the control), so
 	// the generation file leaves it out rather than changing its layout.
 	Joint *estimators.JointPaths `snapshot:"-"`
+	// curves is the live-rerank experiment's whole start population on both
+	// legs, nil on the control and on every other experiment. With it a
+	// capped copy re-reads FillH, FillComplete, SellH and SellComplete at its
+	// own size (resized) instead of carrying the uncapped order's, so its
+	// SlotHours and Score are those of the order it would actually place.
+	//
+	// It is unexported so that nothing outside this package can reach the
+	// populations every copy shares, and so that a gob-encoded Quote (the
+	// experiment panel's) leaves it out: a decoded Quote is the control's,
+	// which is all the panel scores. A Market Snapshot never carries it.
+	curves *fillCurves `snapshot:"-"`
+}
+
+// fillCurves are the two estimators curves quoteAt's size search read,
+// which answer both legs' fill facts at any size without rebuilding either
+// start population. Both are read-only once built, so copies of a Quote
+// share them.
+type fillCurves struct {
+	buy  *estimators.FillCurve
+	sell *estimators.SellFillCurve
+}
+
+// resized is q as an order of qty units. Units, the sold/stuck split and
+// the joint paths already read Qty on demand; the four fill facts fixed at
+// the priced size are re-read only when q carries curves, so on the control
+// a capped copy keeps the uncapped order's fill time exactly as before.
+//
+// The sell facts are read at the units the new size is expected to acquire,
+// as the size search reads them (chooseQty).
+func (q Quote) resized(qty int) Quote {
+	q.Qty = qty
+	if q.curves == nil {
+		return q
+	}
+	f := q.curves.buy.At(qty)
+	q.FillH, q.FillComplete = f.FillH, f.Complete
+	sf := q.curves.sell.At(int(math.Ceil(q.Units())))
+	q.SellH, q.SellComplete = sf.FillH, sf.Complete
+	return q
 }
 
 // SlotHours is the expected slot occupancy, one term per leg:

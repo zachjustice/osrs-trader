@@ -36,12 +36,29 @@
 // # Research variants have identities
 //
 // A research variant (the wide grid, relative touch, recency half-lives,
-// joint paths) runs only through EvaluateExperiment under an Experiment: a
+// joint paths, live rerank) runs only through EvaluateExperiment, and live
+// rerank also through AllocatePersonalExperiment, under an Experiment: a
 // registered name plus every parameter it declares, which `flip explain`
 // and `flip backtest` record in their reports. The zero Experiment is the
-// control and runs Evaluate itself. Production calls Evaluate or
-// EvaluateGlobal, which take no Experiment, and
-// TestOnlyResearchCallersNameExperiments fails if anything else names one.
+// control and runs Evaluate and AllocatePersonal themselves. Production
+// calls Evaluate, EvaluateGlobal or AllocatePersonal, which take no
+// Experiment, and TestOnlyResearchCallersNameExperiments fails if anything
+// else names one.
+//
+// # The live-rerank experiment re-sizes inside live allocation
+//
+// The control's live allocation ranks every candidate once against the
+// whole balance and then caps each pick to what earlier picks left, and a
+// capped Quote keeps the uncapped order's FillH, FillComplete, SellH and
+// SellComplete, so it is charged a larger order's Slot time and keeps its
+// first place however much it shrank. Under live-rerank each Quote carries
+// the two fill curves its size search read (Quote.curves); every pick
+// re-caps each remaining candidate to the gold and remaining Buy limit
+// left, re-reads those four facts at that size, and takes the best Score.
+// The price grid, the size search and each Evaluation's proposal are the
+// control's, so this ablates only the allocation walk. It keeps a Capacity
+// account (Allocation.Capacity) naming the Slots, gold or Buy limit that
+// shrank a pick or left a candidate out, apart from any check's rejection.
 //
 // # The joint-paths experiment reopens ADR-0001 and refines ADR-0007
 //
