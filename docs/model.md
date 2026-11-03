@@ -59,7 +59,12 @@ Research variants run only under a named experiment identity
 in both reports); production never selects one. `joint-paths` prices each plan
 on paired historical buy-then-sell paths instead of marginal legs, reopening
 ADR-0001's sell-time asymmetry; the `evaluate` package doc records what it
-changes and the hourly sell fallback it inherits.
+changes and the hourly sell fallback it inherits. `live-rerank` keeps the
+control's prices and proposals but, after each live allocation, re-sizes every
+remaining candidate to the gold and remaining Buy limit left, re-reads its fill
+time and profit at that size and reranks before the next pick; replay rows and
+explain's `live_allocation` name each Capacity reason (`slots`, `gold`,
+`buy_limit`) that shrank or excluded a plan, apart from market rejections.
 
 ## Configuration dependencies
 

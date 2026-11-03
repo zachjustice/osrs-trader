@@ -18,6 +18,7 @@ func (q Quote) Clone() Quote {
 	q.SellFill = q.SellFill.Clone()
 	q.SellH = cloneFloat(q.SellH)
 	q.Joint = q.Joint.Clone()
+	// curves stays shared: both start populations are read-only once built.
 	return q
 }
 

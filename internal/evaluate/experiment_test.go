@@ -30,6 +30,7 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 			o.buyWin.HalfLifeH, o.sellWin.HalfLifeH = 0, 24
 		}},
 		{"joint-paths", true, func(o *evalOpts) { o.jointPaths = true }},
+		{"live-rerank", true, func(o *evalOpts) { o.liveCurves = true }},
 	}
 	for _, arm := range arms {
 		exp, err := ParseExperiment(arm.spec)
@@ -42,8 +43,8 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 			s5m, s1h, lat, cfg := c.Input.S5m.toSeries(), c.Input.S1h.toSeries(), c.toLatest(), c.toConfig()
 			o := defaultOpts(cfg)
 			arm.former(&o)
-			want := evaluate(item, s5m, s1h, lat, cfg, c.Input.Now, o)
-			got := EvaluateExperiment(exp, item, s5m, s1h, lat, cfg, c.Input.Now)
+			want := withoutCurves(t, evaluate(item, s5m, s1h, lat, cfg, c.Input.Now, o))
+			got := withoutCurves(t, EvaluateExperiment(exp, item, s5m, s1h, lat, cfg, c.Input.Now))
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s on %s: experiment identity differs from the former entry point", arm.spec, c.Name)
 			}
@@ -53,6 +54,18 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 			t.Errorf("%s matches the control on every case; the fixture no longer distinguishes it", arm.spec)
 		}
 	}
+}
+
+// withoutCurves is ev with its Quote's curves marked present or absent but
+// not compared: they hold raw series, whose NaN gaps DeepEqual never finds
+// equal. TestLiveRerankKeepsTheControlsProposal checks what they answer.
+func withoutCurves(t *testing.T, ev Evaluation) Evaluation {
+	t.Helper()
+	ev = ev.Clone()
+	if ev.Best != nil && ev.Best.curves != nil {
+		ev.Best.curves = &fillCurves{}
+	}
+	return ev
 }
 
 // TestControlExperimentIsEvaluate pins the zero Experiment to Evaluate, and

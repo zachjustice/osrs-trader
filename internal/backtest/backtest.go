@@ -382,11 +382,33 @@ type DecisionItem struct {
 	// AllocationIneligible when the Personal context excluded it, with
 	// AllocationReason naming why (an evaluate.Ineligible* reason), and
 	// "not-allocated" when it was quoted, eligible and not chosen.
-	Allocation       string           `json:"allocation,omitempty"`
-	AllocationReason string           `json:"allocation_reason,omitempty"`
-	Outcome          *DecisionOutcome `json:"outcome,omitempty"`
+	Allocation       string `json:"allocation,omitempty"`
+	AllocationReason string `json:"allocation_reason,omitempty"`
+	// CapacityReasons, under an experiment that keeps a Capacity account
+	// (live-rerank), name each Personal constraint (evaluate.Capacity*)
+	// that made an eligible quoted item's Offer smaller than its proposal,
+	// or left it without one. They never name a market rejection; that is
+	// EvaluationReason. Absent when the item was placed whole, and always
+	// on the control.
+	CapacityReasons []string `json:"capacity_reasons,omitempty"`
+	// Plan is, under the same experiments, the allocated Quote at the size
+	// placed. Absent on the control.
+	Plan    *DecisionPlan    `json:"plan,omitempty"`
+	Outcome *DecisionOutcome `json:"outcome,omitempty"`
 
 	trade *replayTrade
+}
+
+// DecisionPlan is an allocated Quote as the allocation sized it: its place
+// in the pick order, its proposal's size and the size placed, and the
+// profit, Slot time and Score Evaluate's model gives that placed size.
+type DecisionPlan struct {
+	Pick      int     `json:"pick"`
+	FullQty   int     `json:"full_qty"`
+	Qty       int     `json:"qty"`
+	EProfit   float64 `json:"e_profit"`
+	SlotHours float64 `json:"slot_hours"`
+	Score     float64 `json:"score"`
 }
 
 // DecisionOutcome is how an allocated item's Offer resolved, with the

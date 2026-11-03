@@ -59,15 +59,20 @@ func (c PersonalContext) Ineligible(itemID int64) string {
 // c.Gold, the Suggestions never outnumber c.Slots, and zero gold or zero
 // Slots is an empty result.
 func AllocatePersonal(evals []Evaluation, profile Profile, c PersonalContext) []Pick {
+	// AllocateLive reads nothing from its configuration but the gold it
+	// overrides with c.Gold, so an empty one keeps every operator value out
+	// of a Character's allocation.
+	return AllocateLive(eligible(evals, c), &config.Config{}, profile, c.Gold, c.Slots, c.RecentBuys)
+}
+
+// eligible is the candidates evals offers c: passing, quoted and eligible.
+func eligible(evals []Evaluation, c PersonalContext) []Evaluation {
 	passed := make([]Evaluation, 0, len(evals))
 	for _, ev := range evals {
-		if ev.Rejected() != nil || c.Ineligible(ev.Item.ID) != "" {
+		if ev.Rejected() != nil || ev.Best == nil || c.Ineligible(ev.Item.ID) != "" {
 			continue
 		}
 		passed = append(passed, ev)
 	}
-	// AllocateLive reads nothing from its configuration but the gold it
-	// overrides with c.Gold, so an empty one keeps every operator value out
-	// of a Character's allocation.
-	return AllocateLive(passed, &config.Config{}, profile, c.Gold, c.Slots, c.RecentBuys)
+	return passed
 }

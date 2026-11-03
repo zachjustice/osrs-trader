@@ -420,6 +420,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	type chosenPlan struct {
 		quote evaluate.Quote
 		it    *itemSeries
+		// full is the item's proposal, before the Personal context sized it.
+		full int
 	}
 
 	personal := configuredContext(cfg)
@@ -539,6 +541,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			}
 		}
 		var chosen []chosenPlan
+		// capacity is the allocation's Capacity account: nil on the control,
+		// which keeps none, and then no row reports reasons or a plan.
+		var capacity map[int64][]string
 		if rankByScore {
 			evals := make([]evaluate.Evaluation, len(plans))
 			byID := make(map[int64]*itemSeries, len(plans))
@@ -546,10 +551,16 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				evals[i] = p.ev
 				byID[p.ev.Item.ID] = p.it
 			}
-			picks := evaluate.AllocatePersonal(evals, evaluate.ConfigProfile(cfg), personalCtx)
-			for _, p := range picks {
+			alloc := evaluate.AllocatePersonalExperiment(exp, evals, evaluate.ConfigProfile(cfg), personalCtx)
+			for _, p := range alloc.Picks {
 				if it := byID[p.Eval.Item.ID]; it != nil {
-					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it})
+					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it, full: p.Eval.Best.Qty})
+				}
+			}
+			capacity = alloc.Capacity
+			for id, reasons := range capacity {
+				if row := rows[id]; row != nil {
+					row.CapacityReasons = reasons
 				}
 			}
 		} else {
@@ -573,7 +584,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			}
 		}
 
-		for _, c := range chosen {
+		for i, c := range chosen {
 			opened := len(r.trades)
 			if err := r.openTrade(t0, c.it, c.quote); err != nil {
 				return nil, nil, err
@@ -581,6 +592,10 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			if row := rows[c.it.Meta.ID]; row != nil && len(r.trades) > opened {
 				row.Allocation = "allocated"
 				row.trade = r.trades[opened]
+				if capacity != nil {
+					row.Plan = &DecisionPlan{Pick: i + 1, FullQty: c.full, Qty: c.quote.Qty,
+						EProfit: c.quote.EProfit(), SlotHours: c.quote.SlotHours(), Score: c.quote.Score()}
+				}
 			}
 		}
 		if rec != nil {

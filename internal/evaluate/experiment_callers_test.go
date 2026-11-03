@@ -14,8 +14,9 @@ import (
 // researchCallers are the only non-test sources outside this package that
 // may name an experiment identity: the replay, the panel harness, and the
 // two research commands. The market scorer, flip web and live
-// Recommendation construction call Evaluate or EvaluateGlobal, which take
-// none, so production can never select an experiment implicitly.
+// Recommendation construction call Evaluate or EvaluateGlobal and
+// AllocatePersonal, which take none, so production can never select an
+// experiment implicitly.
 var researchCallers = []string{
 	"internal/backtest/",
 	"internal/experiment/",
@@ -26,7 +27,7 @@ var researchCallers = []string{
 
 var experimentIdents = map[string]bool{
 	"Experiment": true, "ExperimentIdentity": true, "EvaluateExperiment": true,
-	"NewExperiment": true, "ParseExperiment": true,
+	"NewExperiment": true, "ParseExperiment": true, "AllocatePersonalExperiment": true,
 }
 
 // TestOnlyResearchCallersNameExperiments walks the module's non-test
