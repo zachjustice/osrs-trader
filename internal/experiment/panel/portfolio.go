@@ -80,7 +80,7 @@ func (c PortfolioComparison) Run(ctx context.Context, cfg *config.Config, exp ev
 	if err != nil {
 		return PortfolioResult{}, fmt.Errorf("panel: replay %s: %w", exp, err)
 	}
-	return PortfolioResult{Arm: exp.String(), Replay: res}, nil
+	return PortfolioResult{Arm: exp.String(), Replay: res, Config: *cfg}, nil
 }
 
 // WindowClock is the controlled clock over one evaluation window: a decision
@@ -112,6 +112,10 @@ func WindowClock(startTS, endTS, stepS, revisitS, outcomeSpanS int64) (backtest.
 type PortfolioResult struct {
 	Arm    string
 	Replay *backtest.Result
+	// Config is the configuration the replay ran with. The replay result
+	// does not record it, yet starting gold, slots and windows all come from
+	// it, so Diff compares it.
+	Config config.Config
 }
 
 // PortfolioDiff is an arm's difference from the control, each term a
@@ -139,6 +143,7 @@ func Diff(arm, ctl PortfolioResult) (PortfolioDiff, error) {
 		{"clock", a.Clock.SHA256, c.Clock.SHA256},
 		{"revisit policy", a.Revisit, c.Revisit},
 		{"personal context", a.Personal, c.Personal},
+		{"config", arm.Config, ctl.Config},
 		{"universe", a.UniverseSHA256, c.UniverseSHA256},
 		{"liquidation", a.Liquidation, c.Liquidation},
 		{"holding mark", a.Economics.Mark, c.Economics.Mark},

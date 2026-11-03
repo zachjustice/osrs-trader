@@ -168,8 +168,16 @@ func TestPanelDiffRefusesArmsOnDifferentAssumptions(t *testing.T) {
 	richer.Personal = &backtest.PersonalContext{Gold: 9_000_000, Slots: 3}
 	later := cmp
 	later.Clock.CutoffTS += 3600
-	for name, c := range map[string]panel.PortfolioComparison{"personal context": richer, "clock": later} {
-		arm, err := c.Run(context.Background(), cfg, evaluate.Experiment{})
+	otherCfg := *cfg
+	otherCfg.AvailableGold += 10_000_000
+	type variant struct {
+		c   panel.PortfolioComparison
+		cfg *config.Config
+	}
+	for name, v := range map[string]variant{
+		"personal context": {richer, cfg}, "clock": {later, cfg}, "config": {cmp, &otherCfg},
+	} {
+		arm, err := v.c.Run(context.Background(), v.cfg, evaluate.Experiment{})
 		if err != nil {
 			t.Fatal(err)
 		}
