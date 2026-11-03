@@ -4,6 +4,14 @@
 // offers and observation gaps retain wider censoring bounds. The package
 // reports that uncertainty instead of selecting a strategy constant from a
 // completion-selected subset and calling it ground truth.
+//
+// Alongside the estimator cohorts, each leg's Strata place every counted
+// Offer exactly once by Offer origin and outcome, so the Offers the sweep
+// cannot use stay in the reported population. Passive or marketable status
+// comes only from an Offer's own placement evidence and is otherwise unknown;
+// suggested prices come only from the Offer's linked accepted Decision; money
+// is production matched-lot money (tradelog/matching) under the Portfolio's
+// overrides. Every read goes through the owner's journal.Portfolio.
 package calibrate
 
 import (
@@ -114,6 +122,10 @@ type LegResult struct {
 	Horizon  HorizonCohorts
 	Discards map[string]int
 	Legacy   LegacyDiagnostic
+
+	// Strata report every counted Offer on the leg by origin and outcome,
+	// including those the estimator cohorts cannot use; see Stratum.
+	Strata []Stratum
 
 	// NCensored retains the legacy censored-population count for JSON and
 	// Go-call compatibility. Horizon.Bounded is the reconstructed cohort.
@@ -338,6 +350,17 @@ func reconstructObservedHorizon(o journal.Offer, rows []journal.Observation, pos
 	}
 }
 
+// horizonOutcomeFor reconstructs an Offer's horizon quantity from its own
+// timing series, or from its lifecycle when that series has no same-clock
+// anchor (anchored=false). The Offer must have a posted time and quantity.
+func horizonOutcomeFor(o journal.Offer, rows []journal.Observation, horizonMS int64) (outcome horizonOutcome, anchored bool) {
+	postedAtMS, anchored := seriesPostedAtMillis(o, rows)
+	if !anchored {
+		return reconstructLegacyHorizon(lifecycleMillis(o, horizonMS)), false
+	}
+	return reconstructObservedHorizon(o, rows, postedAtMS, horizonMS), true
+}
+
 func observationForOffer(o journal.Offer, qtyFilled int64) observation {
 	postedTS := *o.PostedAtMs / millisecondsPerSecond
 	return observation{
@@ -501,8 +524,16 @@ func classifyOfferMillis(o journal.Offer, pts []store.SeriesPoint, coverage mark
 	if v <= 0 {
 		return classified{reason: ReasonZeroTouchedVolume}
 	}
+	c := lifecycleMillis(o, horizonMS)
+	c.obs.touchedV = v
+	return c
+}
+
+// lifecycleMillis places an Offer with a posted time and positive quantity in
+// its parent-row lifecycle cohort, without any market measurement.
+func lifecycleMillis(o journal.Offer, horizonMS int64) classified {
 	obs := observation{
-		itemID: o.ItemID, day: postedTS / 86400, touchedV: v,
+		itemID: o.ItemID, day: *o.PostedAtMs / millisecondsPerSecond / 86400,
 		qtyTotal: float64(o.QtyTotal), qtyFilled: float64(o.QtyFilled),
 	}
 	if o.CompletedAtMs == nil {
@@ -849,6 +880,22 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
+	overrides, err := pf.Overrides().AllOverrides()
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load overrides: %w", err)
+	}
+	decisions, err := pf.AllDecisions()
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load decisions: %w", err)
+	}
+	recommendations, err := pf.AllRecommendations()
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load recommendations: %w", err)
+	}
+	suggestions, err := pf.LoadSuggestions(nil, nil)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load suggestions: %w", err)
+	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: open market db at %s: %w", cfg.DBPath, err)
@@ -920,36 +967,56 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 	}
 
 	evidence := timing.Exclusions
+	links := linkSuggestions(decisions, recommendations, suggestions)
+	money := observedMoneyByOffer(all, overrides)
+	repriced := repricedOffers(all)
 	buy, sell := newLegAccumulator(), newLegAccumulator()
+	buyStrata, sellStrata := strataAccumulator{}, strataAccumulator{}
 	for _, o := range all {
 		h := sellHorizonMS
-		a := sell
+		a, strata := sell, sellStrata
 		if o.IsBuy {
 			h = buyHorizonMS
-			a = buy
+			a, strata = buy, buyStrata
+		}
+		rows := timing.ByOffer[o.UUID]
+		audit := offerAudit{
+			offer: o, repriced: repriced[o.UUID], execution: executionStatus(o, rows), money: money[o.UUID],
+		}
+		if l, ok := links[o.UUID]; ok {
+			audit.link = &l
 		}
 		classified := classifyOfferMillis(o, seriesByItem[o.ItemID], coverage, h, endTS)
 		a.add(classified)
 		if classified.reason != "" {
-			continue
-		}
-		rows := timing.ByOffer[o.UUID]
-		postedAtMS, anchored := seriesPostedAtMillis(o, rows)
-		if !anchored {
-			if len(rows) > 0 {
-				evidence.Unanchored++
+			audit.outcome = outcomeForReason(classified.reason)
+			// Market data alone is what is missing or empty here; the
+			// realized fill is still the Offer's own evidence.
+			if audit.outcome == OutcomeCoverageGap || audit.outcome == OutcomeZeroEligibleFlow {
+				outcome, _ := horizonOutcomeFor(o, rows, h)
+				audit.horizon = &outcome
 			}
-			a.addHorizon(classified, reconstructLegacyHorizon(classified))
+			strata.add(audit)
 			continue
 		}
-		a.addHorizon(classified, reconstructObservedHorizon(o, rows, postedAtMS, h))
+		outcome, anchored := horizonOutcomeFor(o, rows, h)
+		if !anchored && len(rows) > 0 {
+			evidence.Unanchored++
+		}
+		a.addHorizon(classified, outcome)
+		audit.outcome, audit.horizon = outcomeForHorizon(outcome), &outcome
+		strata.add(audit)
 	}
+	buyResult := buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond))
+	buyResult.Strata = buyStrata.build()
+	sellResult := buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond))
+	sellResult.Strata = sellStrata.build()
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
 		SellHorizonHours: sellHorizonHours,
 		Evidence:         evidence,
-		Buy:              buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond)),
-		Sell:             buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond)),
+		Buy:              buyResult,
+		Sell:             sellResult,
 	}, nil
 }
 

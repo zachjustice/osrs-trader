@@ -59,6 +59,119 @@ type jsonLegacyDiagnostic struct {
 	ZeroBiasCI *jsonInterval    `json:"zero_bias_ci,omitempty"`
 }
 
+type jsonFillBounds struct {
+	N    int     `json:"n"`
+	Low  float64 `json:"low"`
+	High float64 `json:"high"`
+}
+
+type jsonExecution struct {
+	Passive    int `json:"passive"`
+	Marketable int `json:"marketable"`
+	Unknown    int `json:"unknown"`
+}
+
+type jsonSuggested struct {
+	ActualPriceMean       float64 `json:"actual_price_mean"`
+	Linked                int     `json:"linked"`
+	Unlinked              int     `json:"unlinked"`
+	LinkedActualPriceMean float64 `json:"linked_actual_price_mean"`
+	SuggestedPriceMean    float64 `json:"suggested_price_mean"`
+	PriceAbove            int     `json:"price_above_suggested"`
+	PriceAt               int     `json:"price_at_suggested"`
+	PriceBelow            int     `json:"price_below_suggested"`
+	QtyAbove              int     `json:"qty_above_suggested"`
+	QtyAt                 int     `json:"qty_at_suggested"`
+	QtyBelow              int     `json:"qty_below_suggested"`
+}
+
+type jsonOrderSize struct {
+	Min    int64   `json:"min"`
+	Median float64 `json:"median"`
+	Max    int64   `json:"max"`
+}
+
+// jsonContext's semantics and tier_minutes are null for Offers no Decision
+// links.
+type jsonContext struct {
+	Semantics   *int64 `json:"semantics"`
+	TierMinutes *int   `json:"tier_minutes"`
+	Offers      int    `json:"offers"`
+}
+
+type jsonConcentration struct {
+	Items           int     `json:"items"`
+	Days            int     `json:"days"`
+	ItemDays        int     `json:"item_days"`
+	TopItemShare    float64 `json:"top_item_share"`
+	TopDayShare     float64 `json:"top_day_share"`
+	TopItemDayShare float64 `json:"top_item_day_share"`
+}
+
+type jsonMoney struct {
+	MatchedQty     int64 `json:"matched_qty"`
+	BuyCost        int64 `json:"buy_cost"`
+	SellRevenueNet int64 `json:"sell_revenue_net"`
+	Tax            int64 `json:"tax"`
+	Profit         int64 `json:"profit"`
+}
+
+type jsonStratum struct {
+	Origin          string            `json:"origin"`
+	Outcome         string            `json:"outcome"`
+	Offers          int               `json:"offers"`
+	ObservationGaps int               `json:"observation_gaps"`
+	LegacyEvidence  int               `json:"legacy_evidence"`
+	Repriced        int               `json:"repriced"`
+	Fill            jsonFillBounds    `json:"horizon_fill_fraction"`
+	Execution       jsonExecution     `json:"execution"`
+	Suggested       jsonSuggested     `json:"actual_vs_suggested"`
+	OrderSize       jsonOrderSize     `json:"order_size"`
+	Contexts        []jsonContext     `json:"recommendation_contexts"`
+	Concentration   jsonConcentration `json:"concentration"`
+	Money           jsonMoney         `json:"observed_money"`
+}
+
+func strataToJSON(strata []calibrate.Stratum) []jsonStratum {
+	out := make([]jsonStratum, len(strata))
+	for i, s := range strata {
+		contexts := make([]jsonContext, len(s.Contexts))
+		for j, c := range s.Contexts {
+			contexts[j] = jsonContext{Offers: c.Offers}
+			if c.Linked {
+				semantics, tier := c.Semantics, c.TierMinutes
+				contexts[j].Semantics, contexts[j].TierMinutes = &semantics, &tier
+			}
+		}
+		g := s.Suggested
+		out[i] = jsonStratum{
+			Origin: s.Origin, Outcome: s.Outcome, Offers: s.Offers,
+			ObservationGaps: s.ObservationGaps, LegacyEvidence: s.LegacyEvidence, Repriced: s.Repriced,
+			Fill:      jsonFillBounds{N: s.Fill.N, Low: round(s.Fill.Low, 4), High: round(s.Fill.High, 4)},
+			Execution: jsonExecution{Passive: s.Execution.Passive, Marketable: s.Execution.Marketable, Unknown: s.Execution.Unknown},
+			Suggested: jsonSuggested{
+				ActualPriceMean: round(g.ActualPriceMean, 4), Linked: g.Linked, Unlinked: g.Unlinked,
+				LinkedActualPriceMean: round(g.LinkedActualPriceMean, 4), SuggestedPriceMean: round(g.SuggestedPriceMean, 4),
+				PriceAbove: g.PriceAbove, PriceAt: g.PriceAt, PriceBelow: g.PriceBelow,
+				QtyAbove: g.QtyAbove, QtyAt: g.QtyAt, QtyBelow: g.QtyBelow,
+			},
+			OrderSize: jsonOrderSize{Min: s.OrderSize.Min, Median: s.OrderSize.Median, Max: s.OrderSize.Max},
+			Contexts:  contexts,
+			Concentration: jsonConcentration{
+				Items: s.Concentration.Items, Days: s.Concentration.Days, ItemDays: s.Concentration.ItemDays,
+				TopItemShare:    round(s.Concentration.TopItemShare, 4),
+				TopDayShare:     round(s.Concentration.TopDayShare, 4),
+				TopItemDayShare: round(s.Concentration.TopItemDayShare, 4),
+			},
+			Money: jsonMoney{
+				MatchedQty: s.Money.MatchedQty, BuyCost: s.Money.BuyCost, SellRevenueNet: s.Money.SellRevenueNet,
+				Tax: s.Money.Tax, Profit: s.Money.Profit,
+			},
+		}
+	}
+	return out
+}
+
 type jsonLeg struct {
 	// The original fields remain the legacy completed-within diagnostic for
 	// compatibility. Explicit reconstructed fields below drive the new audit.
@@ -86,6 +199,9 @@ type jsonLeg struct {
 	Legacy           jsonLegacyDiagnostic `json:"legacy_completed_within_diagnostic"`
 	Warning          string               `json:"warning"`
 	Sensitivity      *jsonSensitivity     `json:"censored_linear_proxy_sensitivity,omitempty"`
+	// Strata hold every counted Offer on the leg, once, by origin and
+	// outcome -- including the discards and early cancellations above.
+	Strata []jsonStratum `json:"strata"`
 }
 
 type jsonCalibrateOut struct {
@@ -146,6 +262,7 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 			Sweep: sweepToJSON(l.Legacy.Sweep),
 		},
 		Warning: "exact_horizon and bias_bounds use raw cumulative observations when available; legacy_completed_within is retained only for historical comparison",
+		Strata:  strataToJSON(l.Strata),
 	}
 	if r, ok := l.Legacy.ZeroBiasRate(); ok {
 		v := round(r, 4)
@@ -191,8 +308,13 @@ func newCalibrateFillCmd() *cobra.Command {
 			"from raw RuneLite observations, and keeps wider bounds across gaps and legacy rows.\n" +
 			"It reports the old completed-within diagnostic separately. It does not\n" +
 			"update offer or market rows and does not change recommendation behavior.\n" +
-			"Each Offer is one exposure: saved Recommendations and Decisions, however\n" +
-			"many polls repeated them, are not read.",
+			"Each Offer is one exposure: Recommendations and Decisions are read only to\n" +
+			"compare an Offer's actual price with its linked accepted Decision's, however\n" +
+			"many polls repeated the Suggestion.\n" +
+			"Strata report every counted Offer once per leg by origin (posted, adopted,\n" +
+			"imported) and outcome (exact, bounded, early cancellation, zero eligible flow,\n" +
+			"coverage gap, or a discard), with repricing, passive/marketable/unknown\n" +
+			"execution evidence and production matched-lot money.",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	addPortfolioFlags(cmd, &userID, &characterID)
@@ -312,6 +434,7 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 			fmt.Printf("  %-8.3f %10.4f %10.4f\n", s.C, s.MAE, s.Bias)
 		}
 	}
+	printCalibrateStrata(l.Strata)
 	if len(l.Discards) > 0 {
 		fmt.Println("  discards:")
 		for _, reason := range []string{
@@ -326,4 +449,47 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 		}
 	}
 	fmt.Println()
+}
+
+// printCalibrateStrata prints one block per origin/outcome row. Every counted
+// Offer on the leg appears in exactly one row.
+func printCalibrateStrata(strata []calibrate.Stratum) {
+	if len(strata) == 0 {
+		return
+	}
+	fmt.Println("  -- strata: every counted Offer by origin and outcome --")
+	for _, s := range strata {
+		fmt.Printf("  %-8s %-22s offers=%d observation_gaps=%d legacy_evidence=%d repriced=%d\n",
+			s.Origin, s.Outcome, s.Offers, s.ObservationGaps, s.LegacyEvidence, s.Repriced)
+		if s.Fill.N > 0 {
+			fmt.Printf("    horizon fill fraction %.3f..%.3f (n=%d)\n", s.Fill.Low, s.Fill.High, s.Fill.N)
+		} else {
+			fmt.Printf("    horizon fill fraction: none reconstructable\n")
+		}
+		fmt.Printf("    execution passive=%d marketable=%d unknown=%d\n",
+			s.Execution.Passive, s.Execution.Marketable, s.Execution.Unknown)
+		g := s.Suggested
+		fmt.Printf("    actual price mean=%.1f; suggested linked=%d unlinked=%d", g.ActualPriceMean, g.Linked, g.Unlinked)
+		if g.Linked > 0 {
+			fmt.Printf(" (actual %.1f vs suggested %.1f; price above=%d at=%d below=%d; qty above=%d at=%d below=%d)",
+				g.LinkedActualPriceMean, g.SuggestedPriceMean, g.PriceAbove, g.PriceAt, g.PriceBelow,
+				g.QtyAbove, g.QtyAt, g.QtyBelow)
+		}
+		fmt.Println()
+		fmt.Printf("    order size min=%d median=%.1f max=%d; contexts:", s.OrderSize.Min, s.OrderSize.Median, s.OrderSize.Max)
+		for _, c := range s.Contexts {
+			if c.Linked {
+				fmt.Printf(" semantics=%d/tier=%dm:%d", c.Semantics, c.TierMinutes, c.Offers)
+			} else {
+				fmt.Printf(" unlinked:%d", c.Offers)
+			}
+		}
+		fmt.Println()
+		c := s.Concentration
+		fmt.Printf("    concentration items=%d days=%d item_days=%d top_item=%.0f%% top_day=%.0f%% top_item_day=%.0f%%\n",
+			c.Items, c.Days, c.ItemDays, c.TopItemShare*100, c.TopDayShare*100, c.TopItemDayShare*100)
+		m := s.Money
+		fmt.Printf("    observed money matched_qty=%d buy_cost=%d sell_revenue_net=%d tax=%d profit=%d\n",
+			m.MatchedQty, m.BuyCost, m.SellRevenueNet, m.Tax, m.Profit)
+	}
 }

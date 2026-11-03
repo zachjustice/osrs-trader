@@ -904,13 +904,12 @@ func DecisionCalibration(cfg *config.Config, owner journal.PortfolioOwner, perio
 		if !ok {
 			continue
 		}
-		horizon := configNumber(r.Config, "horizon_hours", 0)
-		sellWindow := configNumber(r.Config, "sell_window_hours", horizon)
-		if horizon <= 0 {
-			if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
-				horizon = s.HorizonHours
-			}
+		var linked *journal.Suggestion
+		if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
+			linked = &s
 		}
+		horizon := decisionHorizonHours(r, linked)
+		sellWindow := configNumber(r.Config, "sell_window_hours", horizon)
 		if sellWindow <= 0 {
 			if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 				sellWindow = sellWindowHoursOf(s)
@@ -979,6 +978,24 @@ func DecisionCalibration(cfg *config.Config, owner journal.PortfolioOwner, perio
 		out[key] = s
 	}
 	return out, nil
+}
+
+// decisionHorizonHours is the buy window a Decision's item was priced under:
+// its Recommendation's configured horizon_hours, else the linked Suggestion's
+// own stored window. 0 means neither records one.
+func decisionHorizonHours(r journal.Recommendation, sug *journal.Suggestion) float64 {
+	horizon := configNumber(r.Config, "horizon_hours", 0)
+	if horizon <= 0 && sug != nil {
+		horizon = sug.HorizonHours
+	}
+	return horizon
+}
+
+// DecisionTierMinutes is the trade-horizon tier a Decision's item was priced
+// under, derived exactly as DecisionCalibration strata it; 0 is the unknown
+// tier.
+func DecisionTierMinutes(r journal.Recommendation, sug *journal.Suggestion) int {
+	return tierMinutesFromHours(decisionHorizonHours(r, sug))
 }
 
 func configNumber(cfg map[string]any, key string, fallback float64) float64 {
