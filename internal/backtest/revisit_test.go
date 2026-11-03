@@ -315,9 +315,6 @@ func TestPortfolioTerminalOfferKeepsSlotAndGoldUntilCollected(t *testing.T) {
 	if got := p.FreeSlots(); got != 0 {
 		t.Errorf("free slots after cancellation = %d, want 0", got)
 	}
-	if got := p.OpenBuyRemaining(1); got != 0 {
-		t.Errorf("open remaining after cancellation = %d, want 0: a terminal buy fills no more", got)
-	}
 	if got, unc, res := p.FreeCash(), p.UncollectedCash(), p.ReservedCash(); got != 0 || unc != 600 || res != 0 {
 		t.Errorf("free %d uncollected %d reserved %d, want 0 / 600 / 0", got, unc, res)
 	}

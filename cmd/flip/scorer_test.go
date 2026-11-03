@@ -92,7 +92,7 @@ func TestGenerationFileRoundTripsAScoredCycle(t *testing.T) {
 			if g, w := gotSnap.ForProfile(p), wantSnap.ForProfile(p); !reflect.DeepEqual(g, w) {
 				t.Errorf("tier %d %s: evaluated set differs after the trip:\n got %s\nwant %s", tier, name, summarize(g), summarize(w))
 			}
-			live := snapshot.Live{Profile: p, Gold: 2_000_000, Slots: 3, RecentBuys: map[int64]int64{freeItemID: 1_000}}
+			live := snapshot.Live{Profile: p, Personal: evaluate.PersonalContext{Gold: 2_000_000, Slots: 3, RecentBuys: map[int64]int64{freeItemID: 1_000}}}
 			g, w := gotSnap.Recommend(live), wantSnap.Recommend(live)
 			if !reflect.DeepEqual(g, w) {
 				t.Errorf("tier %d %s: Recommendations differ after the trip:\n got %+v\nwant %+v", tier, name, g, w)

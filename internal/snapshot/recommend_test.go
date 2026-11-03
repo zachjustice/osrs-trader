@@ -9,9 +9,9 @@ import (
 )
 
 func live(p evaluate.Profile, gold int64, slots int, exclude ...int64) Live {
-	l := Live{Profile: p, Gold: gold, Slots: slots, Exclude: map[int64]struct{}{}}
+	l := Live{Profile: p, Personal: evaluate.PersonalContext{Gold: gold, Slots: slots, Skip: map[int64]struct{}{}}}
 	for _, id := range exclude {
-		l.Exclude[id] = struct{}{}
+		l.Personal.Skip[id] = struct{}{}
 	}
 	return l
 }

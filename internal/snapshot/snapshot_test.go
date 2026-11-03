@@ -454,8 +454,8 @@ func TestSnapshotUnchangedByConcurrentConflictingOverlays(t *testing.T) {
 				}
 				scribble(evs, n)
 
-				recommended := snap.Recommend(Live{Profile: p, Gold: int64(n) * 250_000, Slots: n % 9,
-					Exclude: map[int64]struct{}{int64(n % 5): {}}})
+				recommended := snap.Recommend(Live{Profile: p, Personal: evaluate.PersonalContext{Gold: int64(n) * 250_000, Slots: n % 9,
+					Skip: map[int64]struct{}{int64(n % 5): {}}}})
 				for i := range recommended {
 					recommended[i].Quote.Fill.Captured[0] = -float64(n)
 					recommended[i].Eval.Item.Name = "mutated"

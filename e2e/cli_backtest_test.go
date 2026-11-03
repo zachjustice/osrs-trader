@@ -320,8 +320,31 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// flipped; all rows sum to -143,030, which is exactly Total's move
 	// (1,631,127 -> 1,488,097). The 1787193900 Mind rune mark-out was worth
 	// 0 and its row is unchanged.
-	const wantGPCycle = 135281
-	const wantGPHour = 33820
+	//
+	// Re-baselined a sixth time for production eligibility (#536). A decision
+	// allocates through the personal Recommendation's policy: an item held,
+	// or in an active Offer, gets no new Offer. Four orders go, and the slots
+	// and gold they took buy others:
+	//
+	//	cycle / item                        old pnl -> new pnl       delta
+	//	1787165100  9731 Mind shield    0 (no fill) -> excluded          0
+	//	1787179500  9731 Mind shield    0 (no fill) -> excluded          0
+	//	1787208300   440 Iron ore         0 (held)  -> excluded          0
+	//	1787208300   453 Coal            not picked ->    25,874    +25,874
+	//	1787237100 13190 Old school bond    534,752 -> excluded    -534,752
+	//	1787237100   558 Mind rune              145 -> excluded        -145
+	//	1787237100  1513 Magic logs          23,960 ->    39,730    +15,770
+	//	1787237100   565 Blood rune      not picked ->   125,000   +125,000
+	//	1787237100  2359 Mithril bar     not picked ->     8,170     +8,170
+	//	1787237100   560 Death rune      not picked ->    50,000    +50,000
+	//
+	// Mind shield's 1787150700 sell is active at 1787165100 and its 2 unsold
+	// units are held from then on; Iron ore's and Mind rune's 1787193900
+	// buys left units held; and the 1787222700 bond's buy is collected, and
+	// its sell placed, at 1787237100 itself. The rows sum to -310,083, which
+	// is exactly Total's move (1,488,097 -> 1,178,014).
+	const wantGPCycle = 107092
+	const wantGPHour = 26773
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -355,7 +378,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// removed that mark-out, and with it the only loss any cycle realizes:
 	// the drawdown is now 0.
 	const wantProfitablePct = 36
-	const wantTotal = 1488097
+	const wantTotal = 1178014
 	const wantDrawdown = 0
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
@@ -499,8 +522,16 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	// (7 buckets) short of the grid's theoretical edge. The replay reads
 	// strictly less data than before, never more, so this cannot hide
 	// lookahead.
-	if mw[1] != "1787261100" {
-		t.Errorf("max window ts: got %s, want 1787261100 (last bucket an offer window actually reached)", mw[1])
+	//
+	// Re-baselined for production eligibility (#536): at 1787252400 the
+	// Zulrah's scales and Earth rune buys from 1787248800 are collected and
+	// their sells placed, so neither item gets a new Offer there. Zulrah's
+	// Buy limit that order used to take is then still free at the last
+	// decision, 1787263200, whose order's sell (placed 1787264100) reads to
+	// 1787267700 -- still inside that decision's two windows, so no read
+	// past the grid's own edge.
+	if mw[1] != "1787267700" {
+		t.Errorf("max window ts: got %s, want 1787267700 (last bucket an offer window actually reached)", mw[1])
 	}
 
 	bt := backtestBuyTouchRe.FindStringSubmatch(res.Stdout)

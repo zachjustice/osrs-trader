@@ -120,6 +120,7 @@ func TestBacktestFirstCycleLossDrawdown(t *testing.T) {
 		"clock":{"mode":"schedule","decisions":[1787150700],"cutoff_ts":1787179500,
 			"sha256":"92e12235e7e9e5fa5e9ccb256fae7f6e4def9ed4f8bffc7e642ab5cd4c48fd32"},
 		"revisit":{"mode":"zero-delay","sensitivity":true},
+		"personal_context":{"gold":50000000,"slots":8,"active_offers":[],"holdings":[],"recent_buys":[]},
 		"universe_size":1,"Cycles":1,
 		"GPPerCycle":-7690,"GPPerHour":-1922.5,"ProfitableFrac":0,"Total":-7690,
 		"slot_hours":7.583333333333334,"gp_per_slot_h":-1014.065934065934,

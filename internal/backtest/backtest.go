@@ -318,6 +318,9 @@ const (
 	AdmissionTruncated = "truncated"
 )
 
+// AllocationIneligible is a quoted item the Personal context excluded.
+const AllocationIneligible = "ineligible"
+
 // Admission reasons that are not evaluate check names.
 const (
 	// ReasonTopN: the item ranked past the caller's --top-n.
@@ -369,10 +372,13 @@ type DecisionItem struct {
 	// failing check (or ReasonNoHistory, ReasonNoQuote) as its reason.
 	Evaluation       string `json:"evaluation,omitempty"`
 	EvaluationReason string `json:"evaluation_reason,omitempty"`
-	// Allocation is "allocated" when an Offer was opened for the item and
-	// "not-allocated" when it was quoted but not chosen.
-	Allocation string           `json:"allocation,omitempty"`
-	Outcome    *DecisionOutcome `json:"outcome,omitempty"`
+	// Allocation is "allocated" when an Offer was opened for the item,
+	// AllocationIneligible when the Personal context excluded it, with
+	// AllocationReason naming why (an evaluate.Ineligible* reason), and
+	// "not-allocated" when it was quoted, eligible and not chosen.
+	Allocation       string           `json:"allocation,omitempty"`
+	AllocationReason string           `json:"allocation_reason,omitempty"`
+	Outcome          *DecisionOutcome `json:"outcome,omitempty"`
 
 	trade *replayTrade
 }
@@ -510,6 +516,10 @@ type Result struct {
 	// nil for the shipped control, which keeps a control report's JSON
 	// exactly what it was before experiments had identities.
 	Experiment *evaluate.ExperimentIdentity `json:"experiment,omitempty"`
+	// Personal is the initial Personal context the replay started from: the
+	// one Options.Personal stated, or the configured gold and Slots with
+	// nothing else.
+	Personal *PersonalContext `json:"personal_context,omitempty"`
 	// Cycles is the number of cycles the replay grid produced (whether or
 	// not a cycle chose any candidate).
 	Cycles int
@@ -670,6 +680,12 @@ type Options struct {
 	// A named experiment is DB-only, and its identity is recorded in
 	// Result.Experiment.
 	Experiment evaluate.Experiment
+	// Personal, if non-nil, is the initial Personal context the replay
+	// starts from: its gold and free Slots replace the configured ones, and
+	// its Active Offers, Holdings and recent buys constrain decisions as
+	// production's would. It is DB-only; Result.Personal reports the
+	// context every replay started from.
+	Personal *PersonalContext
 	// RankByScore sorts each cycle's candidates by the strategy's
 	// gp/slot-hr score before slots and gold are spent. Every reachable
 	// caller passes true (the legacy source-order allocation survives only
@@ -718,6 +734,14 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	default:
 		return nil, fmt.Errorf("backtest: unknown holding mark %q", opts.HoldingMark)
 	}
+	if opts.Personal != nil {
+		if opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+			return nil, fmt.Errorf("backtest: an initial personal context requires source db")
+		}
+		if err := opts.Personal.validate(); err != nil {
+			return nil, err
+		}
+	}
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
@@ -752,14 +776,16 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	return runAPI(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS, opts.Trace)
 }
 
-// replayExports are the DB replay's optional outputs, and the boundary
-// valuation, which Run has validated.
+// replayExports are the DB replay's optional outputs, the boundary
+// valuation and the initial Personal context, which Run has validated.
 type replayExports struct {
 	decisions    bool
 	conservation bool
 	mark         HoldingMark
+	personal     *PersonalContext
 }
 
 func (o Options) exports() replayExports {
-	return replayExports{decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark}
+	return replayExports{decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark,
+		personal: o.Personal}
 }

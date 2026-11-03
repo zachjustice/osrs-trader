@@ -85,13 +85,15 @@ func allocatedAt(res *Result, ts int64) int64 {
 //
 // All three stores lack the item's row AT the pivot: a fill stamped at a
 // decision settles before it, so that row is not strictly in its future.
+// That is also why the pivot is the first decision: at a later one the row
+// may settle the sale that made the item eligible again.
 func TestDBReplayKeepsCandidateWhoseFutureChanges(t *testing.T) {
 	serveClockMapping(t)
 	full := runPopulation(t, seedClockStore(t, nil))
 	if len(full.Decisions) < 6 {
 		t.Fatalf("legacy replay exported %d decisions, too few to pick a pivot", len(full.Decisions))
 	}
-	pivot := full.Decisions[3].TS
+	pivot := full.Decisions[0].TS
 	item := allocatedAt(full, pivot)
 	if item == 0 {
 		t.Fatal("the pivot decision allocated nothing, so there is nothing to protect")
@@ -147,7 +149,7 @@ func TestDBReplayKeepsCandidateWhoseFutureChanges(t *testing.T) {
 func TestDBReplaySeparatesCollectorOutageFromInactivity(t *testing.T) {
 	serveClockMapping(t)
 	full := runPopulation(t, seedClockStore(t, nil))
-	pivot := full.Decisions[3].TS
+	pivot := full.Decisions[4].TS
 	item := allocatedAt(full, pivot)
 	if item == 0 {
 		t.Fatal("the pivot decision allocated nothing, so there is nothing to label")

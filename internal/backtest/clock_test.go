@@ -265,10 +265,14 @@ func decisionsThrough(res *Result, ts int64) []decisionView {
 // decision -- prices and volumes, in the direction that would change the
 // ranking if it leaked -- and requires that decision and every earlier one
 // to admit, score and select exactly what they did before.
+//
+// The pivot is a decision that allocates: items 1 and 3 keep unsold units
+// from the first decision, so only item 2 is eligible after it, and it is
+// re-allocated at every other decision once its last trade sold out.
 func TestControlledClockDecisionIgnoresLaterData(t *testing.T) {
 	sched := clockSchedule()
 	decisions, _ := sched.Resolve()
-	pivot := decisions[3]
+	pivot := decisions[4]
 
 	basePath := seedClockStore(t, nil)
 	laterPath := seedClockStore(t, func(r *clockRow) bool {
@@ -276,7 +280,7 @@ func TestControlledClockDecisionIgnoresLaterData(t *testing.T) {
 			return true
 		}
 		switch r.itemID {
-		case 1:
+		case 2:
 			r.low, r.high, r.volume = r.low/2, r.low/2+5, 5
 		case 3:
 			r.high, r.volume = r.low+600, 5000
@@ -328,10 +332,15 @@ func TestControlledClockDecisionIgnoresLaterData(t *testing.T) {
 // the pivot, so the difference is strictly later). The decisions through
 // the pivot must be identical, and the silenced item's offer must simply go
 // unfilled rather than be skipped.
+//
+// The pivot is the first decision. At a later one an item is eligible only
+// once its last trade sold out, and that sale's last fill may be the very
+// row at the pivot this test drops, so the drop would change whether the
+// item was held there rather than anything after it.
 func TestControlledClockDecisionIgnoresLaterRowPresence(t *testing.T) {
 	sched := clockSchedule()
 	decisions, _ := sched.Resolve()
-	pivot := decisions[3]
+	pivot := decisions[0]
 	serveClockMapping(t)
 
 	full := runClock(t, clockCfg(t, seedClockStore(t, nil), 1, 1), sched)

@@ -357,6 +357,9 @@ type dbEvidence struct {
 	// boundary; mark, when set, replaces the default boundary valuation.
 	conservation bool
 	mark         HoldingMark
+	// personal, when set, is the initial Personal context the replay starts
+	// from instead of the configured gold and Slots.
+	personal *PersonalContext
 }
 
 // replayOnGrid runs the evaluator, allocation, fill simulation, buy-limit
@@ -370,6 +373,24 @@ type dbEvidence struct {
 func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, db *dbEvidence) (*Result, error) {
 	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, exp, rankByScore, schedule, scheduleKey, universeSize, db)
 	return res, err
+}
+
+// evaluateAt is the Evaluation a decision at t0 makes of it from the
+// history before t0 alone; ok is false when there is none.
+func evaluateAt(it *itemSeries, t0 int64, cfg *config.Config, exp evaluate.Experiment) (ev evaluate.Evaluation, ok bool) {
+	hist := sliceLoIncHiExc(it.Buckets5m, t0-int64(evaluate.LookbackHours*3600), t0)
+	if len(hist) < 1 {
+		return evaluate.Evaluation{}, false
+	}
+	hist1h := sliceCompletedHours(it.Buckets1h, t0)
+	s5m := series.FromDB(hist, hist[0].Timestamp, hist[len(hist)-1].Timestamp, bucketSeconds5m)
+	var s1h series.MarketSeries
+	if len(hist1h) > 0 {
+		s1h = series.FromDB(hist1h, hist1h[0].Timestamp, hist1h[len(hist1h)-1].Timestamp, bucketSeconds1h)
+	} else {
+		s1h = s5m.To1h()
+	}
+	return evaluate.EvaluateExperiment(exp, it.Meta, s5m, s1h, nil, cfg, float64(t0)), true
 }
 
 // replayOnGridPortfolio is replayOnGrid plus the portfolio it finished
@@ -401,7 +422,16 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		it    *itemSeries
 	}
 
+	personal := configuredContext(cfg)
+	if db != nil && db.personal != nil {
+		if err := db.personal.checkBefore(cycleStarts[0]); err != nil {
+			return nil, nil, err
+		}
+		personal = db.personal.normalized()
+		cfg = withPersonal(cfg, personal)
+	}
 	r := newReplayState(cfg, grid)
+	r.seedPersonal(personal)
 	var admission *AdmissionSummary
 	var audit []AdmissionAuditRow
 	exporting, conserving := false, false
@@ -455,8 +485,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		var plans []plan
 		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, scheduleKey, t0)
 		for _, it := range cycleItems {
-			hist := sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)
-			if len(hist) < 1 {
+			if len(sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)) < 1 {
 				evaluated(it.Meta.ID, "rejected", ReasonNoHistory)
 				continue
 			}
@@ -468,17 +497,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			if !r.causal && len(sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)) == 0 {
 				continue
 			}
-			hist1h := sliceCompletedHours(it.Buckets1h, t0)
-
-			s5m := series.FromDB(hist, hist[0].Timestamp, hist[len(hist)-1].Timestamp, bucketSeconds5m)
-			var s1h series.MarketSeries
-			if len(hist1h) > 0 {
-				s1h = series.FromDB(hist1h, hist1h[0].Timestamp, hist1h[len(hist1h)-1].Timestamp, bucketSeconds1h)
-			} else {
-				s1h = s5m.To1h()
-			}
-
-			ev := evaluate.EvaluateExperiment(exp, it.Meta, s5m, s1h, nil, cfg, float64(t0))
+			ev, _ := evaluateAt(it, t0, cfg, exp)
 			if failed := ev.Rejected(); failed != nil {
 				evaluated(it.Meta.ID, "rejected", *failed)
 				continue
@@ -500,17 +519,26 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			})
 		}
 
-		// Per-cycle selection is a real joint deployment, but now against
-		// the portfolio's ACTUAL free cash and free slots rather than a
-		// fresh copy of cfg.AvailableGold/cfg.NSlots, and against the
-		// portfolio's own rolling four-hour fill ledger. Ranking and
-		// pricing stay entirely on market data: nothing below feeds an
-		// outcome back into the evaluation that produced it.
-		var chosen []chosenPlan
-		recentBuys := make(map[int64]int64, len(plans))
-		for _, p := range plans {
-			recentBuys[p.it.Meta.ID] = r.pf.RecentBought(p.it.Meta.ID, t0) + r.pf.OpenBuyRemaining(p.it.Meta.ID)
+		// Per-cycle selection is a real joint deployment against the
+		// portfolio's ACTUAL Personal context -- free cash, free slots,
+		// Active Offers, Holdings and its own rolling four-hour fill ledger
+		// -- through the policy production's personal Recommendation
+		// applies (personal.go). Ranking and pricing stay entirely on
+		// market data: nothing below feeds an outcome back into the
+		// evaluation that produced it.
+		candidates := make([]int64, len(plans))
+		for i, p := range plans {
+			candidates[i] = p.it.Meta.ID
 		}
+		personalCtx := r.personalAt(t0, candidates)
+		for _, p := range plans {
+			if reason := personalCtx.Ineligible(p.it.Meta.ID); reason != "" {
+				if row := rows[p.it.Meta.ID]; row != nil {
+					row.Allocation, row.AllocationReason = AllocationIneligible, reason
+				}
+			}
+		}
+		var chosen []chosenPlan
 		if rankByScore {
 			evals := make([]evaluate.Evaluation, len(plans))
 			byID := make(map[int64]*itemSeries, len(plans))
@@ -518,7 +546,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				evals[i] = p.ev
 				byID[p.ev.Item.ID] = p.it
 			}
-			picks := evaluate.AllocateLive(evals, cfg, evaluate.ConfigProfile(cfg), r.pf.FreeCash(), r.pf.FreeSlots(), recentBuys)
+			picks := evaluate.AllocatePersonal(evals, evaluate.ConfigProfile(cfg), personalCtx)
 			for _, p := range picks {
 				if it := byID[p.Eval.Item.ID]; it != nil {
 					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it})
@@ -527,11 +555,14 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		} else {
 			// Kept for package-level parity fixtures that explicitly exercise
 			// the legacy input-order walk. CLI replay always passes true.
-			budget := r.pf.FreeCash()
-			slots := r.pf.FreeSlots()
+			budget := personalCtx.Gold
+			slots := personalCtx.Slots
 			for _, p := range plans {
 				if len(chosen) >= slots || p.ev.Best == nil {
 					break
+				}
+				if personalCtx.Ineligible(p.it.Meta.ID) != "" {
+					continue
 				}
 				q := evaluate.CapQuoteToBudget(p.ev, *p.ev.Best, budget, evaluate.ConfigProfile(cfg), nil)
 				if q == nil {
@@ -692,6 +723,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		Decisions:      decisions,
 		Note:           note,
 		Experiment:     exp.Identity(),
+		Personal:       personal,
 		Trace:          traceLines,
 		Items:          itemsResult,
 	}
