@@ -511,15 +511,26 @@ func GradeAll(cfg *config.Config, owner journal.PortfolioOwner, sinceHours *floa
 	return graded, pending, nil
 }
 
-// exposureKey identifies one market exposure of a served Suggestion within
+// Exposure identifies one market exposure of a served Suggestion within
 // one Account (GradeAll never sees two Accounts): the semantics, the item,
 // the tier it was priced under and the Market Snapshot it was scored from.
 // A Recommendation id is deliberately absent -- every poll has its own.
-type exposureKey struct {
+type Exposure struct {
 	semantics          int64
 	itemID             int64
 	tierMinutes        int
 	scoreGeneratedAtMs int64
+}
+
+// ServedExposure is the Exposure of an item served under semantics and tier
+// from the snapshot scored at scoreGeneratedAtMs. It reports false for any
+// other semantics or an unknown snapshot time: nothing then identifies two
+// rows as one exposure.
+func ServedExposure(semantics, itemID int64, tierMinutes int, scoreGeneratedAtMs *int64) (Exposure, bool) {
+	if !journal.ServedSemantics(semantics) || scoreGeneratedAtMs == nil {
+		return Exposure{}, false
+	}
+	return Exposure{semantics, itemID, tierMinutes, *scoreGeneratedAtMs}, true
 }
 
 // markPollingCopies marks every served row whose exposure an earlier
@@ -527,12 +538,12 @@ type exposureKey struct {
 // created_at_ms; two requests in one millisecond are ordered by id only to
 // make the choice deterministic, never as a time.
 func markPollingCopies(graded []GradedSuggestion) {
-	first := map[exposureKey]int{}
+	first := map[Exposure]int{}
 	for i, g := range graded {
-		if !journal.ServedSemantics(g.Semantics) || g.ScoreGeneratedAtMs == nil {
+		k, ok := ServedExposure(g.Semantics, g.Sug.ItemID, TierMinutesOf(g.Sug), g.ScoreGeneratedAtMs)
+		if !ok {
 			continue
 		}
-		k := exposureKey{g.Semantics, g.Sug.ItemID, TierMinutesOf(g.Sug), *g.ScoreGeneratedAtMs}
 		j, ok := first[k]
 		if !ok {
 			first[k] = i
