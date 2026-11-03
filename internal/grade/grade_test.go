@@ -110,11 +110,11 @@ func (r fixtureRow) toSeriesPoint() store.SeriesPoint {
 }
 
 type gradedWant struct {
-	Status         string  `json:"status"`
-	BuyTouchTS     *int64  `json:"buy_touch_ts"`
-	SellTouchTS    *int64  `json:"sell_touch_ts"`
-	RealizedProfit float64 `json:"realized_profit"`
-	Coverage       float64 `json:"coverage"`
+	Status             string  `json:"status"`
+	BuyTouchTS         *int64  `json:"buy_touch_ts"`
+	SellTouchTS        *int64  `json:"sell_touch_ts"`
+	TouchImputedProfit float64 `json:"touch_imputed_profit"`
+	Coverage           float64 `json:"coverage"`
 }
 
 func assertOptInt64Eq(t *testing.T, label string, got, want *int64) {
@@ -160,8 +160,8 @@ func TestGradeSuggestion(t *testing.T) {
 			}
 			assertOptInt64Eq(t, "buy_touch_ts", got.BuyTouchTS, c.Want.BuyTouchTS)
 			assertOptInt64Eq(t, "sell_touch_ts", got.SellTouchTS, c.Want.SellTouchTS)
-			if !almostEqual(got.RealizedProfit, c.Want.RealizedProfit, eps) {
-				t.Errorf("realized_profit: got %v want %v", got.RealizedProfit, c.Want.RealizedProfit)
+			if !almostEqual(got.TouchImputedProfit, c.Want.TouchImputedProfit, eps) {
+				t.Errorf("touch_imputed_profit: got %v want %v", got.TouchImputedProfit, c.Want.TouchImputedProfit)
 			}
 			if !almostEqual(got.Coverage, c.Want.Coverage, 1e-6) {
 				t.Errorf("coverage: got %v want %v", got.Coverage, c.Want.Coverage)
@@ -173,18 +173,18 @@ func TestGradeSuggestion(t *testing.T) {
 // -- 2. calibration_summary ----------------------------------------
 
 type summaryWant struct {
-	N              int      `json:"n"`
-	NoData         *int     `json:"no_data"`
-	PredPBuy       *float64 `json:"pred_p_buy"`
-	RealPBuy       *float64 `json:"real_p_buy"`
-	PredPSell      *float64 `json:"pred_p_sell"`
-	RealPSell      *float64 `json:"real_p_sell"`
-	ExpectedProfit *float64 `json:"expected_profit"`
-	RealizedProfit *float64 `json:"realized_profit"`
-	PredHoldH      *float64 `json:"pred_hold_h"`
-	RealHoldH      *float64 `json:"real_hold_h"`
-	PredBuyWaitH   *float64 `json:"pred_buy_wait_h"`
-	RealBuyWaitH   *float64 `json:"real_buy_wait_h"`
+	N                  int      `json:"n"`
+	NoData             *int     `json:"no_data"`
+	PredPBuy           *float64 `json:"pred_p_buy"`
+	RealPBuy           *float64 `json:"real_p_buy"`
+	PredPSell          *float64 `json:"pred_p_sell"`
+	RealPSell          *float64 `json:"real_p_sell"`
+	ExpectedProfit     *float64 `json:"expected_profit"`
+	TouchImputedProfit *float64 `json:"touch_imputed_profit"`
+	PredHoldH          *float64 `json:"pred_hold_h"`
+	RealHoldH          *float64 `json:"real_hold_h"`
+	PredBuyWaitH       *float64 `json:"pred_buy_wait_h"`
+	RealBuyWaitH       *float64 `json:"real_buy_wait_h"`
 }
 
 func assertOptFloatEq(t *testing.T, label string, got *float64, want *float64) {
@@ -242,7 +242,7 @@ func TestCalibrationSummarize(t *testing.T) {
 				},
 				RecommendationCreatedAtMs: 1_000_000,
 				Status:                    status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
-				RealizedProfit: realized, Coverage: coverage,
+				TouchImputedProfit: realized, Coverage: coverage,
 			}
 		}
 		return []GradedSuggestion{
@@ -292,8 +292,8 @@ func TestCalibrationSummarize(t *testing.T) {
 			if c.Want.ExpectedProfit != nil {
 				assertOptFloatEq(t, "expected_profit", &got.ExpectedProfit, c.Want.ExpectedProfit)
 			}
-			if c.Want.RealizedProfit != nil {
-				assertOptFloatEq(t, "realized_profit", &got.RealizedProfit, c.Want.RealizedProfit)
+			if c.Want.TouchImputedProfit != nil {
+				assertOptFloatEq(t, "touch_imputed_profit", &got.TouchImputedProfit, c.Want.TouchImputedProfit)
 			}
 			assertOptFloatEq(t, "pred_hold_h", got.PredHoldH, c.Want.PredHoldH)
 			assertOptFloatEq(t, "real_hold_h", got.RealHoldH, c.Want.RealHoldH)
@@ -312,11 +312,11 @@ func mkGraded(itemID int64, pBuy, pSell, eProfit float64, expectedHoldH *float64
 			ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
 			ExpectedHoldH: expectedHoldH,
 		},
-		Status:         status,
-		BuyTouchTS:     buyTouchTS,
-		SellTouchTS:    sellTouchTS,
-		RealizedProfit: realizedProfit,
-		Coverage:       coverage,
+		Status:             status,
+		BuyTouchTS:         buyTouchTS,
+		SellTouchTS:        sellTouchTS,
+		TouchImputedProfit: realizedProfit,
+		Coverage:           coverage,
 	}
 }
 
@@ -399,8 +399,8 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 		}
 		assertOptInt64Eq(t, "buy_touch_ts", g.BuyTouchTS, w.BuyTouchTS)
 		assertOptInt64Eq(t, "sell_touch_ts", g.SellTouchTS, w.SellTouchTS)
-		if !almostEqual(g.RealizedProfit, w.RealizedProfit, eps) {
-			t.Errorf("item %d: realized_profit got %v want %v", w.ItemID, g.RealizedProfit, w.RealizedProfit)
+		if !almostEqual(g.TouchImputedProfit, w.TouchImputedProfit, eps) {
+			t.Errorf("item %d: touch_imputed_profit got %v want %v", w.ItemID, g.TouchImputedProfit, w.TouchImputedProfit)
 		}
 		if !almostEqual(g.Coverage, w.Coverage, 1e-6) {
 			t.Errorf("item %d: coverage got %v want %v", w.ItemID, g.Coverage, w.Coverage)
@@ -445,8 +445,8 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 		if w.ExpectedProfit != nil && !almostEqual(summ.ExpectedProfit, *w.ExpectedProfit, eps) {
 			t.Errorf("semantics %d: expected_profit got %v want %v", sem, summ.ExpectedProfit, *w.ExpectedProfit)
 		}
-		if w.RealizedProfit != nil && !almostEqual(summ.RealizedProfit, *w.RealizedProfit, eps) {
-			t.Errorf("semantics %d: realized_profit got %v want %v", sem, summ.RealizedProfit, *w.RealizedProfit)
+		if w.TouchImputedProfit != nil && !almostEqual(summ.TouchImputedProfit, *w.TouchImputedProfit, eps) {
+			t.Errorf("semantics %d: touch_imputed_profit got %v want %v", sem, summ.TouchImputedProfit, *w.TouchImputedProfit)
 		}
 		assertOptFloatEq(t, "pred_hold_h", summ.PredHoldH, w.PredHoldH)
 		assertOptFloatEq(t, "real_hold_h", summ.RealHoldH, w.RealHoldH)
@@ -843,7 +843,7 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 		}
 		if status == StatusFilled {
 			g.SellTouchTS = &sell
-			g.RealizedProfit = 80
+			g.TouchImputedProfit = 80
 		}
 		return g
 	}

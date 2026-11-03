@@ -2,12 +2,26 @@
 // Nothing in the shipped `flip` command imports it, and nothing here may be
 // imported by internal/evaluate.
 //
-// It answers one question repeatedly: if the strategy had ranked its
-// candidates differently, what would have happened? To do that it rebuilds
-// every journaled scoring moment from market.db, recomputes the control's
-// quote, and derives what the market actually did next.
+// It answers two kinds of question, and keeps them apart.
 //
-// Four invariants make the answers trustworthy, each enforced in code
+// Portfolio economics -- what an arm would have earned: gp/slot-hr, sold
+// profit, GP per cycle, drawdown, and every arm-versus-control difference in
+// them -- come only from the canonical DB replay, through
+// PortfolioComparison (portfolio.go). An arm there is an evaluate.Experiment
+// that the replay runs on its own causal population, with persistent gold,
+// Slots and Holdings, the revisit policy, production's eligibility and
+// allocation, and the replay's versioned economics. The panel computes none
+// of those figures itself; it reads them off backtest.Result.
+//
+// Conditional item diagnostics -- what the strategy predicted for one
+// candidate and what the market then did to that candidate alone -- come
+// from the panel's own samples: probability calibration error, the state
+// features and rank shift (diagnostics.go). To build those it rebuilds every
+// journaled scoring moment from market.db, recomputes the control's quote,
+// and derives each quote's own labelled outcome. Every output labels them
+// ConditionalLabel, because a sum of candidates' labels is not a Portfolio.
+//
+// Six invariants make the answers trustworthy, each enforced in code
 // rather than by convention:
 //
 //   - No lookahead. Features are computed from buckets strictly at or
@@ -32,6 +46,11 @@
 //     estimators.SimulateFlip, the same fill event evaluate, backtest and
 //     grade all use, so "what we predicted" and "what we check it against"
 //     cannot drift apart.
+//   - One Portfolio. No result here resets gold or Slots between decisions
+//     or divides its own profit by its own slot time. The panel once ran a
+//     per-tick deployment of its own, and its gp/slot-hr meant something
+//     different from the replay's; a second meaning of one number is the
+//     drift the invariants above exist to prevent.
 //   - A pinned outcome boundary. Both databases are LIVE — a collector
 //     appends 5m buckets and the web scheduler journals Recommendations while an
 //     analysis runs. LoadTicks filters ticks by outcome window closure, so
@@ -47,6 +66,6 @@
 // gp/slot-hr differences alongside percentages. A window where the control
 // earns little turns a modest absolute gain into a huge percentage: across
 // three real windows, averaging the percentages said +42% while averaging
-// the absolute differences said +2.3%. ArmResult carries the absolute
-// numbers so a report can always show both.
+// the absolute differences said +2.3%. PortfolioDiff carries both, and
+// RenderPortfolio prints both.
 package panel

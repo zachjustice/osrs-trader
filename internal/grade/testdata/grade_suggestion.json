@@ -107,7 +107,7 @@
         "status": "filled",
         "buy_touch_ts": 1700000400,
         "sell_touch_ts": 1700001600,
-        "realized_profit": 7800.0,
+        "touch_imputed_profit": 7800.0,
         "coverage": 0.7857142857142857
       }
     },
@@ -217,7 +217,7 @@
         "status": "buy_only",
         "buy_touch_ts": 1700001300,
         "sell_touch_ts": null,
-        "realized_profit": 3000.0,
+        "touch_imputed_profit": 3000.0,
         "coverage": 0.6470588235294118
       }
     },
@@ -327,7 +327,7 @@
         "status": "no_fill",
         "buy_touch_ts": null,
         "sell_touch_ts": null,
-        "realized_profit": 0.0,
+        "touch_imputed_profit": 0.0,
         "coverage": 0.9166666666666666
       }
     },
@@ -352,7 +352,7 @@
         "status": "no_data",
         "buy_touch_ts": null,
         "sell_touch_ts": null,
-        "realized_profit": 0.0,
+        "touch_imputed_profit": 0.0,
         "coverage": 0.0
       }
     },
@@ -715,7 +715,7 @@
         "status": "filled",
         "buy_touch_ts": 1700000400,
         "sell_touch_ts": 1700008800,
-        "realized_profit": 7800.0,
+        "touch_imputed_profit": 7800.0,
         "coverage": 0.94
       }
     },
@@ -1077,7 +1077,7 @@
         "status": "buy_only",
         "buy_touch_ts": 1700000400,
         "sell_touch_ts": null,
-        "realized_profit": 3000.0,
+        "touch_imputed_profit": 3000.0,
         "coverage": 1.0
       }
     },
@@ -1117,7 +1117,7 @@
         "status": "no_fill",
         "buy_touch_ts": null,
         "sell_touch_ts": null,
-        "realized_profit": 0.0,
+        "touch_imputed_profit": 0.0,
         "coverage": 0.08333333333333333
       }
     }

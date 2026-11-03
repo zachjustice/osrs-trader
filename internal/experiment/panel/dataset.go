@@ -56,14 +56,18 @@ type Sample struct {
 	// Reject is the name of the first failed check, or "" when the control
 	// admits the candidate. Rows with a non-empty Reject are carried
 	// through the dataset (they are still informative for fitting) but are
-	// excluded from BOTH arms' selection during simulation, so neither arm
-	// can trade something the strategy would have refused.
+	// excluded from every ranking diagnostic (Tradable), so no ranking can
+	// favour something the strategy would have refused.
 	Reject string
 
 	// --- state at the quote ---
 	Feat Features
 
 	// --- outcome ---
+	//
+	// The candidate's own label: SimulateFlip over its quote at its full
+	// quantity, as if it were the only Offer. It is a conditional item
+	// diagnostic, never a Portfolio outcome (see the package doc).
 	Coverage float64
 	Labelled bool
 	YBuy     bool

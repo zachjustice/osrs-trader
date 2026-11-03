@@ -9,7 +9,7 @@
       "status": "filled",
       "buy_touch_ts": 1699996500,
       "sell_touch_ts": 1699996800,
-      "realized_profit": 80.0,
+      "touch_imputed_profit": 80.0,
       "coverage": 1.0
     },
     {
@@ -19,7 +19,7 @@
       "status": "no_data",
       "buy_touch_ts": null,
       "sell_touch_ts": null,
-      "realized_profit": 0.0,
+      "touch_imputed_profit": 0.0,
       "coverage": 0.33410138248847926
     },
     {
@@ -29,7 +29,7 @@
       "status": "no_fill",
       "buy_touch_ts": null,
       "sell_touch_ts": null,
-      "realized_profit": 0.0,
+      "touch_imputed_profit": 0.0,
       "coverage": 1.0
     },
     {
@@ -39,7 +39,7 @@
       "status": "buy_only",
       "buy_touch_ts": 1700000100,
       "sell_touch_ts": null,
-      "realized_profit": -110.0,
+      "touch_imputed_profit": -110.0,
       "coverage": 1.0
     },
     {
@@ -49,7 +49,7 @@
       "status": "filled",
       "buy_touch_ts": 1700000100,
       "sell_touch_ts": 1700000400,
-      "realized_profit": 80.0,
+      "touch_imputed_profit": 80.0,
       "coverage": 1.0
     }
   ],
@@ -62,7 +62,7 @@
       "pred_p_sell": 0.9,
       "real_p_sell": 1.0,
       "expected_profit": 80.0,
-      "realized_profit": 80.0,
+      "touch_imputed_profit": 80.0,
       "pred_hold_h": null,
       "real_hold_h": 0.08333333333333333,
       "pred_buy_wait_h": null,
@@ -76,7 +76,7 @@
       "pred_p_sell": 0.9,
       "real_p_sell": 0.5,
       "expected_profit": 240.0,
-      "realized_profit": -30.0,
+      "touch_imputed_profit": -30.0,
       "pred_hold_h": null,
       "real_hold_h": 0.08333333333333333,
       "pred_buy_wait_h": null,

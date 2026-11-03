@@ -22,6 +22,12 @@ import (
 // pinned tick set and the widest outcome span, and every result is evaluated
 // on the same three disjoint, embargoed temporal folds.
 //
+// Each cell is a recency-half-life experiment, so its Portfolio economics are
+// the canonical replay of that experiment over each fold's window, on one
+// controlled clock every cell shares; the coupled cell of each window is
+// that window's control. Rank agreement and the cell diagnostics are
+// conditional item diagnostics over the rebuilt panels.
+//
 // The driver is env-gated through panel.Env, so an ordinary go test never
 // opens the operator databases. Run it with one scratch output directory:
 //
@@ -35,6 +41,7 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 	}
 
 	const widestOutcomeSpanH = 1.0 // h=0.5 buy + h=0.5 sell.
+	widestOutcomeSpanS := int64(widestOutcomeSpanH * 3600)
 	ticks, err := panel.LoadTicks(baseCfg, testPortfolioOwner(env.UserID), 6, 8, widestOutcomeSpanH, env.EndTS)
 	if err != nil {
 		t.Fatal(err)
@@ -42,9 +49,20 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 	if len(ticks) == 0 {
 		t.Fatal("no ticks matched")
 	}
-	splits := panel.MakeSplits(ticks, []float64{0.6, 0.8, 1.0}, int64(widestOutcomeSpanH*3600))
+	splits := panel.MakeSplits(ticks, []float64{0.6, 0.8, 1.0}, widestOutcomeSpanS)
 	if len(splits) < 2 {
 		t.Fatalf("need at least two disjoint temporal folds, got %d", len(splits))
+	}
+	// One comparison per fold, shared by every cell: the clock's cutoff
+	// gives every window the widest span to resolve its Offers.
+	folds := make([]panel.PortfolioComparison, len(splits))
+	for i, split := range splits {
+		clock, err := panel.WindowClock(split.EvalStartTS, split.EvalEndTS,
+			panel.PortfolioDecisionStepS, panel.PortfolioRevisitEveryS, widestOutcomeSpanS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		folds[i] = panel.PortfolioComparison{Clock: clock, TopN: panel.PortfolioTopN}
 	}
 
 	windows := []float64{0.25, 0.5}
@@ -101,6 +119,18 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 			}
 
 			result := summarizeRecencyCell(windowH, halfLifeH, coupled, samples, splits, &cfg)
+			for fi, cmp := range folds {
+				arm, err := cmp.Run(context.Background(), &cfg, opts.Experiment)
+				if err != nil {
+					t.Fatalf("%s %s: %v", cellName, splits[fi].Name, err)
+				}
+				result.Folds = append(result.Folds, arm)
+				for _, item := range arm.Replay.Items {
+					if guardrail := guardrailName(item.ItemName); guardrail != "" {
+						result.GuardrailSelected[guardrail] += item.Selections
+					}
+				}
+			}
 			if !reused {
 				result.BuildSeconds = time.Since(started).Seconds()
 			}
@@ -110,7 +140,10 @@ func TestRecencyHalfLifeSweep(t *testing.T) {
 		}
 	}
 
-	report := renderRecencySweep(env.EndTS, ticks, splits, results)
+	report, err := renderRecencySweep(env.EndTS, ticks, splits, results)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := env.Write("recency_sweep.txt", report); err != nil {
 		t.Fatal(err)
 	}
@@ -143,10 +176,13 @@ type recencyCellResult struct {
 	SellQ              [3]int
 	QtyQ               [3]int
 	NConditioningQ     [3]int
-	Folds              []panel.ArmResult
-	GuardrailRows      map[string]int
-	GuardrailTradable  map[string]int
-	GuardrailSelected  map[string]int
+	// Folds is the cell's Portfolio economics per fold, from the replay, and
+	// Top its conditional top-NSlots ranking per fold.
+	Folds             []panel.PortfolioResult
+	Top               []map[int64][]panel.Sample
+	GuardrailRows     map[string]int
+	GuardrailTradable map[string]int
+	GuardrailSelected map[string]int
 }
 
 func summarizeRecencyCell(windowH, halfLifeH float64, coupled bool, samples []panel.Sample, splits []panel.Split, cfg *config.Config) recencyCellResult {
@@ -159,9 +195,7 @@ func summarizeRecencyCell(windowH, halfLifeH float64, coupled bool, samples []pa
 	sells := make([]int, 0, len(samples))
 	qtys := make([]int, 0, len(samples))
 	conditioning := make([]int, 0, len(samples))
-	names := make(map[int64]string)
 	for _, s := range samples {
-		names[s.ItemID] = s.Name
 		guardrail := guardrailName(s.Name)
 		if guardrail != "" {
 			r.GuardrailRows[guardrail]++
@@ -196,20 +230,12 @@ func summarizeRecencyCell(windowH, halfLifeH float64, coupled bool, samples []pa
 
 	byTick, _ := panel.ByTick(samples)
 	for _, split := range splits {
-		arm := panel.Simulate(byTick, split.Eval, panel.BaselineScore, cfg)
-		r.Folds = append(r.Folds, arm)
-		for _, ids := range arm.Selected {
-			for _, id := range ids {
-				if guardrail := guardrailName(names[id]); guardrail != "" {
-					r.GuardrailSelected[guardrail]++
-				}
-			}
-		}
+		r.Top = append(r.Top, panel.TopRanked(byTick, split.Eval, panel.BaselineScore, cfg.NSlots))
 	}
 	return r
 }
 
-func renderRecencySweep(endTS int64, ticks []panel.Tick, splits []panel.Split, results []recencyCellResult) string {
+func renderRecencySweep(endTS int64, ticks []panel.Tick, splits []panel.Split, results []recencyCellResult) (string, error) {
 	var out strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
 	w("recency half-life sweep — pinned end_ts=%d", endTS)
@@ -220,7 +246,7 @@ func renderRecencySweep(endTS int64, ticks []panel.Tick, splits []panel.Split, r
 		w("  %s eval=%d..%d ticks=%d", split.Name, split.EvalStartTS, split.EvalEndTS, len(split.Eval))
 	}
 	w("")
-	w("cell diagnostics (quartiles are p25/p50/p75 over every rebuilt quote)")
+	w("cell diagnostics (quartiles are p25/p50/p75 over every rebuilt quote; %s)", panel.ConditionalLabel)
 	w("window half_life coupled samples labelled y_buy y_sell rejected tradable buy_q sell_q qty_q n_conditioning_q build_s")
 	for _, r := range results {
 		w("%s %s %t %d %d %d %d %d %d %s %s %s %s %.1f",
@@ -231,50 +257,49 @@ func renderRecencySweep(endTS int64, ticks []panel.Tick, splits []panel.Split, r
 	}
 
 	for _, windowH := range []float64{0.25, 0.5} {
-		w("")
-		w("outcomes — window_h=%s", compactFloat(windowH))
-		w("fold half_life gp_slot_h delta_abs delta_pct trades pnl slot_h buy_fill sell_fill selection_overlap rank_shift")
 		baseline := findRecencyCell(results, windowH, windowH)
-		for fi, split := range splits {
-			baseArm := baseline.Folds[fi]
-			base := baseArm.GPPerSlotH
-			for _, r := range results {
-				if r.WindowH != windowH {
-					continue
-				}
-				arm := r.Folds[fi]
-				overlap, rankShift := panel.Overlap(arm, baseArm)
-				w("%s %s %.3f %+.3f %s %d %.0f %.3f %.4f %.4f %.4f %.4f",
-					split.Name, compactFloat(r.HalfLifeH), arm.GPPerSlotH,
-					arm.GPPerSlotH-base, formatPctDelta(arm.GPPerSlotH, base),
-					arm.Trades, arm.PnL, arm.SlotHours, arm.BuyFillRate, arm.SellFillRate,
-					overlap, rankShift)
+		var arms []recencyCellResult
+		for _, r := range results {
+			if r.WindowH == windowH && r.HalfLifeH != windowH {
+				arms = append(arms, r)
 			}
 		}
-		w("pooled half_life gp_slot_h delta_abs delta_pct trades pnl slot_h fold_wins")
-		basePooled := pooledArm(baseline.Folds)
-		for _, r := range results {
-			if r.WindowH != windowH {
-				continue
+		for fi, split := range splits {
+			w("")
+			w("outcomes — window_h=%s %s (control: the coupled half-life)", compactFloat(windowH), split.Name)
+			armFolds := make([]panel.PortfolioResult, len(arms))
+			for i, r := range arms {
+				armFolds[i] = r.Folds[fi]
 			}
-			pooled := pooledArm(r.Folds)
-			w("%s %.3f %+.3f %s %d %.0f %.3f %d/%d",
-				compactFloat(r.HalfLifeH), pooled.GPPerSlotH,
-				pooled.GPPerSlotH-basePooled.GPPerSlotH,
-				formatPctDelta(pooled.GPPerSlotH, basePooled.GPPerSlotH),
-				pooled.Trades, pooled.PnL, pooled.SlotHours,
-				foldWins(results, r, splits), len(splits))
+			table, err := panel.RenderPortfolio(baseline.Folds[fi], armFolds...)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(table)
+			agreement := panel.NewConditionalReport("top-NSlots rank agreement with the coupled cell")
+			agreement.Line("half_life selection_overlap rank_shift")
+			for _, r := range arms {
+				overlap, rankShift := panel.RankAgreement(r.Top[fi], baseline.Top[fi])
+				agreement.Line("%s %.4f %.4f", compactFloat(r.HalfLifeH), overlap, rankShift)
+			}
+			out.WriteString(agreement.String())
+		}
+		w("fold wins (highest realized gp/slot-hr of the window's cells)")
+		for _, r := range results {
+			if r.WindowH == windowH {
+				w("%s %d/%d", compactFloat(r.HalfLifeH), foldWins(results, r, splits), len(splits))
+			}
 		}
 	}
 
 	w("")
-	w("guardrails across the full panel and disjoint-fold selections (rows/tradable/selected)")
+	w("guardrails: panel rows / tradable panel rows / replay selections across the folds")
 	w("window half_life topaz_ring wizard_boots veracs")
 	for _, r := range results {
 		w("%s %s %s %s %s", compactFloat(r.WindowH), compactFloat(r.HalfLifeH),
 			formatGuardrail(r, "Topaz ring"), formatGuardrail(r, "Wizard boots"), formatGuardrail(r, "Verac's"))
 	}
-	return out.String()
+	return out.String(), nil
 }
 
 func guardrailName(name string) string {
@@ -294,29 +319,19 @@ func formatGuardrail(r recencyCellResult, name string) string {
 	return fmt.Sprintf("%d/%d/%d", r.GuardrailRows[name], r.GuardrailTradable[name], r.GuardrailSelected[name])
 }
 
-func pooledArm(folds []panel.ArmResult) panel.ArmResult {
-	var out panel.ArmResult
-	for _, arm := range folds {
-		out.Trades += arm.Trades
-		out.PnL += arm.PnL
-		out.SlotHours += arm.SlotHours
-	}
-	if out.SlotHours > 0 {
-		out.GPPerSlotH = out.PnL / out.SlotHours
-	}
-	return out
-}
-
+// foldWins counts the folds where target has the highest realized
+// gp/slot-hr among its window's cells; a fold where its rate is unavailable
+// is not a win.
 func foldWins(results []recencyCellResult, target recencyCellResult, splits []panel.Split) int {
 	wins := 0
 	for fi := range splits {
 		best := math.Inf(-1)
 		for _, r := range results {
-			if r.WindowH == target.WindowH && r.Folds[fi].GPPerSlotH > best {
-				best = r.Folds[fi].GPPerSlotH
+			if rate := r.Folds[fi].Replay.Economics.RealizedGPPerSlotHour; r.WindowH == target.WindowH && rate != nil && *rate > best {
+				best = *rate
 			}
 		}
-		if target.Folds[fi].GPPerSlotH == best {
+		if rate := target.Folds[fi].Replay.Economics.RealizedGPPerSlotHour; rate != nil && *rate == best {
 			wins++
 		}
 	}

@@ -21,6 +21,13 @@
 // per-full_flow-quintile estimate beats that flat constant. Charge.Score
 // states its arm as a delta against the shipped charge for exactly that
 // reason -- see its comment.
+//
+// A charge is a scoring delta, not a registered evaluate.Experiment, so the
+// canonical replay cannot run it and this package makes no Portfolio
+// economics claim: its evidence is conditional item diagnostics only (the
+// mechanism, rank shift and calibration below). Measuring its gp/slot-hr
+// means registering it as an experiment and comparing it through
+// panel.PortfolioComparison.
 package markout
 
 import (
@@ -188,53 +195,39 @@ func (c Charge) Scorer(byFlow bool) func(panel.Sample) float64 {
 	return func(s panel.Sample) float64 { return c.Score(s, byFlow) }
 }
 
-// Mechanism is the outcome-side evidence that the charge worked for the
-// stated reason rather than by luck: a ranking change can improve
-// gp/slot-hr by accident, but it cannot fake having demoted the trades it
-// was designed to demote.
+// Mechanism is the outcome-side evidence that the charge works for the
+// stated reason: whether the candidates an arm ranks highest are the ones
+// that get stuck less and mark out less. It is a conditional item
+// diagnostic (panel.ConditionalLabel) over each tick's top-ranked
+// candidates, each with its own labelled outcome; it says nothing about
+// what a Portfolio would earn.
 type Mechanism struct {
-	Trades int
-	// StuckShare is the fraction of selected trades that ended buy_only.
+	Candidates int
+	// StuckShare is the fraction of the top-ranked candidates whose label
+	// ended buy_only.
 	StuckShare float64
-	// MarkLoss is the total mark-to-market loss on selected trades (gp,
-	// negative).
+	// MarkLoss is their total labelled mark-to-market (gp, negative).
 	MarkLoss float64
 }
 
-// Measure summarises an arm's selections on the mechanism axes.
-func Measure(byTick map[int64][]panel.Sample, arm panel.ArmResult) Mechanism {
+// Measure summarises a ranking's top candidates (panel.TopRanked) on the
+// mechanism axes.
+func Measure(top map[int64][]panel.Sample) Mechanism {
 	var m Mechanism
 	var stuck int
-	for ts, ids := range arm.Selected {
-		chosen := map[int64]bool{}
-		for _, id := range ids {
-			chosen[id] = true
-		}
-		for _, s := range byTick[ts] {
-			if !chosen[s.ItemID] {
-				continue
-			}
-			m.Trades++
+	for _, rows := range top {
+		for _, s := range rows {
+			m.Candidates++
 			m.MarkLoss += s.MarkPnL
 			if panel.Status(s) == "buy_only" {
 				stuck++
 			}
 		}
 	}
-	if m.Trades > 0 {
-		m.StuckShare = float64(stuck) / float64(m.Trades)
+	if m.Candidates > 0 {
+		m.StuckShare = float64(stuck) / float64(m.Candidates)
 	}
 	return m
-}
-
-// ThinExclusion is arm C: the blunt "don't trade thin, high-margin items"
-// rule, kept as the falsification check. If the mark-out arms cannot beat
-// it, the mark-out framing has earned nothing over a rule that was already
-// tested and did not reliably help.
-func ThinExclusion(byTick map[int64][]panel.Sample, flowMed, marginMed float64) map[int64][]panel.Sample {
-	return panel.FilterTicks(byTick, func(s panel.Sample) bool {
-		return !(s.FullFlow() < flowMed && panel.Margin(s) >= marginMed)
-	})
 }
 
 // RankShiftByCharge reports the mean rank change from control to arm,
