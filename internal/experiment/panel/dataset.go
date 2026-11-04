@@ -343,6 +343,9 @@ func (o BuildOptions) control(meta evaluate.ItemMeta, s5m, s1h series.MarketSeri
 // which ticks are included. Both must match the comparison's pinned outcome
 // boundary, so a rebuild sees exactly the buckets the first build saw.
 func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, opts BuildOptions, progress func(done, total int)) ([]Sample, error) {
+	// Pin first so the labelled windows below are the ones the Quote is
+	// priced at; EvaluateExperiment pins again, which is idempotent.
+	cfg = opts.Experiment.PinWindows(cfg)
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
