@@ -15,8 +15,8 @@
 //
 // Snapshots are shared across goroutines, so they are immutable: every
 // slice, map, Evaluation, Quote and Fill ladder is deep-copied on the way
-// in, never written afterwards, and deep-copied again on the way out. A
-// callers of exported accessors hold deep copies they may filter, cap and
+// in, never written afterwards, and deep-copied again on the way out.
+// Callers of exported accessors hold deep copies they may filter, cap and
 // mutate. Recommend instead reads Evaluations in place and copies only the
 // picks it returns. The one thing a Snapshot writes later is its cache of rankings derived
 // from those measurements (admissions), behind its own lock.
