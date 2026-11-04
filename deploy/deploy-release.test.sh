@@ -53,6 +53,14 @@ if [[ "$1" == restart && "$2" == "${FAIL_RESTART_UNIT:-flip-web.service}" ]]; th
   serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
   [[ " ${FAIL_RESTART_RELEASES:-} " == *" $serving "* ]] && exit 1
 fi
+if [[ "$1" == restart && "$2" == flip-scorer.service && "${PUBLISH_CYCLES:-0}" == 1 ]]; then
+  dir="$(sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")"
+  mkdir -p "$FLIP_DEPLOY_UNIT_ROOT$dir"
+  printf 'failed\n' > "$FLIP_DEPLOY_UNIT_ROOT$dir/current"
+fi
+if [[ "$1" == restart && "$2" == flip-web.service ]]; then
+  : > "$HOST/web-restarted"
+fi
 if [[ "$1" == stop ]]; then
   [[ "${FAIL_STOP_UNIT:-}" == "$2" ]] && exit 1
   [[ "$2" == *.timer && ! -e "$FLIP_DEPLOY_UNIT_DIR/$2" ]] && exit 5
@@ -118,6 +126,15 @@ STUB
 cat > "$STUB_DIR/curl" <<'STUB'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$CALLS"
+if [[ "$*" == *'/api/quote/1'* ]]; then
+  if [[ ! -e "$HOST/web-restarted" &&
+    "$(cat "$FLIP_DEPLOY_UNIT_ROOT$OLD_WEB_GENERATION_DIR/current" 2>/dev/null)" == failed ]]; then
+    printf '503'
+  else
+    printf '200'
+  fi
+  exit 0
+fi
 serving="$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")"
 if [[ -n "${CURL_SLOW:-}" ]]; then
   while [[ $# -gt 0 ]]; do
@@ -139,6 +156,35 @@ set -- $CURL_CODES
 code="${!#}"
 (( n <= $# )) && code="${!n}"
 printf '%s' "$code"
+STUB
+
+# Stands in for the release's `flip scorer ready`, run as flip web's user in
+# its working directory: answers each call with the next exit status in
+# GENERATION_CODES (the last one repeats; default 0, a servable generation).
+cat > "$STUB_DIR/runuser" <<'STUB'
+#!/usr/bin/env bash
+printf 'runuser %s in %s @%s\n' "$*" "$PWD" "$(basename "$(readlink "$FLIP_DEPLOY_CURRENT")")" >> "$CALLS"
+for arg in "$@"; do [[ "$arg" == FLIP_GENERATION_DIR=* ]] && dir="${arg#*=}"; done
+n=$(( $(cat "$GENERATION_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$GENERATION_COUNT"
+if [[ "${PUBLISH_CYCLES:-0}" == 1 ]]; then
+  dir="$(sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")"
+  if (( n >= 2 )); then printf 'scored\n' > "$FLIP_DEPLOY_UNIT_ROOT$dir/current"; fi
+  code=1
+  [[ "$(cat "$FLIP_DEPLOY_UNIT_ROOT$dir/current")" == scored ]] && code=0
+  request="$(curl --silent "https://flip.example.com/api/quote/1")"
+  printf 'request during generation wait %s\n' "$request" >> "$CALLS"
+  exit "$code"
+fi
+set -- ${GENERATION_CODES:-0}
+code="${!#}"
+(( n <= $# )) && code="${!n}"
+if [[ "$code" == 0 ]]; then
+  echo "Generation 7 in ${dir:-data/generations} is ready for flip web."
+else
+  echo "no generation flip web can serve in /var/lib/flip-generations: generation file has an unknown format version" >&2
+fi
+exit "$code"
 STUB
 
 cat > "$STUB_DIR/sleep" <<'STUB'
@@ -288,6 +334,8 @@ new_host() {
   cp -R "$SCRIPT_DIR/sysusers.d" "$SCRIPT_DIR/tmpfiles.d" "$HOST/etc/"
   # The paths the units name, with the market user's market.db in place.
   mkdir -p "$HOST/root/var/lib/flip/data" "$HOST/root/var/lib/flip-market/data" "$HOST/root/var/lib/flip-generations"
+  export OLD_WEB_GENERATION_DIR=/var/lib/flip-generations
+  printf 'scored\n' > "$HOST/root$OLD_WEB_GENERATION_DIR/current"
   printf 'flip\nflip-market\n' > "$HOST/users"
   : > "$HOST/owners"
   echo db > "$HOST/root/var/lib/flip-market/data/market.db"
@@ -313,8 +361,10 @@ new_host() {
   export CADDY_INSTALLED="$PINNED_CADDY"
   export FLIP_DEPLOY_HEALTH_TIMEOUT=5
   export FLIP_DEPLOY_HEALTH_INTERVAL=0.1
+  export FLIP_DEPLOY_GENERATION_TIMEOUT=5
   export CALLS="$HOST/calls"
   export CURL_COUNT="$HOST/curl-count"
+  export GENERATION_COUNT="$HOST/generation-count"
   export SQLITE_COUNT="$HOST/sqlite-count"
   export SCHEMA_ADVANCED="$HOST/schema-advanced"
   : > "$CALLS"
@@ -353,6 +403,7 @@ run_deploy() {
 }
 
 target() { basename "$(readlink "$FLIP_DEPLOY_CURRENT")"; }
+generation_dir() { sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_UNIT_DIR/$1.service"; }
 releases() { (cd "$FLIP_DEPLOY_RELEASES" && ls -A | sort | tr '\n' ' ' | sed 's/ $//'); }
 calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
 exists() { [[ -e "$1" ]] && echo yes || echo no; }
@@ -403,10 +454,15 @@ check "exit status" "$STATUS" 0
 check "symlink is on the new release" "$(target)" "$NEW"
 check "keeps the previous release, removes older ones" "$(releases)" "$CUR $NEW"
 check "backup ran on the old release, both services restart on the new" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|$(restarts "$NEW")"
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|$(restarts "$NEW")"
 check "the declarations apply before the restarts" "$(grep '^systemd-\(sysusers\|tmpfiles\)\|^systemctl restart' "$CALLS" | tr '\n' '|' | sed 's/|$//')" \
   "systemd-sysusers $FLIP_DEPLOY_SYSUSERS_DIR/flip-market.conf @$NEW|systemd-tmpfiles --create $FLIP_DEPLOY_TMPFILES_DIR/flip-market.conf @$NEW|$(restarts "$NEW")"
 check "market.db, already the market user's, does not move" "$(calls 'mv\|chown')" ""
+check "web restarts only once the release's binary would serve the scorer's generation" \
+  "$(grep '^systemctl restart\|^runuser' "$CALLS" | tr '\n' '|' | sed 's/|$//')" \
+  "systemctl restart flip-scorer.service @$NEW|runuser -u flip -- env FLIP_GENERATION_DIR=$(generation_dir flip-web) $FLIP_DEPLOY_RELEASES/$NEW/bin/flip scorer ready in $HOST/root/var/lib/flip @$NEW|systemctl restart flip-web.service @$NEW"
+check "the new scorer and web use one isolated directory" "$(generation_dir flip-scorer)" "$(generation_dir flip-web)"
+check_match "the new directory differs from the old web's" "$(generation_dir flip-web)" "^/var/lib/flip-generations/$NEW\\."
 check "the release holds the binary" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip"
 check "the release holds the website" "$(exists "$FLIP_DEPLOY_CURRENT/web/dist/index.html")" "yes"
 check "polled /health until it answered 200" "$(grep -c '^curl' "$CALLS")" 3
@@ -415,6 +471,66 @@ check_match "health goes to the canonical host through local Caddy" "$(calls cur
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 check "no temporary files left on the host" "$(ls -A "$HOST/tmp" "$HOST/run" | grep -v ':$' | grep -c .)" 0
+
+# The first cycle fails while the previous web is still serving requests.
+# The next cycle succeeds, then the new web starts on the checked directory.
+new_host
+stage_upload
+PUBLISH_CYCLES=1 CURL_CODES=200 run_deploy "failed then successful scorer cycle"
+check "exit status" "$STATUS" 0
+check "requests continued through both cycles" "$(calls 'request during generation wait')" \
+  "request during generation wait 200|request during generation wait 200"
+check "the old web's generation stayed scored" "$(cat "$HOST/root$OLD_WEB_GENERATION_DIR/current")" scored
+check "the new scorer ended with a scored generation" "$(cat "$HOST/root$(generation_dir flip-scorer)/current")" scored
+check "new web starts after successful publication" "$(grep '^runuser\|^systemctl restart flip-web' "$CALLS" | tail -n 1)" \
+  "systemctl restart flip-web.service @$NEW"
+
+# web.env wins over Environment= in systemd. A mismatched override must not
+# let the readiness check approve the scorer's directory and restart web on
+# another one, even if that other directory has a servable old generation.
+new_host
+stage_upload
+printf 'FLIP_GENERATION_DIR="%s"\n' "$OLD_WEB_GENERATION_DIR" >> "$FLIP_DEPLOY_WEB_ENV"
+CURL_CODES=200 run_deploy "web.env generation override"
+check "exit status" "$STATUS" 1
+check_match "names the effective web.env directory and scorer's new directory" "$OUT" \
+  "flip web would read $OLD_WEB_GENERATION_DIR, but its scorer publishes in /var/lib/flip-generations/$NEW\\."
+check "readiness never approved the wrong directory" "$(calls runuser)" ""
+check "new web never started on the wrong directory" "$(calls 'systemctl restart flip-web')" \
+  "systemctl restart flip-web.service @$CUR"
+
+# A release that changes the generation format: the restarted scorer's
+# first cycle is the first generation its flip web can read, and the old
+# flip web serves until then.
+new_host
+stage_upload
+GENERATION_CODES="1 1 0" CURL_CODES=200 run_deploy "release that changes the generation format"
+check "exit status" "$STATUS" 0
+check "web restarts after the release's binary can serve a generation" \
+  "$(grep '^systemctl restart\|^systemctl stop\|^runuser' "$CALLS" | sed 's/^\(runuser\).*/\1/' | tr '\n' '|' | sed 's/|$//')" \
+  "systemctl restart flip-scorer.service @$NEW|runuser|runuser|runuser|systemctl restart flip-web.service @$NEW"
+check_match "says what it waits for" "$OUT" "waiting up to 5s for a generation $NEW's flip web can serve"
+check_match "logs the generation it found" "$OUT" "Generation 7 in /var/lib/flip-generations/$NEW\\."
+
+# A release that moves the generation directory asks about the new one, which
+# starts empty.
+new_host
+stage_upload
+edit_release "sed -i.bak 's|^Environment=FLIP_GENERATION_DIR=.*|Environment=FLIP_GENERATION_DIR=/var/lib/flip-generations-2|' deploy/systemd/flip-web.service deploy/systemd/flip-scorer.service && rm deploy/systemd/*.bak"
+GENERATION_CODES="1 0" CURL_CODES=200 run_deploy "release that moves the generation directory"
+check "exit status" "$STATUS" 0
+check "asks about the release's directory until it can serve one" "$(grep '^runuser' "$CALLS" | sed 's/ in .*//' | tr '\n' '|' | sed 's/|$//')" \
+  "runuser -u flip -- env FLIP_GENERATION_DIR=$(generation_dir flip-web) $FLIP_DEPLOY_RELEASES/$NEW/bin/flip scorer ready|runuser -u flip -- env FLIP_GENERATION_DIR=$(generation_dir flip-web) $FLIP_DEPLOY_RELEASES/$NEW/bin/flip scorer ready"
+check "web restarts after" "$(grep '^runuser\|^systemctl restart flip-web' "$CALLS" | tail -n 1)" "systemctl restart flip-web.service @$NEW"
+
+new_host
+stage_upload
+FLIP_DEPLOY_GENERATION_TIMEOUT=1 GENERATION_CODES=1 CURL_CODES=200 run_deploy "no servable generation in time"
+check "exit status" "$STATUS" 1
+check_match "names the wait" "$OUT" "$NEW published no generation its flip web can serve within 1s; rolled back to $CUR, which is healthy"
+check_match "logs why the last check refused it" "$OUT" "unknown format version"
+check "symlink is back on the previous release" "$(target)" "$CUR"
+check "web never restarted on the new release" "$(calls 'systemctl restart flip-web')" "systemctl restart flip-web.service @$CUR"
 
 new_host
 stage_upload
@@ -445,7 +561,7 @@ check "symlink is back on the previous release" "$(target)" "$CUR"
 check "schema read before the swap and after the failure" "$(calls sqlite3)" \
   "sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$CUR|sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "both services restarted on the new release, then the previous" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|$(restarts "$NEW")$(quiesce_calls)|$(restarts "$CUR")$(restore_timer_calls "$CUR")"
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|$(restarts "$NEW")$(quiesce_calls)|systemctl daemon-reload @$CUR|$(restarts "$CUR")$(restore_timer_calls "$CUR")"
 check_match "web stops before the final schema read" "$(tr '\n' '|' < "$CALLS")" \
   "systemctl stop flip-web.service @$NEW.*sqlite3 -readonly $FLIP_DEPLOY_JOURNAL PRAGMA user_version; @$NEW"
 check "nothing pruned" "$(releases)" "$OLD $PREV $CUR $NEW"
@@ -562,11 +678,56 @@ check "records the original predecessor" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 
+old_attempt_dir="$(generation_dir flip-scorer)"
+mkdir -p "$HOST/root$old_attempt_dir"
+printf 'retired\n' > "$HOST/root$old_attempt_dir/current"
 stage_upload
 CURL_CODES=200 run_deploy "retry of the healthy commit"
 check "exit status" "$STATUS" 0
 check "keeps the same predecessor" "$(releases)" "$CUR $NEW"
 check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$CUR"
+check_match "retry uses a fresh generation directory" "$(generation_dir flip-scorer)" "^/var/lib/flip-generations/$NEW\\."
+check "retired attempt's generation directory is removed" "$(exists "$HOST/root$old_attempt_dir")" no
+
+# Two failed attempts must retain every replaced directory until a later
+# successful health check, whether the commit is serving or retained.
+for retry_kind in serving retained; do
+  new_host
+  if [[ "$retry_kind" == serving ]]; then
+    retry_commit="$CUR"
+    unhealthy="$CUR"
+    failure_env=FAIL_STOP_UNIT=flip-web.service
+    printf '%s\n' "$PREV" > "$HOST/releases/$CUR/.previous-release"
+  else
+    retry_commit="$NEW"
+    unhealthy="$NEW"
+    failure_env=FLIP_DEPLOY_HEALTH_TIMEOUT=1
+  fi
+  old_attempts=()
+  for attempt in 1 2; do
+    stage_upload
+    env FLIP_DEPLOY_HEALTH_TIMEOUT=1 "$failure_env" UNHEALTHY_RELEASES="$unhealthy" CURL_CODES=200 \
+      bash "$UPLOAD/deploy-release.sh" "$UPLOAD" "$retry_commit" > "$HOST/out" 2>&1
+    STATUS=$?
+    CASE_NAME="$retry_kind attempt $attempt fails"
+    check "exit status" "$STATUS" 1
+    check "serving release" "$(target)" "$CUR"
+    attempt_dir="$(generation_dir flip-scorer)"
+    if [[ "$retry_kind" == retained ]]; then
+      attempt_dir="$(sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_RELEASES/$NEW/deploy/systemd/flip-scorer.service")"
+    fi
+    old_attempts+=("$attempt_dir")
+    mkdir -p "$HOST/root$attempt_dir"
+    printf 'failed\n' > "$HOST/root$attempt_dir/current"
+  done
+  stage_upload
+  CURL_CODES=200 run_deploy "$retry_kind fail/fail/succeed" "$retry_commit"
+  check "exit status" "$STATUS" 0
+  for attempt_dir in "${old_attempts[@]}"; do
+    check "retired directory $attempt_dir removed" "$(exists "$HOST/root$attempt_dir")" no
+  done
+  check "retired paths cleared after health" "$(exists "$FLIP_DEPLOY_RELEASES/$retry_commit/.retired-generation-dirs")" no
+done
 
 new_host
 stage_upload
@@ -777,6 +938,7 @@ change_unit() { edit_release 'printf "# changed\n" >> deploy/systemd/flip-web.se
 change_caddyfile() { edit_release 'printf "# changed\n" >> deploy/Caddyfile'; }
 original_units() { cat "$SCRIPT_DIR"/systemd/* | cksum; }
 host_units() { (cd "$FLIP_DEPLOY_UNIT_DIR" && cat $(ls | sort)) | cksum; }
+release_units() { (cd "$FLIP_DEPLOY_CURRENT/deploy/systemd" && cat $(ls | sort)) | cksum; }
 
 new_host
 stage_upload
@@ -863,9 +1025,9 @@ change_caddyfile
 CURL_CODES=200 run_deploy "changed Caddyfile"
 check "exit status" "$STATUS" 0
 check "the Caddyfile is installed" "$(tail -n 1 "$FLIP_DEPLOY_CADDYFILE")" "# changed"
-check "units are as shipped" "$(host_units)" "$(original_units)"
-check "Caddy reloads before the restart, systemd not at all" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|systemctl reload caddy.service @$NEW|$(restarts "$NEW")"
+check "units are as installed for this release" "$(host_units)" "$(release_units)"
+check "Caddy and systemd reload before the restart" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$NEW|systemctl reload caddy.service @$NEW|$(restarts "$NEW")"
 
 new_host
 stage_upload
@@ -939,7 +1101,8 @@ change_caddyfile
 UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback after a changed Caddyfile only"
 check "exit status" "$STATUS" 1
 check "Caddyfile is the previous release's" "$(cmp -s "$SCRIPT_DIR/Caddyfile" "$FLIP_DEPLOY_CADDYFILE" && echo same)" "same"
-check "systemd never reloads" "$(calls 'systemctl daemon-reload')" ""
+check "systemd loads the isolated paths and restores the previous paths" "$(calls 'systemctl daemon-reload')" \
+  "systemctl daemon-reload @$NEW|systemctl daemon-reload @$CUR"
 check "Caddy reloads for the change and for the rollback" "$(calls 'systemctl reload')" \
   "systemctl reload caddy.service @$NEW|systemctl reload caddy.service @$CUR"
 
@@ -947,7 +1110,8 @@ new_host
 stage_upload
 UNHEALTHY_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback with nothing changed"
 check "exit status" "$STATUS" 1
-check "no reload of systemd or Caddy" "$(calls 'systemctl .*reload')" ""
+check "only systemd reloads for the isolated paths" "$(calls 'systemctl .*reload')" \
+  "systemctl daemon-reload @$NEW|systemctl daemon-reload @$CUR"
 
 # A previous release deployed before units shipped with it records the host files.
 new_host
@@ -972,8 +1136,8 @@ stage_upload
 CURL_CODES=200 run_deploy "retry of a serving release without recorded units" "$CUR"
 check "exit status" "$STATUS" 0
 check "the release now holds its units" "$(exists "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-web.service")" "yes"
-check "no reload, since nothing differs" "$(calls systemctl)" \
-  "systemctl start flip-backup.service @$CUR|$(restarts "$CUR")"
+check "the retry gets a new isolated path" "$(calls systemctl)" \
+  "systemctl start flip-backup.service @$CUR|systemctl daemon-reload @$CUR|$(restarts "$CUR")"
 
 new_host
 rm -rf "$HOST/releases/$PREV/deploy"
@@ -1020,7 +1184,7 @@ without_scorer
 stage_upload
 CURL_CODES=200 run_deploy "first release with the scorer"
 check "exit status" "$STATUS" 0
-check "the scorer unit is installed" "$(cmp -s "$SCRIPT_DIR/systemd/flip-scorer.service" "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service" && echo same)" "same"
+check "the scorer unit is installed with its isolated path" "$(cmp -s "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-scorer.service" "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service" && echo same)" "same"
 check "both services restart on the new release, then health is polled" \
   "$(grep '^systemctl restart\|^curl' "$CALLS" | sed 's/^\(curl\).*/\1/' | tr '\n' '|' | sed 's/|$//')" \
   "$(restarts "$NEW")|curl"
@@ -1168,6 +1332,7 @@ check "the scorer and web are stopped before market.db moves" \
   "$(grep '^systemctl stop\|^mv' "$CALLS" | sed 's/ @.*//; s/ .*market.db.*/ market.db/' | head -n 7 | tr '\n' '|')" \
   "systemctl stop flip-collect.timer|systemctl stop flip-backup.timer|systemctl stop flip-scorer.service|systemctl stop flip-web.service|systemctl stop flip-collect.service|systemctl stop flip-backup.service|mv market.db|"
 check "both timers run again" "$(timer_active flip-collect.timer) $(timer_active flip-backup.timer)" "yes yes"
+check "flip web, already stopped, starts without waiting for a generation" "$(calls runuser)" ""
 
 : > "$CALLS"
 stage_upload
@@ -1179,7 +1344,7 @@ check "no quiescence" "$(calls 'systemctl stop')" ""
 check "the declarations apply again" "$(calls 'systemd-\(sysusers\|tmpfiles\)' | sed "s#$HOST/etc/##g; s/ @[^|]*//g")" \
   "systemd-sysusers sysusers.d/flip-market.conf|systemd-tmpfiles --create tmpfiles.d/flip-market.conf"
 check "and change nothing" "$(tr '\n' ' ' < "$HOST/users")$(directory_owners)" "flip flip-market $DIRECTORY_OWNERS"
-check "no unit reinstalled" "$(calls 'systemctl daemon-reload')" ""
+check "fresh scorer and web paths are installed on retry" "$(calls 'systemctl daemon-reload')" "systemctl daemon-reload @$NEW"
 
 for failure in health scorer web; do
   new_host

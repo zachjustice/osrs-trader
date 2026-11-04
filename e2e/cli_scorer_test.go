@@ -6,6 +6,7 @@ package e2e
 // log and the highest generation number it records beside that file.
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -144,4 +145,54 @@ func TestScorerExitsCleanlyOnSignals(t *testing.T) {
 			t.Errorf("a cycle cut short by shutdown published generation %d:\n%s", n, p.Output())
 		}
 	})
+}
+
+// `flip scorer ready` is the deploy's question before it restarts flip web
+// (docs/deployment.md): would a flip web of this binary, started now, serve
+// every tier from the generation directory's current generation? It answers
+// with the generation's number, or exits 1 naming why not.
+func TestScorerReadyJudgesTheCurrentGenerationAsFlipWebWould(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	ready := func(env map[string]string, now float64) harness.Result {
+		t.Helper()
+		return w.RunRawEnv(t, env, "", now, "scorer", "ready")
+	}
+	notReady := func(label string, res harness.Result, why string) {
+		t.Helper()
+		if res.ExitCode != 1 || !strings.Contains(res.Stderr, "no generation flip web can serve") || !strings.Contains(res.Stderr, why) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1 naming %q", label, res.ExitCode, res.Stdout, res.Stderr, why)
+		}
+	}
+
+	notReady("before any publication", ready(nil, marketFixtureNow), "no such file")
+
+	p := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, nil)
+	n := w.WaitForPublishedGeneration(t, p, 1, scorerWait)
+	p.Stop()
+	res := ready(nil, marketFixtureNow)
+	if want := fmt.Sprintf("Generation %d in %s is ready for flip web.\n", n, "data/generations"); res.ExitCode != 0 || res.Stdout != want {
+		t.Errorf("after publication: exit %d, stdout %q, stderr %q; want exit 0 and %q", res.ExitCode, res.Stdout, res.Stderr, want)
+	}
+
+	// A release that moves the directory is judged by where it points.
+	moved := w.Path("data", "moved-generations")
+	notReady("a new, empty directory", ready(map[string]string{"FLIP_GENERATION_DIR": moved}, marketFixtureNow), "no such file")
+
+	// Two intervals after it was scored, flip web would refuse it.
+	notReady("ten minutes on", ready(nil, marketFixtureNow+601), "stale")
+
+	// A generation written in a format this binary cannot read.
+	current := filepath.Join(w.GenerationDir(), "current")
+	raw, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(raw[8:12], []byte{0xff, 0xff, 0xff, 0xff})
+	if err := os.WriteFile(current, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notReady("another format version", ready(nil, marketFixtureNow), "unknown format version")
 }

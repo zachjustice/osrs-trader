@@ -182,11 +182,12 @@ verifying; personal data needs `VerifiedBrowser`.
   Caddy proxies as soon as its buffer fills, even without EOF; the one-byte
   gap forces every allowed body to finish before it reaches a flip slot.
 - **Answer before the proxy gives up.** A request `SecureHandler()` has not
-  begun answering 20 seconds after it arrived, queue wait included, is
+  completed 20 seconds after it arrived, queue wait included, is
   answered `503 server_busy` with `Retry-After` and its context is canceled
   (`response_deadline.go`), so Caddy's 30-second `response_header_timeout`
-  never turns slow work into a 504. The late handler keeps its in-flight slot
-  until it returns; its writes are discarded.
+  never turns slow work into a 504. Responses are buffered until the handler
+  returns, so a timeout cannot expose a partial answer. The late handler
+  keeps its in-flight slot until it returns; its writes are discarded.
 - **Slow requests say where they waited.** A request `SecureHandler()` takes
   over 250 ms to answer logs one `slow request` line (`request_timing.go`):
   its route pattern, status, arrival, total, wait for a work slot, a

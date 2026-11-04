@@ -27,8 +27,9 @@ Environment=GOMEMLIMIT=430MiB
 ExecStart=/opt/flip/bin/flip web
 Restart=on-failure
 RestartSec=5s
-# flip web drains in-flight requests for up to 5 seconds on SIGTERM.
-TimeoutStopSec=15s
+# A complete response can take 45 s. Shutdown drains for up to 50 s, then
+# closes the journal; leave room for process cleanup before systemd kills it.
+TimeoutStopSec=60s
 UMask=0077
 
 NoNewPrivileges=true

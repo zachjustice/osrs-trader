@@ -38,7 +38,7 @@ func generationDir() string {
 // newScorerCmd scores the market outside flip web (ADR 0021): the cycle
 // flip web's scheduler used to run, published as one file per generation.
 func newScorerCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "scorer",
 		Short: "Score the market every interval and publish each generation to a file",
 		Long: "Score the market every interval and publish each generation to a file.\n\n" +
@@ -56,6 +56,41 @@ func newScorerCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runScorer(cmd)
+		},
+	}
+	cmd.AddCommand(newScorerReadyCmd())
+	return cmd
+}
+
+// newScorerReadyCmd asks, with this binary, what a deploy must know before it
+// restarts flip web (docs/deployment.md): whether a flip web started now would
+// serve every tier from the generation it finds. The scorer that publishes
+// may be an older or newer build, or write into a directory flip web has not
+// read before; only this binary's reader can say whether it serves the file.
+func newScorerReadyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ready",
+		Short: "Report whether flip web would serve the current generation",
+		Long: "Report whether flip web would serve the current generation.\n\n" +
+			"Reads the current generation in FLIP_GENERATION_DIR (default " + defaultGenerationDir + ") " +
+			"as a flip web of this binary would at startup, and judges it by the same rules: " +
+			"readable in this binary's format, a scored cycle covering every configured trade-horizon " +
+			"tier, and no older than two market intervals. Prints the generation's number and exits 0 " +
+			"when it is, and exits 1 naming the reason when it is not. Reads config.yaml for the tiers " +
+			"like flip web; installs, writes and fetches nothing.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := resolveConfigOnly("")
+			if err != nil {
+				return err
+			}
+			dir := generationDir()
+			n, err := tlweb.ServableGeneration(dir, cfg.TradeHorizonMinutes, marketTickSeam())
+			if err != nil {
+				return fmt.Errorf("no generation flip web can serve in %s: %w", dir, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Generation %d in %s is ready for flip web.\n", n, dir)
+			return nil
 		},
 	}
 }

@@ -164,9 +164,10 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	httpServer := &http.Server{
-		Addr:      secCfg.Addr,
-		Handler:   srv.SecureHandler(),
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		Addr:         secCfg.Addr,
+		Handler:      srv.SecureHandler(),
+		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
+		WriteTimeout: tlweb.ResponseWriteTimeout,
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -179,12 +180,6 @@ func runWeb(cmd *cobra.Command) error {
 	defer stopLoader()
 	stopBilling := srv.StartBillingReconciler(ctx)
 	defer stopBilling()
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
 
 	if !mailConfigured {
 		fmt.Fprintln(cmd.OutOrStdout(),
@@ -195,8 +190,24 @@ func runWeb(cmd *cobra.Command) error {
 			"Browser error reporting is not configured (FLIP_ERROR_REPORTING_*); page failures are not reported.")
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Serving on %s\n", secCfg.Addr)
-	err = httpServer.ListenAndServeTLS(secCfg.TLSCertFile, secCfg.TLSKeyFile)
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+	go func() { served <- httpServer.ListenAndServeTLS(secCfg.TLSCertFile, secCfg.TLSKeyFile) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	// Serve returns as soon as Shutdown closes the listener, so the drain is
+	// awaited here: returning earlier would close the journal and the Quote
+	// evaluations under the requests still being answered. Every request the
+	// server accepted gets its whole answer (docs/deployment.md, What a
+	// deploy guarantees to requests).
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), tlweb.ShutdownDrain)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("flip web: shutdown: %v", err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

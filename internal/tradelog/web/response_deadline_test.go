@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,64 @@ import (
 	"testing"
 	"time"
 )
+
+// A handler can send a first chunk and then stall beyond the entire drain.
+// Shutdown must finish with a complete timeout answer before that stall ends.
+func TestShutdownAnswersStalledBodyBeforeDrain(t *testing.T) {
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	handler := responseDeadline(defaultResponseDeadline, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		_, _ = w.Write([]byte("first"))
+		_ = http.NewResponseController(w).Flush()
+		close(started)
+		time.Sleep(ShutdownDrain + time.Second)
+		_, _ = w.Write([]byte("-last"))
+	}), log.Default())
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.WriteTimeout = ResponseWriteTimeout
+	server.Start()
+	defer server.Close()
+
+	type result struct {
+		body string
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		resp, err := http.Get(server.URL)
+		if err != nil {
+			answer <- result{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		answer <- result{body: string(body), err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("response did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownDrain)
+	defer cancel()
+	begin := time.Now()
+	if err := server.Config.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown did not finish before the stalled handler: %v", err)
+	}
+	if elapsed := time.Since(begin); elapsed >= ShutdownDrain {
+		t.Errorf("shutdown took %s, want less than the drain", elapsed)
+	}
+	select {
+	case got := <-answer:
+		if got.err != nil || !strings.Contains(got.body, "server_busy") || strings.Contains(got.body, "first") {
+			t.Errorf("body = %q, error = %v, want complete server_busy without the first chunk", got.body, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not receive the timeout body")
+	}
+	<-finished
+}
 
 func TestResponseDeadlineAnswersBusyWhenTheHandlerHasNotAnswered(t *testing.T) {
 	canceled := make(chan struct{})
@@ -48,7 +108,7 @@ func TestResponseDeadlineAnswersBusyWhenTheHandlerHasNotAnswered(t *testing.T) {
 	}
 }
 
-func TestResponseDeadlineKeepsAResponseAlreadyStarted(t *testing.T) {
+func TestResponseDeadlineTimesOutAResponseAlreadyStarted(t *testing.T) {
 	handler := responseDeadline(20*time.Millisecond, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
@@ -58,11 +118,9 @@ func TestResponseDeadlineKeepsAResponseAlreadyStarted(t *testing.T) {
 	}), log.Default())
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/x", nil))
-	if rr.Code != http.StatusOK || rr.Body.String() != "first second" {
-		t.Fatalf("response = %d %q, want the handler's whole 200", rr.Code, rr.Body.String())
-	}
-	if got := rr.Header().Get("Content-Type"); got != "text/plain" {
-		t.Fatalf("Content-Type = %q, want text/plain", got)
+	requireBusy(t, rr)
+	if got := rr.Header().Get("Content-Type"); got == "text/plain" {
+		t.Fatalf("Content-Type = %q, want timeout headers", got)
 	}
 }
 
@@ -148,7 +206,7 @@ func TestResponseDeadlinePassesTheHeadersOfAHandlerThatNeverWrites(t *testing.T)
 	}
 }
 
-func TestResponseDeadlineFlushesStartedHeaders(t *testing.T) {
+func TestResponseDeadlineWithholdsStartedHeadersUntilCompletion(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		write func(http.ResponseWriter)
@@ -171,12 +229,8 @@ func TestResponseDeadlineFlushesStartedHeaders(t *testing.T) {
 				t.Fatalf("response headers did not arrive before the client timeout: %v", err)
 			}
 			defer resp.Body.Close()
-			want := http.StatusOK
-			if tc.name == "status" {
-				want = http.StatusAccepted
-			}
-			if resp.StatusCode != want {
-				t.Fatalf("status = %d, want %d", resp.StatusCode, want)
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", resp.StatusCode)
 			}
 		})
 	}
