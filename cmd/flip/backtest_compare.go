@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ func newBacktestCompareCmd() *cobra.Command {
 	var configPath string
 	var manifestPath string
 	var jsonOutput bool
+	var exportDir string
 
 	cmd := &cobra.Command{
 		Use:   "compare",
@@ -27,12 +30,15 @@ func newBacktestCompareCmd() *cobra.Command {
 			"file; the report's \"manifest\" is it pinned, and feeding that back reruns the comparison only on " +
 			"the same code, data, mapping and Tax rules. A \"temporal\" declaration adds train, development and " +
 			"held-out blocks, each replayed as its own pair under an embargo, with a paired block-bootstrap " +
-			"interval per role, or insufficient evidence when there are too few blocks.",
+			"interval per role, or insufficient evidence when there are too few blocks. --export-dir writes the " +
+			"pinned manifest, the comparison and, per replay and arm, the declared scenario's result, " +
+			"conservation trace and decision export.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "Comparison manifest (JSON); required")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON comparison, its pinned manifest included")
+	cmd.Flags().StringVar(&exportDir, "export-dir", "", "Also write manifest.json, comparison.json and <replay>/<control|variant>/{result,conservation,decisions}.json here")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if manifestPath == "" {
@@ -53,7 +59,13 @@ func newBacktestCompareCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		c, err := backtest.Compare(context.Background(), cfg, *m)
+		var c *backtest.Comparison
+		var exports []backtest.ArmExport
+		if exportDir == "" {
+			c, err = backtest.Compare(context.Background(), cfg, *m)
+		} else {
+			c, exports, err = backtest.CompareExporting(context.Background(), cfg, *m)
+		}
 		if err != nil {
 			var ide *backtest.InsufficientDataError
 			if errors.As(err, &ide) {
@@ -63,6 +75,12 @@ func newBacktestCompareCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		if exportDir != "" {
+			if err := writeComparisonExports(exportDir, c, exports); err != nil {
+				fmt.Fprintf(os.Stderr, "--export-dir: %v\n", err)
+				os.Exit(1)
+			}
+		}
 		if jsonOutput {
 			printJSON(c)
 			return nil
@@ -71,6 +89,44 @@ func newBacktestCompareCmd() *cobra.Command {
 		return nil
 	}
 	return cmd
+}
+
+// writeComparisonExports writes a comparison's pinned manifest and result,
+// and each arm's replay split into its conservation trace, its decision
+// export and the rest of its result, under <replay>/<control|variant>/ so
+// a declared arm name never becomes a path.
+func writeComparisonExports(dir string, c *backtest.Comparison, exports []backtest.ArmExport) error {
+	write := func(path string, v any) error {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(path, append(b, '\n'), 0o644)
+	}
+	if err := write(filepath.Join(dir, "manifest.json"), c.Manifest); err != nil {
+		return err
+	}
+	if err := write(filepath.Join(dir, "comparison.json"), c); err != nil {
+		return err
+	}
+	for _, e := range exports {
+		arm := filepath.Join(dir, string(e.Replay), e.Role)
+		rest := *e.Result
+		rest.Conservation, rest.Decisions = nil, nil
+		for name, v := range map[string]any{
+			"conservation.json": e.Result.Conservation,
+			"decisions.json":    e.Result.Decisions,
+			"result.json":       rest,
+		} {
+			if err := write(filepath.Join(arm, name), v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // printComparison prints a paired comparison: what it is pinned to, then

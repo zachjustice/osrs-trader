@@ -858,26 +858,51 @@ func pinCheck(name string, pinned, computed any) error {
 // an error naming it; a replay the data cannot support is the
 // *InsufficientDataError Run gives.
 func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, error) {
+	c, _, err := compare(ctx, cfg, m, false)
+	return c, err
+}
+
+// ArmExport is one arm's replay on one DB replay from the declared Personal
+// context, with its conservation trace and decision export: the evidence
+// behind the economics the comparison paired. Role is "control" or
+// "variant".
+type ArmExport struct {
+	Replay ReplayKind
+	Role   string
+	Arm    string
+	Result *Result
+}
+
+// CompareExporting is Compare that also returns each arm's declared-scenario
+// replay on every replay, control then variant, with Options.
+// ExportConservation and Options.ExportDecisions set. Stress scenarios and
+// temporal blocks are not exported. The Comparison is Compare's.
+func CompareExporting(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, []ArmExport, error) {
+	return compare(ctx, cfg, m, true)
+}
+
+func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (*Comparison, []ArmExport, error) {
+	var exports []ArmExport
 	if err := m.validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ct, err := m.terms(m.Control)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	vt, err := m.terms(m.Variant)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := m.checkPair(ct, vt); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	arms := make([]compareArm, 2)
 	for i, a := range []ManifestArm{m.Control, m.Variant} {
 		tier, err := cfg.TierConfig(a.HorizonMinutes)
 		if err != nil {
-			return nil, fmt.Errorf("%s arm: %w", a.Name, err)
+			return nil, nil, fmt.Errorf("%s arm: %w", a.Name, err)
 		}
 		exp, _ := evaluate.ParseExperiment(a.Experiment)
 		priced := exp.PinWindows(tier)
@@ -892,7 +917,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 			MinProfitPerSlot: cfg.MinProfitPerSlot, MinNetMargin: cfg.MinNetMargin,
 			ShortlistSize: cfg.ShortlistSize, BlacklistIDs: blacklist}
 		if err := pinCheck(a.Name+" arm profile", a.Profile, profile); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		arms[i] = compareArm{arm: a, cfg: tier, exp: exp, topN: topN, profile: profile}
 	}
@@ -905,25 +930,25 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 	var blocks []resolvedBlock
 	if m.Temporal != nil {
 		if err := checkTemporalTerms(*m.Temporal, ct); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		spans = []ArmLabelSpan{labelSpanSeconds(arms[0].arm.Name, arms[0].profile, ct.execution),
 			labelSpanSeconds(arms[1].arm.Name, arms[1].profile, vt.execution)}
 		if resolved, blocks, err = resolveTemporal(*m.Temporal, spans, ct.decisions); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	pins, limits, err := pinInputs(ctx, cfg, ct.cutoff)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if p := m.Pins; p != nil {
 		if p.CodeVersion != "" && p.CodeVersion != pins.CodeVersion {
-			return nil, fmt.Errorf("pin mismatch: code_version is pinned as %s, but this build is %s", p.CodeVersion, pins.CodeVersion)
+			return nil, nil, fmt.Errorf("pin mismatch: code_version is pinned as %s, but this build is %s", p.CodeVersion, pins.CodeVersion)
 		}
 		if p.SchemaSHA256 != "" && p.SchemaSHA256 != pins.SchemaSHA256 {
-			return nil, fmt.Errorf("pin mismatch: schema_sha256 is pinned as %s, but market.db's schema is %s", p.SchemaSHA256, pins.SchemaSHA256)
+			return nil, nil, fmt.Errorf("pin mismatch: schema_sha256 is pinned as %s, but market.db's schema is %s", p.SchemaSHA256, pins.SchemaSHA256)
 		}
 		for _, check := range []error{
 			pinCheck("contracts", p.Contracts, pins.Contracts),
@@ -933,7 +958,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 			pinCheck("prediction", p.Prediction, pins.Prediction),
 		} {
 			if check != nil {
-				return nil, check
+				return nil, nil, check
 			}
 		}
 	}
@@ -942,7 +967,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 	if m.Stress != nil {
 		stress, err := stressScenarios(*m.Stress, ct.decisions[0], limits)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		scenarios = append(scenarios, stress...)
 	}
@@ -963,14 +988,22 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 					terms = vt
 				}
 				terms.personal = sc.personal
-				res, err := a.run(ctx, kind, terms)
+				exporting := export && !sc.stress
+				res, err := a.run(ctx, kind, terms, exporting)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
+				}
+				if exporting {
+					role := "control"
+					if i == 1 {
+						role = "variant"
+					}
+					exports = append(exports, ArmExport{Replay: kind, Role: role, Arm: a.arm.Name, Result: res})
 				}
 				if admitted[i] == "" {
 					admitted[i] = *res.UniverseSHA256
 				} else if admitted[i] != *res.UniverseSHA256 {
-					return nil, fmt.Errorf("backtest: arm %s admitted a different universe in scenario %s; admission must not depend on resources",
+					return nil, nil, fmt.Errorf("backtest: arm %s admitted a different universe in scenario %s; admission must not depend on resources",
 						a.arm.Name, sc.name)
 				}
 				results[i] = res
@@ -979,10 +1012,10 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 			// The replays ran under exactly what was declared; reading their
 			// terms back and pairing them again catches any arm that did not.
 			if err := m.checkPair(resultTerms(results[0], ct.execution), resultTerms(results[1], vt.execution)); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if admitted[0] != admitted[1] && m.Treatment != TreatmentAdmission {
-				return nil, &IncompatibleError{Control: m.Control.Name, Variant: m.Variant.Name, Mismatches: []Mismatch{{
+				return nil, nil, &IncompatibleError{Control: m.Control.Name, Variant: m.Variant.Name, Mismatches: []Mismatch{{
 					Kind: MismatchAdmission,
 					Detail: fmt.Sprintf("on %s %s (top_n %d) admitted universe %s and %s (top_n %d) admitted %s; different admissions are compared only when the declared treatment is %s, never restricted to the items both admitted",
 						kind, arms[0].arm.Name, arms[0].topN, admitted[0], arms[1].arm.Name, arms[1].topN, admitted[1], TreatmentAdmission),
@@ -1004,13 +1037,13 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 				if got.Replay == want.Replay && got.Arm == want.Arm {
 					found = true
 					if got != want {
-						return nil, fmt.Errorf("pin mismatch: admission on %s for arm %s is pinned as top_n %d sha256 %s, but this run admitted top_n %d sha256 %s",
+						return nil, nil, fmt.Errorf("pin mismatch: admission on %s for arm %s is pinned as top_n %d sha256 %s, but this run admitted top_n %d sha256 %s",
 							want.Replay, want.Arm, want.TopN, want.SHA256, got.TopN, got.SHA256)
 					}
 				}
 			}
 			if !found {
-				return nil, fmt.Errorf("pin mismatch: admission is pinned for arm %s on %s, which this manifest does not run", want.Arm, want.Replay)
+				return nil, nil, fmt.Errorf("pin mismatch: admission is pinned for arm %s on %s, which this manifest does not run", want.Arm, want.Replay)
 			}
 		}
 	}
@@ -1022,7 +1055,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 		for _, kind := range m.Replays {
 			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tc.Replays = append(tc.Replays, tr)
 		}
@@ -1037,7 +1070,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 	pinned.Control, pinned.Variant = pinnedArm(arms[0].arm, arms[0].profile), pinnedArm(arms[1].arm, arms[1].profile)
 	pinned.Pins = pins
 	out.Manifest = pinned
-	return out, nil
+	return out, exports, nil
 }
 
 // compareArm is one arm as Compare replays it: priced under its own tier
@@ -1052,8 +1085,9 @@ type compareArm struct {
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
 // execution and initial Personal context, with exclude removed from the
-// market (Options.ExcludeItemIDs).
-func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, exclude ...int64) (*Result, error) {
+// market (Options.ExcludeItemIDs). export adds the conservation trace and
+// decision export.
+func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, export bool, exclude ...int64) (*Result, error) {
 	universe := UniverseTopVolume
 	if kind == ReplayDBPrefilter {
 		universe = UniversePrefilter
@@ -1063,6 +1097,7 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		Schedule:    terms.schedule(),
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
+		ExportConservation: export, ExportDecisions: export,
 	})
 	if err != nil {
 		return nil, err

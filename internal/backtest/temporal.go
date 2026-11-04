@@ -487,7 +487,7 @@ func compareTemporal(ctx context.Context, m Manifest, t TemporalDeclaration, blo
 			if exclude != 0 {
 				excluded = []int64{exclude}
 			}
-			res, err := a.run(ctx, kind, bt, excluded...)
+			res, err := a.run(ctx, kind, bt, false, excluded...)
 			if err != nil {
 				return results, fmt.Errorf("temporal block %s: %w", b.Name, err)
 			}
