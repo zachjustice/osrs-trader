@@ -689,6 +689,46 @@ check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-re
 check_match "retry uses a fresh generation directory" "$(generation_dir flip-scorer)" "^/var/lib/flip-generations/$NEW\\."
 check "retired attempt's generation directory is removed" "$(exists "$HOST/root$old_attempt_dir")" no
 
+# Two failed attempts must retain every replaced directory until a later
+# successful health check, whether the commit is serving or retained.
+for retry_kind in serving retained; do
+  new_host
+  if [[ "$retry_kind" == serving ]]; then
+    retry_commit="$CUR"
+    unhealthy="$CUR"
+    failure_env=FAIL_STOP_UNIT=flip-web.service
+    printf '%s\n' "$PREV" > "$HOST/releases/$CUR/.previous-release"
+  else
+    retry_commit="$NEW"
+    unhealthy="$NEW"
+    failure_env=FLIP_DEPLOY_HEALTH_TIMEOUT=1
+  fi
+  old_attempts=()
+  for attempt in 1 2; do
+    stage_upload
+    env FLIP_DEPLOY_HEALTH_TIMEOUT=1 "$failure_env" UNHEALTHY_RELEASES="$unhealthy" CURL_CODES=200 \
+      bash "$UPLOAD/deploy-release.sh" "$UPLOAD" "$retry_commit" > "$HOST/out" 2>&1
+    STATUS=$?
+    CASE_NAME="$retry_kind attempt $attempt fails"
+    check "exit status" "$STATUS" 1
+    check "serving release" "$(target)" "$CUR"
+    attempt_dir="$(generation_dir flip-scorer)"
+    if [[ "$retry_kind" == retained ]]; then
+      attempt_dir="$(sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_RELEASES/$NEW/deploy/systemd/flip-scorer.service")"
+    fi
+    old_attempts+=("$attempt_dir")
+    mkdir -p "$HOST/root$attempt_dir"
+    printf 'failed\n' > "$HOST/root$attempt_dir/current"
+  done
+  stage_upload
+  CURL_CODES=200 run_deploy "$retry_kind fail/fail/succeed" "$retry_commit"
+  check "exit status" "$STATUS" 0
+  for attempt_dir in "${old_attempts[@]}"; do
+    check "retired directory $attempt_dir removed" "$(exists "$HOST/root$attempt_dir")" no
+  done
+  check "retired paths cleared after health" "$(exists "$FLIP_DEPLOY_RELEASES/$retry_commit/.retired-generation-dirs")" no
+done
+
 new_host
 stage_upload
 # The probe answers only at its --max-time, so it spends the whole budget and

@@ -193,8 +193,9 @@ connection error because of it, and none is cut off.
 - **Every accepted request is answered.** On SIGTERM `flip web` stops
   accepting connections and answers every request it has accepted, whether
   it is still waiting for a work slot or already running, before it exits.
-  Each begins its answer within the 20 s response deadline and completes
-  within the web server's 45 s write deadline. Shutdown drains for up to
+  Each handler completes within the 20 s response deadline or receives a
+  complete `503 server_busy` answer; no partial response is sent. The web
+  server's 45 s write deadline bounds socket writes. Shutdown drains for up to
   50 s; `TimeoutStopSec=60s` leaves room to close the journal. Caddy retries
   a refused connection for up to 60 s and allows 150 s for upload, retry and
   the complete answer.

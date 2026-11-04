@@ -498,14 +498,29 @@ isolate_generation_directory() {
   [[ -z "$scorer_dir" ]] || printf '%s\n' "$scorer_dir" > "$dir/.isolated-generation-dir"
 }
 
-# Remove only a directory this deploy script recorded for a retired release.
-# A failed deploy retains its release and generation for inspection and retry.
-remove_isolated_generation() {
-  local release="$1" name="$(basename "$1")" generation
-  [[ -f "$release/deploy/.isolated-generation-dir" ]] || return 0
-  generation="$(cat "$release/deploy/.isolated-generation-dir")"
+# Remove only paths this deploy script recorded for RELEASE. Failed attempts
+# retain their directories until a later health check succeeds.
+remove_generation_path() {
+  local release="$1" generation="$2" name="$(basename "$1")"
   [[ "$generation" =~ ^/.+/"$name"\.[0-9]+\.[0-9]+$ ]] || return 1
   rm -rf "$UNIT_ROOT$generation"
+}
+
+remove_retired_generations() {
+  local release="$1" generation
+  [[ -f "$release/.retired-generation-dirs" ]] || return 0
+  while IFS= read -r generation || [[ -n "$generation" ]]; do
+    remove_generation_path "$release" "$generation" || return 1
+  done < "$release/.retired-generation-dirs"
+  rm -f "$release/.retired-generation-dirs"
+}
+
+remove_isolated_generation() {
+  local release="$1" generation
+  remove_retired_generations "$release" || return 1
+  [[ -f "$release/deploy/.isolated-generation-dir" ]] || return 0
+  generation="$(cat "$release/deploy/.isolated-generation-dir")"
+  remove_generation_path "$release" "$generation"
 }
 
 # Waits until RELEASE's own binary says a flip web started now would serve
@@ -848,6 +863,9 @@ main() {
       [[ ! -d "$release/.deploy-before-retry.$$" ]] || mv "$release/.deploy-before-retry.$$" "$release/deploy"
       fail "could not install the retry's isolated units; the running web is unchanged"
     fi
+    if [[ -n "$REPLACED_GENERATION_DIR" ]]; then
+      printf '%s\n' "$REPLACED_GENERATION_DIR" >> "$release/.retired-generation-dirs"
+    fi
     rm -rf "$release/.deploy-before-retry.$$"
     log "$commit is already the serving release; restarting it"
   else
@@ -856,10 +874,16 @@ main() {
       if [[ -f "$release/deploy/.isolated-generation-dir" ]]; then
         REPLACED_GENERATION_DIR="$(cat "$release/deploy/.isolated-generation-dir")"
       fi
+      if [[ -f "$release/.retired-generation-dirs" ]]; then
+        cp "$release/.retired-generation-dirs" "$STAGING/.retired-generation-dirs"
+      fi
       rm -rf "$release"
     fi
     mv "$STAGING" "$release"
     STAGING=""
+    if [[ -n "$REPLACED_GENERATION_DIR" ]]; then
+      printf '%s\n' "$REPLACED_GENERATION_DIR" >> "$release/.retired-generation-dirs"
+    fi
     swap_symlink "$release"
     log "release symlink now on $commit (previous: $previous)"
   fi
@@ -900,11 +924,7 @@ main() {
   log "restarted $(long_running_services "$release/deploy" | tr '\n' ' ' | sed 's/ $//'); waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
   wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host" "failed its health check"
 
-  if [[ -n "$REPLACED_GENERATION_DIR" ]]; then
-    if [[ "$REPLACED_GENERATION_DIR" =~ ^/.+/"$commit"\.[0-9]+\.[0-9]+$ ]]; then
-      rm -rf "$UNIT_ROOT$REPLACED_GENERATION_DIR"
-    fi
-  fi
+  remove_retired_generations "$release" || fail "could not remove retired generation directories for $commit"
   prune "$commit" "$previous"
 }
 
