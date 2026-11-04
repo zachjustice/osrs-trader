@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -318,14 +319,15 @@ func (w *topVolumeWindow) topN(n int) []int64 {
 // store) can be pinned directly against a store.Store in db_test.go without
 // a live /mapping fetch.
 func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int) (map[int64][]int64, []int64, []int64, error) {
-	schedule, union, epochs, _, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, false)
+	schedule, union, epochs, _, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, false, nil)
 	return schedule, union, epochs, err
 }
 
 // buildTopVolumeRanking is buildTopVolumeSchedule plus, when keepRanking is
 // set, every epoch's FULL volume ranking -- the top-N cut and everything it
 // truncated -- for the decision export. The schedule is unchanged by it.
-func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int, keepRanking bool) (map[int64][]int64, []int64, []int64, map[int64][]int64, error) {
+// Items in exclude are never ranked (Options.ExcludeItemIDs).
+func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int, keepRanking bool, exclude []int64) (map[int64][]int64, []int64, []int64, map[int64][]int64, error) {
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	epochs := hourlyEpochs(firstEpoch, lastEpoch)
 	schedule := make(map[int64][]int64, len(epochs))
@@ -368,6 +370,9 @@ func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64
 			for next < len(epochs) && epochs[next] <= bv.TS {
 				emit(epochs[next])
 				next++
+			}
+			if slices.Contains(exclude, bv.ItemID) {
+				return nil
 			}
 			window.add(bv)
 			return nil
@@ -518,7 +523,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions)
+	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions, exports.exclude)
 	if err != nil {
 		return nil, err
 	}

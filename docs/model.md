@@ -281,3 +281,25 @@ result-contract versions, market.db schema, a digest of every row through the
 cutoff, the mapping, Tax rules, prediction assumptions, admission hashes and
 seed. Fed back, it reruns byte-identically or names the pin that no longer
 holds. See `internal/backtest/compare.go`.
+
+A manifest's `temporal` declaration splits the clock into ordered blocks:
+train (or calibration), then development, then held-out. An arm's
+`fit_blocks` may name only train blocks, so no fitted parameter reads a label
+past the validation boundary, the first block that is not a train block. A
+decision's outcome label spans its buy and sell windows plus, under manual
+revisits, the lags to each cancellation and collection through the sell's
+Departure. The embargo defaults to the widest arm's span, refuses a narrower
+declaration and applies at the end of every block. A decision inside it is
+excluded and listed, so every counted label resolves inside its own block.
+Earlier price history is still read as lookback and admission history. Each
+block is the pair replayed from the declared Personal context to the block's
+end (`state_protocol: reset`; no carry or warm-up protocol is implemented).
+Each development and held-out role pools its blocks' totals into paired
+absolute differences. Its sampling interval is a paired block bootstrap from
+the manifest's seed that draws whole blocks, never individual Flips. With
+fewer than eight blocks the role reports insufficient evidence instead. Each
+role also reports an item concentration sensitivity: the item that moved the
+difference most is removed from the market and every block replayed without
+it. Censoring counts sit beside the interval and do not widen it, and the
+stress scenarios appear only in the whole-period comparison. See
+`internal/backtest/temporal.go`.

@@ -58,8 +58,11 @@ import (
 // Holdings. They are stress tests, not population weights, so no total
 // across scenarios is reported.
 //
-// Nothing in a comparison draws a random number; Seed is recorded so the
-// resampling that builds on it reruns identically.
+// A Temporal declaration adds the temporal analysis (temporal.go): the
+// pair replayed on each declared train, development and held-out block
+// under an embargo, pooled per role, with a paired block bootstrap drawn
+// from Seed -- the only random numbers a comparison draws -- and an item
+// concentration sensitivity.
 
 // ManifestVersion identifies the manifest's shape and meaning.
 const ManifestVersion = 1
@@ -120,8 +123,8 @@ const StressNote = "capacity stress scenarios, not population weights: each is c
 // in, and Pins recording everything else the result depends on.
 type Manifest struct {
 	ManifestVersion int `json:"manifest_version"`
-	// Seed is recorded for resampling built on this comparison; nothing
-	// in the comparison itself is random.
+	// Seed seeds the temporal analysis's block bootstrap; nothing else in
+	// a comparison is random.
 	Seed      int64        `json:"seed"`
 	Treatment Treatment    `json:"treatment"`
 	Replays   []ReplayKind `json:"replays"`
@@ -131,10 +134,12 @@ type Manifest struct {
 	Execution ManifestExecution `json:"execution"`
 	Personal  PersonalContext   `json:"personal_context"`
 	// Stress, when set, adds the capacity stress scenarios.
-	Stress  *StressDeclaration `json:"stress,omitempty"`
-	Control ManifestArm        `json:"control"`
-	Variant ManifestArm        `json:"variant"`
-	Pins    *Pins              `json:"pins,omitempty"`
+	Stress *StressDeclaration `json:"stress,omitempty"`
+	// Temporal, when set, adds the temporal analysis (temporal.go).
+	Temporal *TemporalDeclaration `json:"temporal,omitempty"`
+	Control  ManifestArm          `json:"control"`
+	Variant  ManifestArm          `json:"variant"`
+	Pins     *Pins                `json:"pins,omitempty"`
 }
 
 // ManifestClock is the controlled clock: exactly one of Decisions and the
@@ -188,11 +193,14 @@ type ManifestArm struct {
 	HorizonMinutes int    `json:"horizon_minutes"`
 	// Experiment is the experiment spec (evaluate.ParseExperiment); empty
 	// is the shipped control.
-	Experiment string             `json:"experiment,omitempty"`
-	TopN       int                `json:"top_n,omitempty"`
-	Clock      *ManifestClock     `json:"clock,omitempty"`
-	Execution  *ManifestExecution `json:"execution,omitempty"`
-	Personal   *PersonalContext   `json:"personal_context,omitempty"`
+	Experiment string `json:"experiment,omitempty"`
+	TopN       int    `json:"top_n,omitempty"`
+	// FitBlocks names the temporal blocks the arm's parameters were fitted
+	// or tuned on; only train blocks are allowed.
+	FitBlocks []string           `json:"fit_blocks,omitempty"`
+	Clock     *ManifestClock     `json:"clock,omitempty"`
+	Execution *ManifestExecution `json:"execution,omitempty"`
+	Personal  *PersonalContext   `json:"personal_context,omitempty"`
 	// Profile is recorded by Compare and checked when set.
 	Profile *Profile `json:"profile,omitempty"`
 }
@@ -267,6 +275,8 @@ type Comparison struct {
 	Basis      string             `json:"basis"`
 	Replays    []ReplayComparison `json:"replays"`
 	StressNote string             `json:"stress_note,omitempty"`
+	// Temporal is present when the manifest declares temporal blocks.
+	Temporal *TemporalComparison `json:"temporal,omitempty"`
 }
 
 // ReplayComparison is the pair on one replay, in every scenario.
@@ -377,24 +387,26 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 		HorizonMinutes int                `json:"horizon_minutes"`
 		Experiment     string             `json:"experiment"`
 		TopN           int                `json:"top_n"`
+		FitBlocks      []string           `json:"fit_blocks"`
 		Clock          *ManifestClock     `json:"clock"`
 		Execution      *ManifestExecution `json:"execution"`
 		Personal       json.RawMessage    `json:"personal_context"`
 		Profile        *Profile           `json:"profile"`
 	}
 	var in struct {
-		ManifestVersion *int               `json:"manifest_version"`
-		Seed            *int64             `json:"seed"`
-		Treatment       Treatment          `json:"treatment"`
-		Replays         []ReplayKind       `json:"replays"`
-		TopN            int                `json:"top_n"`
-		Clock           *ManifestClock     `json:"clock"`
-		Execution       *ManifestExecution `json:"execution"`
-		Personal        json.RawMessage    `json:"personal_context"`
-		Stress          *StressDeclaration `json:"stress"`
-		Control         *wireArm           `json:"control"`
-		Variant         *wireArm           `json:"variant"`
-		Pins            *Pins              `json:"pins"`
+		ManifestVersion *int                 `json:"manifest_version"`
+		Seed            *int64               `json:"seed"`
+		Treatment       Treatment            `json:"treatment"`
+		Replays         []ReplayKind         `json:"replays"`
+		TopN            int                  `json:"top_n"`
+		Clock           *ManifestClock       `json:"clock"`
+		Execution       *ManifestExecution   `json:"execution"`
+		Personal        json.RawMessage      `json:"personal_context"`
+		Stress          *StressDeclaration   `json:"stress"`
+		Temporal        *TemporalDeclaration `json:"temporal"`
+		Control         *wireArm             `json:"control"`
+		Variant         *wireArm             `json:"variant"`
+		Pins            *Pins                `json:"pins"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -424,7 +436,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	}
 	arm := func(role string, w *wireArm) (ManifestArm, error) {
 		a := ManifestArm{Name: w.Name, HorizonMinutes: w.HorizonMinutes, Experiment: w.Experiment, TopN: w.TopN,
-			Clock: w.Clock, Execution: w.Execution, Profile: w.Profile}
+			FitBlocks: w.FitBlocks, Clock: w.Clock, Execution: w.Execution, Profile: w.Profile}
 		if len(w.Personal) > 0 {
 			p, err := ParsePersonalContext(w.Personal)
 			if err != nil {
@@ -436,7 +448,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	}
 	m := &Manifest{ManifestVersion: *in.ManifestVersion, Seed: *in.Seed, Treatment: in.Treatment,
 		Replays: in.Replays, TopN: in.TopN, Clock: *in.Clock, Execution: *in.Execution, Personal: *personal,
-		Stress: in.Stress, Pins: in.Pins}
+		Stress: in.Stress, Temporal: in.Temporal, Pins: in.Pins}
 	if m.Control, err = arm("control", in.Control); err != nil {
 		return nil, err
 	}
@@ -528,7 +540,7 @@ func (m Manifest) validate() error {
 	if m.Control.Name == m.Variant.Name {
 		return fmt.Errorf("manifest: the arms need distinct names, both are %q", m.Control.Name)
 	}
-	return nil
+	return m.validateTemporal()
 }
 
 // armTerms is what two paired arms must share.
@@ -861,14 +873,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 		return nil, err
 	}
 
-	type armRun struct {
-		arm     ManifestArm
-		cfg     *config.Config
-		exp     evaluate.Experiment
-		topN    int
-		profile Profile
-	}
-	arms := make([]armRun, 2)
+	arms := make([]compareArm, 2)
 	for i, a := range []ManifestArm{m.Control, m.Variant} {
 		tier, err := cfg.TierConfig(a.HorizonMinutes)
 		if err != nil {
@@ -889,7 +894,21 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 		if err := pinCheck(a.Name+" arm profile", a.Profile, profile); err != nil {
 			return nil, err
 		}
-		arms[i] = armRun{arm: a, cfg: tier, exp: exp, topN: topN, profile: profile}
+		arms[i] = compareArm{arm: a, cfg: tier, exp: exp, topN: topN, profile: profile}
+	}
+
+	// The embargo depends on the arms' windows, so the temporal blocks are
+	// resolved, and refused, once the profiles are known and before
+	// anything is replayed.
+	var spans []ArmLabelSpan
+	var resolved TemporalDeclaration
+	var blocks []resolvedBlock
+	if m.Temporal != nil {
+		spans = []ArmLabelSpan{labelSpanSeconds(arms[0].arm.Name, arms[0].profile, ct.execution),
+			labelSpanSeconds(arms[1].arm.Name, arms[1].profile, vt.execution)}
+		if resolved, blocks, err = resolveTemporal(*m.Temporal, spans, ct.decisions); err != nil {
+			return nil, err
+		}
 	}
 
 	pins, limits, err := pinInputs(ctx, cfg, ct.cutoff)
@@ -930,10 +949,6 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 		out.StressNote = StressNote
 	}
 	for _, kind := range m.Replays {
-		universe := UniverseTopVolume
-		if kind == ReplayDBPrefilter {
-			universe = UniversePrefilter
-		}
 		rc := ReplayComparison{Replay: kind, Role: kind.Role()}
 		admitted := make([]string, len(arms))
 		for _, sc := range scenarios {
@@ -944,18 +959,10 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 				if i == 1 {
 					terms = vt
 				}
-				personal := sc.personal
-				res, err := Run(ctx, a.cfg, Options{
-					Source: SourceDB, Universe: universe, TopN: a.topN,
-					Schedule:    terms.schedule(),
-					HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
-					Experiment: a.exp, Personal: personal, RankByScore: true,
-				})
+				terms.personal = sc.personal
+				res, err := a.run(ctx, kind, terms)
 				if err != nil {
 					return nil, err
-				}
-				if res.UniverseSHA256 == nil {
-					return nil, fmt.Errorf("backtest: %s replay of arm %s reported no admission identity", kind, a.arm.Name)
 				}
 				if admitted[i] == "" {
 					admitted[i] = *res.UniverseSHA256
@@ -964,8 +971,7 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 						a.arm.Name, sc.name)
 				}
 				results[i] = res
-				outcomes[i] = ArmOutcome{Name: a.arm.Name, AdmissionSHA256: *res.UniverseSHA256,
-					UniverseSize: res.UniverseSize, Outcomes: res.Outcomes, Economics: res.Economics}
+				outcomes[i] = armOutcome(a.arm.Name, res)
 			}
 			// The replays ran under exactly what was declared; reading their
 			// terms back and pairing them again catches any arm that did not.
@@ -1006,6 +1012,21 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 		}
 	}
 
+	if m.Temporal != nil {
+		tc := &TemporalComparison{StateProtocol: resolved.StateProtocol, ProtocolNote: StateResetNote,
+			LabelSpans: spans, EmbargoSeconds: resolved.EmbargoSeconds, MinBlocks: MinResampleBlocks,
+			Method: ResampleMethod, Separation: SeparationNote}
+		for _, kind := range m.Replays {
+			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind)
+			if err != nil {
+				return nil, err
+			}
+			tc.Replays = append(tc.Replays, tr)
+		}
+		out.Temporal = tc
+		m.Temporal = &resolved
+	}
+
 	pinned := m
 	pinned.Clock = ManifestClock{Decisions: ct.decisions, CutoffTS: ct.cutoff, SHA256: clockSHA256(ct.decisions, ct.cutoff)}
 	pinned.Personal = *ct.personal
@@ -1014,6 +1035,39 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 	pinned.Pins = pins
 	out.Manifest = pinned
 	return out, nil
+}
+
+// compareArm is one arm as Compare replays it: priced under its own tier
+// and experiment, admitted under its own top-N cut.
+type compareArm struct {
+	arm     ManifestArm
+	cfg     *config.Config
+	exp     evaluate.Experiment
+	topN    int
+	profile Profile
+}
+
+// run replays the arm on one DB replay under terms: its decisions, cutoff,
+// execution and initial Personal context, with exclude removed from the
+// market (Options.ExcludeItemIDs).
+func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, exclude ...int64) (*Result, error) {
+	universe := UniverseTopVolume
+	if kind == ReplayDBPrefilter {
+		universe = UniversePrefilter
+	}
+	res, err := Run(ctx, a.cfg, Options{
+		Source: SourceDB, Universe: universe, TopN: a.topN,
+		Schedule:    terms.schedule(),
+		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
+		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.UniverseSHA256 == nil {
+		return nil, fmt.Errorf("backtest: %s replay of arm %s reported no admission identity", kind, a.arm.Name)
+	}
+	return res, nil
 }
 
 // schedule is the arm's resolved clock as a fresh Schedule.
