@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -64,6 +65,9 @@ type target interface {
 	// collectorRuns are the host's `flip collect` runs that can overlap the
 	// run, on the host's clock.
 	collectorRuns() ([]collectorRun, error)
+	// unitRestarts are flip-web's and flip-scorer's restarts that can
+	// overlap the run, on the host's clock.
+	unitRestarts() ([]unitRestart, error)
 	backup() (string, error)
 	integrity() (string, error)
 	host() hostInfo
@@ -190,11 +194,51 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 	return admin, admin.logout, nil
 }
 
+// errUnitRestarting marks a memory read that found a unit with no main
+// process while systemd was stopping or starting it. The memory log marks
+// that sample missed rather than leaving memory unavailable for the run.
+var errUnitRestarting = errors.New("restarting")
+
+// errUnitExited means stat confirmed that the status file vanished, but
+// systemd has not yet confirmed a restart. A second read must confirm one
+// before the sample can be marked missed.
+var errUnitExited = errors.New("process exited")
+
 // memory reads both units' main processes in one round trip, so the two
 // readings are one moment's. A unit with no main process (MainPID 0) fails
-// the read, as an unreadable status file does.
+// the read, as an unreadable status file does; its state and queued jobs say
+// whether it is restarting.
 func (r *remote) memory() (rssSample, error) {
-	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do pid=$(systemctl show -p MainPID --value "$unit") && [ "$pid" != 0 ] && echo "== $unit" && cat "/proc/$pid/status" || { echo "$unit has no readable main process" >&2; exit 1; }; done`, remoteWebUnit, remoteScorerUnit))
+	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do
+  pid=$(systemctl show -p MainPID --value "$unit") || exit 1
+  if [ "$pid" = 0 ]; then
+    echo "== $unit down $(systemctl show -p ActiveState --value "$unit") $(systemctl list-jobs --no-legend "$unit.service" | wc -l)"
+    continue
+  fi
+  echo "== $unit"
+  if ! cat "/proc/$pid/status"; then
+    exited=0
+    if ! stat_error=$(LC_ALL=C stat "/proc/$pid/status" 2>&1); then
+      case "$stat_error" in
+        *": No such file or directory") exited=1 ;;
+        *) printf '%%s\n' "$stat_error" >&2 ;;
+      esac
+    fi
+    if [ "$exited" -eq 0 ]; then
+      echo "$unit has no readable main process" >&2
+      exit 1
+    fi
+    latest=$(systemctl show -p MainPID --value "$unit") || exit 1
+    state=$(systemctl show -p ActiveState --value "$unit") || exit 1
+    jobs=$(systemctl list-jobs --no-legend "$unit.service" | wc -l)
+    if { [ "$latest" != 0 ] && [ "$latest" != "$pid" ]; } || [ "$state" = activating ] || [ "$state" = deactivating ] || [ "$jobs" -ne 0 ]; then
+      echo "== $unit down $state $jobs restart"
+      continue
+    fi
+    echo "== $unit down $state $jobs exited"
+    continue
+  fi
+done`, remoteWebUnit, remoteScorerUnit))
 	if err != nil {
 		return rssSample{}, err
 	}
@@ -202,13 +246,27 @@ func (r *remote) memory() (rssSample, error) {
 }
 
 // parseUnitStatuses reads the "== <unit>" sections memory prints, each
-// followed by that unit's /proc/<pid>/status, and requires both units.
+// followed by that unit's /proc/<pid>/status, and requires both units. A
+// "== <unit> down <ActiveState> <jobs>" header is a unit with no main
+// process. A trailing "restart" means its status file disappeared and a
+// second systemd check confirmed a transition. A trailing "exited" means the
+// status file vanished without that confirmation; a retry may supply it.
+// Any other failure outranks a restart, which costs one sample.
 func parseUnitStatuses(out string) (rssSample, error) {
-	sections := map[string]string{}
+	sections, down := map[string]string{}, map[string][]string{}
 	unit := ""
 	for _, line := range strings.Split(out, "\n") {
-		if name, ok := strings.CutPrefix(line, "== "); ok {
-			unit = strings.TrimSpace(name)
+		if header, ok := strings.CutPrefix(line, "== "); ok {
+			f := strings.Fields(header)
+			if len(f) == 0 {
+				unit = ""
+				continue
+			}
+			unit = f[0]
+			if (len(f) == 4 || len(f) == 5 && (f[4] == "restart" || f[4] == "exited")) && f[1] == "down" {
+				down[unit], unit = f[2:], ""
+				continue
+			}
 			sections[unit] = ""
 			continue
 		}
@@ -217,7 +275,25 @@ func parseUnitStatuses(out string) (rssSample, error) {
 		}
 	}
 	var both [2]processMemory
+	var restarting error
+	var exited error
 	for i, name := range []string{remoteWebUnit, remoteScorerUnit} {
+		if d, ok := down[name]; ok {
+			state, jobs := d[0], d[1]
+			if len(d) == 3 && d[2] == "exited" {
+				exited = cmp.Or(exited, fmt.Errorf("%s status disappeared before systemd saw a restart: %w (%s, %s job(s) queued)", name, errUnitExited, state, jobs))
+				continue
+			}
+			if state != "activating" && state != "deactivating" && jobs == "0" && len(d) != 3 {
+				return rssSample{}, fmt.Errorf("%s has no main process (%s)", name, state)
+			}
+			if len(d) == 3 {
+				restarting = cmp.Or(restarting, fmt.Errorf("%s status disappeared during restart: %w (%s, %s job(s) queued)", name, errUnitRestarting, state, jobs))
+			} else {
+				restarting = cmp.Or(restarting, fmt.Errorf("%s has no main process: %w (%s, %s job(s) queued)", name, errUnitRestarting, state, jobs))
+			}
+			continue
+		}
 		status, ok := sections[name]
 		if !ok {
 			return rssSample{}, fmt.Errorf("no memory read for %s", name)
@@ -227,6 +303,12 @@ func parseUnitStatuses(out string) (rssSample, error) {
 			return rssSample{}, fmt.Errorf("%s: %w", name, err)
 		}
 		both[i] = m
+	}
+	if exited != nil {
+		return rssSample{}, exited
+	}
+	if restarting != nil {
+		return rssSample{}, restarting
 	}
 	return bothProcesses(both[0], both[1]), nil
 }
@@ -272,6 +354,16 @@ func (r *remote) collectorRuns() ([]collectorRun, error) {
 		return nil, err
 	}
 	return collectorRunsFrom(out)
+}
+
+// unitRestarts reads both units' stops and starts from the host's journal
+// over the same connection as the server log.
+func (r *remote) unitRestarts() ([]unitRestart, error) {
+	out, err := r.run(restartJournal(r.started - int64(restartLookback/time.Second)))
+	if err != nil {
+		return nil, err
+	}
+	return unitRestartsFrom(out)
 }
 
 // backup runs the host's own scheduled backup unit, so the overlap measured

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -119,6 +120,9 @@ type sample struct {
 	Latency    time.Duration
 	RetryAfter string
 	Busy       bool // the body surfaced a database-busy error
+	// Code is the error code the server's JSON body carried, empty where
+	// the body had none, as for a proxy's 502.
+	Code string
 }
 
 type interval struct{ From, To time.Duration }
@@ -142,6 +146,14 @@ type rssSample struct {
 	SwapUnknown bool
 	Web, Scorer processMemory
 	Step        string
+}
+
+// missedSample is a memory sample not taken because a unit was restarting
+// through both of its reads; At and Step are as an rssSample's.
+type missedSample struct {
+	At     time.Duration
+	Step   string
+	Reason string
 }
 
 // processMemory is one process's resident and swapped memory.
@@ -215,6 +227,9 @@ type results struct {
 	RSS          []rssSample
 	RSSAvailable bool
 	RSSError     string
+	// RSSMissed are the samples a unit's restart cost, which leave memory
+	// available.
+	RSSMissed []missedSample
 
 	Completions []completion
 	HealthPolls map[string]int // administrator scheduler state per poll
@@ -257,6 +272,11 @@ type results struct {
 	// not be read.
 	CollectorRuns       []collectorRun
 	CollectorUnobserved string
+	// UnitRestarts are flip-web's and flip-scorer's restarts from the host's
+	// systemd journal, on the host's clock; RestartsUnobserved says why they
+	// could not be read.
+	UnitRestarts       []unitRestart
+	RestartsUnobserved string
 	// ObservedUntil is when health and the fake Wiki were last read.
 	ObservedUntil time.Duration
 }
@@ -325,6 +345,14 @@ type report struct {
 	CollectorRuns    []collectorSpan
 	SoakCollectorP95 time.Duration
 	SoakCollectorN   int
+	// Restarts are the flip-web and flip-scorer restarts that overlap the
+	// load. They are diagnostic, like collector runs: a deploy should fail
+	// nothing, so no gate excuses a request or memory sample one overlapped.
+	Restarts []restartSpan
+	// UnexpectedStatuses are the statuses the gates count against the run,
+	// by request type and minute of the load, so a failure can be lined up
+	// with what the host was doing then.
+	UnexpectedStatuses []statusMinute
 
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
@@ -486,6 +514,10 @@ func evaluate(r results) report {
 	if r.CollectorUnobserved == "" {
 		rep.CollectorRuns = collectorSpans(r, observedUntil)
 	}
+	if r.RestartsUnobserved == "" {
+		rep.Restarts = restartSpans(r, observedUntil)
+	}
+	rep.UnexpectedStatuses = unexpectedByMinute(r.Samples)
 
 	var overlap, duringBackup, duringCollector []time.Duration
 	if soak, ok := r.Phases[phaseSoak]; ok {
@@ -623,6 +655,9 @@ func evaluate(r results) report {
 	if r.CollectorUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "`flip collect` runs: "+r.CollectorUnobserved)
 	}
+	if r.RestartsUnobserved != "" {
+		rep.NotTaken = append(rep.NotTaken, "`flip-web` and `flip-scorer` restarts: "+r.RestartsUnobserved)
+	}
 	if resilience && r.IntegrityUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
 	}
@@ -648,7 +683,7 @@ func evaluate(r results) report {
 					continue
 				}
 				total++
-				if x.Status != 200 && !(p == phaseResilience && x.Kind == kindRecommend && x.Status == 429) {
+				if !intendedSucceeded(x) {
 					unexpected++
 				}
 				break
@@ -1031,4 +1066,73 @@ func residentAlone(swapUnknown bool) string {
 		return "; swapped memory unknown, judged on resident memory alone"
 	}
 	return ""
+}
+
+// intendedSucceeded reports whether an intended request got the answer its
+// gate wants: 200, or a 429 for a Recommendation sent beside resilience's
+// abusive stream, which shares its Account's allowance.
+func intendedSucceeded(x sample) bool {
+	return x.Status == 200 || (x.Phase == phaseResilience && x.Kind == kindRecommend && x.Status == 429)
+}
+
+// unexpectedStatus reports whether a gate counts x's status against the run:
+// no response or a 5xx from any request, or any other failure of an intended
+// one. An abusive request's 429 is the limiter working.
+func unexpectedStatus(x sample) bool {
+	if x.Status == 0 || x.Status >= 500 {
+		return true
+	}
+	return x.Source != sourceAbusive && !intendedSucceeded(x)
+}
+
+// answer is one status and the error code its body carried.
+type answer struct {
+	Status int
+	Code   string
+}
+
+// statusMinute is one request type's unexpected statuses in one minute of
+// the load, from Minute minutes after load start, and the phases they fell in.
+type statusMinute struct {
+	Kind     kind
+	Minute   int
+	Phases   []phase
+	Statuses map[answer]int
+}
+
+// unexpectedByMinute groups the unexpected statuses by request type, then
+// minute.
+func unexpectedByMinute(samples []sample) []statusMinute {
+	type key struct {
+		k      kind
+		minute int
+	}
+	byKey := map[key]*statusMinute{}
+	for _, x := range samples {
+		if !unexpectedStatus(x) {
+			continue
+		}
+		k := key{x.Kind, int(x.At / time.Minute)}
+		m := byKey[k]
+		if m == nil {
+			m = &statusMinute{Kind: k.k, Minute: k.minute, Statuses: map[answer]int{}}
+			byKey[k] = m
+		}
+		if !slices.Contains(m.Phases, x.Phase) {
+			m.Phases = append(m.Phases, x.Phase)
+		}
+		m.Statuses[answer{x.Status, x.Code}]++
+	}
+	out := make([]statusMinute, 0, len(byKey))
+	for _, m := range byKey {
+		slices.SortFunc(m.Phases, func(a, b phase) int { return slices.Index(phaseOrder, a) - slices.Index(phaseOrder, b) })
+		out = append(out, *m)
+	}
+	slices.SortFunc(out, func(a, b statusMinute) int {
+		if a.Kind != b.Kind {
+			return strings.Compare(string(a.Kind), string(b.Kind))
+		}
+		return a.Minute - b.Minute
+	})
+	return out
 }

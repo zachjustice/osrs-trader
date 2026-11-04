@@ -194,6 +194,16 @@ report lists each process beside it. A sample that cannot read both processes
 leaves the memory gates `NOT MEASURED`. Scheduler cycles and their
 `market pass` lines come from the scorer's output. `-keep` keeps the workdir
 for inspection.
+A remote report marks each `flip-web` and `flip-scorer` restart from systemd's
+journal on the load clock, including a restart still in progress when read.
+The local target has no systemd restarts. The unexpected-status timeline groups
+each request type's failures by minute from load start and shows the server's
+error code when the response has one. It distinguishes a fast `server_busy`
+503 from another 503 and a proxy 502, and lets the failures be compared with
+restart markers. The markers are diagnostic: requests during a restart still
+count against every gate. A memory read missed while a unit is restarting is
+marked in the report; memory sampling resumes and its other samples remain
+available to the gates.
 A smoke run may not measure the overlap p95, and its three Accounts may send
 too few requests for some endpoint gates. Use the default run for the release
 result.

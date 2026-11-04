@@ -137,6 +137,18 @@ type response struct {
 	header http.Header
 }
 
+// errorCode is the code a JSON API error body carries, "" for any other
+// body.
+func errorCode(body []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	return e.Code
+}
+
 func (a *account) do(client *http.Client, req *http.Request) (response, error) {
 	resp, err := client.Do(req)
 	if err != nil {

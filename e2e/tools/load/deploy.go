@@ -431,6 +431,11 @@ func (d *deployment) collectorRuns() ([]collectorRun, error) {
 	return nil, errors.New("the harness started flip web itself, so no flip-collect.timer ran beside it")
 }
 
+// unitRestarts has none: the QA launcher runs both processes locally.
+func (d *deployment) unitRestarts() ([]unitRestart, error) {
+	return nil, nil
+}
+
 func isBusy(s string) bool {
 	s = strings.ToLower(s)
 	return strings.Contains(s, "database is locked") || strings.Contains(s, "sqlite_busy") || strings.Contains(s, "database is busy")

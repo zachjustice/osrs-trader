@@ -361,6 +361,9 @@ dispatch:
 				x.Latency = time.Since(start)
 				x.Status, x.RetryAfter = resp.status, resp.header.Get("Retry-After")
 				x.Busy = isBusy(string(resp.body))
+				if resp.status != http.StatusOK {
+					x.Code = errorCode(resp.body)
+				}
 				if k == kindRecommend && resp.status == http.StatusOK {
 					a.remember(resp.body)
 				}
@@ -385,6 +388,7 @@ dispatch:
 		return nil, interrupted(nil)
 	}
 	r.RSS, r.RSSAvailable, r.RSSError = memory.result()
+	r.RSSMissed = memory.missedSamples()
 
 	r.ObservedUntil = time.Since(t0)
 	if wiki != nil {
@@ -413,6 +417,11 @@ dispatch:
 		r.CollectorUnobserved = hostClockErr.Error()
 	} else if r.CollectorRuns, err = tg.collectorRuns(); err != nil {
 		r.CollectorUnobserved = err.Error()
+	}
+	if hostClockErr != nil {
+		r.RestartsUnobserved = hostClockErr.Error()
+	} else if r.UnitRestarts, err = tg.unitRestarts(); err != nil {
+		r.RestartsUnobserved = err.Error()
 	}
 	if _, ok := r.Phases[phaseResilience]; ok {
 		switch r.Integrity, err = tg.integrity(); {
@@ -473,14 +482,16 @@ type memoryLog struct {
 	step        string
 	loadStarted time.Time
 	taken       []takenRSS
+	missed      []takenRSS // mem unread; reason says why
 	available   bool
 	err         string
 }
 
 type takenRSS struct {
-	at   time.Time
-	mem  rssSample
-	step string
+	at     time.Time
+	mem    rssSample
+	step   string
+	reason string
 }
 
 // newMemoryLog samples through read, which fills in only the memory fields.
@@ -497,17 +508,17 @@ func (m *memoryLog) setStep(next string) {
 }
 
 // endStep samples the current setup step as it ends. Like periodic samples,
-// it retries a transient read error; an exhausted retry makes memory
-// unavailable because the omitted boundary sample could have held the peak.
+// it retries a transient read error, and an exhausted retry is a read
+// failure (readFailed).
 func (m *memoryLog) endStep() {
 	taken := m.capture()
 	if taken.step == "" {
 		return
 	}
-	if mem, err := twice(m.read); err == nil {
+	if mem, err := retryMemory(m.read); err == nil {
 		m.record(taken, mem)
 	} else {
-		m.recordReadFailure(err)
+		m.readFailed(taken, err)
 	}
 }
 
@@ -533,8 +544,8 @@ func (m *memoryLog) record(taken takenRSS, mem rssSample) {
 	m.taken = append(m.taken, taken)
 }
 
-func (m *memoryLog) sampleOnce() error {
-	taken, err := twice(func() (takenRSS, error) {
+func (m *memoryLog) sampleOnce() {
+	taken, err := retryMemory(func() (takenRSS, error) {
 		taken := m.capture()
 		var err error
 		taken.mem, err = m.read()
@@ -542,8 +553,25 @@ func (m *memoryLog) sampleOnce() error {
 	})
 	if err == nil {
 		m.record(taken, taken.mem)
+	} else {
+		m.readFailed(taken, err)
 	}
-	return err
+}
+
+// readFailed handles a read that failed even when retried. A unit
+// restarting through both reads had no process to read, so the sample is
+// marked missed and memory stays available: a deploy can land in any run, and
+// would otherwise void every memory gate. Any other failure makes memory
+// unavailable, because the omitted sample could have held the peak.
+func (m *memoryLog) readFailed(taken takenRSS, err *memoryReadFailure) {
+	if !err.restartExplainsBoth() {
+		m.recordReadFailure(err)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken.reason = err.Error()
+	m.missed = append(m.missed, taken)
 }
 
 // recordReadFailure makes memory unavailable for the rest of a run. A later
@@ -558,10 +586,11 @@ func (m *memoryLog) recordReadFailure(err error) {
 	m.available = false
 }
 
-// sample reads memory every period until stop. One failed read
-// leaves the record unavailable, since the gap could have held the peak.
+// sample reads memory every period until stop. A first read that fails
+// for any reason but a restart leaves the record unavailable without
+// sampling, as the target cannot read memory at all.
 func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
-	if _, err := twice(m.read); err != nil {
+	if _, err := retryMemory(m.read); err != nil && !err.restartExplainsBoth() {
 		m.recordReadFailure(err)
 		return
 	}
@@ -570,11 +599,7 @@ func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
 		m.available = true
 	}
 	m.mu.Unlock()
-	every(period, stop, func() {
-		if err := m.sampleOnce(); err != nil {
-			m.recordReadFailure(err)
-		}
-	})
+	every(period, stop, m.sampleOnce)
 }
 
 // result counts each sample from load start, in the order taken.
@@ -588,6 +613,18 @@ func (m *memoryLog) result() (samples []rssSample, available bool, err string) {
 		samples = append(samples, x)
 	}
 	return samples, m.available, m.err
+}
+
+// missedSamples are the samples a restart cost, from load start, in the
+// order taken.
+func (m *memoryLog) missedSamples() []missedSample {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []missedSample
+	for _, t := range slices.SortedStableFunc(slices.Values(m.missed), func(a, b takenRSS) int { return a.at.Compare(b.at) }) {
+		out = append(out, missedSample{At: t.at.Sub(m.loadStarted), Step: t.step, Reason: t.reason})
+	}
+	return out
 }
 
 // nextCycleStart is when the scheduler starts its first cycle at or after
@@ -700,6 +737,35 @@ func twice[T any](read func() (T, error)) (T, error) {
 		v, err = read()
 	}
 	return v, err
+}
+
+// memoryReadFailure retains both attempts so a vanished status file counts
+// as a missed sample only when a restart is confirmed on either read.
+type memoryReadFailure struct{ first, second error }
+
+func (e *memoryReadFailure) Error() string {
+	return fmt.Sprintf("first read: %v; retry: %v", e.first, e.second)
+}
+
+func (e *memoryReadFailure) restartExplainsBoth() bool {
+	firstRestart := errors.Is(e.first, errUnitRestarting)
+	secondRestart := errors.Is(e.second, errUnitRestarting)
+	return (firstRestart || secondRestart) &&
+		(firstRestart || errors.Is(e.first, errUnitExited)) &&
+		(secondRestart || errors.Is(e.second, errUnitExited))
+}
+
+func retryMemory[T any](read func() (T, error)) (T, *memoryReadFailure) {
+	v, first := read()
+	if first == nil {
+		return v, nil
+	}
+	time.Sleep(time.Second)
+	v, second := read()
+	if second == nil {
+		return v, nil
+	}
+	return v, &memoryReadFailure{first: first, second: second}
 }
 
 func every(period time.Duration, stop <-chan struct{}, f func()) {
