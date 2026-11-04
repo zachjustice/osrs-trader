@@ -269,6 +269,9 @@ type replayState struct {
 	// and side.
 	personal *PersonalContext
 	flows    map[flowKey]estimators.SharedFlow
+	// fillRate is the share of a bucket's flow the replay's Offers fill
+	// from: estimators.ReplayFillRate unless the request stated another.
+	fillRate float64
 	// The running aggregates behind Economics (economics.go): the profit
 	// sold so far; committed capital integrated through capitalTS; each
 	// item's slot time; and the Offers closeBoundary found still in a slot,
@@ -324,6 +327,7 @@ func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
 		mark:        MarkBid,
 		liquidation: grid.liquidation,
 		flows:       map[flowKey]estimators.SharedFlow{},
+		fillRate:    estimators.ReplayFillRate,
 
 		itemSlotSeconds: map[int64]float64{},
 	}
@@ -651,7 +655,7 @@ func (r *replayState) placeSellFor(tr *replayTrade, ts, windowS int64) error {
 	end, walkH, cancelAt := r.offerWindow(ts, ts+windowS, float64(windowS)/3600.0)
 	rows := sliceInclusive(tr.item.Buckets5m, ts, end)
 	s := series.FromDB(rows, ts, end, bucketSeconds5m)
-	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), walkH, tr.buyFills, estimators.ReplayFillRate,
+	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), walkH, tr.buyFills, r.fillRate,
 		r.flow(tr.item.Meta.ID, false))
 
 	// ts is the buy's collection, so the slot it held is free right now and
@@ -729,7 +733,7 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	end, walkH, cancelAt := r.offerWindow(t0, t0+r.horizonS, r.horizonH)
 	rows := sliceInclusive(it.Buckets5m, t0, end)
 	s := series.FromDB(rows, t0, end, bucketSeconds5m)
-	out := estimators.SimulateBuyLeg(s, q.Buy, float64(t0), walkH, qty, estimators.ReplayFillRate,
+	out := estimators.SimulateBuyLeg(s, q.Buy, float64(t0), walkH, qty, r.fillRate,
 		r.flow(it.Meta.ID, true))
 	tax := taxes.GeTaxDefault(q.Sell, int(it.Meta.ID))
 	tr := &replayTrade{

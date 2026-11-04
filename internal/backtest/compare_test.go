@@ -1,0 +1,424 @@
+package backtest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/store"
+)
+
+// The comparison fixture: compareHours of the clock fixture's three items,
+// enough for the Prefilter's 168-hour admission window ahead of three
+// hourly decisions and a cutoff 90 minutes after the last.
+const compareHours = 172
+
+var compareDecisions = []int64{clockBase + 168*3600, clockBase + 169*3600, clockBase + 170*3600}
+
+const compareCutoff = clockBase + 171*3600 + 1800
+
+func compareFixture(t *testing.T) *config.Config {
+	t.Helper()
+	path := seedClockStoreHours(t, compareHours, nil)
+	serveClockMapping(t)
+	cfg := testCfg(t, path)
+	cfg.MinProfitPerSlot = 100
+	cfg.MinNetMargin = 0
+	return cfg
+}
+
+// compareManifest pairs the control with relative-touch on both DB
+// replays, under manual revisits, from 8.5M gold and eight Slots.
+func compareManifest(t *testing.T) Manifest {
+	t.Helper()
+	raw := `{
+		"manifest_version": 1, "seed": 545, "treatment": "experiment",
+		"replays": ["db-prefilter", "db-top-volume"], "top_n": 3,
+		"clock": {"decisions": [6724800, 6728400, 6732000], "cutoff_ts": 6737400},
+		"execution": {"revisit": {"policy": "manual", "every_seconds": 1800}, "holding_mark": "bid", "replay_fill_rate": 0.1},
+		"personal_context": {"gold": 8500000, "slots": 8},
+		"control": {"name": "control", "horizon_minutes": 60},
+		"variant": {"name": "relative-touch", "horizon_minutes": 60, "experiment": "relative-touch"}
+	}`
+	m, err := ParseManifest([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(m.Clock.Decisions, compareDecisions) || m.Clock.CutoffTS != compareCutoff {
+		t.Fatalf("the literal clock %v..%d is not the fixture's", m.Clock.Decisions, m.Clock.CutoffTS)
+	}
+	return *m
+}
+
+func mustCompare(t *testing.T, cfg *config.Config, m Manifest) (*Comparison, []byte) {
+	t.Helper()
+	c, err := Compare(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, raw
+}
+
+func f64(v float64) *float64 { return &v }
+
+// TestPairedDifferenceMatchesHandComputation: every difference is variant
+// minus control of an aggregate total, and the rate difference is between
+// the arms' total sold profit over total occupied Slot-hours -- not the
+// mean of anything per trade, and not whatever rate a report carried.
+func TestPairedDifferenceMatchesHandComputation(t *testing.T) {
+	control := Economics{
+		SoldProfitGP: 12_000, ValuationInclusiveProfitGP: f64(11_500),
+		OccupiedSlotHours: 8, IdleSlotHours: 16, CapitalGPHours: 400_000,
+		RealizedGPPerSlotHour: f64(999_999), // stale: the difference recomputes it
+		Terminal:              TerminalInventory{CostGP: 5_000},
+		Losses:                LossTail{LossGP: -1_000, MaxDrawdownGP: 1_500},
+	}
+	variant := Economics{
+		SoldProfitGP: 30_000, ValuationInclusiveProfitGP: f64(27_000),
+		OccupiedSlotHours: 12, IdleSlotHours: 12, CapitalGPHours: 650_000,
+		Terminal: TerminalInventory{CostGP: 9_000},
+		Losses:   LossTail{LossGP: -4_000, MaxDrawdownGP: 3_000},
+	}
+	// By hand: 30,000/12 - 12,000/8 = 2,500 - 1,500 = 1,000 gp/slot-hr.
+	// A mean of two trades' ratios (say 20,000/2 and 10,000/10 in the
+	// variant) would give 5,500 instead.
+	want := PairedDifference{
+		SoldProfitGP: 18_000, ValuationInclusiveProfitGP: f64(15_500),
+		OccupiedSlotHours: 4, IdleSlotHours: -4, RealizedGPPerSlotHour: f64(1_000),
+		CapitalGPHours: 250_000, OutstandingCostGP: 4_000, LossGP: -3_000, MaxDrawdownGP: 1_500,
+	}
+	if got := pairedDifference(control, variant); !reflect.DeepEqual(got, want) {
+		t.Errorf("difference = %+v\nwant         %+v", got, want)
+	}
+
+	idle := control
+	idle.SoldProfitGP, idle.OccupiedSlotHours, idle.ValuationInclusiveProfitGP = 0, 0, nil
+	got := pairedDifference(idle, variant)
+	if got.RealizedGPPerSlotHour != nil || got.ValuationInclusiveProfitGP != nil {
+		t.Errorf("an arm with no occupied Slot-hours and an unknown valuation gave rate %v and valuation %v, want both unavailable",
+			got.RealizedGPPerSlotHour, got.ValuationInclusiveProfitGP)
+	}
+	if got.SoldProfitGP != 30_000 {
+		t.Errorf("sold profit difference = %v, want 30,000", got.SoldProfitGP)
+	}
+}
+
+// TestCompareReproducesByteIdenticalResults: one manifest and seed give
+// byte-identical results, the pinned manifest the comparison returns gives
+// them again, and each arm's figures are the canonical replay's own.
+func TestCompareReproducesByteIdenticalResults(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	first, raw := mustCompare(t, cfg, m)
+	_, again := mustCompare(t, cfg, m)
+	if !bytes.Equal(raw, again) {
+		t.Fatalf("the same manifest gave different results:\n%s\n%s", raw, again)
+	}
+	pinnedRaw, err := json.Marshal(first.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := ParseManifest(pinnedRaw)
+	if err != nil {
+		t.Fatalf("the pinned manifest does not parse: %v\n%s", err, pinnedRaw)
+	}
+	if _, fromPinned := mustCompare(t, cfg, *pinned); !bytes.Equal(raw, fromPinned) {
+		t.Errorf("the pinned manifest gave different results:\n%s\n%s", raw, fromPinned)
+	}
+
+	p := first.Manifest.Pins
+	if p == nil || p.Input == nil || p.Input.Rows == 0 || *p.Input.LastTS > compareCutoff || p.Mapping == nil ||
+		p.Mapping.Items != 4 || p.TaxRules == nil || p.Prediction == nil || p.SchemaSHA256 == "" || p.CodeVersion == "" ||
+		*p.Contracts != (Contracts{Manifest: ManifestVersion, Comparison: ComparisonVersion, Economics: EconomicsVersion}) {
+		t.Errorf("pins = %+v, want every input identity", p)
+	}
+	if len(p.Admission) != 4 {
+		t.Errorf("admission pins = %+v, want each arm on each replay", p.Admission)
+	}
+	if c := first.Manifest.Clock; !reflect.DeepEqual(c.Decisions, compareDecisions) || c.SHA256 != clockSHA256(compareDecisions, compareCutoff) {
+		t.Errorf("pinned clock = %+v", c)
+	}
+	if pr := first.Manifest.Variant.Profile; pr == nil || pr.Experiment == nil || pr.Experiment.Name != "relative-touch" || pr.BuyWindowHours != 0.5 {
+		t.Errorf("variant profile = %+v", pr)
+	}
+
+	if len(first.Replays) != 2 || first.Replays[0].Role != RolePrimary || first.Replays[1].Role != RoleSensitivityControl {
+		t.Fatalf("replays = %+v, want the primary prefilter then the top-volume sensitivity control", first.Replays)
+	}
+	traded := false
+	for _, rc := range first.Replays {
+		universe := UniversePrefilter
+		if rc.Replay == ReplayDBTopVolume {
+			universe = UniverseTopVolume
+		}
+		sc := rc.Scenarios[0]
+		for _, arm := range []struct {
+			out ArmOutcome
+			exp string
+		}{{sc.Control, ""}, {sc.Variant, "relative-touch"}} {
+			direct := directReplay(t, cfg, universe, arm.exp, &m.Personal)
+			if !reflect.DeepEqual(arm.out.Economics, direct.Economics) || arm.out.AdmissionSHA256 != *direct.UniverseSHA256 {
+				t.Errorf("%s arm %s differs from a direct replay:\n%+v\n%+v", rc.Replay, arm.out.Name, arm.out.Economics, direct.Economics)
+			}
+			traded = traded || arm.out.Economics.OccupiedSlotHours > 0
+		}
+		if want := pairedDifference(sc.Control.Economics, sc.Variant.Economics); !reflect.DeepEqual(sc.Difference, want) {
+			t.Errorf("%s difference = %+v, want %+v", rc.Replay, sc.Difference, want)
+		}
+	}
+	if !traded {
+		t.Fatal("no arm occupied a Slot, so the fixture compares nothing")
+	}
+}
+
+func directReplay(t *testing.T, cfg *config.Config, universe UniverseMode, exp string, personal *PersonalContext) *Result {
+	t.Helper()
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := compareManifest(t)
+	m.Control.Experiment = exp
+	terms, err := m.terms(m.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Source: SourceDB, Universe: universe, TopN: 3, Schedule: terms.schedule(),
+		HoldingMark: MarkBid, ReplayFillRate: 0.1, Personal: personal, RankByScore: true}
+	opts.Experiment, _ = evaluate.ParseExperiment(exp)
+	res, err := Run(context.Background(), tier, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// TestCompareRejectsEachIncompatiblePairing: an arm that states its own
+// clock, cutoff, resources or execution assumption differently from the
+// other is refused before anything runs, with the mismatch named; so is an
+// arm differing in something other than the declared treatment.
+func TestCompareRejectsEachIncompatiblePairing(t *testing.T) {
+	cfg := testCfg(t, t.TempDir()+"/absent.db")
+	cases := []struct {
+		name  string
+		edit  func(*Manifest)
+		kind  string
+		names string
+	}{
+		{"decision clock", func(m *Manifest) {
+			c := m.Clock
+			c.Decisions = []int64{compareDecisions[0], compareDecisions[1], compareDecisions[2] + 1800}
+			m.Variant.Clock = &c
+		}, MismatchClock, "first differing at decision 3 (6732000 vs 6733800)"},
+		{"boundary", func(m *Manifest) {
+			c := m.Clock
+			c.CutoffTS += 3600
+			m.Variant.Clock = &c
+		}, MismatchBoundary, "accounting cutoff is 6737400 and relative-touch's is 6741000"},
+		{"resources", func(m *Manifest) {
+			m.Variant.Personal = &PersonalContext{Gold: 2_000_000, Slots: 8}
+		}, MismatchResources, "gold (8500000 vs 2000000)"},
+		{"replay fill rate", func(m *Manifest) {
+			e := m.Execution
+			e.ReplayFillRate = 0.2
+			m.Variant.Execution = &e
+		}, MismatchExecution, "replay_fill_rate (0.1 vs 0.2)"},
+		{"revisit policy", func(m *Manifest) {
+			e := m.Execution
+			e.Revisit = ManifestRevisit{Policy: RevisitZeroDelay}
+			m.Variant.Execution = &e
+		}, MismatchExecution, "revisit policy (manual every 1800s offset 0s vs zero-delay)"},
+		{"holding mark", func(m *Manifest) {
+			e := m.Execution
+			e.HoldingMark = MarkAsk
+			m.Variant.Execution = &e
+		}, MismatchExecution, "holding_mark (bid vs ask)"},
+		{"horizon under an experiment treatment", func(m *Manifest) {
+			m.Variant.HorizonMinutes = 240
+		}, MismatchTreatment, "horizon_minutes (60 vs 240) but the declared treatment is experiment"},
+		{"experiment under a horizon treatment", func(m *Manifest) {
+			m.Treatment = TreatmentHorizon
+		}, MismatchTreatment, "experiment (control vs relative-touch) but the declared treatment is horizon"},
+	}
+	for _, c := range cases {
+		m := compareManifest(t)
+		c.edit(&m)
+		_, err := Compare(context.Background(), cfg, m)
+		var ie *IncompatibleError
+		if !errors.As(err, &ie) {
+			t.Errorf("%s: err = %v, want an IncompatibleError", c.name, err)
+			continue
+		}
+		if len(ie.Mismatches) != 1 || ie.Mismatches[0].Kind != c.kind || !strings.Contains(err.Error(), c.kind+" mismatch: ") ||
+			!strings.Contains(err.Error(), c.names) {
+			t.Errorf("%s: %v\nwant one %s mismatch naming %q", c.name, err, c.kind, c.names)
+		}
+	}
+}
+
+// TestCompareAcceptsDifferentAdmissionsOnlyAsTheTreatment: arms whose top-N
+// cuts admit different universes are refused under any other treatment,
+// and compared on their own admissions -- not their intersection -- when
+// admission is the treatment.
+func TestCompareAcceptsDifferentAdmissionsOnlyAsTheTreatment(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBPrefilter}
+	m.Variant = ManifestArm{Name: "top-1", HorizonMinutes: 60, TopN: 1}
+
+	_, err := Compare(context.Background(), cfg, m)
+	var ie *IncompatibleError
+	if !errors.As(err, &ie) || ie.Mismatches[0].Kind != MismatchAdmission ||
+		!strings.Contains(err.Error(), "admission mismatch: on db-prefilter control (top_n 3) admitted universe") ||
+		!strings.Contains(err.Error(), "only when the declared treatment is admission") {
+		t.Fatalf("different admissions under an experiment treatment: %v, want an admission mismatch", err)
+	}
+
+	m.Treatment = TreatmentAdmission
+	got, _ := mustCompare(t, cfg, m)
+	sc := got.Replays[0].Scenarios[0]
+	if sc.Control.AdmissionSHA256 == sc.Variant.AdmissionSHA256 {
+		t.Fatal("the arms admitted the same universe, so the fixture tests nothing")
+	}
+	if sc.Control.UniverseSize <= sc.Variant.UniverseSize {
+		t.Errorf("universe sizes %d and %d: the wider cut should replay its own, larger universe",
+			sc.Control.UniverseSize, sc.Variant.UniverseSize)
+	}
+	direct := directReplay(t, cfg, UniversePrefilter, "", &m.Personal)
+	if !reflect.DeepEqual(sc.Control.Economics, direct.Economics) {
+		t.Errorf("the control was not replayed on its own admission:\n%+v\n%+v", sc.Control.Economics, direct.Economics)
+	}
+}
+
+// TestCompareRunsEveryStressScenario: with stress items declared, the pair
+// runs from the declared context and then from every capacity stress
+// scenario, each reported on its own.
+func TestCompareRunsEveryStressScenario(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBTopVolume}
+	m.Stress = &StressDeclaration{Items: []int64{2, 1}}
+	got, _ := mustCompare(t, cfg, m)
+
+	first := compareDecisions[0]
+	want := []struct {
+		name     string
+		personal PersonalContext
+	}{
+		{"declared", PersonalContext{Gold: 8_500_000, Slots: 8}},
+		{"gold-500k-slots-3", PersonalContext{Gold: 500_000, Slots: 3}},
+		{"gold-500k-slots-8", PersonalContext{Gold: 500_000, Slots: 8}},
+		{"gold-2m-slots-3", PersonalContext{Gold: 2_000_000, Slots: 3}},
+		{"gold-2m-slots-8", PersonalContext{Gold: 2_000_000, Slots: 8}},
+		{"gold-8.5m-slots-3", PersonalContext{Gold: 8_500_000, Slots: 3}},
+		{"gold-8.5m-slots-8", PersonalContext{Gold: 8_500_000, Slots: 8}},
+		{"gold-50m-slots-3", PersonalContext{Gold: 50_000_000, Slots: 3}},
+		{"gold-50m-slots-8", PersonalContext{Gold: 50_000_000, Slots: 8}},
+		{"depleted-buy-limits", PersonalContext{Gold: 8_500_000, Slots: 8,
+			RecentBuys: []ContextBuy{{ItemID: 2, TS: first - 60, Units: 5000}, {ItemID: 1, TS: first - 60, Units: 5000}}}},
+		{"existing-offers", PersonalContext{Gold: 8_500_000, Slots: 6,
+			ActiveOffers: []ContextOffer{{ItemID: 2, IsBuy: true}, {ItemID: 1, IsBuy: true}}}},
+		{"holdings", PersonalContext{Gold: 8_500_000, Slots: 8,
+			Holdings: []ContextHolding{{ItemID: 2, Units: 5000}, {ItemID: 1, Units: 5000}}}},
+	}
+	scenarios := got.Replays[0].Scenarios
+	if len(scenarios) != len(want) {
+		t.Fatalf("%d scenarios, want %d", len(scenarios), len(want))
+	}
+	for i, w := range want {
+		sc := scenarios[i]
+		if sc.Name != w.name || sc.Stress != (i > 0) || !reflect.DeepEqual(sc.Personal, *w.personal.normalized()) {
+			t.Errorf("scenario %d = %s stress=%t %+v, want %s %+v", i, sc.Name, sc.Stress, sc.Personal, w.name, w.personal)
+		}
+		if sc.Control.Economics.Slots != w.personal.Slots || sc.Variant.Economics.Slots != w.personal.Slots {
+			t.Errorf("scenario %s replayed %d and %d Slots, want %d", sc.Name, sc.Control.Economics.Slots, sc.Variant.Economics.Slots, w.personal.Slots)
+		}
+	}
+	if got.StressNote != StressNote {
+		t.Errorf("stress note = %q", got.StressNote)
+	}
+	byName := map[string]ScenarioComparison{}
+	for _, sc := range scenarios {
+		byName[sc.Name] = sc
+	}
+	// The declared context has the capacity to trade; holding or working
+	// both stress items leaves only item 3, so the stress bites.
+	if d, h := byName["declared"].Control.Economics, byName["holdings"].Control.Economics; d.Concentration.Items <= h.Concentration.Items {
+		t.Errorf("holding the stress items traded %d items against the declared context's %d", h.Concentration.Items, d.Concentration.Items)
+	}
+}
+
+// TestComparePinsRefuseADifferentInput: a pinned manifest reruns on the
+// data it pinned, and on data changed only after the cutoff, but a change
+// to any row through the cutoff fails its input pin.
+func TestComparePinsRefuseADifferentInput(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBTopVolume}
+	first, raw := mustCompare(t, cfg, m)
+	pinned := first.Manifest
+
+	insert := func(ts int64) {
+		st, err := store.Open(cfg.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		high, low := int64(500), int64(400)
+		if _, err := st.InsertWindow(ts, map[int64]store.Row{4: {AvgHighPrice: &high, AvgLowPrice: &low}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(compareCutoff + 300)
+	if _, again := mustCompare(t, cfg, pinned); !bytes.Equal(raw, again) {
+		t.Errorf("a row after the cutoff changed the pinned comparison")
+	}
+	insert(compareCutoff - 300)
+	if _, err := Compare(context.Background(), cfg, pinned); err == nil ||
+		!strings.Contains(err.Error(), "pin mismatch: input (market.db through the cutoff) is pinned as") {
+		t.Errorf("a changed row before the cutoff: %v, want the input pin refused", err)
+	}
+
+	other := first.Manifest
+	other.Pins = &Pins{CodeVersion: "0000000"}
+	if _, err := Compare(context.Background(), cfg, other); err == nil || !strings.Contains(err.Error(), "pin mismatch: code_version") {
+		t.Errorf("another build's code version: %v, want the code pin refused", err)
+	}
+}
+
+// TestParseManifestRejectsMalformedInput: every malformed manifest is
+// refused with what is wrong, and API replay is refused as diagnostic only.
+func TestParseManifestRejectsMalformedInput(t *testing.T) {
+	base := `"manifest_version": 1, "treatment": "experiment", "top_n": 3,
+		"clock": {"decisions": [100], "cutoff_ts": 200},
+		"execution": {"revisit": {"policy": "zero-delay"}, "holding_mark": "bid", "replay_fill_rate": 0.1},
+		"personal_context": {"gold": 1, "slots": 1},
+		"control": {"name": "a", "horizon_minutes": 60}, "variant": {"name": "b", "horizon_minutes": 60}`
+	cases := map[string]string{
+		`{` + base + `, "replays": ["db-prefilter"]}`:                                                                                "seed is required",
+		`{` + base + `, "seed": 1, "replays": ["api"]}`:                                                                              `replay "api" is diagnostic only`,
+		`{` + base + `, "seed": 1, "replays": ["db-prefilter"], "colour": 1}`:                                                        `unknown field "colour"`,
+		`{` + base + `, "seed": 1, "replays": []}`:                                                                                   "replays must name at least one",
+		`{` + base + `, "seed": 1, "replays": ["db-top-volume"], "stress": {"items": [1,2,3,4,5,6,7,8]}}`:                            "stress items must name 1 to 7 items",
+		strings.Replace(`{`+base+`, "seed": 1, "replays": ["db-prefilter"]}`, `"replay_fill_rate": 0.1`, `"replay_fill_rate": 0`, 1): "replay_fill_rate must be in (0, 1]",
+		strings.Replace(`{`+base+`, "seed": 1, "replays": ["db-prefilter"]}`, `[100]`, `[300]`, 1):                                   "at or after the accounting cutoff",
+		strings.Replace(`{`+base+`, "seed": 1, "replays": ["db-prefilter"]}`, `"name": "b"`, `"name": "a"`, 1):                       "distinct names",
+	}
+	for raw, want := range cases {
+		if _, err := ParseManifest([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseManifest(%s) = %v, want %q", raw, err, want)
+		}
+	}
+}

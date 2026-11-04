@@ -47,6 +47,7 @@ bin/flip collect --status
 
 # Replay the model against market data, or grade recorded suggestions.
 bin/flip backtest --source db
+bin/flip backtest compare --manifest comparison.json
 bin/flip grade --user "$USER_ID"
 
 # Audit fill-model capture rates using recorded offers and market coverage.

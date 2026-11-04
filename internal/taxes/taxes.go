@@ -39,6 +39,14 @@
 // 0 regardless.
 package taxes
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+)
+
 // EXEMPT_ITEMS maps item id -> canonical name (name is documentation /
 // fallback only; exemption lookups use the id).
 var EXEMPT_ITEMS = map[int]string{
@@ -156,4 +164,36 @@ func GeTaxRule(sellPrice, itemID int) string {
 		return RuleCapped
 	}
 	return RuleRounded
+}
+
+// RuleSet is the Tax rule set in reportable form: the rate, the per-unit
+// cap, the price below which no Tax is due, the exempt item IDs ascending,
+// and a SHA-256 over all four, so a comparison can pin the rules its money
+// was computed under.
+type RuleSet struct {
+	SHA256        string  `json:"sha256"`
+	Rate          float64 `json:"rate"`
+	CapPerItem    int     `json:"cap_per_item"`
+	MinPrice      int     `json:"min_price"`
+	ExemptItemIDs []int   `json:"exempt_item_ids"`
+}
+
+// Rules is the rule set GeTaxDefault applies.
+func Rules() RuleSet {
+	return ruleSet(TaxRate, TaxCapPerItem, TaxMinPrice, DefaultExemptIDs)
+}
+
+func ruleSet(rate float64, capPerItem, minPrice int, exempt map[int]struct{}) RuleSet {
+	ids := make([]int, 0, len(exempt))
+	for id := range exempt {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	h := sha256.New()
+	fmt.Fprintf(h, "rate=%s cap=%d min=%d exempt=", strconv.FormatFloat(rate, 'g', -1, 64), capPerItem, minPrice)
+	for _, id := range ids {
+		fmt.Fprintf(h, "%d,", id)
+	}
+	return RuleSet{SHA256: hex.EncodeToString(h.Sum(nil)), Rate: rate, CapPerItem: capPerItem,
+		MinPrice: minPrice, ExemptItemIDs: ids}
 }

@@ -259,3 +259,25 @@ per-hour edge floor on one hour's traded volume, and `min_profit`'s
 hypothetical order of `min(buy limit, full_flow)` over both windows, beside
 the order Evaluate actually sized. It changes no decision and selects no
 winner.
+
+`flip backtest compare --manifest FILE` compares two arms, a control and a
+variant, from one JSON manifest. The arms must share every decision
+timestamp, the cutoff, the initial Personal context and the execution
+assumptions (revisit policy, liquidation, Holding mark and the replay's own
+fill rate, stated apart from the queue shares Evaluate predicts with); a pair
+that does not is refused with each mismatch named. They may differ only in
+the declared treatment: experiment, Horizon, or admission. Arms that admit
+different universes are compared, each on its own, only when admission is the
+treatment. The report gives paired absolute differences, variant minus
+control, of aggregate totals from each arm's `economics`, with no percentage.
+The prefilter replay is the primary comparison and top-volume its
+sensitivity control; API replay selects today's candidates, so it is
+diagnostic only and cannot be an arm. Declaring stress items reruns the pair
+from capacity stress scenarios (0.5M, 2M, 8.5M and 50M gold with three and
+eight Slots, then depleted Buy limits, existing Offers and Holdings), each
+reported alone and never totalled. The report's `manifest` is the input
+pinned: exact decision timestamps, each arm's profile, and the code and
+result-contract versions, market.db schema, a digest of every row through the
+cutoff, the mapping, Tax rules, prediction assumptions, admission hashes and
+seed. Fed back, it reruns byte-identically or names the pin that no longer
+holds. See `internal/backtest/compare.go`.

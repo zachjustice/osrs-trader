@@ -124,6 +124,14 @@
 // labelled sensitivity case (Sensitivity in the report), and it is what
 // the frozen parity fixtures pin.
 //
+// # Paired comparison
+//
+// Compare (compare.go) replays a Manifest's control and variant on the same
+// clock, cutoff, initial Personal context and execution assumptions, refuses
+// any pair that differs in one of them or in anything but its declared
+// treatment, and reports paired differences of the arms' Economics, with
+// every input the result depends on pinned in the manifest it returns.
+//
 // # A causal population
 //
 // On either clock, a DB replay's population is decided before each decision
@@ -738,6 +746,12 @@ type Options struct {
 	// production's would. It is DB-only; Result.Personal reports the
 	// context every replay started from.
 	Personal *PersonalContext
+	// ReplayFillRate, if non-zero, is the share of each five-minute bucket's
+	// flow the replay's simulated Offers may fill from, in place of
+	// estimators.ReplayFillRate. It is an execution assumption, independent
+	// of the queue shares Evaluate predicts with, so a model cannot validate
+	// itself by construction. It is DB-only and must be in (0, 1].
+	ReplayFillRate float64
 	// RankByScore sorts each cycle's candidates by the strategy's
 	// gp/slot-hr score before slots and gold are spent. Every reachable
 	// caller passes true (the legacy source-order allocation survives only
@@ -797,6 +811,14 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 			return nil, err
 		}
 	}
+	if opts.ReplayFillRate != 0 {
+		if opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
+			return nil, fmt.Errorf("backtest: a replay fill rate requires source db")
+		}
+		if !(opts.ReplayFillRate > 0 && opts.ReplayFillRate <= 1) {
+			return nil, fmt.Errorf("backtest: replay fill rate must be in (0, 1], got %v", opts.ReplayFillRate)
+		}
+	}
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
@@ -842,10 +864,11 @@ type replayExports struct {
 	decisions    bool
 	conservation bool
 	mark         HoldingMark
+	fillRate     float64
 	personal     *PersonalContext
 }
 
 func (o Options) exports() replayExports {
 	return replayExports{decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark,
-		personal: o.Personal}
+		fillRate: o.ReplayFillRate, personal: o.Personal}
 }

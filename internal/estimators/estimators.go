@@ -99,7 +99,9 @@ const (
 	// ReplayFillRate is the per-bucket fill fraction SimulateFlip grants
 	// during backtest/grade replay. Held at the original single knob's
 	// value (0.10) so the replay's fill accounting is unaffected by the
-	// QueueShare/ReplayFillRate split.
+	// QueueShare/ReplayFillRate split. A DB replay may state another rate
+	// (backtest.Options.ReplayFillRate), which a paired comparison's
+	// manifest declares as an execution assumption.
 	ReplayFillRate = 0.10
 
 	// WilsonZ is the frozen anti-winner's-curse z-score used by

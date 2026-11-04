@@ -724,6 +724,7 @@ func newBacktestCmd() *cobra.Command {
 		fmt.Println(res.Note)
 		return nil
 	}
+	cmd.AddCommand(newBacktestCompareCmd())
 
 	return cmd
 }

@@ -561,7 +561,7 @@ func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid, 
 		return nil, err
 	}
 	return &dbEvidence{collected: collected, conservation: exports.conservation, mark: exports.mark,
-		personal: exports.personal}, nil
+		fillRate: exports.fillRate, personal: exports.personal}, nil
 }
 
 // topVolumeAdmission exports a top-volume decision's admission: the epoch's
