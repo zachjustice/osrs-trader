@@ -204,9 +204,25 @@ var errUnitRestarting = errors.New("restarting")
 // the read, as an unreadable status file does; its state and queued jobs say
 // whether it is restarting.
 func (r *remote) memory() (rssSample, error) {
-	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do pid=$(systemctl show -p MainPID --value "$unit") || exit 1; `+
-		`if [ "$pid" = 0 ]; then echo "== $unit down $(systemctl show -p ActiveState --value "$unit") $(systemctl list-jobs --no-legend "$unit.service" | wc -l)"; continue; fi; `+
-		`echo "== $unit" && cat "/proc/$pid/status" || { echo "$unit has no readable main process" >&2; exit 1; }; done`, remoteWebUnit, remoteScorerUnit))
+	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do
+  pid=$(systemctl show -p MainPID --value "$unit") || exit 1
+  if [ "$pid" = 0 ]; then
+    echo "== $unit down $(systemctl show -p ActiveState --value "$unit") $(systemctl list-jobs --no-legend "$unit.service" | wc -l)"
+    continue
+  fi
+  echo "== $unit"
+  if ! cat "/proc/$pid/status"; then
+    latest=$(systemctl show -p MainPID --value "$unit") || exit 1
+    state=$(systemctl show -p ActiveState --value "$unit") || exit 1
+    jobs=$(systemctl list-jobs --no-legend "$unit.service" | wc -l)
+    if [ "$latest" != "$pid" ] || [ "$state" = activating ] || [ "$state" = deactivating ] || [ "$jobs" -ne 0 ]; then
+      echo "== $unit down $state $jobs restart"
+      continue
+    fi
+    echo "$unit has no readable main process" >&2
+    exit 1
+  fi
+done`, remoteWebUnit, remoteScorerUnit))
 	if err != nil {
 		return rssSample{}, err
 	}
@@ -216,7 +232,9 @@ func (r *remote) memory() (rssSample, error) {
 // parseUnitStatuses reads the "== <unit>" sections memory prints, each
 // followed by that unit's /proc/<pid>/status, and requires both units. A
 // "== <unit> down <ActiveState> <jobs>" header is a unit with no main
-// process; any other failure outranks a restart, which costs one sample.
+// process. A trailing "restart" means its status file disappeared and a
+// second systemd check confirmed a transition. Any other failure outranks
+// a restart, which costs one sample.
 func parseUnitStatuses(out string) (rssSample, error) {
 	sections, down := map[string]string{}, map[string][]string{}
 	unit := ""
@@ -228,7 +246,7 @@ func parseUnitStatuses(out string) (rssSample, error) {
 				continue
 			}
 			unit = f[0]
-			if len(f) == 4 && f[1] == "down" {
+			if (len(f) == 4 || len(f) == 5 && f[4] == "restart") && f[1] == "down" {
 				down[unit], unit = f[2:], ""
 				continue
 			}
@@ -244,10 +262,14 @@ func parseUnitStatuses(out string) (rssSample, error) {
 	for i, name := range []string{remoteWebUnit, remoteScorerUnit} {
 		if d, ok := down[name]; ok {
 			state, jobs := d[0], d[1]
-			if state != "activating" && state != "deactivating" && jobs == "0" {
+			if state != "activating" && state != "deactivating" && jobs == "0" && len(d) != 3 {
 				return rssSample{}, fmt.Errorf("%s has no main process (%s)", name, state)
 			}
-			restarting = cmp.Or(restarting, fmt.Errorf("%s has no main process: %w (%s, %s job(s) queued)", name, errUnitRestarting, state, jobs))
+			if len(d) == 3 {
+				restarting = cmp.Or(restarting, fmt.Errorf("%s status disappeared during restart: %w (%s, %s job(s) queued)", name, errUnitRestarting, state, jobs))
+			} else {
+				restarting = cmp.Or(restarting, fmt.Errorf("%s has no main process: %w (%s, %s job(s) queued)", name, errUnitRestarting, state, jobs))
+			}
 			continue
 		}
 		status, ok := sections[name]

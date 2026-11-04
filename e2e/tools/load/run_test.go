@@ -329,6 +329,57 @@ func TestAReadDuringARestartIsMarkedMissed(t *testing.T) {
 	}
 }
 
+// A mixed pair of read failures is not evidence that a unit restarted
+// through the entire sample, regardless of which read saw the restart.
+func TestMixedMemoryReadErrorsLeaveGatesUnavailable(t *testing.T) {
+	restarting := fmt.Errorf("flip-web has no main process: %w", errUnitRestarting)
+	ordinary := errors.New("flip-scorer: permission denied")
+	for _, tc := range []struct {
+		name string
+		errs [2]error
+	}{
+		{"read error then restart", [2]error{ordinary, restarting}},
+		{"restart then read error", [2]error{restarting, ordinary}},
+	} {
+		for _, phase := range []string{"setup", "periodic"} {
+			t.Run(tc.name+"/"+phase, func(t *testing.T) {
+				reads := 0
+				m := newMemoryLog(func() (rssSample, error) {
+					reads++
+					return rssSample{}, tc.errs[(reads-1)%2]
+				})
+				if phase == "setup" {
+					m.setStep(setupProvision)
+					m.endStep()
+				} else {
+					m.sampleOnce()
+				}
+				_, available, msg := m.result()
+				if available || len(m.missedSamples()) != 0 || !strings.Contains(msg, ordinary.Error()) || !strings.Contains(msg, restarting.Error()) {
+					t.Errorf("available=%t, missed=%+v, error=%q; want unavailable with both errors", available, m.missedSamples(), msg)
+				}
+			})
+		}
+	}
+}
+
+func TestMixedStartupMemoryErrorsStopSampling(t *testing.T) {
+	restarting := fmt.Errorf("flip-web has no main process: %w", errUnitRestarting)
+	ordinary := errors.New("flip-scorer: permission denied")
+	for _, errs := range [][2]error{{ordinary, restarting}, {restarting, ordinary}} {
+		reads := 0
+		m := newMemoryLog(func() (rssSample, error) {
+			reads++
+			return rssSample{}, errs[reads-1]
+		})
+		m.sample(time.Hour, make(chan struct{}))
+		_, available, msg := m.result()
+		if reads != 2 || available || len(m.missedSamples()) != 0 || !strings.Contains(msg, ordinary.Error()) || !strings.Contains(msg, restarting.Error()) {
+			t.Errorf("errors=%v: reads=%d, available=%t, missed=%+v, error=%q; want unavailable after two reads", errs, reads, available, m.missedSamples(), msg)
+		}
+	}
+}
+
 // TestMemoryLogKeepsSetupBoundaryFailure checks that a failure which happens
 // only while closing a setup step is not hidden by later periodic reads.
 func TestMemoryLogKeepsSetupBoundaryFailure(t *testing.T) {

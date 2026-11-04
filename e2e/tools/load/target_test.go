@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -101,6 +106,64 @@ func TestRemoteMemoryFailsWithoutBothUnits(t *testing.T) {
 			r := &remote{run: func(string) (string, error) { return tc.out, tc.err }}
 			if got, err := r.memory(); err == nil {
 				t.Errorf("memory = %+v, want an error", got)
+			}
+		})
+	}
+}
+
+// Exercise the actual host shell when /proc disappears between MainPID and
+// cat. Only a changed PID or a systemd transition explains that failure.
+func TestRemoteMemoryProcessExitRace(t *testing.T) {
+	for _, tc := range []struct {
+		name, nextPID, state, jobs string
+		restarting                 bool
+	}{
+		{"PID gone during activation", "0", "activating", "0", true},
+		{"PID replaced", "303", "active", "0", true},
+		{"same PID but deactivating", "202", "deactivating", "0", true},
+		{"job queued", "202", "active", "1", true},
+		{"genuine status read error", "202", "active", "0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("systemctl", `#!/bin/sh
+case "$*" in
+  *MainPID*flip-web*) echo 101 ;;
+  *MainPID*flip-scorer*)
+    if [ -e "$FIXTURE_DIR/pid_checked" ]; then echo "$NEXT_PID"; else touch "$FIXTURE_DIR/pid_checked"; echo 202; fi ;;
+  *ActiveState*flip-scorer*) echo "$STATE" ;;
+  *list-jobs*) if [ "$JOBS" = 1 ]; then echo '1 queued'; fi ;;
+esac
+`)
+			write("cat", `#!/bin/sh
+case "$1" in
+  /proc/101/status) printf 'VmRSS: 100 kB\nVmSwap: 0 kB\n' ;;
+  /proc/202/status) echo 'cat: process exited' >&2; exit 1 ;;
+esac
+`)
+			r := &remote{run: func(script string) (string, error) {
+				cmd := exec.Command("sh", "-c", script)
+				cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DIR="+dir,
+					"NEXT_PID="+tc.nextPID, "STATE="+tc.state, "JOBS="+tc.jobs)
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				if err := cmd.Run(); err != nil {
+					return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+				}
+				return stdout.String(), nil
+			}}
+			_, err := r.memory()
+			if err == nil || errors.Is(err, errUnitRestarting) != tc.restarting {
+				t.Errorf("memory error = %v, want restarting %t", err, tc.restarting)
+			}
+			if !tc.restarting && !strings.Contains(err.Error(), "cat: process exited") {
+				t.Errorf("genuine read error = %v, want cat failure retained", err)
 			}
 		})
 	}

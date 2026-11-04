@@ -515,7 +515,7 @@ func (m *memoryLog) endStep() {
 	if taken.step == "" {
 		return
 	}
-	if mem, err := twice(m.read); err == nil {
+	if mem, err := retryMemory(m.read); err == nil {
 		m.record(taken, mem)
 	} else {
 		m.readFailed(taken, err)
@@ -545,7 +545,7 @@ func (m *memoryLog) record(taken takenRSS, mem rssSample) {
 }
 
 func (m *memoryLog) sampleOnce() {
-	taken, err := twice(func() (takenRSS, error) {
+	taken, err := retryMemory(func() (takenRSS, error) {
 		taken := m.capture()
 		var err error
 		taken.mem, err = m.read()
@@ -563,8 +563,8 @@ func (m *memoryLog) sampleOnce() {
 // marked missed and memory stays available: a deploy can land in any run, and
 // would otherwise void every memory gate. Any other failure makes memory
 // unavailable, because the omitted sample could have held the peak.
-func (m *memoryLog) readFailed(taken takenRSS, err error) {
-	if !errors.Is(err, errUnitRestarting) {
+func (m *memoryLog) readFailed(taken takenRSS, err *memoryReadFailure) {
+	if !err.bothRestarting() {
 		m.recordReadFailure(err)
 		return
 	}
@@ -590,7 +590,7 @@ func (m *memoryLog) recordReadFailure(err error) {
 // for any reason but a restart leaves the record unavailable without
 // sampling, as the target cannot read memory at all.
 func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
-	if _, err := twice(m.read); err != nil && !errors.Is(err, errUnitRestarting) {
+	if _, err := retryMemory(m.read); err != nil && !err.bothRestarting() {
 		m.recordReadFailure(err)
 		return
 	}
@@ -737,6 +737,31 @@ func twice[T any](read func() (T, error)) (T, error) {
 		v, err = read()
 	}
 	return v, err
+}
+
+// memoryReadFailure retains both attempts so one unrelated failure cannot be
+// mistaken for a unit restarting throughout the sample.
+type memoryReadFailure struct{ first, second error }
+
+func (e *memoryReadFailure) Error() string {
+	return fmt.Sprintf("first read: %v; retry: %v", e.first, e.second)
+}
+
+func (e *memoryReadFailure) bothRestarting() bool {
+	return errors.Is(e.first, errUnitRestarting) && errors.Is(e.second, errUnitRestarting)
+}
+
+func retryMemory[T any](read func() (T, error)) (T, *memoryReadFailure) {
+	v, first := read()
+	if first == nil {
+		return v, nil
+	}
+	time.Sleep(time.Second)
+	v, second := read()
+	if second == nil {
+		return v, nil
+	}
+	return v, &memoryReadFailure{first: first, second: second}
 }
 
 func every(period time.Duration, stop <-chan struct{}, f func()) {
