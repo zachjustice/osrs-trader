@@ -384,6 +384,8 @@ func TestRunRejectsInvalidUniverseCombinations(t *testing.T) {
 		{name: "unknown mode", opts: Options{Universe: UniverseMode(99)}, want: "unknown universe"},
 		{name: "prefilter api", opts: Options{Source: SourceAPI, Universe: UniversePrefilter}, want: "requires source db"},
 		{name: "prefilter item ids", opts: Options{Source: SourceDB, Universe: UniversePrefilter, ItemIDs: []int64{1}}, want: "cannot be combined"},
+		{name: "exclude without source db", opts: Options{Source: SourceAPI, ExcludeItemIDs: []int64{1}, TopN: 5}, want: "excluding items requires source db"},
+		{name: "exclude with item ids", opts: Options{Source: SourceDB, ExcludeItemIDs: []int64{1}, ItemIDs: []int64{2}}, want: "not explicit item IDs"},
 		{name: "audit compatibility", opts: Options{Source: SourceDB, AdmissionAuditIDs: []int64{1}}, want: "admission audit requires"},
 		{name: "zero top N", opts: Options{Source: SourceDB, TopN: 0}, want: "greater than zero"},
 		{name: "negative top N", opts: Options{Source: SourceDB, TopN: -1}, want: "greater than zero"},
@@ -601,5 +603,65 @@ func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	}
 	if strings.Contains(string(got), "admission") {
 		t.Fatalf("compatibility JSON contains admission metadata: %s", got)
+	}
+}
+
+// TestRunDBPrefilterExcludeItemIDsRemovesItemFromAdmission: an excluded item
+// is rejected by the Prefilter as though blacklisted, so the admitted
+// universe and its hash change, while the caller's blacklist is untouched.
+func TestRunDBPrefilterExcludeItemIDsRemovesItemFromAdmission(t *testing.T) {
+	st, path := newTestStore(t)
+	const first = int64(3000 * 3600)
+	for hour := int64(0); hour <= 171; hour++ {
+		seedAdmissionRow(t, st, first+hour*bucketSeconds1h, 1, 200, 100, 500)
+		seedAdmissionRow(t, st, first+hour*bucketSeconds1h, 2, 200, 100, 500)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mapping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":1,"name":"excluded","limit":1000,"members":false},{"id":2,"name":"kept","limit":1000,"members":false}]`))
+	}))
+	defer server.Close()
+	t.Setenv("FLIP_API_BASE", server.URL)
+
+	cfg := config.Default()
+	cfg.DBPath = path
+	cfg.CacheDir = t.TempDir()
+	cfg.HorizonHours = 1
+	cfg.SellWindowHours = 1
+	cfg.BlacklistIDs = []int64{99}
+	opts := Options{Source: SourceDB, Universe: UniversePrefilter, TopN: 75, RankByScore: true}
+
+	base, err := Run(context.Background(), &cfg, opts)
+	if err != nil {
+		t.Fatalf("unexcluded run: %v", err)
+	}
+	opts.ExcludeItemIDs = []int64{1}
+	res, err := Run(context.Background(), &cfg, opts)
+	if err != nil {
+		t.Fatalf("excluded run: %v", err)
+	}
+	if base.Admission == nil || res.Admission == nil {
+		t.Fatalf("admission metadata missing: base=%+v excluded=%+v", base.Admission, res.Admission)
+	}
+	if base.Admission.MaxItems != 2 || res.Admission.MaxItems != 1 {
+		t.Errorf("admitted items per epoch: base max %d (want 2), excluded max %d (want 1)", base.Admission.MaxItems, res.Admission.MaxItems)
+	}
+	if base.Admission.SHA256 == res.Admission.SHA256 {
+		t.Errorf("admission hash did not change when item 1 was excluded: %s", res.Admission.SHA256)
+	}
+	for _, it := range res.Items {
+		if it.ItemID == 1 {
+			t.Errorf("excluded item 1 present in res.Items: %+v", it)
+		}
+	}
+	if !reflect.DeepEqual(cfg.BlacklistIDs, []int64{99}) {
+		t.Errorf("caller's BlacklistIDs mutated: %v", cfg.BlacklistIDs)
 	}
 }

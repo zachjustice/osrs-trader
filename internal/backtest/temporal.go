@@ -314,9 +314,6 @@ func (m Manifest) validateTemporal() error {
 		return fmt.Errorf("manifest: temporal state_protocol must be %q, got %q; carry and warm-up protocols are not implemented, because they would make each block depend on the one before",
 			StateReset, t.StateProtocol)
 	}
-	if m.Execution.Liquidation != nil {
-		return fmt.Errorf("manifest: temporal blocks cannot be combined with a liquidation, which is one instant on the whole-period clock while each block accounts to its own end")
-	}
 	if t.EmbargoSeconds < 0 {
 		return fmt.Errorf("manifest: temporal embargo_seconds must not be negative, got %d", t.EmbargoSeconds)
 	}
@@ -339,9 +336,6 @@ func (m Manifest) validateTemporal() error {
 				b.Name, BlockTrain, BlockDevelopment, BlockHeldOut, b.Role)
 		case b.EndTS <= b.StartTS:
 			return fmt.Errorf("manifest: temporal block %q must end after it starts, got %d..%d", b.Name, b.StartTS, b.EndTS)
-		case b.EndTS > m.Clock.CutoffTS:
-			return fmt.Errorf("manifest: temporal block %q ends at %d, after the accounting cutoff %d; no label may be read past the cutoff",
-				b.Name, b.EndTS, m.Clock.CutoffTS)
 		}
 		if i > 0 {
 			prev := t.Blocks[i-1]
@@ -410,6 +404,23 @@ func labelSpanSeconds(arm string, p Profile, e ManifestExecution) ArmLabelSpan {
 type resolvedBlock struct {
 	TemporalBlock
 	decisions, embargoed []int64
+}
+
+// checkTemporalTerms refuses the declarations that only the resolved arm
+// terms can judge: an arm may override the manifest's execution and clock,
+// so a liquidation or cutoff on the manifest alone says nothing about what
+// each block replay runs under. The arms are already known to agree.
+func checkTemporalTerms(t TemporalDeclaration, terms armTerms) error {
+	if terms.execution.Liquidation != nil {
+		return fmt.Errorf("manifest: temporal blocks cannot be combined with a liquidation, which is one instant on the whole-period clock while each block accounts to its own end")
+	}
+	for _, b := range t.Blocks {
+		if b.EndTS > terms.cutoff {
+			return fmt.Errorf("manifest: temporal block %q ends at %d, after the accounting cutoff %d; no label may be read past the cutoff",
+				b.Name, b.EndTS, terms.cutoff)
+		}
+	}
+	return nil
 }
 
 // resolveTemporal fixes the embargo from the arms' label spans and assigns

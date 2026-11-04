@@ -904,6 +904,9 @@ func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, 
 	var resolved TemporalDeclaration
 	var blocks []resolvedBlock
 	if m.Temporal != nil {
+		if err := checkTemporalTerms(*m.Temporal, ct); err != nil {
+			return nil, err
+		}
 		spans = []ArmLabelSpan{labelSpanSeconds(arms[0].arm.Name, arms[0].profile, ct.execution),
 			labelSpanSeconds(arms[1].arm.Name, arms[1].profile, vt.execution)}
 		if resolved, blocks, err = resolveTemporal(*m.Temporal, spans, ct.decisions); err != nil {

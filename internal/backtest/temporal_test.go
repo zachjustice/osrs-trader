@@ -85,6 +85,26 @@ func TestTemporalRefusesFitsAndLabelsCrossingTheBoundary(t *testing.T) {
 		t.Errorf("a narrow embargo: %v", err)
 	}
 
+	// An arm-level execution with a liquidation and an arm-level clock with
+	// a cutoff short of the blocks are judged on the resolved terms, which
+	// the manifest-level fields do not describe.
+	liqExec := fmt.Sprintf(`"execution": {"revisit": {"policy": "zero-delay"}, "holding_mark": "bid", "replay_fill_rate": 0.1, "liquidation": {"at_ts": %d, "window_seconds": 3600}}`, clockBase+30*3600)
+	shortClock := fmt.Sprintf(`"clock": {"start_ts": %d, "step_seconds": 1800, "count": 40, "cutoff_ts": %d}`, temporalStart, clockBase+44*3600)
+	for name, c := range map[string]struct{ ctl, variant, want string }{
+		"liquidation on both arms": {liqExec, liqExec, "cannot be combined with a liquidation"},
+		"cutoff on both arms":      {shortClock, shortClock, "after the accounting cutoff"},
+	} {
+		raw := strings.Replace(temporalManifestJSON("", ", "+c.variant), `"fit_blocks": ["train"]`, `"fit_blocks": ["train"], `+c.ctl, 1)
+		am, err := ParseManifest([]byte(raw))
+		if err != nil {
+			t.Errorf("%s: ParseManifest: %v", name, err)
+			continue
+		}
+		if _, err := Compare(context.Background(), testCfg(t, t.TempDir()+"/absent.db"), *am); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Compare = %v, want %q", name, err, c.want)
+		}
+	}
+
 	// Manual revisits every 30 minutes add a cancel lag and a collection on
 	// each side: 1800+1800 + 4*1800.
 	spans := []ArmLabelSpan{
