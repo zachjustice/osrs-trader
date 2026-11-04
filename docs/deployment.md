@@ -11,7 +11,7 @@ host failure interrupt service.
 client ──HTTPS :443──▶ Caddy ──HTTPS 127.0.0.1:8443──▶ flip web
          HTTP :80 ──▶ Caddy: redirect to HTTPS               ▲ installs
                                                              │
-          flip scorer ──▶ /var/lib/flip-generations/current
+          flip scorer ──▶ /var/lib/flip-generations/<deploy>/current
 ```
 
 `flip scorer` and `flip collect` run as the `flip-market` user, apart from
@@ -176,7 +176,8 @@ release that runs the scorer as `flip` moves `market.db` back to
 `/var/lib/flip/data` as `flip`'s before it restarts that release, and removes
 the declarations; the market user and its directories stay, unused.
 Successful deploys retain the serving release and its predecessor, recorded in
-`.previous-release`.
+`.previous-release`. They remove generation directories belonging to retired
+releases and to earlier attempts at redeploying the serving commit.
 
 ## What a deploy guarantees to requests
 
@@ -185,27 +186,30 @@ connection error because of it, and none is cut off.
 
 - **No restart gap.** `systemctl restart flip-web` stops the old process before
   the new one listens. Caddy retries a refused upstream connection every
-  250 ms for up to 30 s (`lb_try_duration` in the
+  250 ms for up to 60 s (`lb_try_duration` in the
   [Caddyfile](../deploy/Caddyfile)), so a request that arrives in the gap
   waits and is answered by the new process instead of getting a 502. A
   refused connection reached no handler, so the retry is safe for any method.
 - **Every accepted request is answered.** On SIGTERM `flip web` stops
   accepting connections and answers every request it has accepted, whether
   it is still waiting for a work slot or already running, before it exits.
-  Each begins its answer within the 20 s response deadline, so the drain takes
-  at most 25 s; `TimeoutStopSec=35s` leaves room to close the journal. A
-  request Caddy holds through such a drain still fits inside its 30 s retry.
+  Each begins its answer within the 20 s response deadline and completes
+  within the web server's 45 s write deadline. Shutdown drains for up to
+  50 s; `TimeoutStopSec=60s` leaves room to close the journal. Caddy retries
+  a refused connection for up to 60 s and allows 150 s for upload, retry and
+  the complete answer.
 - **Answers from a usable generation at once.** The restarted `flip web` has a
   fresh, scored generation in a format it reads, so Recommendations and
   Quotes answer from it immediately, including when the release changes the
-  generation directory or format. Until the release's scorer publishes one,
-  the old `flip web` keeps serving the generation it installed.
+  generation directory or format. Each deploy attempt publishes into its own
+  generation directory; until the new scorer publishes a servable generation,
+  the old `flip web` keeps reading its original directory.
 
 A request that arrives during the restart takes longer: it waits for the old
 process to drain and the new one to start, usually well under a second.
 
 Not covered: a deploy that moves `market.db` stops `flip-web` with every other
-service, so requests in that window wait up to 30 s in Caddy and then get a
+service, so requests in that window wait up to 60 s in Caddy and then get a
 502, and the restarted `flip web` serves whatever generation it finds. A failed deploy's
 rollback stops every service before it reads the journal's schema version. A
 manual `systemctl restart caddy.service`, Caddy upgrades and host maintenance

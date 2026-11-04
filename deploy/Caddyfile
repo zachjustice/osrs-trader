@@ -22,7 +22,7 @@
 		timeouts {
 			read_header 10s
 			read_body 30s
-			write 60s
+			write 150s
 			idle 2m
 		}
 		max_header_size 64KiB
@@ -44,12 +44,13 @@
 		request_buffers 2097153
 
 		# A restart closes flip web's listener before the next process
-		# listens: the old one drains for up to 25 s and the new one then
+		# listens: the old one drains for up to 50 s and the new one then
 		# starts. A refused connection reached no handler, so Caddy retries
 		# the dial, for any method, until the new process accepts instead of
-		# answering 502 (docs/deployment.md). 30 s plus flip web's 20 s
-		# response deadline stays inside the 60 s write timeout above.
-		lb_try_duration 30s
+		# answering 502 (docs/deployment.md). 60 s plus a new web's 45 s
+		# full-response deadline, plus up to 30 s of body upload, stays
+		# inside the 150 s write timeout above.
+		lb_try_duration 60s
 		lb_try_interval 250ms
 
 		# CSRF compares the browser's Origin with Host, so preserve the

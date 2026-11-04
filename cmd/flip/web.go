@@ -164,9 +164,10 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	httpServer := &http.Server{
-		Addr:      secCfg.Addr,
-		Handler:   srv.SecureHandler(),
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		Addr:         secCfg.Addr,
+		Handler:      srv.SecureHandler(),
+		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
+		WriteTimeout: tlweb.ResponseWriteTimeout,
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

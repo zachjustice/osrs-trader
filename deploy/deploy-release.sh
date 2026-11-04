@@ -85,6 +85,7 @@ MARKET_TO=""
 MARKET_OWNER=""
 PARTIAL_MARKET_FROM=""
 PARTIAL_MARKET_TO=""
+REPLACED_GENERATION_DIR=""
 
 log() { printf 'deploy: %s\n' "$*"; }
 fail() {
@@ -450,6 +451,63 @@ unit_environment() {
   sed -n "s/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*$2=//p" "$1" | tail -n 1 | sed 's/[[:space:]]*$//'
 }
 
+# EnvironmentFile entries override Environment entries in systemd, regardless
+# of their order in the unit. Read values as data, never as shell code. The
+# shipped web unit has one required file; the loop also honors later files.
+effective_unit_environment() {
+  local unit="$1" key="$2" value file line raw optional pattern='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+  value="$(unit_environment "$unit" "$key")"
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    optional=0
+    if [[ "$file" == -* ]]; then optional=1; file="${file#-}"; fi
+    [[ "$file" == /etc/flip/web.env ]] && file="$WEB_ENV"
+    if [[ ! -r "$file" ]]; then
+      [[ $optional -eq 1 && ! -e "$file" ]] && continue
+      log "cannot read $file named by $unit" >&2
+      return 1
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ $pattern ]] || continue
+      [[ "${BASH_REMATCH[1]}" == "$key" ]] || continue
+      raw="${BASH_REMATCH[2]}"
+      case "$raw" in
+      \"*\" | \'*\') raw="${raw:1:${#raw}-2}" ;;
+      esac
+      value="$raw"
+    done < "$file"
+  done < <(sed -n 's/^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*//p' "$unit")
+  printf '%s' "$value"
+}
+
+# The scorer and web get their generation directory from their installed
+# units at process start. Give this deploy attempt a fresh directory before
+# either process starts, including a retry of the same commit. The old web's
+# already-captured path continues to refer to its previous generation.
+isolate_generation_directory() {
+  local dir="$1" commit="$2" base unit path="$commit.$$.$RANDOM" scorer_dir=""
+  for unit in flip-scorer.service flip-web.service; do
+    [[ -f "$dir/systemd/$unit" ]] || continue
+    base="$(unit_environment "$dir/systemd/$unit" FLIP_GENERATION_DIR)"
+    [[ "$base" == /* && "$base" != */ ]] || { log "$unit has no absolute FLIP_GENERATION_DIR"; return 1; }
+    [[ "$unit" == flip-scorer.service ]] && scorer_dir="$base/$path"
+    sed "s|^Environment=FLIP_GENERATION_DIR=.*|Environment=FLIP_GENERATION_DIR=$base/$path|" \
+      "$dir/systemd/$unit" > "$dir/systemd/$unit.tmp" || return 1
+    mv "$dir/systemd/$unit.tmp" "$dir/systemd/$unit" || return 1
+  done
+  [[ -z "$scorer_dir" ]] || printf '%s\n' "$scorer_dir" > "$dir/.isolated-generation-dir"
+}
+
+# Remove only a directory this deploy script recorded for a retired release.
+# A failed deploy retains its release and generation for inspection and retry.
+remove_isolated_generation() {
+  local release="$1" name="$(basename "$1")" generation
+  [[ -f "$release/deploy/.isolated-generation-dir" ]] || return 0
+  generation="$(cat "$release/deploy/.isolated-generation-dir")"
+  [[ "$generation" =~ ^/.+/"$name"\.[0-9]+\.[0-9]+$ ]] || return 1
+  rm -rf "$UNIT_ROOT$generation"
+}
+
 # Waits until RELEASE's own binary says a flip web started now would serve
 # every tier from the generation its flip-web unit reads: `flip scorer ready`,
 # run as that unit's user in its working directory with its
@@ -458,11 +516,17 @@ unit_environment() {
 # empty. Returns non-zero once the deadline passes, after logging why the last
 # answer was no.
 wait_servable_generation() {
-  local release="$1" unit="$1/deploy/systemd/flip-web.service" user workdir dir answer
+  local release="$1" unit="$1/deploy/systemd/flip-web.service" user workdir dir scorer_dir answer
   local deadline=$((SECONDS + GENERATION_TIMEOUT))
+  [[ -f "$release/deploy/systemd/flip-scorer.service" ]] || return 0
   user="$(unit_setting "$unit" User)"
   workdir="$(unit_setting "$unit" WorkingDirectory)"
-  dir="$(unit_environment "$unit" FLIP_GENERATION_DIR)"
+  dir="$(effective_unit_environment "$unit" FLIP_GENERATION_DIR)" || return 1
+  scorer_dir="$(effective_unit_environment "$release/deploy/systemd/flip-scorer.service" FLIP_GENERATION_DIR)" || return 1
+  if [[ "$dir" != "$scorer_dir" ]]; then
+    log "flip web would read $dir, but its scorer publishes in $scorer_dir"
+    return 1
+  fi
   while :; do
     if answer="$(cd "$UNIT_ROOT$workdir" &&
       runuser -u "${user:-flip}" -- env ${dir:+"FLIP_GENERATION_DIR=$dir"} "$release/bin/flip" scorer ready 2>&1)"; then
@@ -579,6 +643,7 @@ prune() {
     name="$(basename "$dir")"
     [[ "$name" == "$keep_new" || "$name" == "$keep_previous" ]] && continue
     log "removing release $name"
+    remove_isolated_generation "$dir" || return 1
     rm -rf "${RELEASES:?}/$name"
   done
 }
@@ -741,6 +806,8 @@ main() {
   compgen -G "$STAGING/deploy/systemd/*.service" >/dev/null ||
     fail "the release has no deploy/systemd units"
   printf '%s\n' "$previous" > "$STAGING/.previous-release"
+  isolate_generation_directory "$STAGING/deploy" "$commit" ||
+    fail "could not give the scorer and web isolated generation directories; the host is unchanged"
   chmod -R u=rwX,go=rX "$STAGING"
 
   log "checking the release's Caddyfile and units"
@@ -768,15 +835,27 @@ main() {
     if [[ ! -f "$release/.previous-release" ]]; then
       mv "$STAGING/.previous-release" "$release/.previous-release"
     fi
-    # A release first deployed without its units still needs them on disk to
-    # be a rollback target later.
-    if [[ ! -d "$release/deploy" ]]; then
-      mv "$STAGING/deploy" "$release/deploy"
+    # Even a retry of the same commit needs a new generation directory. Keep
+    # the old process's path intact while replacing only its next-start unit
+    # files; its binary and web assets are already this commit's.
+    if [[ -f "$release/deploy/.isolated-generation-dir" ]]; then
+      REPLACED_GENERATION_DIR="$(cat "$release/deploy/.isolated-generation-dir")"
     fi
+    if [[ -d "$release/deploy" ]]; then
+      mv "$release/deploy" "$release/.deploy-before-retry.$$"
+    fi
+    if ! mv "$STAGING/deploy" "$release/deploy"; then
+      [[ ! -d "$release/.deploy-before-retry.$$" ]] || mv "$release/.deploy-before-retry.$$" "$release/deploy"
+      fail "could not install the retry's isolated units; the running web is unchanged"
+    fi
+    rm -rf "$release/.deploy-before-retry.$$"
     log "$commit is already the serving release; restarting it"
   else
     if [[ -e "$release" ]]; then
       log "replacing the retained release $commit"
+      if [[ -f "$release/deploy/.isolated-generation-dir" ]]; then
+        REPLACED_GENERATION_DIR="$(cat "$release/deploy/.isolated-generation-dir")"
+      fi
       rm -rf "$release"
     fi
     mv "$STAGING" "$release"
@@ -821,6 +900,11 @@ main() {
   log "restarted $(long_running_services "$release/deploy" | tr '\n' ' ' | sed 's/ $//'); waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"
   wait_healthy "$host" || roll_back "$commit" "$previous" "$schema_before" "$host" "failed its health check"
 
+  if [[ -n "$REPLACED_GENERATION_DIR" ]]; then
+    if [[ "$REPLACED_GENERATION_DIR" =~ ^/.+/"$commit"\.[0-9]+\.[0-9]+$ ]]; then
+      rm -rf "$UNIT_ROOT$REPLACED_GENERATION_DIR"
+    fi
+  fi
   prune "$commit" "$previous"
 }
 

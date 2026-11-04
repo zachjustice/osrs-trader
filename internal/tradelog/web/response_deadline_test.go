@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,62 @@ import (
 	"testing"
 	"time"
 )
+
+// A response that started promptly can still be sending its body after the
+// former 25-second drain. Shutdown must keep the connection until that body
+// finishes, within the full-response write deadline.
+func TestShutdownDrainsBodyStillSendingAfter25Seconds(t *testing.T) {
+	started := make(chan struct{})
+	handler := responseDeadline(defaultResponseDeadline, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("first"))
+		_ = http.NewResponseController(w).Flush()
+		close(started)
+		time.Sleep(26 * time.Second)
+		_, _ = w.Write([]byte("-last"))
+	}), log.Default())
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.WriteTimeout = ResponseWriteTimeout
+	server.Start()
+	defer server.Close()
+
+	type result struct {
+		body string
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		resp, err := http.Get(server.URL)
+		if err != nil {
+			answer <- result{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		answer <- result{body: string(body), err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("response did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownDrain)
+	defer cancel()
+	begin := time.Now()
+	if err := server.Config.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown interrupted the body: %v", err)
+	}
+	if elapsed := time.Since(begin); elapsed < 25*time.Second {
+		t.Errorf("shutdown returned while the body was still sending after %s", elapsed)
+	}
+	select {
+	case got := <-answer:
+		if got.err != nil || got.body != "first-last" {
+			t.Errorf("body = %q, error = %v", got.body, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not receive the completed body")
+	}
+}
 
 func TestResponseDeadlineAnswersBusyWhenTheHandlerHasNotAnswered(t *testing.T) {
 	canceled := make(chan struct{})

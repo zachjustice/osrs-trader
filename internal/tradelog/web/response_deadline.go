@@ -15,8 +15,8 @@ package web
 // The handler keeps running until it returns, on its own goroutine, with
 // its in-flight slot: the bound sits inside this one, so work the client no
 // longer waits for still counts against it. Its writes after the deadline
-// are discarded. A response already begun is never cut short. The deadline
-// is on the first byte, like Caddy's; streaming the rest has no limit here.
+// are discarded. A response already begun is never cut short by this
+// middleware. The HTTP server's write deadline bounds the complete response.
 //
 // A deadline answer can follow work that committed, as Caddy's 504 could.
 // Retrying a Recommendation with the same Idempotency-Key replays that
@@ -37,12 +37,15 @@ import (
 // only a request that is stuck reaches it.
 const defaultResponseDeadline = 20 * time.Second
 
-// ShutdownDrain is how long flip web keeps answering the requests it has
-// accepted once it is told to stop. Every admitted request begins its answer
-// within defaultResponseDeadline of arriving, whether it waited for a work
-// slot or ran, and the rest covers sending the body. flip-web.service's
-// TimeoutStopSec and the Caddyfile's lb_try_duration are sized from it.
-const ShutdownDrain = defaultResponseDeadline + 5*time.Second
+// ResponseWriteTimeout bounds the complete response, including a body that
+// continues after its first byte. net/http starts this clock when it reads the
+// request; Caddy finishes buffering request bodies before proxying them.
+const ResponseWriteTimeout = 45 * time.Second
+
+// ShutdownDrain exceeds the maximum remaining write time of an accepted
+// request. flip-web.service and Caddy's retry window leave further room for
+// the process to exit and the replacement listener to come up.
+const ShutdownDrain = ResponseWriteTimeout + 5*time.Second
 
 // responseDeadline runs next on its own goroutine and answers server_busy
 // when next has not begun its response within d.
