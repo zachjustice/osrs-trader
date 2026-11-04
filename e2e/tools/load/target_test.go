@@ -60,6 +60,29 @@ func TestRemoteMemoryReadsBothUnits(t *testing.T) {
 	}
 }
 
+// TestRemoteMemorySaysWhenAUnitIsRestarting: a unit with no main process
+// while systemd stops or starts it, or holds a job for it, is restarting;
+// one simply inactive or failed is not.
+func TestRemoteMemorySaysWhenAUnitIsRestarting(t *testing.T) {
+	const web = "== flip-web\nVmRSS:\t  200000 kB\nVmSwap:\t 0 kB\n"
+	for _, tc := range []struct {
+		down       string
+		restarting bool
+	}{
+		{"== flip-scorer down activating 0\n", true},
+		{"== flip-scorer down deactivating 0\n", true},
+		{"== flip-scorer down inactive 1\n", true},
+		{"== flip-scorer down inactive 0\n", false},
+		{"== flip-scorer down failed 0\n", false},
+	} {
+		r := &remote{run: func(string) (string, error) { return web + tc.down, nil }}
+		_, err := r.memory()
+		if err == nil || errors.Is(err, errUnitRestarting) != tc.restarting || !strings.Contains(err.Error(), "flip-scorer") {
+			t.Errorf("memory with %q = %v, want an error naming flip-scorer, restarting %t", tc.down, err, tc.restarting)
+		}
+	}
+}
+
 // TestRemoteMemoryFailsWithoutBothUnits: a sample missing either process
 // is an error, never a smaller sum.
 func TestRemoteMemoryFailsWithoutBothUnits(t *testing.T) {

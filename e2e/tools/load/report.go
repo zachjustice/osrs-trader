@@ -59,6 +59,7 @@ func writeReport(w io.Writer, out *runOutput) {
 		p("- `flip journal backup` ran %s into the run for %s: %s\n", r.Backup.Start.Round(time.Second), (r.Backup.End - r.Backup.Start).Round(time.Millisecond), orUnknown(firstNonEmpty(r.Backup.Err, r.Backup.Line)))
 	}
 	writeCollectorRuns(p, r, rep)
+	writeRestarts(p, r, rep)
 	p("\n")
 
 	p("### Measures\n\n| Measure | Value |\n|---|---|\n")
@@ -133,6 +134,17 @@ func writeReport(w io.Writer, out *runOutput) {
 		}
 	}
 	p("```\n\n")
+	if len(r.RSSMissed) > 0 {
+		p("Memory samples missed because a unit was restarting through both reads; the memory gates judged the samples either side:\n\n")
+		for _, m := range r.RSSMissed {
+			when := fmt.Sprintf("%s into the load", m.At.Round(time.Second))
+			if m.Step != "" {
+				when = fmt.Sprintf("%s before load, %s", (-m.At).Round(10*time.Millisecond), m.Step)
+			}
+			p("- %s: %s\n", when, m.Reason)
+		}
+		p("\n")
+	}
 
 	p("Latency and status codes by phase and request (0 is no response):\n\n| Phase | Request | Requests | p95 latency | Statuses |\n|---|---|---|---|---|\n")
 	for _, ph := range phaseOrder {
@@ -143,6 +155,8 @@ func writeReport(w io.Writer, out *runOutput) {
 		}
 	}
 	p("\n")
+
+	writeUnexpectedStatuses(p, rep)
 
 	writeSlowRequests(p, r, rep)
 
@@ -212,6 +226,62 @@ func writeCollectorRuns(p func(string, ...any), r results, rep report) {
 		}
 		p("  - %s into the load (%s) %s\n", c.From.Round(time.Second), c.Wall.Format(time.RFC3339), took)
 	}
+}
+
+// writeRestarts lists each flip-web and flip-scorer restart that overlapped
+// the load, from load start on the harness's clock, as collector runs are.
+func writeRestarts(p func(string, ...any), r results, rep report) {
+	switch {
+	case r.RestartsUnobserved != "":
+		p("- `flip-web` and `flip-scorer` restarts: not observed: %s\n", r.RestartsUnobserved)
+		return
+	case len(rep.Restarts) == 0:
+		p("- Neither `flip-web` nor `flip-scorer` restarted in the load window\n")
+		return
+	}
+	p("- `flip-web` and `flip-scorer` restarted %d times in the load window:\n", len(rep.Restarts))
+	for _, u := range rep.Restarts {
+		took := fmt.Sprintf(" for %s", (u.To - u.From).Round(time.Millisecond))
+		if u.Down {
+			took = ", still down when read"
+		}
+		if u.Failed {
+			took += ", after failing"
+		}
+		p("  - %s down %s into the load (%s)%s\n", u.Unit, u.From.Round(time.Second), u.Wall.Format(time.RFC3339), took)
+	}
+}
+
+// writeUnexpectedStatuses sets out when each request type's unexpected
+// statuses came, so a restart's failures read apart from an overload's.
+func writeUnexpectedStatuses(p func(string, ...any), rep report) {
+	p("Unexpected statuses by request and minute of the load, with the server's error code where the body carried one (0 is no response):\n\n")
+	if len(rep.UnexpectedStatuses) == 0 {
+		p("No request had an unexpected status.\n\n")
+		return
+	}
+	p("| Request | Minute of the load | Phases | Statuses |\n|---|---|---|---|\n")
+	for _, m := range rep.UnexpectedStatuses {
+		phases := make([]string, len(m.Phases))
+		for i, ph := range m.Phases {
+			phases[i] = string(ph)
+		}
+		var statuses []string
+		for _, a := range slices.SortedFunc(maps.Keys(m.Statuses), func(a, b answer) int {
+			if a.Status != b.Status {
+				return a.Status - b.Status
+			}
+			return strings.Compare(a.Code, b.Code)
+		}) {
+			s := strconv.Itoa(a.Status)
+			if a.Code != "" {
+				s += " " + a.Code
+			}
+			statuses = append(statuses, fmt.Sprintf("%s x%d", s, m.Statuses[a]))
+		}
+		p("| %s | %dm | %s | %s |\n", m.Kind, m.Minute, strings.Join(phases, ", "), strings.Join(statuses, ", "))
+	}
+	p("\n")
 }
 
 // writeSlowRequests sets out, for each gated endpoint in soak and recovery,

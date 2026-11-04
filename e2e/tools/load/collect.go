@@ -93,10 +93,10 @@ type collectorSpan struct {
 func collectorSpans(r results, observedUntil time.Duration) []collectorSpan {
 	var out []collectorSpan
 	for _, c := range r.CollectorRuns {
-		from := c.Start.Add(-r.HostClockOffset).Sub(r.LoadStarted)
+		from := onLoadClock(r, c.Start)
 		sp := collectorSpan{interval: interval{From: from, To: observedUntil}, Wall: r.LoadStarted.Add(from).UTC(), Result: c.Result, Running: c.End.IsZero()}
 		if !sp.Running {
-			sp.To = c.End.Add(-r.HostClockOffset).Sub(r.LoadStarted)
+			sp.To = onLoadClock(r, c.End)
 		}
 		if sp.To >= 0 && sp.From <= observedUntil {
 			out = append(out, sp)

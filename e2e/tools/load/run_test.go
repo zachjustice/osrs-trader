@@ -82,6 +82,7 @@ func (f fakeTarget) hostClockOffset() (time.Duration, error) {
 	return 0, errNeedsSSH
 }
 func (f fakeTarget) collectorRuns() ([]collectorRun, error) { return nil, errNeedsSSH }
+func (f fakeTarget) unitRestarts() ([]unitRestart, error)   { return nil, errNeedsSSH }
 func (f fakeTarget) backup() (string, error)                { return "", errNeedsSSH }
 func (f fakeTarget) integrity() (string, error)             { return "", errNeedsSSH }
 func (f fakeTarget) host() hostInfo                         { return hostInfo{} }
@@ -224,8 +225,8 @@ func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
 			})
 			m.now = func() time.Time { return time.Unix(0, clock.Load()) }
 			m.setStep(setupSignIn)
-			done := make(chan error, 1)
-			go func() { done <- m.sampleOnce() }()
+			done := make(chan struct{})
+			go func() { m.sampleOnce(); close(done) }()
 			<-entered
 			clock.Store(start.Add(10 * s).UnixNano())
 			tc.boundary(m)
@@ -234,9 +235,7 @@ func TestMemoryLogKeepsPreReadStepAndTimeAcrossBoundaries(t *testing.T) {
 				m.beginLoad()
 			}
 			close(release)
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
+			<-done
 			samples, _, _ := m.result()
 			var captured rssSample
 			for _, sample := range samples {
@@ -288,6 +287,46 @@ func TestAFailedReadLeavesMemoryUnavailable(t *testing.T) {
 	}
 	close(stop)
 	<-done
+}
+
+// TestAReadDuringARestartIsMarkedMissed: a unit restarting through both of
+// a sample's reads costs that one sample, which the record marks, and memory
+// stays available for the samples either side of it, in setup and under load.
+func TestAReadDuringARestartIsMarkedMissed(t *testing.T) {
+	restarting := fmt.Errorf("flip-web has no main process: %w (activating)", errUnitRestarting)
+	var reads atomic.Int64
+	m := newMemoryLog(func() (rssSample, error) {
+		switch reads.Add(1) {
+		case 1, 2, 4, 5:
+			return rssSample{}, restarting
+		}
+		return bothProcesses(processMemory{KiB: 100}, processMemory{KiB: 200}), nil
+	})
+	m.setStep(setupProvision)
+	m.endStep() // both reads find flip-web restarting
+	m.beginLoad()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { m.sample(10*time.Millisecond, stop); close(done) }()
+	deadline := time.Now().Add(10 * s)
+	for reads.Load() < 7 { // the initial read, a periodic sample missed over two reads, then one taken
+		if time.Now().After(deadline) {
+			t.Fatal("later periodic reads did not succeed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stop)
+	<-done
+
+	samples, available, msg := m.result()
+	if !available || msg != "" || len(samples) == 0 {
+		t.Errorf("result = %v, available %t, %q; want later samples and memory available", samples, available, msg)
+	}
+	missed := m.missedSamples()
+	if len(missed) != 2 || missed[0].Step != setupProvision || missed[0].At >= 0 || missed[1].Step != "" || missed[1].At < 0 ||
+		!strings.Contains(missed[1].Reason, "flip-web has no main process") {
+		t.Errorf("missed = %+v, want the setup boundary's and one under load, naming flip-web", missed)
+	}
 }
 
 // TestMemoryLogKeepsSetupBoundaryFailure checks that a failure which happens
