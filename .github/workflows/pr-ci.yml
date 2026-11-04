@@ -287,6 +287,9 @@ jobs:
           python3 deploy/deploy-workflow-ssh.test.py
 
       # Staging writes the administrator's credentials onto the production
-      # host, so it is rehearsed against a throwaway directory with ssh stubbed.
+      # host, and the run stops its backup timer, so both are rehearsed against
+      # a throwaway directory with ssh and systemctl stubbed.
       - name: Production load staging tests
-        run: bash e2e/tools/load/production/stage.test.sh
+        run: |
+          bash e2e/tools/load/production/stage.test.sh
+          bash e2e/tools/load/production/run.test.sh

@@ -356,17 +356,44 @@ Host flipprod
 Everything, including file copies, goes through `ssh flipprod`, so one
 `Bash(ssh flipprod *)` allow rule in `.claude/settings.local.json` covers an
 agent-driven run. That rule is root on production; keep it out of the shared
-settings. Build the harness from the same commit as the script:
+settings. Build the harness from the same commit as the script, and stage it:
 
 ```sh
 cd e2e
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/flip-load-linux ./tools/load
 tools/load/production/stage.sh /tmp/flip-load-linux
+```
+
+Staging refuses a host whose `/health` doesn't answer 200 through Caddy, and
+refuses to overwrite a directory an earlier run left. It prints the pre-flight
+facts: the release `/opt/flip` resolves to, `flip-web`'s and `flip-scorer`'s
+`GOMEMLIMIT`, `free -m`, and the OOM kills since boot. Check them against the
+release you deployed and the units' limits before going on.
+
+Run the smoke run first. It takes a few minutes and proves the harness works
+against the host before an hour goes into the full run:
+
+```sh
+ssh flipprod 'cd /root/flip-load && tmux new-session -d -s flipload "./run.sh /root/flip-load/load-smoke.md -smoke"'
+ssh flipprod 'tail -n 1 /root/flip-load/load-smoke.md.log'   # EXIT 0 once it has finished
+```
+
+Then the full run, with the memory sampler beside it:
+
+```sh
 ssh flipprod 'cd /root/flip-load && tmux new-session -d -s flipload "./run.sh /root/flip-load/load-production.md" \
   && tmux new-window -t flipload "./sample.sh /root/flip-load/load-production.md.mem"'
 ```
 
-The run appends `EXIT <status>` to `<report>.log` when it ends. Copy the
-results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`,
-then remove `/root/flip-load`, which holds the credentials. Staging refuses to
-overwrite a directory an earlier run left.
+`run.sh` stops `flip-backup.timer` before the harness starts, because the
+harness takes its own backup in the soak. It starts the timer again when the
+run ends: on exit, on failure, on Ctrl-C, or when tmux closes its window. It
+passes the first signal on to the harness, so the harness still signs its Test
+Accounts out; a second signal skips that, like a second Ctrl-C. It refuses to
+start while `flip-backup.service` is running, and leaves a timer that was
+already stopped stopped. `<report>.log` records each step and ends with
+`EXIT <status>` when the run is over. If the log says the timer could not be
+started, run `systemctl start flip-backup.timer` yourself.
+
+Copy the results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`,
+then remove `/root/flip-load`, which holds the credentials.
