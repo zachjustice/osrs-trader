@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func newBacktestCompareCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "Comparison manifest (JSON); required")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON comparison, its pinned manifest included")
-	cmd.Flags().StringVar(&exportDir, "export-dir", "", "Also write manifest.json, comparison.json and <replay>/<control|variant>/{result,conservation,decisions}.json here")
+	cmd.Flags().StringVar(&exportDir, "export-dir", "", "Also write manifest.json, comparison.json and <replay>/<control|variant>/{result,conservation,decisions}.json here (must be missing or empty)")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if manifestPath == "" {
@@ -53,6 +54,12 @@ func newBacktestCompareCmd() *cobra.Command {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "--manifest: %v\n", err)
 			os.Exit(1)
+		}
+		if exportDir != "" {
+			if err := requireEmptyExportDir(exportDir); err != nil {
+				fmt.Fprintf(os.Stderr, "--export-dir: %v\n", err)
+				os.Exit(1)
+			}
 		}
 		cfg, err := resolveConfigOnly(configPath)
 		if err != nil {
@@ -89,6 +96,23 @@ func newBacktestCompareCmd() *cobra.Command {
 		return nil
 	}
 	return cmd
+}
+
+// requireEmptyExportDir refuses an export directory that already has entries,
+// so stale files from an earlier comparison never sit next to the new
+// manifest as evidence for a different one. A missing directory is fine.
+func requireEmptyExportDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%s is not empty; use a new or empty directory", dir)
+	}
+	return nil
 }
 
 // writeComparisonExports writes a comparison's pinned manifest and result,

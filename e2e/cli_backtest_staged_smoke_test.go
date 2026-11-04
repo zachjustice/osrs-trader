@@ -23,10 +23,13 @@ type stagedArm struct {
 // the revisit/timing stage are the same shipped evaluator, so their pair
 // isolates the instrument: the controlled clock and manual revisits every
 // arm shares. Each later stage is the registered experiment that adds its
-// mechanism. Registered experiments do not compose, so joint-paths is not
-// carried into the allocation stages; feasible-alternatives does allocate
-// through live-rerank's walk. The admission treatment cuts the control's
-// universe to one item.
+// mechanism. Registered experiments do not compose, so the pairs form a tree
+// of one-mechanism comparisons rooted at the revisit/timing baseline, not a
+// cumulative chain: joint-paths and live-rerank each extend the baseline,
+// and only feasible-alternatives builds on live-rerank's walk. Cumulative
+// joint-paths+allocation stages need experiment composition, which is left
+// as follow-up. The admission treatment cuts the control's universe to one
+// item.
 var (
 	stagedControl  = stagedArm{name: "control"}
 	stagedRevisit  = stagedArm{name: "revisit-timing"}
@@ -36,7 +39,7 @@ var (
 	stagedAdmitted = stagedArm{name: "admission-top-1", topN: 1}
 )
 
-// stagedPairs are the consecutive stages, then the separate admission
+// stagedPairs are the one-mechanism stages, then the separate admission
 // treatment against the control.
 var stagedPairs = []struct {
 	treatment        string
@@ -44,7 +47,7 @@ var stagedPairs = []struct {
 }{
 	{"experiment", stagedControl, stagedRevisit},
 	{"experiment", stagedRevisit, stagedJoint},
-	{"experiment", stagedJoint, stagedRerank},
+	{"experiment", stagedRevisit, stagedRerank},
 	{"experiment", stagedRerank, stagedAlts},
 	{"admission", stagedControl, stagedAdmitted},
 }
@@ -94,7 +97,7 @@ func readExports(t *testing.T, dir string) map[string][]byte {
 }
 
 // TestBacktestStagedSmoke is the staged-ablation smoke comparison: the
-// production control and each staged variant, every consecutive pair and
+// production control and each staged variant, every one-mechanism pair and
 // the admission treatment run through `flip backtest compare --export-dir`
 // on the checked-in compare fixture, a fake Wiki and a disposable
 // market.db. Every arm exports its manifest, conservation trace, decision
@@ -196,14 +199,14 @@ func TestBacktestStagedSmoke(t *testing.T) {
 		t.Fatal("no arm occupied a Slot, so the smoke comparison exercises nothing")
 	}
 
-	// Consecutive stages share an arm, so one stage's variant exports are
-	// the next stage's control exports, byte for byte.
-	for i := 0; i+1 < len(stagedPairs)-1; i++ {
+	// A pair whose control is an earlier pair's variant shares that arm, so
+	// its control exports equal that variant's, byte for byte.
+	for _, link := range []struct{ earlier, later int }{{0, 1}, {0, 2}, {2, 3}} {
 		for _, replay := range []string{"db-prefilter", "db-top-volume"} {
 			for _, name := range stagedArmFiles {
 				v, c := filepath.Join(replay, "variant", name), filepath.Join(replay, "control", name)
-				if !bytes.Equal(exports[i][v], exports[i+1][c]) {
-					t.Errorf("stage %s's %s differs from stage %s's %s", stagedPairs[i].variant.name, v, stagedPairs[i+1].control.name, c)
+				if !bytes.Equal(exports[link.earlier][v], exports[link.later][c]) {
+					t.Errorf("stage %s's %s differs from stage %s's %s", stagedPairs[link.earlier].variant.name, v, stagedPairs[link.later].control.name, c)
 				}
 			}
 		}
@@ -243,5 +246,20 @@ func TestBacktestCompareExportDirRefusesAFile(t *testing.T) {
 	res := w.Run(t, fw.BaseURL(), now, "backtest", "compare", "--manifest", manifest, "--export-dir", blocker)
 	if res.ExitCode != 1 || !strings.Contains(res.Stderr, "--export-dir:") {
 		t.Errorf("exit %d stderr %s, want a refused export directory", res.ExitCode, res.Stderr)
+	}
+}
+
+// TestBacktestCompareExportDirRefusesAReusedDirectory: an export directory
+// that already holds a comparison's files fails the command rather than
+// leaving stale evidence next to the new manifest.
+func TestBacktestCompareExportDirRefusesAReusedDirectory(t *testing.T) {
+	t.Parallel()
+	w, fw, now := compareWorkdir(t)
+	manifest := writePersonalContext(t, w, "manifest.json", stagedManifestJSON("experiment", stagedControl, stagedJoint))
+	dir := w.Path("export")
+	w.MustRun(t, fw.BaseURL(), now, "backtest", "compare", "--manifest", manifest, "--export-dir", dir)
+	res := w.Run(t, fw.BaseURL(), now, "backtest", "compare", "--manifest", manifest, "--export-dir", dir)
+	if res.ExitCode != 1 || !strings.Contains(res.Stderr, "--export-dir:") || !strings.Contains(res.Stderr, "not empty") {
+		t.Errorf("exit %d stderr %s, want a refused non-empty export directory", res.ExitCode, res.Stderr)
 	}
 }
