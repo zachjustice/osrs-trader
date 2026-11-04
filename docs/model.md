@@ -282,6 +282,37 @@ cutoff, the mapping, Tax rules, prediction assumptions, admission hashes and
 seed. Fed back, it reruns byte-identically or names the pin that no longer
 holds. See `internal/backtest/compare.go`.
 
+`--export-dir DIR` also writes the pinned `manifest.json`, the
+`comparison.json` and, for each replay and arm, the declared scenario's
+`result.json`, `conservation.json` and `decisions.json` under
+`<replay>/<control|variant>/`, so a gain can be traced to one arm's decisions.
+Stress scenarios and temporal blocks are not exported. The directory must be
+missing or empty, checked before the replay runs, so stale files from another
+comparison never sit beside the new evidence.
+
+The staged ablation smoke comparison runs the production control and each
+staged variant on checked-in fixtures, a fake Wiki and a disposable market.db:
+
+```sh
+go build -o bin/flip ./cmd/flip
+cd e2e && FLIP_BIN=$PWD/../bin/flip go test . -run TestBacktestStagedSmoke -count=1
+```
+
+It compares a tree of one-mechanism pairs from the revisit/timing baseline:
+the control against itself as the revisit/timing stage (the shipped evaluator
+under the controlled clock and manual revisits, which isolates the
+instrument), then that baseline against `joint-paths` and against
+`live-rerank`, then `live-rerank` against `feasible-alternatives`, which does
+allocate through `live-rerank`'s walk, and separately an admission treatment
+that cuts the control's top-N. Registered experiments do not compose, so
+`live-rerank` reprices from the control's fill curves rather than from joint
+paths, and a pair that spanned both would not attribute a difference to one
+stage. Cumulative joint-paths+allocation stages need experiment composition,
+which is left as follow-up. Every pair
+exports its evidence, and rerunning each pinned manifest reproduces every file.
+The synthetic sample supports no claim that any variant beats the control;
+private-corpus measurement is a separate step.
+
 A manifest's `temporal` declaration splits the clock into ordered blocks:
 train (or calibration), then development, then held-out. An arm's
 `fit_blocks` may name only train blocks, so no fitted parameter reads a label

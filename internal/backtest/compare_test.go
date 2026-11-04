@@ -422,3 +422,42 @@ func TestParseManifestRejectsMalformedInput(t *testing.T) {
 		}
 	}
 }
+
+// TestCompareExportingKeepsTheComparisonAndExportsEachArm: exporting
+// changes no comparison, and gives each arm on each replay its declared
+// scenario's replay with a conservation point per decision plus the
+// boundary, a decision record per decision, and the economics the
+// comparison paired.
+func TestCompareExportingKeepsTheComparisonAndExportsEachArm(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	_, plain := mustCompare(t, cfg, m)
+	c, exports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatalf("CompareExporting: %v", err)
+	}
+	if raw, err := json.Marshal(c); err != nil || !bytes.Equal(raw, plain) {
+		t.Fatalf("exporting changed the comparison (%v):\n%s\n%s", err, raw, plain)
+	}
+	if len(exports) != 4 {
+		t.Fatalf("exports = %d, want each arm on each replay", len(exports))
+	}
+	for i, e := range exports {
+		rc := c.Replays[i/2]
+		want, role := rc.Scenarios[0].Control, "control"
+		if i%2 == 1 {
+			want, role = rc.Scenarios[0].Variant, "variant"
+		}
+		if e.Replay != rc.Replay || e.Role != role || e.Arm != want.Name {
+			t.Errorf("export %d is %s %s %s, want %s %s %s", i, e.Replay, e.Role, e.Arm, rc.Replay, role, want.Name)
+		}
+		r := e.Result
+		if !reflect.DeepEqual(r.Economics, want.Economics) || *r.UniverseSHA256 != want.AdmissionSHA256 {
+			t.Errorf("%s %s export economics differ from the comparison's", e.Replay, e.Arm)
+		}
+		if len(r.Decisions) != len(compareDecisions) || len(r.Conservation) != len(compareDecisions)+1 {
+			t.Errorf("%s %s exported %d decisions and %d conservation points, want %d and %d",
+				e.Replay, e.Arm, len(r.Decisions), len(r.Conservation), len(compareDecisions), len(compareDecisions)+1)
+		}
+	}
+}
