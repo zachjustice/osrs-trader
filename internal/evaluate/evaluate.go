@@ -173,6 +173,13 @@
 // tell a persistence pass from a one-lucky-hour pass; do not merge the two
 // gates into one function, they answer different questions.
 //
+// The per-hour edge charges Tax as high*TaxRate, an approximation the
+// Quote does not share: a Quote's net is exact per-unit Tax at a whole-coin
+// sell price (internal/taxes), rounded down, zero for exempt items and sells
+// under TaxMinPrice, and capped. PrefilterShadows recounts the same hours
+// under exact Tax for the replay's shadow admission audit; admission itself
+// still uses the approximation.
+//
 // # Sizing is conservative on purpose
 //
 // SizeQty sizes a quote from a LOW quantile (VolumeQuantile ~ Q25) of

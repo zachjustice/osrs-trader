@@ -198,6 +198,15 @@ type PrefilterMeasurement struct {
 // fixed structural check no profile relaxes; a missing limit is unknown,
 // not untradeable, and resolves to DefaultBuyLimit.
 func measureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]OneHourSnapshot, taxRate float64) (m PrefilterMeasurement, limitOK bool) {
+	return measureItemWith(item, rows, oneHour, func(high, low *float64, vol float64) HourMeasurement {
+		return measureHour(high, low, vol, taxRate)
+	})
+}
+
+// measureItemWith is measureItem with each selected hour measured by
+// measure, so the shadow audit can recount the same hours under exact Tax
+// (PrefilterShadows).
+func measureItemWith(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]OneHourSnapshot, measure func(high, low *float64, vol float64) HourMeasurement) (m PrefilterMeasurement, limitOK bool) {
 	m = PrefilterMeasurement{ID: item.ID, Name: item.Name, Members: item.Members}
 	limitOK = true
 	switch {
@@ -212,7 +221,7 @@ func measureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]
 		m.PrefilterPath = prefilterPathMulti
 		m.Hours = make([]HourMeasurement, len(rows))
 		for i, r := range rows {
-			m.Hours[i] = measureHour(r.AskQ, r.BidQ, float64(r.Volume), taxRate)
+			m.Hours[i] = measure(r.AskQ, r.BidQ, float64(r.Volume))
 		}
 		return m, limitOK
 	}
@@ -220,7 +229,7 @@ func measureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]
 	// Do not drop an item merely because its history is short.
 	m.PrefilterPath = prefilterPathOneH
 	if h, present := oneHour[item.ID]; present {
-		m.Hours = []HourMeasurement{measureHour(h.AvgHighPrice, h.AvgLowPrice, h.HighPriceVolume+h.LowPriceVolume, taxRate)}
+		m.Hours = []HourMeasurement{measure(h.AvgHighPrice, h.AvgLowPrice, h.HighPriceVolume+h.LowPriceVolume)}
 	}
 	return m, limitOK
 }

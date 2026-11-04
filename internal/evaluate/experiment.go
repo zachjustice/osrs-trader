@@ -50,6 +50,10 @@ type experimentDef struct {
 	name, summary string
 	params        []experimentParam
 	apply         func(o *evalOpts, p map[string]float64)
+	// windows, when set, pins the buy and sell windows the variant prices
+	// at in place of the tier's (Experiment.PinWindows). Its parameters must
+	// be positive: a zero window floors to one bucket and still prices.
+	windows func(p map[string]float64) (buyH, sellH float64)
 	// rerankLive replaces live allocation's walk as well as changing
 	// evaluation; see AllocatePersonalExperiment.
 	rerankLive bool
@@ -69,6 +73,17 @@ var experiments = []experimentDef{
 			o.buyWin.HalfLifeH = p["buy_half_life_h"]
 			o.sellWin.HalfLifeH = p["sell_half_life_h"]
 		},
+	},
+	{
+		name: "pinned-windows",
+		summary: "price under explicitly pinned buy and sell windows instead of the tier's equal split; the " +
+			"half_life check, drift's per-horizon scale and a replay's Offer deadlines read the pinned windows, " +
+			"and each leg's recency half-life stays coupled to its window",
+		params: []experimentParam{
+			{"buy_window_h", "buy window, hours (> 0)"},
+			{"sell_window_h", "sell window, hours (> 0)"},
+		},
+		windows: func(p map[string]float64) (float64, float64) { return p["buy_window_h"], p["sell_window_h"] },
 	},
 	{
 		name:    "relative-touch",
@@ -178,6 +193,9 @@ func NewExperiment(name string, params map[string]float64) (Experiment, error) {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return Experiment{}, experimentErr("experiment %s: parameter %s=%v is not finite", name, p.name, v)
 		}
+		if d.windows != nil && v <= 0 {
+			return Experiment{}, experimentErr("experiment %s: parameter %s=%v must be positive", name, p.name, v)
+		}
 		out[p.name] = v
 	}
 	return Experiment{name: name, params: out}, nil
@@ -263,7 +281,26 @@ func EvaluateExperiment(exp Experiment, item ItemMeta, s5m, s1h series.MarketSer
 		// NewExperiment, which checked the registry.
 		panic("evaluate: unregistered experiment " + exp.name)
 	}
+	cfg = exp.PinWindows(cfg)
 	o := defaultOpts(cfg)
-	d.apply(&o, exp.params)
+	if d.apply != nil {
+		d.apply(&o, exp.params)
+	}
 	return evaluate(item, s5m, s1h, latest, cfg, now, o)
+}
+
+// PinWindows is cfg priced at the windows e pins: a copy whose
+// HorizonHours and SellWindowHours are the pinned buy and sell windows, so
+// every reader of the windows -- the fill windows, the half_life check,
+// drift's per-horizon scale and a replay's Offer deadlines -- agrees. It
+// returns cfg itself for an experiment that pins none, the control
+// included.
+func (e Experiment) PinWindows(cfg *config.Config) *config.Config {
+	d, ok := lookupExperiment(e.name)
+	if !ok || d.windows == nil {
+		return cfg
+	}
+	pinned := *cfg
+	pinned.HorizonHours, pinned.SellWindowHours = d.windows(e.params)
+	return &pinned
 }

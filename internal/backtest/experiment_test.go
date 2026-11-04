@@ -1,6 +1,7 @@
 package backtest
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -73,5 +74,42 @@ func TestReplayRecordsItsExperiment(t *testing.T) {
 	arm.Experiment = nil
 	if !reflect.DeepEqual(arm, control) {
 		t.Errorf("coupled recency half-lives moved the replay:\n arm=%+v\n control=%+v", arm, control)
+	}
+}
+
+// TestPinnedWindowsReplayAtThePinnedWindows: a pinned-windows replay is the
+// control replayed on a configuration with those windows -- the decisions
+// are priced at them, the legacy grid steps by the pinned buy window, and
+// every Offer keeps the pinned deadlines -- under its experiment identity.
+func TestPinnedWindowsReplayAtThePinnedWindows(t *testing.T) {
+	serveClockMapping(t)
+	path := seedClockStore(t, nil)
+	exp, err := evaluate.ParseExperiment("pinned-windows:buy_window_h=2,sell_window_h=3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(cfg *config.Config, exp evaluate.Experiment) *Result {
+		t.Helper()
+		res, err := Run(context.Background(), cfg, Options{Source: SourceDB, TopN: 3, RankByScore: true,
+			Trace: true, ExportDecisions: true, Experiment: exp})
+		if err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+		return res
+	}
+	arm := run(clockCfg(t, path, 1, 1), exp)
+	control := run(clockCfg(t, path, 2, 3), evaluate.Experiment{})
+	if arm.StepHours != 2 {
+		t.Errorf("the legacy grid steps by %vh, want the pinned 2h buy window", arm.StepHours)
+	}
+	if arm.Experiment == nil || arm.Experiment.Name != "pinned-windows" {
+		t.Fatalf("experiment identity = %+v", arm.Experiment)
+	}
+	if len(arm.Trace) == 0 {
+		t.Fatal("the replay traded nothing, so the pinned deadlines were never walked")
+	}
+	arm.Experiment = nil
+	if !reflect.DeepEqual(arm, control) {
+		t.Error("a pinned-windows replay differs from the control at those windows")
 	}
 }

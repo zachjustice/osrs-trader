@@ -53,6 +53,9 @@ type historicalAdmission struct {
 	audit   []AdmissionAuditRow
 	// decisions is each epoch's admission export, built only when asked for.
 	decisions map[int64][]DecisionItem
+	// shadow is each shadow epoch's admissions with their Prefilter shadow,
+	// in decision-export order; built only for a shadow audit.
+	shadow map[int64][]shadowAdmission
 }
 
 // hourlyEpochs enumerates the hourly keys of a candidate schedule spanning
@@ -122,8 +125,10 @@ func historicalOneHour(metrics map[int64][]store.HourlyMetric, epoch int64) map[
 
 // exportDecisions additionally audits every mapping item at every epoch,
 // for the decision export; Result.AdmissionAudit still carries only the
-// auditIDs the caller asked for.
-func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.MappingItem, cfgTopN int, cfg *config.Config, firstEpoch, lastEpoch int64, auditIDs []int64, exportDecisions bool) (*historicalAdmission, error) {
+// auditIDs the caller asked for. shadowEpochs, when non-nil, are the epochs
+// a shadow audit reads, at each of which every mapping item is also
+// measured under exact Tax (evaluate.PrefilterShadows).
+func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.MappingItem, cfgTopN int, cfg *config.Config, firstEpoch, lastEpoch int64, auditIDs []int64, exportDecisions bool, shadowEpochs map[int64]struct{}) (*historicalAdmission, error) {
 	requested := make(map[int64]struct{}, len(auditIDs))
 	for _, id := range auditIDs {
 		requested[id] = struct{}{}
@@ -131,11 +136,17 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 	auditSet := requested
 	var decisions map[int64][]DecisionItem
 	if exportDecisions {
+		decisions = make(map[int64][]DecisionItem)
+	}
+	var shadow map[int64][]shadowAdmission
+	if shadowEpochs != nil {
+		shadow = make(map[int64][]shadowAdmission, len(shadowEpochs))
+	}
+	if decisions != nil || shadow != nil {
 		auditSet = make(map[int64]struct{}, len(mapping))
 		for _, m := range mapping {
 			auditSet[m.ID] = struct{}{}
 		}
-		decisions = make(map[int64][]DecisionItem)
 	}
 
 	epochs := hourlyEpochs(firstEpoch, lastEpoch)
@@ -155,8 +166,8 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 		if err != nil {
 			return nil, fmt.Errorf("backtest: admission fallback at %d: %w", epoch, err)
 		}
-		admitted, audits := evaluate.PrefilterFromMetrics(
-			mapping, historicalOneHour(lastHour, epoch), cfg, history, auditSet)
+		oneHour := historicalOneHour(lastHour, epoch)
+		admitted, audits := evaluate.PrefilterFromMetrics(mapping, oneHour, cfg, history, auditSet)
 
 		preTopNRank := make(map[int64]int, len(admitted))
 		for i, item := range admitted {
@@ -184,7 +195,16 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 			maxItems = len(ids)
 		}
 
+		var prefilterShadows map[int64]evaluate.PrefilterShadow
+		if _, ok := shadowEpochs[epoch]; ok {
+			measured := evaluate.PrefilterShadows(mapping, oneHour, cfg, history)
+			prefilterShadows = make(map[int64]evaluate.PrefilterShadow, len(measured))
+			for _, ps := range measured {
+				prefilterShadows[ps.ItemID] = ps
+			}
+		}
 		var exported []DecisionItem
+		var shadowed []shadowAdmission
 		for _, audit := range audits {
 			rank := preTopNRank[audit.ItemID]
 			admittedHere := rank > 0 && rank <= cfgTopN
@@ -196,24 +216,24 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 					Admitted:       admittedHere,
 				})
 			}
-			if decisions != nil && audit.HistoryHours > 0 {
+			if audit.HistoryHours == 0 {
+				continue
+			}
+			if decisions != nil {
 				exported = append(exported, prefilterDecisionItem(audit, admittedHere))
+			}
+			if prefilterShadows != nil {
+				shadowed = append(shadowed, shadowAdmission{
+					decision: prefilterDecisionItem(audit, admittedHere), prefilter: prefilterShadows[audit.ItemID]})
 			}
 		}
 		if decisions != nil {
-			// Ranked items first, in rank order, then the unranked by ID, so
-			// the admitted prefix reads in the order the cycle evaluates it.
-			sort.SliceStable(exported, func(i, j int) bool {
-				ri, rj := exported[i].Rank, exported[j].Rank
-				if (ri == 0) != (rj == 0) {
-					return ri != 0
-				}
-				if ri != rj {
-					return ri < rj
-				}
-				return exported[i].ItemID < exported[j].ItemID
-			})
+			sort.SliceStable(exported, func(i, j int) bool { return decisionOrder(exported[i], exported[j]) })
 			decisions[epoch] = exported
+		}
+		if prefilterShadows != nil {
+			sort.SliceStable(shadowed, func(i, j int) bool { return decisionOrder(shadowed[i].decision, shadowed[j].decision) })
+			shadow[epoch] = shadowed
 		}
 	}
 
@@ -231,6 +251,7 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 		union:     union,
 		audit:     rows,
 		decisions: decisions,
+		shadow:    shadow,
 		summary: AdmissionSummary{
 			FirstEpoch: firstEpoch,
 			LastEpoch:  lastEpoch,
@@ -240,6 +261,19 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 			SHA256:     scheduleSHA256(epochs, schedule),
 		},
 	}, nil
+}
+
+// decisionOrder orders an epoch's admission rows: ranked items first, in
+// rank order, then the unranked by ID, so the admitted prefix reads in the
+// order the cycle evaluates it.
+func decisionOrder(a, b DecisionItem) bool {
+	if (a.Rank == 0) != (b.Rank == 0) {
+		return a.Rank != 0
+	}
+	if a.Rank != b.Rank {
+		return a.Rank < b.Rank
+	}
+	return a.ItemID < b.ItemID
 }
 
 // prefilterDecisionItem turns one item's prefilter audit at one epoch into
@@ -332,26 +366,63 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if err != nil {
 		return nil, err
 	}
-	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs, opts.ExportDecisions)
+	var shadowEpochs map[int64]struct{}
+	if opts.ShadowAudit {
+		shadowEpochs = make(map[int64]struct{}, len(grid.CycleStarts))
+		for _, t0 := range grid.CycleStarts {
+			shadowEpochs[floorToHour(t0)] = struct{}{}
+		}
+	}
+	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs, opts.ExportDecisions, shadowEpochs)
 	if err != nil {
 		return nil, err
 	}
 
+	// A shadow audit evaluates its whole population, so it loads every
+	// candidate's series, the admitted union among them.
+	metaByID := make(map[int64]evaluate.ItemMeta, len(admission.meta))
+	for id, meta := range admission.meta {
+		metaByID[id] = meta
+	}
+	if admission.shadow != nil {
+		for _, m := range mapping {
+			if _, ok := metaByID[m.ID]; !ok {
+				metaByID[m.ID] = shadowMeta(m)
+			}
+		}
+	}
+	loadIDs := append([]int64{}, admission.union...)
+	if admission.shadow != nil {
+		loadIDs = shadowPopulation(admission.shadow, admission.union)
+	}
 	seriesByItem := make(map[int64][]store.SeriesPoint)
-	if len(admission.union) > 0 {
-		seriesByItem, err = st.LoadAllSeries(admission.union, &firstTS, &lastTS)
+	if len(loadIDs) > 0 {
+		seriesByItem, err = st.LoadAllSeries(loadIDs, &firstTS, &lastTS)
 		if err != nil {
 			return nil, err
 		}
 	}
-	items := make([]itemSeries, 0, len(admission.union))
-	for _, id := range admission.union {
-		meta, ok := admission.meta[id]
+	loaded := make(map[int64]*itemSeries, len(loadIDs))
+	for _, id := range loadIDs {
+		meta, ok := metaByID[id]
 		if !ok {
 			continue
 		}
 		rows5m := toSeriesRows(seriesByItem[id])
-		items = append(items, itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)})
+		loaded[id] = &itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)}
+	}
+	items := make([]itemSeries, 0, len(admission.union))
+	for _, id := range admission.union {
+		if it, ok := loaded[id]; ok {
+			items = append(items, *it)
+		}
+	}
+	var shadow *ShadowAudit
+	if admission.shadow != nil {
+		shadow, err = buildShadowAudit(admission.shadow, loaded, grid.CycleStarts, cfg, opts.Experiment, opts.TopN)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	db, err := collectionEvidence(st, cfg, grid, opts.exports())
@@ -375,5 +446,36 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	// without first asking which mode produced the arm.
 	universeSHA := admission.summary.SHA256
 	res.UniverseSHA256 = &universeSHA
+	res.ShadowAudit = shadow
 	return res, nil
+}
+
+// shadowMeta is a mapping item's identity as an admitted one carries it,
+// its missing buy limit resolved as the Prefilter resolves it.
+func shadowMeta(m evaluate.MappingItem) evaluate.ItemMeta {
+	limit := int64(evaluate.DefaultBuyLimit)
+	if m.Limit != nil {
+		limit = *m.Limit
+	}
+	return evaluate.ItemMeta{ID: m.ID, Name: m.Name, Limit: limit, Members: m.Members}
+}
+
+// shadowPopulation is every item a shadow audit evaluates, with the
+// admitted union, ascending.
+func shadowPopulation(shadow map[int64][]shadowAdmission, union []int64) []int64 {
+	set := make(map[int64]struct{}, len(union))
+	for _, id := range union {
+		set[id] = struct{}{}
+	}
+	for _, rows := range shadow {
+		for _, a := range rows {
+			set[a.decision.ItemID] = struct{}{}
+		}
+	}
+	ids := make([]int64, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }

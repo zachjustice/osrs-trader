@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -250,6 +251,58 @@ func printEconomics(e backtest.Economics) {
 		e.Concentration.Items, share(e.Concentration.SpentGP), share(e.Concentration.SlotHours))
 }
 
+// counts renders a count map as key=value pairs in key order.
+func counts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, m[k])
+	}
+	return strings.Join(parts, " ")
+}
+
+// printShadowAudit prints the shadow admission audit: its summary, then one
+// line per candidate per decision with its fate, cause, exact and
+// approximate Tax, persistence basis and, when it priced a Quote, the
+// min_profit floor's basis beside the order Evaluate sized.
+func printShadowAudit(a *backtest.ShadowAudit) {
+	fmt.Printf("Shadow audit: %d decisions   %d candidates   missed %d   fates: %s   causes: %s\n",
+		len(a.Decisions), a.Candidates, a.Missed, counts(a.Fates), counts(a.Causes))
+	fmt.Printf("Shadow population: %s\n", a.Population)
+	for _, d := range a.Decisions {
+		for _, c := range d.Candidates {
+			line := fmt.Sprintf("shadow ts=%d item=%d fate=%s cause=%s", d.TS, c.ItemID, c.Fate, c.Cause)
+			if c.Check != "" {
+				line += " check=" + c.Check
+			}
+			if c.Rank > 0 {
+				line += fmt.Sprintf(" rank=%d", c.Rank)
+			}
+			line += " evaluation=" + c.Evaluation
+			if c.EvaluationReason != "" {
+				line += " evaluation_reason=" + c.EvaluationReason
+			}
+			line += fmt.Sprintf(" missed=%t", c.Missed)
+			if t := c.Tax; t.Rule != "" {
+				line += fmt.Sprintf(" sell=%d tax_approx=%.2f tax_exact=%d tax_rule=%s", t.SellGP, t.ApproxGP, t.ExactGP, t.Rule)
+			}
+			line += fmt.Sprintf(" exact_rank=%d exact_admitted=%t", c.Tax.Exact.Rank, c.Tax.Exact.Admitted)
+			p := c.Persistence
+			line += fmt.Sprintf(" persistence=%d/%d observed of %dh (%s)", p.PassingHours, p.ObservedHours, p.WindowHours, p.Path)
+			if f := c.Floors.Cycle; f != nil {
+				line += fmt.Sprintf(" min_profit=%.0f on %.1f units (%s) over %gh+%gh passed=%t selected=%d units %.0f over %.2f slot-h passes_at_selected=%t",
+					f.ProfitGP, f.BasisQty, f.BasisQtySource, f.BuyWindowH, f.SellWindowH, f.Passed,
+					f.SelectedQty, f.SelectedProfitGP, f.SelectedSlotHours, f.PassesAtSelected)
+			}
+			fmt.Println(line)
+		}
+	}
+}
+
 func newBacktestCmd() *cobra.Command {
 	var configPath string
 	var horizon int
@@ -263,6 +316,7 @@ func newBacktestCmd() *cobra.Command {
 	var jsonOutput bool
 	var trace bool
 	var decisions bool
+	var shadowAudit bool
 	var itemIDs string
 	var admissionAudit string
 	var ranked bool
@@ -296,6 +350,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&decisions, "decisions", false, "Export every decision's admission, evaluation, allocation and outcome rows (--source db)")
+	cmd.Flags().BoolVar(&shadowAudit, "shadow-audit", false, "Audit admission losses (--source db --universe prefilter): evaluate every mapping item with admission history at every decision, attribute each one's fate to one cause, and report exact beside approximate Tax and each profit floor's basis; loads every candidate's series")
 	cmd.Flags().BoolVar(&conservation, "conservation", false, "Export the gold, unit, Tax and slot reconciliation after every decision and at the boundary (--source db)")
 	cmd.Flags().StringVar(&holdingMark, "holding-mark", string(backtest.MarkBid), "Boundary valuation of owned units: 'bid' or 'ask' (last observed since the buying decision, less Tax) or 'none'; it changes equity only")
 	cmd.Flags().Int64Var(&liquidationFlags.atTS, "liquidate-at", 0, "Controlled clock: offer every Holding for sale at its last bid at this epoch-second timestamp (a revisit, under manual revisits)")
@@ -353,6 +408,10 @@ func newBacktestCmd() *cobra.Command {
 		}
 		if decisions && source != "db" && itemIDs == "" {
 			fmt.Fprintln(os.Stderr, "--decisions requires --source db")
+			os.Exit(1)
+		}
+		if shadowAudit && universeMode != backtest.UniversePrefilter {
+			fmt.Fprintln(os.Stderr, "--shadow-audit requires --source db --universe prefilter")
 			os.Exit(1)
 		}
 		if conservation && source != "db" && itemIDs == "" {
@@ -448,6 +507,7 @@ func newBacktestCmd() *cobra.Command {
 			Schedule:           schedule,
 			Trace:              trace,
 			ExportDecisions:    decisions,
+			ShadowAudit:        shadowAudit,
 			ExportConservation: conservation,
 			HoldingMark:        mark,
 			Experiment:         exp,
@@ -647,6 +707,9 @@ func newBacktestCmd() *cobra.Command {
 				}
 				fmt.Println(line)
 			}
+		}
+		if a := res.ShadowAudit; a != nil {
+			printShadowAudit(a)
 		}
 		fmt.Printf("Max window ts reached: %d\n", res.MaxWindowTS)
 		if len(res.Items) > 0 {

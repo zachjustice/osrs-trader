@@ -151,7 +151,7 @@ func TestHistoricalAdmissionIsCausalAndUsesRealOneHourFallback(t *testing.T) {
 		{ID: 4, Name: "default limit", Limit: nil},
 	}
 	cfg := config.Default()
-	got, err := buildHistoricalAdmission(cache, mapping, 1, &cfg, epoch, epoch+bucketSeconds1h, []int64{1, 2, 3, 4}, false)
+	got, err := buildHistoricalAdmission(cache, mapping, 1, &cfg, epoch, epoch+bucketSeconds1h, []int64{1, 2, 3, 4}, false, nil)
 	if err != nil {
 		t.Fatalf("buildHistoricalAdmission: %v", err)
 	}

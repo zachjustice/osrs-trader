@@ -72,6 +72,9 @@ and live allocation places at most one of them per item through
 `live-rerank`'s walk. Explain's `alternatives` and replay rows' `plan.alternative`
 name the chosen and placed plans; the `evaluate` package doc records how it
 extends ADR-0003, preserves ADR-0008 and ADR-0009, and where it approximates.
+`pinned-windows:buy_window_h=B,sell_window_h=S` prices under explicitly pinned
+buy and sell windows instead of a tier's equal split; the `half_life` check,
+drift's per-horizon scale and a replay's Offer deadlines read the same pins.
 
 ## Configuration dependencies
 
@@ -238,3 +241,21 @@ missing coverage whether the collector was down or nothing traded; the report
 says so. `--decisions` exports each decision's admissions, rejections with
 their reason, top-N truncation, evaluation, allocation and outcome, including
 decisions that admitted nothing.
+
+`--shadow-audit` (with `--universe prefilter`) audits what admission loses. At
+every decision it evaluates every mapping item with admission history, admitted
+or not, from market.db and the mapping alone, so neither the journal nor any
+decision's selection can shape the population. Each candidate's fate gets one
+cause: the first cut it failed (a Prefilter check, `truncation`), or for an
+admitted one its first failed evaluation check (`data-quality`,
+`quote-feasibility`, `cycle-profit`, `drift`, `half-life`), or `quoted`. A
+candidate the control kept out but exact Tax would have admitted is charged to
+`tax-approximation`: the Prefilter's edge charges `high × 2%`, while exact Tax
+rounds down per unit, exempts some items and sells under 50 coins, and is
+capped, and the audit reports both at a representative ask beside the gate
+under each. It also reports the persistence denominator (observed hourly rows,
+not the 168-hour window) and the basis of both profit floors: the Prefilter's
+per-hour edge floor on one hour's traded volume, and `min_profit`'s
+hypothetical order of `min(buy limit, full_flow)` over both windows, beside
+the order Evaluate actually sized. It changes no decision and selects no
+winner.
