@@ -186,3 +186,103 @@ func TestRecommendLeavesTheSnapshotUnchanged(t *testing.T) {
 		t.Fatalf("Recommend changed the Snapshot:\nbefore %s\n after %s", before, after)
 	}
 }
+
+// TestRecommendMatchesTheCopyingOverlay pins Recommend to the overlay it
+// replaced, which allocated over a deep copy of every admitted Evaluation:
+// the same picks, in the same order, with the same Quotes.
+func TestRecommendMatchesTheCopyingOverlay(t *testing.T) {
+	prod := productionSnapshot()
+	defaults, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := New(30, 1_700_000_000_000, measurements(), evaluations())
+	cases := []struct {
+		name string
+		snap *Snapshot
+		live Live
+	}{
+		{"production", prod, Live{Profile: defaults, Personal: evaluate.PersonalContext{
+			Gold: 52_000_000, Slots: 8,
+			ActiveOffers: map[int64]struct{}{493: {}},
+			Holdings:     map[int64]int64{697: 100},
+			Skip:         map[int64]struct{}{},
+			RecentBuys:   map[int64]int64{849: 100},
+		}}},
+		{"production, short of gold", prod, live(defaults, 3_000_000, 8)},
+		{"global floor", small, live(evaluate.GlobalAdmissionProfile(), 1_234_567, 3, blacklisted)},
+		{"free to play", small, live(personal(t, func(p *preferences.Preferences) { p.Members = false }), 10_000_000, 8)},
+		{"no slots", small, live(defaults, 10_000_000, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			want := evaluate.AllocatePersonal(c.snap.ForProfile(c.live.Profile), c.live.Profile, c.live.Personal)
+			if want == nil {
+				want = []evaluate.Pick{}
+			}
+			if got := c.snap.Recommend(c.live); !reflect.DeepEqual(got, want) {
+				t.Fatalf("Recommend = %v, want %v", pickIDs(got), pickIDs(want))
+			}
+		})
+	}
+}
+
+// TestRecommendReturnsRequestOwnedPicks writes through every exported part
+// of every returned pick -- Quote fields, both Fill ladders, the check
+// table and each optional fact, on the Quote and on the Evaluation's Best
+// -- and finds neither the Snapshot nor a second Recommendation changed.
+func TestRecommendReturnsRequestOwnedPicks(t *testing.T) {
+	snap := New(30, 1_700_000_000_000, measurements(), evaluations())
+	before := canonical(snap)
+	l := live(evaluate.GlobalAdmissionProfile(), 1_234_567, 3, blacklisted)
+
+	picks := snap.Recommend(l)
+	if len(picks) == 0 {
+		t.Fatal("Recommend returned no picks to write through")
+	}
+	want := canonical(picks)
+	scribbleAll(reflect.ValueOf(&picks).Elem())
+	if canonical(picks) == want {
+		t.Fatal("scribbleAll changed nothing")
+	}
+
+	if after := canonical(snap); after != before {
+		t.Fatalf("writing a pick changed the Snapshot:\nbefore %s\n after %s", before, after)
+	}
+	if again := canonical(snap.Recommend(l)); again != want {
+		t.Fatalf("writing a pick changed the next Recommendation:\nwant %s\n got %s", want, again)
+	}
+}
+
+// scribbleAll overwrites every settable value reachable from v, through
+// pointers and slice elements.
+func scribbleAll(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			scribbleAll(v.Elem())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				scribbleAll(v.Field(i))
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			scribbleAll(v.Index(i))
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			v.SetMapIndex(k, reflect.Zero(v.Type().Elem()))
+		}
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(-v.Float() - 1)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(-v.Int() - 1)
+	case reflect.String:
+		v.SetString(v.String() + "-mutated")
+	case reflect.Bool:
+		v.SetBool(!v.Bool())
+	}
+}

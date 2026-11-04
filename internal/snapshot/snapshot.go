@@ -16,7 +16,8 @@
 // slice, map, Evaluation, Quote and Fill ladder is deep-copied on the way
 // in, never written afterwards, and deep-copied again on the way out. A
 // caller always holds a request-owned copy it may filter, cap and mutate.
-// The one thing a Snapshot writes later is its cache of rankings derived
+// Inside the package, Recommend reads the Evaluations in place and copies
+// only the picks it returns. The one thing a Snapshot writes later is its cache of rankings derived
 // from those measurements (admissions), behind its own lock.
 //
 // Store installs one scheduler cycle's Generation -- every tier's Snapshot
@@ -312,6 +313,19 @@ func (s *Snapshot) Item(itemID int64) (evaluate.Evaluation, evaluate.PrefilterMe
 // what the Prefilter and Evaluate would have produced under p from the
 // same fetch, with no refetch and no model pass.
 func (s *Snapshot) ForProfile(p evaluate.Profile) []evaluate.Evaluation {
+	out := s.forProfile(p)
+	for i, ev := range out {
+		out[i] = ev.Clone()
+	}
+	return out
+}
+
+// forProfile is ForProfile without the copy: each Evaluation still shares
+// its Quote, Fill ladders and optional facts with the Snapshot, and only
+// the check table ApplyProfile rewrites is the caller's own. A caller may
+// read the result but must copy whatever it hands on before anything can
+// write to it.
+func (s *Snapshot) forProfile(p evaluate.Profile) []evaluate.Evaluation {
 	admitted := s.admissions.at(s.measurements, p.MinNetMargin()).Admit(p)
 	out := make([]evaluate.Evaluation, 0, len(admitted))
 	for _, item := range admitted {
@@ -319,7 +333,7 @@ func (s *Snapshot) ForProfile(p evaluate.Profile) []evaluate.Evaluation {
 		if !ok {
 			continue
 		}
-		out = append(out, evaluate.ApplyProfile(s.evaluations[i].Clone(), p))
+		out = append(out, evaluate.ApplyProfile(s.evaluations[i], p))
 	}
 	return out
 }

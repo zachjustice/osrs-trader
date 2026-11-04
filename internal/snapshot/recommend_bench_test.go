@@ -116,8 +116,8 @@ func productionEvaluation(id int64, members bool, limit int64, buy, sell int) ev
 // preferences, whose floor admits most of the market, with gold enough to
 // fill all 8 Slots. Three of the items it would otherwise pick are held, in
 // an Active Offer or partly bought, and its last pick is capped to the gold
-// left. It covers ForProfile's admission and copying, the min_profit
-// re-check, Allocate's capped ranking and AllocateLive's walk.
+// left. It covers admission, the min_profit re-check, Allocate's capped
+// ranking, AllocateLive's walk and copying the picks out.
 //
 // A Snapshot shares each floor's ranked admission between Recommendations
 // (Snapshot.admissions): "shared admission" is every Recommendation after

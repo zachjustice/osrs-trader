@@ -36,10 +36,19 @@ type Live struct {
 //
 // There is no fallback: an empty result is a valid answer. Nothing is
 // fetched, refitted or rescored, and the Snapshot is not modified.
+//
+// Admission, the re-check and the walk read the Snapshot's Evaluations in
+// place, and only the picks, at most one per Slot, are copied on the way
+// out, rather than all thousand or so admitted Evaluations. Nothing on that
+// path writes through an Evaluation: ApplyProfile and CapQuoteToBudget
+// return new values.
 func (s *Snapshot) Recommend(l Live) []evaluate.Pick {
-	picks := evaluate.AllocatePersonal(s.ForProfile(l.Profile), l.Profile, l.Personal)
+	picks := evaluate.AllocatePersonal(s.forProfile(l.Profile), l.Profile, l.Personal)
 	if picks == nil {
-		picks = []evaluate.Pick{}
+		return []evaluate.Pick{}
+	}
+	for i, pick := range picks {
+		picks[i] = evaluate.Pick{Eval: pick.Eval.Clone(), Quote: pick.Quote.Clone()}
 	}
 	return picks
 }
