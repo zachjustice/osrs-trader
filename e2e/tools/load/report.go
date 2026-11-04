@@ -145,6 +145,7 @@ func writeReport(w io.Writer, out *runOutput) {
 		}
 		p("\n")
 	}
+	writeCPUReport(w, r)
 
 	p("Latency and status codes by phase and request (0 is no response):\n\n| Phase | Request | Requests | p95 latency | Statuses |\n|---|---|---|---|---|\n")
 	for _, ph := range phaseOrder {

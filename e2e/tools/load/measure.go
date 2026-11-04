@@ -139,6 +139,7 @@ func (i interval) contains(at time.Duration) bool { return at >= i.From && at <=
 // because it stopped seeing the cycle.
 type rssSample struct {
 	At      time.Duration
+	CPU     *cpuSample // diagnostic counters taken with this memory read
 	KiB     int64
 	SwapKiB int64
 	// SwapUnknown marks a host that cannot report swapped memory, such as

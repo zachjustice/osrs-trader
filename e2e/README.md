@@ -194,6 +194,14 @@ report lists each process beside it. A sample that cannot read both processes
 leaves the memory gates `NOT MEASURED`. Scheduler cycles and their
 `market pass` lines come from the scorer's output. `-keep` keeps the workdir
 for inspection.
+On a remote host with `-ssh`, each memory read also samples `flip-web` and
+`flip-scorer` cgroup CPU, the harness process and the host CPU counters. The
+CPU table reports each process's mean and peak share of one vCPU over valid
+sample intervals in each phase and scheduler cycle. Host idle, iowait and
+steal are percentages of total host CPU time in those intervals. The interval
+count shows gaps from missing reads or unit restarts; CPU is diagnostic and
+does not affect a gate. The harness CPU row assumes it runs on the measured
+host, as `production/run.sh` does.
 A remote report marks each `flip-web` and `flip-scorer` restart from systemd's
 journal on the load clock, including a restart still in progress when read.
 The local target has no systemd restarts. The unexpected-status timeline groups

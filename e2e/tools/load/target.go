@@ -238,11 +238,30 @@ func (r *remote) memory() (rssSample, error) {
     echo "== $unit down $state $jobs exited"
     continue
   fi
-done`, remoteWebUnit, remoteScorerUnit))
+done
+# CPU is diagnostic: a missing counter must never fail a memory read.
+for unit in %s %s; do
+  group=$(systemctl show -p ControlGroup --value "$unit" 2>/dev/null)
+  invocation=$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)
+  if [ -n "$group" ] && [ -n "$invocation" ]; then
+    echo "== cpu $unit $invocation"
+    cat "/sys/fs/cgroup$group/cpu.stat" 2>/dev/null || true
+  fi
+done
+echo '== cpu harness'
+cat /proc/%d/stat 2>/dev/null || true
+echo '== cpu clock'
+getconf CLK_TCK 2>/dev/null || true
+echo '== cpu host'
+sed -n '1p' /proc/stat 2>/dev/null || true`, remoteWebUnit, remoteScorerUnit, remoteWebUnit, remoteScorerUnit, os.Getpid()))
 	if err != nil {
 		return rssSample{}, err
 	}
-	return parseUnitStatuses(out)
+	m, err := parseUnitStatuses(out)
+	if err == nil {
+		m.CPU = parseCPUSample(out)
+	}
+	return m, err
 }
 
 // parseUnitStatuses reads the "== <unit>" sections memory prints, each
