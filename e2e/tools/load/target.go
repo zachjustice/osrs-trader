@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -209,6 +210,10 @@ var errUnitExited = errors.New("process exited")
 // the read, as an unreadable status file does; its state and queued jobs say
 // whether it is restarting.
 func (r *remote) memory() (rssSample, error) {
+	// The harness is measured locally: its PID means nothing on the host.
+	var ru syscall.Rusage
+	harnessOK := syscall.Getrusage(syscall.RUSAGE_SELF, &ru) == nil
+	harnessUsec := ru.Utime.Sec*1_000_000 + int64(ru.Utime.Usec) + ru.Stime.Sec*1_000_000 + int64(ru.Stime.Usec)
 	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do
   pid=$(systemctl show -p MainPID --value "$unit") || exit 1
   if [ "$pid" = 0 ]; then
@@ -248,18 +253,22 @@ for unit in %s %s; do
     cat "/sys/fs/cgroup$group/cpu.stat" 2>/dev/null || true
   fi
 done
-echo '== cpu harness'
-cat /proc/%d/stat 2>/dev/null || true
-echo '== cpu clock'
-getconf CLK_TCK 2>/dev/null || true
+echo '== cpu uptime'
+cut -d' ' -f1 /proc/uptime 2>/dev/null || true
 echo '== cpu host'
-sed -n '1p' /proc/stat 2>/dev/null || true`, remoteWebUnit, remoteScorerUnit, remoteWebUnit, remoteScorerUnit, os.Getpid()))
+sed -n '1p' /proc/stat 2>/dev/null || true`, remoteWebUnit, remoteScorerUnit, remoteWebUnit, remoteScorerUnit))
 	if err != nil {
 		return rssSample{}, err
 	}
 	m, err := parseUnitStatuses(out)
 	if err == nil {
 		m.CPU = parseCPUSample(out)
+		if harnessOK {
+			if m.CPU == nil {
+				m.CPU = &cpuSample{}
+			}
+			m.CPU.Harness = cpuCounter{Usec: harnessUsec, Valid: true}
+		}
 	}
 	return m, err
 }

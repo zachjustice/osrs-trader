@@ -26,13 +26,12 @@ type hostCPU struct {
 type cpuSample struct {
 	Web, Scorer, Harness cpuCounter
 	Host                 hostCPU
+	HostSeconds          float64 // host uptime when the counters were read; valid when > 0
 }
 
 func parseCPUSample(raw string) *cpuSample {
 	c := &cpuSample{}
 	section := ""
-	clock := int64(0)
-	harnessTicks := int64(-1)
 	for _, line := range strings.Split(raw, "\n") {
 		if header, ok := strings.CutPrefix(line, "== cpu "); ok {
 			section = header
@@ -50,21 +49,12 @@ func parseCPUSample(raw string) *cpuSample {
 					*counter = cpuCounter{Usec: n, Identity: strings.Fields(section)[1], Valid: true}
 				}
 			}
-		case section == "harness":
-			// comm is parenthesized and may contain spaces; fields after its
-			// last ')' start at proc stat field 3.
-			if i := strings.LastIndex(line, ")"); i >= 0 {
-				f := strings.Fields(line[i+1:])
-				if len(f) > 12 {
-					u, eu := strconv.ParseInt(f[11], 10, 64)
-					s, es := strconv.ParseInt(f[12], 10, 64)
-					if eu == nil && es == nil {
-						harnessTicks = u + s
-					}
+		case section == "uptime":
+			if f := strings.Fields(line); len(f) > 0 {
+				if n, err := strconv.ParseFloat(f[0], 64); err == nil && n > 0 {
+					c.HostSeconds = n
 				}
 			}
-		case section == "clock":
-			clock, _ = strconv.ParseInt(strings.TrimSpace(line), 10, 64)
 		case section == "host":
 			f := strings.Fields(line)
 			if len(f) < 9 || f[0] != "cpu" {
@@ -84,10 +74,7 @@ func parseCPUSample(raw string) *cpuSample {
 			}
 		}
 	}
-	if clock > 0 && harnessTicks >= 0 {
-		c.Harness = cpuCounter{Usec: harnessTicks * 1_000_000 / clock, Valid: true}
-	}
-	if !c.Web.Valid && !c.Scorer.Valid && !c.Harness.Valid && !c.Host.Valid {
+	if !c.Web.Valid && !c.Scorer.Valid && !c.Host.Valid {
 		return nil
 	}
 	return c
@@ -131,6 +118,14 @@ func hostDiff(a, b hostCPU) (idle, wait, steal float64, ok bool) {
 }
 
 func writeCPUReport(w io.Writer, r results) {
+	measured := false
+	for _, m := range r.RSS {
+		measured = measured || m.CPU != nil
+	}
+	if !measured {
+		fmt.Fprint(w, "CPU: not measured: needs -ssh to the host\n\n")
+		return
+	}
 	fmt.Fprint(w, "CPU share of one vCPU (mean over valid sample intervals, peak interval; host rows are percentages of host CPU time):\n\n| Window | Source | Mean | Peak | Intervals |\n|---|---|---:|---:|---:|\n")
 	for _, window := range cpuWindows(r) {
 		var agg [6]cpuAggregate
@@ -146,8 +141,17 @@ func writeCPUReport(w io.Writer, r results) {
 			}
 			seconds := (b.At - a.At).Seconds()
 			weight := (to - from).Seconds()
+			// Cgroup counters are timestamped on the host: the SSH round
+			// trip and script startup make harness-side times too noisy.
+			hostSeconds := b.CPU.HostSeconds - a.CPU.HostSeconds
 			for j, pair := range [3][2]cpuCounter{{a.CPU.Web, b.CPU.Web}, {a.CPU.Scorer, b.CPU.Scorer}, {a.CPU.Harness, b.CPU.Harness}} {
-				if share, ok := cpuDiff(pair[0], pair[1], seconds, j < 2); ok {
+				denominator := hostSeconds
+				if j == 2 {
+					denominator = seconds
+				} else if a.CPU.HostSeconds <= 0 || b.CPU.HostSeconds <= 0 {
+					continue
+				}
+				if share, ok := cpuDiff(pair[0], pair[1], denominator, j < 2); ok {
 					agg[j].add(share, weight)
 				}
 			}
