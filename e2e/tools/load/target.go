@@ -199,9 +199,9 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 // that sample missed rather than leaving memory unavailable for the run.
 var errUnitRestarting = errors.New("restarting")
 
-// errUnitExited means the status file vanished but systemd has not yet
-// confirmed a restart. A second read must confirm one before the sample can
-// be marked missed.
+// errUnitExited means stat confirmed that the status file vanished, but
+// systemd has not yet confirmed a restart. A second read must confirm one
+// before the sample can be marked missed.
 var errUnitExited = errors.New("process exited")
 
 // memory reads both units' main processes in one round trip, so the two
@@ -217,7 +217,17 @@ func (r *remote) memory() (rssSample, error) {
   fi
   echo "== $unit"
   if ! cat "/proc/$pid/status"; then
-    if stat "/proc/$pid/status" >/dev/null 2>&1; then exited=0; else exited=1; fi
+    exited=0
+    if ! stat_error=$(LC_ALL=C stat "/proc/$pid/status" 2>&1); then
+      case "$stat_error" in
+        *": No such file or directory") exited=1 ;;
+        *) printf '%%s\n' "$stat_error" >&2 ;;
+      esac
+    fi
+    if [ "$exited" -eq 0 ]; then
+      echo "$unit has no readable main process" >&2
+      exit 1
+    fi
     latest=$(systemctl show -p MainPID --value "$unit") || exit 1
     state=$(systemctl show -p ActiveState --value "$unit") || exit 1
     jobs=$(systemctl list-jobs --no-legend "$unit.service" | wc -l)
@@ -225,12 +235,8 @@ func (r *remote) memory() (rssSample, error) {
       echo "== $unit down $state $jobs restart"
       continue
     fi
-    if [ "$exited" -eq 1 ]; then
-      echo "== $unit down $state $jobs exited"
-      continue
-    fi
-    echo "$unit has no readable main process" >&2
-    exit 1
+    echo "== $unit down $state $jobs exited"
+    continue
   fi
 done`, remoteWebUnit, remoteScorerUnit))
 	if err != nil {

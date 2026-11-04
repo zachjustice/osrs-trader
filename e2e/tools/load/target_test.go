@@ -152,7 +152,7 @@ case "$1" in
 esac
 `)
 			write("stat", `#!/bin/sh
-if [ "$STATUS_PRESENT" = 1 ]; then exit 0; else exit 1; fi
+if [ "$STATUS_PRESENT" = 1 ]; then exit 0; else echo 'stat: No such file or directory' >&2; exit 1; fi
 `)
 			statusPresent := "0"
 			if tc.statusPresent {
@@ -194,9 +194,19 @@ if [ "$STATUS_PRESENT" = 1 ]; then exit 0; else exit 1; fi
 // The first read can see a vanished process while systemd still reports its
 // old PID. A second read that sees the replacement confirms the missed sample.
 func TestRemoteMemoryStaleSystemdThenRestart(t *testing.T) {
-	dir := t.TempDir()
-	for name, body := range map[string]string{
-		"systemctl": `#!/bin/sh
+	for _, tc := range []struct {
+		name, firstCatError, firstStatError string
+		firstReadMax, restartRead           string
+		wantMissed                          bool
+	}{
+		{"status disappeared", "cat: process exited", "stat: No such file or directory", "2", "4", true},
+		{"permission denied before restart", "cat: Permission denied", "stat: Permission denied", "1", "3", false},
+		{"I/O error before restart", "cat: Input/output error", "stat: Input/output error", "1", "3", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{
+				"systemctl": `#!/bin/sh
 case "$*" in
   *MainPID*flip-web*) echo 101 ;;
   *MainPID*flip-scorer*)
@@ -204,40 +214,58 @@ case "$*" in
     if [ -f "$FIXTURE_DIR/pid_reads" ]; then read count < "$FIXTURE_DIR/pid_reads"; fi
     count=$((count + 1))
     echo "$count" > "$FIXTURE_DIR/pid_reads"
-    if [ "$count" -eq 4 ]; then echo 303; else echo 202; fi ;;
+    if [ "$count" -eq "$RESTART_READ" ]; then echo 303; else echo 202; fi ;;
   *ActiveState*flip-scorer*) echo active ;;
 esac
 `,
-		"cat": `#!/bin/sh
+				"cat": `#!/bin/sh
 case "$1" in
   /proc/101/status) printf 'VmRSS: 100 kB\nVmSwap: 0 kB\n' ;;
-  /proc/202/status) echo 'cat: process exited' >&2; exit 1 ;;
+  /proc/202/status)
+    read count < "$FIXTURE_DIR/pid_reads"
+    if [ "$count" -le "$FIRST_READ_MAX" ]; then echo "$FIRST_CAT_ERROR" >&2
+    else echo 'cat: process exited' >&2; fi
+    exit 1 ;;
 esac
 `,
-		"stat": "#!/bin/sh\nexit 1\n",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := &remote{run: func(script string) (string, error) {
-		cmd := exec.Command("sh", "-c", script)
-		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DIR="+dir)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return stdout.String(), nil
-	}}
-	m := newMemoryLog(r.memory)
-	m.available = true
-	m.beginLoad()
-	m.sampleOnce()
-	samples, available, msg := m.result()
-	missed := m.missedSamples()
-	if len(samples) != 0 || !available || msg != "" || len(missed) != 1 ||
-		!strings.Contains(missed[0].Reason, "process exited") || !strings.Contains(missed[0].Reason, "restarting") {
-		t.Errorf("stale systemd then restart: samples=%+v, available=%t, error=%q, missed=%+v; want one missed sample", samples, available, msg, missed)
+				"stat": `#!/bin/sh
+read count < "$FIXTURE_DIR/pid_reads"
+if [ "$count" -le "$FIRST_READ_MAX" ]; then echo "$FIRST_STAT_ERROR" >&2
+else echo 'stat: No such file or directory' >&2; fi
+exit 1
+`,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := &remote{run: func(script string) (string, error) {
+				cmd := exec.Command("sh", "-c", script)
+				cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DIR="+dir,
+					"FIRST_CAT_ERROR="+tc.firstCatError, "FIRST_STAT_ERROR="+tc.firstStatError,
+					"FIRST_READ_MAX="+tc.firstReadMax, "RESTART_READ="+tc.restartRead)
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				if err := cmd.Run(); err != nil {
+					return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+				}
+				return stdout.String(), nil
+			}}
+			m := newMemoryLog(r.memory)
+			m.available = true
+			m.beginLoad()
+			m.sampleOnce()
+			samples, available, msg := m.result()
+			missed := m.missedSamples()
+			if tc.wantMissed {
+				if len(samples) != 0 || !available || msg != "" || len(missed) != 1 ||
+					!strings.Contains(missed[0].Reason, "process exited") || !strings.Contains(missed[0].Reason, "restarting") {
+					t.Errorf("stale systemd then restart: samples=%+v, available=%t, error=%q, missed=%+v; want one missed sample", samples, available, msg, missed)
+				}
+			} else if len(samples) != 0 || available || len(missed) != 0 ||
+				!strings.Contains(msg, tc.firstCatError) || !strings.Contains(msg, tc.firstStatError) || !strings.Contains(msg, "restarting") {
+				t.Errorf("read error then restart: samples=%+v, available=%t, error=%q, missed=%+v; want an ordinary read failure", samples, available, msg, missed)
+			}
+		})
 	}
 }
