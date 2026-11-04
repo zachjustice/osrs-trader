@@ -22,6 +22,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 STUB_DIR="$WORK/bin"
 mkdir -p "$STUB_DIR"
+# The sleep stub records the deploy's sleeps; stubs and the tests themselves
+# wait through the real sleep so their waits are not recorded.
+REAL_SLEEP="$(command -v sleep)"
+export REAL_SLEEP
 
 cat > "$STUB_DIR/systemctl" <<'STUB'
 #!/usr/bin/env bash
@@ -32,7 +36,7 @@ if [[ "$*" == "start flip-backup.service" ]]; then
     : > "$BACKUP_GATE.reached"
     for _ in $(seq 100); do
       [[ -e "$BACKUP_GATE" ]] && break
-      sleep 0.1
+      "$REAL_SLEEP" 0.1
     done
   fi
   exit "${BACKUP_STATUS:-0}"
@@ -123,7 +127,7 @@ if [[ -n "${CURL_SLOW:-}" ]]; then
     fi
     shift
   done
-  sleep "$(awk -v slow="$CURL_SLOW" -v max="$max_time" 'BEGIN { print (slow < max ? slow : max) }')"
+  "$REAL_SLEEP" "$(awk -v slow="$CURL_SLOW" -v max="$max_time" 'BEGIN { print (slow < max ? slow : max) }')"
 fi
 n=$(( $(cat "$CURL_COUNT" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$CURL_COUNT"
@@ -135,6 +139,12 @@ set -- $CURL_CODES
 code="${!#}"
 (( n <= $# )) && code="${!n}"
 printf '%s' "$code"
+STUB
+
+cat > "$STUB_DIR/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf 'sleep %s\n' "$*" >> "$CALLS"
+exec "$REAL_SLEEP" "$@"
 STUB
 
 # Answers each user_version read with the next value in SCHEMA_VERSIONS (the
@@ -560,20 +570,14 @@ check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-re
 
 new_host
 stage_upload
-started="$(date +%s)"
+# The probe answers only at its --max-time, so it spends the whole budget and
+# anything after it would run past the deadline.
 FLIP_DEPLOY_HEALTH_TIMEOUT=2 FLIP_DEPLOY_HEALTH_INTERVAL=5 CURL_SLOW=4 SCHEMA_VERSIONS="36 37" CURL_CODES=503 run_deploy "slow health probe"
-elapsed=$(( $(date +%s) - started ))
 check "exit status" "$STATUS" 1
 check_match "health check times out" "$OUT" "/health did not answer 200 within 2s"
 check "one probe before deadline" "$(grep -c '^curl' "$CALLS")" 1
 check_match "probe timeout capped to deadline" "$(calls curl)" "--max-time 2 "
-CASE_NAME="slow health probe"
-if ((elapsed > 3)); then
-  printf 'FAIL %s: elapsed %ss exceeds 3s\n' "$CASE_NAME" "$elapsed"
-  FAILURES=$((FAILURES + 1))
-else
-  printf 'ok   %s: elapsed %ss\n' "$CASE_NAME" "$elapsed"
-fi
+check "no sleep past the deadline" "$(calls sleep)" ""
 
 new_host
 stage_upload
@@ -617,7 +621,7 @@ BACKUP_GATE="$GATE" CURL_CODES=200 \
 FIRST_PID=$!
 for _ in $(seq 100); do
   [[ -e "$GATE.reached" ]] && break
-  sleep 0.1
+  "$REAL_SLEEP" 0.1
 done
 stage_upload
 CURL_CODES=200 run_deploy "second deploy while one runs" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
