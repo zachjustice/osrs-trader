@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -246,4 +247,62 @@ func TestGenerationLoaderIgnoresAnOlderGeneration(t *testing.T) {
 	if !strings.Contains(logs.String(), "ignored generation 1") {
 		t.Errorf("log does not name the ignored generation:\n%s", logs)
 	}
+}
+
+// ServableGeneration answers whether a server started now would serve every
+// configured tier from the directory's current generation, by the rules the
+// loader and Recommendations apply.
+func TestServableGeneration(t *testing.T) {
+	cfg := config.Default()
+	tiers := cfg.TradeHorizonMinutes
+	interval := MarketSnapshotIntervalSeconds * time.Second
+	publish := func(t *testing.T, market cycler, edit func([]byte) []byte) string {
+		t.Helper()
+		setHealthClock(t, 0)
+		dir := t.TempDir()
+		publishCycle(t, dir, tiers, market)
+		publishCycle(t, dir, tiers, market)
+		if edit != nil {
+			replaceGenerationFile(t, dir, edit)
+		}
+		return dir
+	}
+
+	t.Run("a fresh scored generation", func(t *testing.T) {
+		dir := publish(t, &healthMarket{}, nil)
+		if n, err := ServableGeneration(dir, tiers, interval); err != nil || n != 2 {
+			t.Errorf("ServableGeneration = %d, %v; want generation 2", n, err)
+		}
+	})
+	t.Run("no generation published", func(t *testing.T) {
+		_, err := ServableGeneration(filepath.Join(t.TempDir(), "never-created"), tiers, interval)
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("ServableGeneration = %v, want not exist", err)
+		}
+	})
+	t.Run("a format this build cannot read", func(t *testing.T) {
+		_, err := ServableGeneration(publish(t, &healthMarket{}, unknownVersion), tiers, interval)
+		if !errors.Is(err, snapshot.ErrUnknownFormat) {
+			t.Errorf("ServableGeneration = %v, want %v", err, snapshot.ErrUnknownFormat)
+		}
+	})
+	unavailable := func(t *testing.T, err error, want snapshot.Reason) {
+		t.Helper()
+		var u *snapshot.UnavailableError
+		if !errors.As(err, &u) || u.Reason != want {
+			t.Errorf("ServableGeneration = %v, want %s", err, want)
+		}
+	}
+	t.Run("a failed cycle", func(t *testing.T) {
+		market := &healthMarket{}
+		market.fail.Store(true)
+		_, err := ServableGeneration(publish(t, market, nil), tiers, interval)
+		unavailable(t, err, snapshot.ReasonSchedulerError)
+	})
+	t.Run("a generation two intervals old", func(t *testing.T) {
+		dir := publish(t, &healthMarket{}, nil)
+		setHealthClock(t, snapshot.MaxAgeIntervals*interval+time.Second)
+		_, err := ServableGeneration(dir, tiers, interval)
+		unavailable(t, err, snapshot.ReasonStale)
+	})
 }

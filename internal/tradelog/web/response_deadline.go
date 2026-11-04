@@ -37,6 +37,13 @@ import (
 // only a request that is stuck reaches it.
 const defaultResponseDeadline = 20 * time.Second
 
+// ShutdownDrain is how long flip web keeps answering the requests it has
+// accepted once it is told to stop. Every admitted request begins its answer
+// within defaultResponseDeadline of arriving, whether it waited for a work
+// slot or ran, and the rest covers sending the body. flip-web.service's
+// TimeoutStopSec and the Caddyfile's lb_try_duration are sized from it.
+const ShutdownDrain = defaultResponseDeadline + 5*time.Second
+
 // responseDeadline runs next on its own goroutine and answers server_busy
 // when next has not begun its response within d.
 func responseDeadline(d time.Duration, next http.Handler, logger *log.Logger) http.Handler {

@@ -24,7 +24,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
@@ -159,17 +161,30 @@ func (w *Workdir) StartWebAloneAt(t *testing.T, addr string, env map[string]stri
 	return w.startWeb(t, addr, env, false)
 }
 
-// Restart stops this `flip web` alone and starts another on the same address
-// under the same environment. The scorer keeps running, untouched, and now
-// belongs to the new server: a test sees what a restarted server serves
-// before the scorer's next cycle.
+// Restart stops this `flip web` alone the way `systemctl restart` does --
+// SIGTERM, then wait for it to answer what it accepted and exit -- and starts
+// another on the same address under the same environment. The scorer keeps
+// running, untouched, and now belongs to the new server: a test sees what a
+// restarted server serves before the scorer's next cycle.
 func (p *WebProcess) Restart(t *testing.T) *WebProcess {
 	t.Helper()
-	p.WebProcess.Stop()
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.Exited():
+	case <-time.After(restartStopTimeout):
+		p.WebProcess.Stop()
+		t.Fatalf("flip web did not exit within %s of SIGTERM:\n%s", restartStopTimeout, p.Output())
+	}
 	next := p.w.startWeb(t, p.addr, p.env, false)
 	next.Scorer, p.Scorer = p.Scorer, nil
 	return next
 }
+
+// restartStopTimeout is flip-web.service's TimeoutStopSec, after which
+// systemd would kill the process.
+const restartStopTimeout = 35 * time.Second
 
 func (w *Workdir) startWeb(t *testing.T, addr string, env map[string]string, withScorer bool) *WebProcess {
 	t.Helper()

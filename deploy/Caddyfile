@@ -43,6 +43,15 @@
 		# so slow uploads stay outside flip web's in-flight bound (#464).
 		request_buffers 2097153
 
+		# A restart closes flip web's listener before the next process
+		# listens: the old one drains for up to 25 s and the new one then
+		# starts. A refused connection reached no handler, so Caddy retries
+		# the dial, for any method, until the new process accepts instead of
+		# answering 502 (docs/deployment.md). 30 s plus flip web's 20 s
+		# response deadline stays inside the 60 s write timeout above.
+		lb_try_duration 30s
+		lb_try_interval 250ms
+
 		# CSRF compares the browser's Origin with Host, so preserve the
 		# public authority on the HTTPS upstream request.
 		header_up Host {hostport}

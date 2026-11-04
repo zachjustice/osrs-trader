@@ -59,8 +59,9 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
   (`cli_web_recommendations_test.go`). For a second cycle, set
   `FLIP_MARKET_TICK_SECONDS` to a few seconds (`cli_web_quote_cache_test.go`);
   both processes read it. To age a generation, use a `MutableClock`.
-- `WebProcess.Stop` stops both. `WebProcess.Restart` restarts `flip web` alone,
-  handing it the running scorer; `WebProcess.Scorer` stops the scorer alone.
+- `WebProcess.Stop` stops both. `WebProcess.Restart` restarts `flip web` alone
+  as systemd does (SIGTERM, then wait for it to exit), handing it the running
+  scorer; `WebProcess.Scorer` stops the scorer alone.
   `StartWebAloneAt` starts `flip web` with no scorer, for a scorer started
   elsewhere (`cli_web_generations_test.go`).
 - `StartScorer` starts `flip scorer` by itself. This module cannot decode a

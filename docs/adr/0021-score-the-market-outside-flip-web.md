@@ -46,7 +46,18 @@ generation is made, not what it may contain.
   number.
 - **The file names its format version.** Both processes run one binary, but a
   deploy restarts them separately. `flip web` refuses a generation it cannot
-  read and answers unavailable until a readable one arrives.
+  read and installs nothing from it; a running `flip web` keeps serving the
+  generation it already installed until that one ages out.
+- **A restart never starts `flip web` without a generation it can serve.** A
+  deploy restarts the scorer first and restarts `flip web` only once the
+  release's own binary reports, through `flip scorer ready`, that the
+  generation in the release's directory is readable, scored for every tier
+  and fresh. A release that changes the format or the directory therefore
+  waits for the new scorer's first cycle while the old `flip web` serves its
+  installed generation; the restarted one answers Recommendations and Quotes
+  from the new generation at once. A deploy whose scorer publishes no such
+  generation within three minutes rolls back rather than start a `flip web`
+  that would answer unavailable (`docs/deployment.md`).
 - **Same host first.** Moving the scorer to another host later changes only the
   transport. That move needs signed generations, because a tampered Snapshot
   steers users' gold; on one host, file ownership is the integrity boundary.
@@ -86,7 +97,10 @@ generation is made, not what it may contain.
   generation at startup. A deploy or crash then answers Recommendations
   immediately, instead of `not_ready` until its first cycle ends (1m11s after
   the 2026-10-31 deploy). A generation older than two intervals is still
-  refused.
+  refused. Loading at startup alone does not cover a release that moves or
+  reformats generations: on 2026-11-01 two deploys started `flip web` over an
+  empty directory and answered 503 for 46–47 s. The deploy's wait for a
+  servable generation, above, covers both.
 - **`market.db` stays in the host's page cache** until the scorer moves
   off-host; the split alone frees none of it.
 - **Generations get larger.** Carrying every listed item's measurement makes

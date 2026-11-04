@@ -30,8 +30,10 @@
 #
 # Every long-running service the release ships (its flip-* units that are not
 # oneshot) restarts before the health check, and any that fails to restart
-# rolls the release back. Removing such a service, forward or in a rollback,
-# stops and disables it first.
+# rolls the release back. flip-web restarts last, once the release's binary
+# says it would serve the restarted scorer's generation, and a scorer that
+# publishes none in time rolls the release back too. Removing such a service,
+# forward or in a rollback, stops and disables it first.
 #
 # The publishing backup runs before anything changes, so the newest backup
 # always predates any schema upgrade the new binary makes. A release that
@@ -61,6 +63,10 @@ UNIT_ROOT="${FLIP_DEPLOY_UNIT_ROOT:-}"
 # finishes its first cycle well inside it.
 HEALTH_TIMEOUT="${FLIP_DEPLOY_HEALTH_TIMEOUT:-180}"
 HEALTH_INTERVAL="${FLIP_DEPLOY_HEALTH_INTERVAL:-5}"
+# How long the restarted scorer has to publish a generation the release's flip
+# web can serve, when the one already published will not do. A cycle under
+# load takes at most about 165 s (flip-scorer.service, CPUWeight).
+GENERATION_TIMEOUT="${FLIP_DEPLOY_GENERATION_TIMEOUT:-180}"
 
 UPLOAD=""
 STAGING=""
@@ -73,6 +79,7 @@ REMOVED_UNITS=()
 REMOVED_UNIT_ACTIVE=()
 REMOVED_UNIT_ENABLED=()
 RESTART_FAILED=""
+WEB_STOPPED=0
 MARKET_FROM=""
 MARKET_TO=""
 MARKET_OWNER=""
@@ -284,12 +291,19 @@ long_running_services() {
   done
 }
 
-# Restarts every long-running service DIR ships, stopping at the first that
-# fails; RESTART_FAILED names it for the caller's message.
+# Restarts the long-running services DIR ships, stopping at the first that
+# fails; RESTART_FAILED names it for the caller's message. WHICH is "market"
+# for every one but flip-web, "web" for flip-web alone, and all of them when
+# empty.
 restart_services() {
-  local dir="$1" name
+  local dir="$1" which="${2:-}" name
   RESTART_FAILED=""
   for name in $(long_running_services "$dir"); do
+    case "$which:$name" in
+    market:flip-web.service) continue ;;
+    web:flip-web.service | market:* | :*) ;;
+    *) continue ;;
+    esac
     if ! systemctl restart "$name"; then
       RESTART_FAILED="${name%.service}"
       return 1
@@ -428,6 +442,39 @@ install_declarations() {
 # The last value UNIT gives KEY, the one systemd uses.
 unit_setting() {
   sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+
+# The last value UNIT's Environment= lines give VAR. The shipped units set one
+# unquoted variable per line.
+unit_environment() {
+  sed -n "s/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*$2=//p" "$1" | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+
+# Waits until RELEASE's own binary says a flip web started now would serve
+# every tier from the generation its flip-web unit reads: `flip scorer ready`,
+# run as that unit's user in its working directory with its
+# FLIP_GENERATION_DIR. Only the release's reader knows whether a generation is
+# in a format it can read, and a release that moves the directory starts it
+# empty. Returns non-zero once the deadline passes, after logging why the last
+# answer was no.
+wait_servable_generation() {
+  local release="$1" unit="$1/deploy/systemd/flip-web.service" user workdir dir answer
+  local deadline=$((SECONDS + GENERATION_TIMEOUT))
+  user="$(unit_setting "$unit" User)"
+  workdir="$(unit_setting "$unit" WorkingDirectory)"
+  dir="$(unit_environment "$unit" FLIP_GENERATION_DIR)"
+  while :; do
+    if answer="$(cd "$UNIT_ROOT$workdir" &&
+      runuser -u "${user:-flip}" -- env ${dir:+"FLIP_GENERATION_DIR=$dir"} "$release/bin/flip" scorer ready 2>&1)"; then
+      log "$answer"
+      return
+    fi
+    if ((SECONDS >= deadline)); then
+      log "$answer"
+      return 1
+    fi
+    sleep "$HEALTH_INTERVAL"
+  done
 }
 
 # Prints "PATH OWNER" for the collector unit UNIT: data/market.db under its
@@ -582,6 +629,7 @@ quiesce_release() {
   # no flip-scorer.service.
   for unit in flip-collect.timer flip-backup.timer flip-scorer.service flip-web.service flip-collect.service flip-backup.service; do
     [[ -e "$UNIT_DIR/$unit" ]] || continue
+    [[ "$unit" == flip-web.service ]] && WEB_STOPPED=1
     systemctl stop "$unit" || return 1
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     case "$state" in
@@ -754,7 +802,20 @@ main() {
   # Units land before the restart so each service starts under the release's own.
   install_host_files "$release/deploy" "$displaced" ||
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not install its units and Caddyfile"
-  if ! restart_services "$release/deploy"; then
+  # The scorer restarts first, and flip web only once the release's binary
+  # would serve the scorer's generation, so the restarted flip web answers
+  # Recommendations and Quotes at once. Until then the running flip web keeps
+  # serving what it installed. A flip web the market.db move already stopped
+  # starts at once instead: it serves nothing while it waits.
+  if ! restart_services "$release/deploy" market; then
+    roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart $RESTART_FAILED"
+  fi
+  if [[ $WEB_STOPPED -eq 0 ]]; then
+    log "waiting up to ${GENERATION_TIMEOUT}s for a generation $commit's flip web can serve"
+    wait_servable_generation "$release" ||
+      roll_back "$commit" "$previous" "$schema_before" "$host" "published no generation its flip web can serve within ${GENERATION_TIMEOUT}s"
+  fi
+  if ! restart_services "$release/deploy" web; then
     roll_back "$commit" "$previous" "$schema_before" "$host" "could not restart $RESTART_FAILED"
   fi
   log "restarted $(long_running_services "$release/deploy" | tr '\n' ' ' | sed 's/ $//'); waiting up to ${HEALTH_TIMEOUT}s for https://$host/health"

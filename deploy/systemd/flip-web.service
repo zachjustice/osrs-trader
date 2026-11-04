@@ -27,8 +27,9 @@ Environment=GOMEMLIMIT=430MiB
 ExecStart=/opt/flip/bin/flip web
 Restart=on-failure
 RestartSec=5s
-# flip web drains in-flight requests for up to 5 seconds on SIGTERM.
-TimeoutStopSec=15s
+# On SIGTERM flip web answers every request it has accepted, for up to 25 s
+# (tlweb.ShutdownDrain), before it exits; this leaves room to close the journal.
+TimeoutStopSec=35s
 UMask=0077
 
 NoNewPrivileges=true

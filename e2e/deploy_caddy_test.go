@@ -14,7 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,4 +505,199 @@ func (px *caddyProxy) post(t *testing.T, path, body string, headers map[string]s
 		t.Fatalf("POST %s: %v", path, err)
 	}
 	return resp
+}
+
+// TestCaddyCarriesRequestsAcrossAFlipWebRestart restarts flip web behind the
+// shipped Caddyfile the way a deploy does -- SIGTERM, wait for the process to
+// exit, start the next on the same address -- while Plugin clients and a
+// health monitor keep sending requests. Every one is answered, and none with
+// a 5xx or a connection error: Caddy holds a request whose connection flip
+// web refused until the next process accepts it, and the old process answers
+// what it accepted before it exits (docs/deployment.md, What a deploy
+// guarantees to requests).
+func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
+	t.Parallel()
+	caddyBin := os.Getenv("FLIP_CADDY_BIN")
+	if caddyBin == "" {
+		t.Skip("FLIP_CADDY_BIN is unset; run `deploy/validate-caddy.sh --bin` and export its path")
+	}
+
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	certFile, keyFile, caFile := writeUpstreamCertificate(t)
+	web := w.StartWeb(t, map[string]string{
+		"FLIP_API_BASE":            fw.BaseURL(),
+		"FLIP_NOW":                 strconv.FormatFloat(marketFixtureNow, 'f', -1, 64),
+		"FLIP_WEB_ORIGIN":          "https://" + caddyHost,
+		"FLIP_WEB_TLS_CERT_FILE":   certFile,
+		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
+		"FLIP_WEB_TRUSTED_PROXIES": "127.0.0.1",
+	})
+	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), caFile)
+	baseURL := "https://" + caddyHost
+	token := px.connectPlugin(t, recEmailA)
+
+	// Recommendations are the Plugin's POST, which Caddy retries only when
+	// flip web refused its connection, so the old process must answer every
+	// one it accepted. They go at a pace inside the Account's allowance.
+	type call struct{ method, path, body string }
+	recommend := call{http.MethodPost, harness.CharacterPath(recUserA, "/recommendations"),
+		`{"active_offers":[],"gold":1000000,"slots":8,"membership":"member","f2p_world":false}`}
+	quote := harness.CharacterPath(recUserA, fmt.Sprintf("/quote/%d?", recWater)) + quoteOpen + "&membership=member&f2p_world=false"
+	reads := []call{
+		{method: http.MethodGet, path: "/health"},
+		{method: http.MethodGet, path: harness.CharacterPath(recUserA, "/slots")},
+		{method: http.MethodGet, path: harness.CharacterPath(recUserA, "/last-buy/554")},
+		{method: http.MethodGet, path: quote},
+		{method: http.MethodGet, path: "/api/me"},
+	}
+	var keys atomic.Int64
+	send := func(client *http.Client, c call) (int, string, error) {
+		req, err := http.NewRequest(c.method, baseURL+c.path, strings.NewReader(c.body))
+		if err != nil {
+			return 0, "", err
+		}
+		if c.path != "/health" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if c.method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", fmt.Sprintf("00000000-0000-4000-8000-%012d", keys.Add(1)))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(body), err
+	}
+	// The whole mix answers 200 before the restart, once the first
+	// generation is in.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		ready := true
+		for _, c := range append(reads, recommend) {
+			if status, body, err := send(px.newClient(false), c); err != nil || status != http.StatusOK {
+				ready = false
+				if time.Now().After(deadline) {
+					t.Fatalf("%s %s before the restart = %d, %v; want 200: %s", c.method, c.path, status, err, body)
+				}
+				break
+			}
+		}
+		if ready {
+			break
+		}
+	}
+
+	var (
+		mu       sync.Mutex
+		failures []string
+		sent     int
+		started  atomic.Int64
+	)
+	stop := make(chan struct{})
+	var clients sync.WaitGroup
+	run := func(calls []call, every time.Duration) {
+		clients.Add(1)
+		go func() {
+			defer clients.Done()
+			client := px.newClient(false)
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(every):
+				}
+				c := calls[n%len(calls)]
+				started.Add(1)
+				status, body, err := send(client, c)
+				mu.Lock()
+				sent++
+				switch {
+				case err != nil:
+					failures = append(failures, fmt.Sprintf("%s %s: %v", c.method, c.path, err))
+				case status != http.StatusOK:
+					failures = append(failures, fmt.Sprintf("%s %s = %d: %s", c.method, c.path, status, body))
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for i := range 6 {
+		run(append(reads[i%len(reads):], reads[:i%len(reads)]...), 10*time.Millisecond)
+	}
+	run([]call{recommend}, 300*time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
+	for range 2 {
+		before := started.Load()
+		web = web.Restart(t)
+		if started.Load() == before {
+			t.Error("no request was sent while flip web restarted")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	close(stop)
+	clients.Wait()
+	if len(failures) > 0 {
+		t.Errorf("%d of %d requests failed across the restarts, first:\n%s", len(failures), sent, strings.Join(failures[:min(len(failures), 10)], "\n"))
+	}
+}
+
+// newClient is a client that reaches caddyHost through Caddy's HTTPS port
+// and any other host directly, so a Plugin's loopback callback still lands.
+func (px *caddyProxy) newClient(followRedirects bool) *http.Client {
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Timeout: 90 * time.Second,
+		Jar:     jar,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if host, _, _ := net.SplitHostPort(addr); host == caddyHost {
+					addr = px.httpsAddr
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		},
+	}
+	if !followRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client
+}
+
+// connectPlugin signs email in through Caddy, approves a Plugin Connect for
+// it and exchanges the code, returning the Plugin's access token.
+func (px *caddyProxy) connectPlugin(t *testing.T, email string) string {
+	t.Helper()
+	baseURL := "https://" + caddyHost
+	browser := px.newClient(true)
+	resp := e2eLoginClient(t, browser, baseURL, email, loginFixturePassword)
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login through Caddy = %d: %s", resp.StatusCode, body)
+	}
+	cb := startLoopbackCallback(t)
+	status, body := authorizeAt(t, px.newClient(false), baseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, pluginBearerRequest{email: email}))
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/auth/authorize through Caddy = %d: %s", status, body)
+	}
+	var created authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatal(err)
+	}
+	resp = e2ePostJSON(t, browser, baseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
+	if captured := readAndClose(t, resp); captured != "captured" {
+		t.Fatalf("approval through Caddy did not land on the loopback listener: %d %q", resp.StatusCode, captured)
+	}
+	code := cb.await(t).Get("code")
+	status, body, _ = exchangeToken(t, px.newClient(false), baseURL, tokenForm(code, cb.RedirectURI, tokenTestVerifier))
+	if status != http.StatusOK {
+		t.Fatalf("token exchange through Caddy = %d: %s", status, body)
+	}
+	var issued tokenSuccessBody
+	if err := json.Unmarshal([]byte(body), &issued); err != nil {
+		t.Fatal(err)
+	}
+	return issued.AccessToken
 }

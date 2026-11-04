@@ -159,9 +159,14 @@ an empty generation directory, so its health check waits for the first cycle.
 Next the deploy installs changed config and restarts
 every long-running service the release ships: its `flip-*` units that are not
 `Type=oneshot`, today `flip-scorer` and `flip-web`; a service new to the host is also
-enabled, while an installed one keeps its enablement. A restarted `flip web`
-answers from the last generation as soon as it starts, while that generation
-is fresh; the first deploy of the scorer waits for its first cycle. It leaves env files untouched and waits
+enabled, while an installed one keeps its enablement. The scorer restarts
+first. `flip-web` restarts only once the release's binary, run as `flip scorer
+ready` with the release's `flip-web` user, working directory and
+`FLIP_GENERATION_DIR`, reports a generation it would serve; the deploy waits up
+to three minutes for one and otherwise rolls back
+([What a deploy guarantees to requests](#what-a-deploy-guarantees-to-requests)).
+A deploy that already stopped `flip-web` to move `market.db` restarts it
+without that wait. It leaves env files untouched and waits
 up to three minutes for readiness through local Caddy. A failed restart rolls
 back like a failed health check; a rollback stops and disables any service the
 previous release does not ship before restarting that release's services, so
@@ -173,6 +178,39 @@ the declarations; the market user and its directories stay, unused.
 Successful deploys retain the serving release and its predecessor, recorded in
 `.previous-release`.
 
+## What a deploy guarantees to requests
+
+A deploy that passes its health check fails no request: none gets a 5xx or a
+connection error because of it, and none is cut off.
+
+- **No restart gap.** `systemctl restart flip-web` stops the old process before
+  the new one listens. Caddy retries a refused upstream connection every
+  250 ms for up to 30 s (`lb_try_duration` in the
+  [Caddyfile](../deploy/Caddyfile)), so a request that arrives in the gap
+  waits and is answered by the new process instead of getting a 502. A
+  refused connection reached no handler, so the retry is safe for any method.
+- **Every accepted request is answered.** On SIGTERM `flip web` stops
+  accepting connections and answers every request it has accepted, whether
+  it is still waiting for a work slot or already running, before it exits.
+  Each begins its answer within the 20 s response deadline, so the drain takes
+  at most 25 s; `TimeoutStopSec=35s` leaves room to close the journal. A
+  request Caddy holds through such a drain still fits inside its 30 s retry.
+- **Answers from a usable generation at once.** The restarted `flip web` has a
+  fresh, scored generation in a format it reads, so Recommendations and
+  Quotes answer from it immediately, including when the release changes the
+  generation directory or format. Until the release's scorer publishes one,
+  the old `flip web` keeps serving the generation it installed.
+
+A request that arrives during the restart takes longer: it waits for the old
+process to drain and the new one to start, usually well under a second.
+
+Not covered: a deploy that moves `market.db` stops `flip-web` with every other
+service, so requests in that window wait up to 30 s in Caddy and then get a
+502, and the restarted `flip web` serves whatever generation it finds. A failed deploy's
+rollback stops every service before it reads the journal's schema version. A
+manual `systemctl restart caddy.service`, Caddy upgrades and host maintenance
+interrupt service.
+
 ## Planned maintenance
 
 - Add required settings to `/etc/flip/web.env` or `/etc/caddy/caddy.env` before
@@ -181,10 +219,11 @@ Successful deploys retain the serving release and its predecessor, recorded in
   deploying a changed pin. Run that script before merging Caddyfile changes.
 - After a deploy changes `caddy.service`, restart Caddy manually; systemd's
   daemon reload does not apply changes to a running service.
-- A web restart answers from the last generation once it starts. A scorer
-  restart interrupts nothing until its last generation is two intervals old,
-  and runs a cycle at once. Require `/health` to recover before declaring
-  maintenance done.
+- A manual `systemctl restart flip-web` fails no request either, and
+  answers from the last generation once it starts. A scorer restart
+  interrupts nothing until its last generation is two intervals old, and runs
+  a cycle at once. Require `/health` to recover before declaring maintenance
+  done.
 
 ## Failed deploys
 
