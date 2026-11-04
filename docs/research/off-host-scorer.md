@@ -74,7 +74,9 @@ so its needs can be measured directly.
 ### Oracle Cloud Always Free, Ampere A1
 
 Sources: [Always Free resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm),
-[Free Tier overview](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier.htm).
+[Free Tier overview](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier.htm),
+[Oracle Cloud Free Tier](https://www.oracle.com/cloud/free/) (accessed
+2026-11-04).
 
 - **Limits.** "All tenancies get the first 1,500 OCPU hours and 9,000 GB hours
   per month for free for VM instances using the VM.Standard.A1.Flex shape …
@@ -99,12 +101,13 @@ Sources: [Always Free resources](https://docs.oracle.com/en-us/iaas/Content/Free
 - **Account termination.** At the end of the trial, "your account remains
   active. There is no interruption to the availability of the Always Free
   Resources". Over-provisioned A1 instances, however, "are disabled and then
-  deleted after 30 days, unless you upgrade". The pages I read do not state
-  when Oracle may suspend or terminate a free account. That is in the Oracle
-  Cloud Services Agreement shown at signup, which I have not read: [ticket
-  C](#c-human-provider-terms-and-the-web-hosts-region). The [Free Tier
-  FAQ](https://www.oracle.com/cloud/free/faq/) answered 403. Third-party reports
-  of free accounts suspended without warning exist; I don't rely on them.
+  deleted after 30 days, unless you upgrade". Oracle's public Free Tier page
+  also says that an account left idle for 30 days or more may be deemed
+  abandoned and become eligible for suspension or termination; failure to keep
+  the required contact and billing information accurate and valid, creating or
+  attempting to create multiple free accounts, or failure to comply with the
+  Cloud Services Agreement may also result in suspension or termination. This
+  is an account-level availability risk independent of instance reclamation.
 - **Cost:** $0, or Pay As You Go with the free allowance still applied.
 - **Meets the needs?** On paper, comfortably: 2 OCPUs, 12 GB.
 - **What fails first:** the account and the capacity, not the machine. A
@@ -635,9 +638,10 @@ the collector's `/5m` data. Record the answer on this ticket.
 - Read DigitalOcean's current terms for a second droplet.
 - Record whether journal backups publish to R2 or elsewhere, since the free
   tier is shared per account.
-- If Oracle is still considered, read the Oracle Cloud Services Agreement's
-  suspension and termination terms. Check whether Pay As You Go exempts an
-  instance from idle reclamation.
+- If Oracle is still considered, record the selected account's plan, its home
+  region, and how its activity will be monitored so it does not reach the
+  30-day idle-account threshold. Check whether that account's Pay As You Go
+  status exempts its instances from idle reclamation.
 - Create nothing yet.
 
 ### D. [agent] Sign generations
